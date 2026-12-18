@@ -6,7 +6,7 @@
  * 本组件只消费该 PG 权威面，不做问答检索。列表/详情/删除经 apiRequest，
  * multipart 上传经 fetch（与图片上传同一 authHeaders/currentApiBase 口径）。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   apiRequest,
   authHeaders,
@@ -50,6 +50,8 @@ const ACCEPT = '.txt,.md,.markdown,.pdf'
 const documents = ref<KnowledgeDocument[]>([])
 const libraries = ref<KnowledgeLibrary[]>([])
 const selectedLibrary = ref('default')
+/** 列表过滤（空串 = 全部库）。服务端已排除内置日记库，这里只做库内过滤。 */
+const listLibrary = ref('')
 const loading = ref(false)
 const uploading = ref(false)
 const errorText = ref('')
@@ -94,6 +96,12 @@ async function reloadLibraries(): Promise<void> {
     ) {
       selectedLibrary.value = libraries.value[0]?.library_id || 'default'
     }
+    if (
+      listLibrary.value
+      && !libraries.value.some((item) => item.library_id === listLibrary.value)
+    ) {
+      listLibrary.value = ''
+    }
   } catch {
     libraries.value = []
     selectedLibrary.value = 'default'
@@ -115,7 +123,10 @@ async function readErrorDetail(response: Response): Promise<string> {
 async function reload(): Promise<void> {
   loading.value = true
   try {
-    const body = await apiRequest<KnowledgeListBody>('GET', 'knowledge/files')
+    const path = listLibrary.value
+      ? `knowledge/files?library_id=${encodeURIComponent(listLibrary.value)}`
+      : 'knowledge/files'
+    const body = await apiRequest<KnowledgeListBody>('GET', path)
     documents.value = Array.isArray(body?.documents) ? body.documents : []
   } catch (e) {
     documents.value = []
@@ -124,6 +135,10 @@ async function reload(): Promise<void> {
     loading.value = false
   }
 }
+
+watch(listLibrary, () => {
+  void reload()
+})
 
 /** 上传单文件；失败原因原样展示，成功/失败后均重读真实列表。 */
 async function upload(file: File): Promise<void> {
@@ -245,6 +260,23 @@ defineExpose({
         </div>
       </div>
       <div class="knowledge-upload-actions">
+        <label v-if="libraries.length" class="knowledge-library-pick">
+          查看
+          <select
+            v-model="listLibrary"
+            data-testid="knowledge-list-library-filter"
+            aria-label="按知识库过滤资料列表"
+          >
+            <option value="">全部库</option>
+            <option
+              v-for="lib in libraries"
+              :key="lib.library_id"
+              :value="lib.library_id"
+            >
+              {{ lib.name }}
+            </option>
+          </select>
+        </label>
         <label v-if="libraries.length" class="knowledge-library-pick">
           归属
           <select

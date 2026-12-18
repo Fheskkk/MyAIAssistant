@@ -127,6 +127,37 @@ describe('KnowledgeFilesCard', () => {
     expect(host.textContent).toContain('笔记')
   })
 
+  it('按库过滤资料列表时把 library_id 传给服务端', async () => {
+    mockedRequest.mockImplementation(async (_method: string, path: string) => {
+      if (path === 'knowledge/libraries') {
+        return {
+          libraries: [
+            { library_id: 'default', name: '默认知识库' },
+            { library_id: 'notes', name: '笔记' },
+          ],
+        }
+      }
+      if (path === 'knowledge/files?library_id=notes') {
+        return { documents: [{ ...readyDoc, library_id: 'notes' }] }
+      }
+      return { documents: [] }
+    })
+
+    const { host } = mountCard()
+    await flush()
+
+    const filter = host.querySelector(
+      '[data-testid="knowledge-list-library-filter"]',
+    ) as HTMLSelectElement
+    expect(filter).toBeTruthy()
+    filter.value = 'notes'
+    filter.dispatchEvent(new Event('change'))
+    await flush()
+
+    expect(mockedRequest).toHaveBeenCalledWith('GET', 'knowledge/files?library_id=notes')
+    expect(host.textContent).toContain('notes.md')
+  })
+
   it('删除必须二次确认后才调用 DELETE', async () => {
     mockedRequest.mockImplementation(async (method: string, path: string) => {
       if (method === 'DELETE') return { deleted: 'kdoc_one', status: 'ok' }

@@ -739,20 +739,16 @@ async def claude_code(task: str) -> str:
 
 
 # =================================================================== file_search
+#
+# A2 起 file_search 是 knowledge_search(scope="files") 的兼容别名：工具名与按需
+# 注册时机不变（大文件入库触发），旧提示词/白名单继续可用；检索本体只有一份。
 
 
 def _file_search(query: str, kb_id: str | None = None) -> str:
-    """大文件资料检索本体（file_search(query) → 只在该文件的
-    collection 检索）。检索后端经装配槽回调知识库（tools→knowledge 无 import 边）：
-    后端缺席（知识面未装配）= 降级说明文案——执行边界拿到正常
-    ok=true 的 result，循环不中断。kb_id 形参 =
-    schema 声明的检索域（"带形参"形态：单工具名 + 可选检索域，多文件
-    经 kb_id 区分；缺席时后端枚举全部大文件 collection 合并检索）。"""
-    backend = _extension.file_search_backend()
-    if backend is None:
-        logger.warning("file_search 后端缺席（知识面未装配），降级说明文案")
-        return "（知识库未接入：当前没有可检索的资料，file_search 后端未装配）"
-    return str(backend(query, kb_id))
+    """大文件资料检索（file_search 兼容面）：等价 knowledge_search(scope="files")。
+
+    files 作用域由大文件后端自行决定每文件召回数，k 在此不参与（传缺省 5）。"""
+    return _knowledge_search(query, 5, None, scope="files", doc_id=kb_id)
 
 
 _FILE_SEARCH_DESCRIPTION = (
@@ -760,6 +756,7 @@ _FILE_SEARCH_DESCRIPTION = (
     "kb_id（资料 ID，可选——不传则检索全部已入库大文件）。大文件全文不进入"
     "对话上下文，需要引用其中内容时必须调用本工具检索。只能检索已授权 AI "
     "访问的知识库；未授权库的大文件不会出现在结果里，也不会退化为检索全部。"
+    "（等价于 knowledge_search 的 scope=files；新提示词可直接用后者。）"
 )
 
 _FILE_SEARCH_PARAMETERS = {
@@ -793,15 +790,32 @@ _extension.set_file_search_activator(activate_file_search)
 
 # ============================================================ knowledge_search
 #
-# 知识域检索工具。可选 library_id 限定逻辑知识库；不传 = 只在已授权库内检索
-# （授权过滤在后端完成）。命中带库/文档定位（doc_id#seq），
-# 可直接交给 knowledge_read 续读。
+# 知识域检索工具（A2 起覆盖原来的 file_search 场景）。可选 library_id 限定逻辑
+# 知识库；不传 = 只在已授权库内检索（授权过滤在后端完成）。scope 决定检索域：
+# - "libraries"（默认）：长期知识库资料（向量 + BM25）；
+# - "files"：已入库大文件资料域（等价原 file_search，可用 doc_id 限定单文件）。
+# 命中带库/文档定位（doc_id#seq），可直接交给 knowledge_read 续读。
 
 # 两个知识工具名：主对话白名单与接力执行环共用（main._dialogue_tool_whitelist）。
 KNOWLEDGE_TOOL_NAMES = frozenset({"knowledge_search", "knowledge_read"})
 
+# knowledge_search 的检索域（schema enum 与判定的单一来源）
+KNOWLEDGE_SEARCH_SCOPES = ("libraries", "files")
 
-def _knowledge_search(query: str, k: int, library_id: str | None) -> str:
+
+def _knowledge_search(query: str, k: int, library_id: str | None, *,
+                      scope: str = "libraries", doc_id: str | None = None) -> str:
+    if scope == "files":
+        # 大文件资料域：后端与 file_search 同源（知识面装配槽回调）。
+        backend = _extension.file_search_backend()
+        if backend is None:
+            logger.warning("knowledge_search(scope=files) 后端缺席（知识面未装配），降级说明文案")
+            return "（知识库未接入：当前没有可检索的资料，大文件检索后端未装配）"
+        try:
+            return str(backend(str(query or ""), doc_id or None))
+        except Exception as exc:  # noqa: BLE001 — 检索失败 = 可解释降级（不炸轮）
+            logger.warning("knowledge_search(scope=files) 后端失败（降级说明）：{!r}", exc)
+            return f"（知识检索失败：{exc.__class__.__name__}；请勿编造检索结果。）"
     backend = _extension.knowledge_search_backend()
     if backend is None:
         logger.warning("knowledge_search 后端缺席（知识面未装配），降级说明文案")
@@ -816,12 +830,14 @@ def _knowledge_search(query: str, k: int, library_id: str | None) -> str:
 @tool(
     name="knowledge_search",
     description=(
-        "按需检索已授权 AI 访问的长期知识库（用户上传/摄取的文档资料）。需要"
-        "引用资料内容时调用；只读。参数：query（检索词或自然语言问题，必填）；"
-        "k（返回条数 1–10，默认 5）；library_id（可选，限定某个逻辑知识库；"
-        "不传 = 在全部已授权库内检索）。未授权的库不会被检索到，也不会退化为"
-        "检索全部库。命中头行带 库=文件= 位置=doc_id#seq，可交给 knowledge_read "
-        "续读该文档前后的内容。"
+        "按需检索已授权 AI 访问的知识资料。需要引用资料内容时调用；只读。参数："
+        "query（检索词或自然语言问题，必填）；scope（检索域：libraries=长期知识库"
+        "资料，默认；files=已上传的大文件资料）；k（返回条数 1–10，默认 5）；"
+        "library_id（可选，限定某个逻辑知识库；不传 = 在全部已授权库内检索）；"
+        "doc_id（可选，scope=files 时只看这一份大文件）。未授权的库不会被检索到，"
+        "也不会退化为检索全部库。命中头行带 库=文件= 位置=doc_id#seq，可交给 "
+        "knowledge_read 续读该文档前后的内容。本地白名单目录里的文件用 "
+        "read_file/list_files 读取，不要用本工具。"
     ),
     parameters={
         "type": "object",
@@ -829,17 +845,23 @@ def _knowledge_search(query: str, k: int, library_id: str | None) -> str:
             "query": {"type": "string"},
             "k": {"type": "integer", "minimum": 1, "maximum": 10},
             "library_id": {"type": "string"},
+            "scope": {"type": "string", "enum": list(KNOWLEDGE_SEARCH_SCOPES)},
+            "doc_id": {"type": "string"},
         },
         "required": ["query"],
     },
 )
-def knowledge_search(query: str, k: int = 5, library_id: str | None = None) -> str:
+def knowledge_search(query: str, k: int = 5, library_id: str | None = None,
+                     scope: str = "libraries", doc_id: str | None = None) -> str:
     """只读知识检索：后端缺席/失败 = 可解释降级文案，循环不中断。"""
     try:
         bounded = max(1, min(int(k), 10))
     except (TypeError, ValueError):
         bounded = 5
-    return _knowledge_search(query, bounded, library_id)
+    chosen = str(scope or "").strip()
+    if chosen not in KNOWLEDGE_SEARCH_SCOPES:
+        chosen = "libraries"
+    return _knowledge_search(query, bounded, library_id, scope=chosen, doc_id=doc_id)
 
 
 # ============================================================ knowledge_read
@@ -864,7 +886,9 @@ def _knowledge_read(doc_id: str, seq, direction: str, count: int) -> str:
         "seq（锚点所在段号，必填）；direction：before（锚点之前）、after（锚点"
         "之后）、around（锚点居中，默认）；count（段数 1–8，默认 3）。"
         "只能读取长期保存、已授权库的资料；文档不存在或库未授权都会给出明确"
-        "说明，不返回正文。单次输出有字数上限，达到上限时会说明实际读到的范围。"
+        "说明，不返回正文。本地白名单目录里的文件用 read_file/list_files 读取，"
+        "本工具只续读已入库知识库文档。单次输出有字数上限，达到上限时会说明实际"
+        "读到的范围。"
     ),
     parameters={
         "type": "object",

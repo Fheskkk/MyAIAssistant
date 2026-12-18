@@ -404,7 +404,8 @@ class PgKnowledgeCollections:
             row = conn.execute(
                 """
                 SELECT d.doc_id, d.filename, d.scope, d.session_id, d.mode,
-                       COALESCE(v.chunk_count, 0), COALESCE(length(v.text), 0)
+                       COALESCE(v.chunk_count, 0), COALESCE(length(v.text), 0),
+                       d.library_id
                 FROM knowledge_documents d
                 LEFT JOIN LATERAL (
                     SELECT chunk_count, text FROM knowledge_document_versions
@@ -422,11 +423,13 @@ class PgKnowledgeCollections:
                 "WHERE doc_id = %s ORDER BY version DESC, seq LIMIT 1",
                 (key,),
             ).fetchone()
-        doc_id, filename, scope, session_id, mode, chunks, chars = row
+        doc_id, filename, scope, session_id, mode, chunks, chars, library_id = row
         scope_key = "permanent" if scope == "permanent" else f"session:{session_id or ''}"
         file_mode = mode == _MODE_FILE_SEARCH
         return {
             "kb_id": str(doc_id),
+            "doc_id": str(doc_id),  # 与 kb_id 同值：A2 起资料身份统一用 doc_id
+            "library_id": str(library_id or DEFAULT_LIBRARY_ID),
             "title": str((title_row[0] if title_row else "") or filename or doc_id),
             "filename": str(filename or ""),
             "scope": scope_key,

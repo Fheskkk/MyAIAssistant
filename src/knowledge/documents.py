@@ -26,6 +26,8 @@ from loguru import logger
 
 from src.common.library import (
     DEFAULT_LIBRARY_ID,
+    DIARY_LIBRARY_ID,
+    READONLY_LIBRARY_IDS,
     normalize_library_id,
     valid_library_id,
 )
@@ -36,6 +38,10 @@ from src.storage.pg_event_store import apply_migrations
 
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SUPPORTED_EXTS = frozenset({"txt", "md", "markdown", "pdf"})
+
+
+class ReadOnlyLibraryError(RuntimeError):
+    """内置只读库（日记）的文档不能经资料面上传或删除；路由层映射 403。"""
 
 _DOC_COLUMNS = (
     "doc_id, filename, content_type, ext, size, sha256, asset_id, status, error, "
@@ -122,6 +128,8 @@ class PGKnowledgeStore:
         """上传入库；返回结构化结果（ready / failed），不向上抛业务失败。
 
         `library_id` 缺省 = 默认逻辑库；非法标识只返回结构化失败，不写库。
+        内置只读库（日记）返回 ``library_readonly`` 结构化失败：日记条目只能由
+        日记页写原文后经索引器落库（见 docs/design/knowledge-api.md）。
         """
         name = str(filename or "").strip() or "未命名资料"
         raw = bytes(data or b"")
@@ -132,6 +140,12 @@ class PGKnowledgeStore:
         if not valid_library_id(library):
             return self._invalid(
                 name, digest, "知识库标识非法（不得为空/含路径分隔符/..）"
+            )
+        if library in READONLY_LIBRARY_IDS:
+            return self._invalid(
+                name, digest,
+                f"内置库 {library} 在资料面只读（日记条目由日记页管理）",
+                kind="library_readonly", library_id=library,
             )
 
         existing = self._existing_for_ingest(digest, library)
@@ -291,18 +305,24 @@ class PGKnowledgeStore:
                 ])
         return True
 
-    def _invalid(self, filename: str, digest: str, message: str) -> dict:
+    def _invalid(self, filename: str, digest: str, message: str, *,
+                 kind: str = "invalid_library",
+                 library_id: str | None = None) -> dict:
         """非法库标识等入参失败：不写任何行，只返回结构化失败。"""
         return {
             "status": "failed",
             "duplicate": False,
-            "error_kind": "invalid_library",
+            "error_kind": kind,
             "error": message,
             "doc_id": "",
             "filename": filename,
             "chunk_count": 0,
             "sha256": digest,
             "asset_id": None,
+            "library_id": (
+                library_id if library_id is not None
+                else DEFAULT_LIBRARY_ID
+            ),
         }
 
     def _fail(self, filename: str, data: bytes, digest: str, ext: str,
@@ -376,7 +396,24 @@ class PGKnowledgeStore:
 
     # ------------------------------------------------------------------ 读面
 
-    def list_documents(self) -> list[dict]:
+    def list_documents(self, library_id: str | None = None, *,
+                       include_diary: bool = False) -> list[dict]:
+        """资料列表（只含 ``mode='document'`` 的上传/设置页文档）。
+
+        ``library_id`` 在场 = 精确过滤该库；缺省 = 全部可展示库。
+        内置日记库默认**不列出**（日记只在日记页操作，见
+        docs/design/knowledge-api.md）；``include_diary=True`` 只服务恢复对账
+        （计数口径与 A1 前一致）。
+        """
+        clauses = ["d.mode = 'document'"]
+        params: list = []
+        if not include_diary:
+            clauses.append("d.library_id <> %s")
+            params.append(DIARY_LIBRARY_ID)
+        if library_id:
+            clauses.append("d.library_id = %s")
+            params.append(str(library_id))
+        where = " AND ".join(clauses)
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
@@ -388,9 +425,10 @@ class PGKnowledgeStore:
                     SELECT version, chunk_count FROM knowledge_document_versions
                     WHERE doc_id = d.doc_id ORDER BY version DESC LIMIT 1
                 ) v ON true
-                WHERE d.mode = 'document'
+                WHERE {where}
                 ORDER BY d.created_at DESC, d.doc_id
-                """
+                """,
+                tuple(params),
             ).fetchall()
         documents = []
         for row in rows:
@@ -578,14 +616,23 @@ class PGKnowledgeStore:
         （见 migrations/005_pgvector.sql），文档删除不会级联清理向量；必须在同一
         事务内显式删除，否则会在每个向量空间（含已归档的空间）留下冒充当前内容的
         孤儿向量。
+
+        内置只读库（日记）的文档不在此删除：抛出 ``ReadOnlyLibraryError``（路由层
+        403）。日记索引的权威是原文，资料面删掉索引只会被夜间对账重建，因此这条
+        路径必须关闭（见 docs/design/knowledge-api.md §4）。
         """
         with self._connect() as conn:
+            row = conn.execute(
+                "SELECT asset_id, library_id FROM knowledge_documents WHERE doc_id = %s",
+                (doc_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            if str(row[1] or DEFAULT_LIBRARY_ID) in READONLY_LIBRARY_IDS:
+                raise ReadOnlyLibraryError(
+                    f"内置库 {row[1]} 在资料面只读（日记条目由日记页管理）：{doc_id}"
+                )
             with conn.transaction():
-                row = conn.execute(
-                    "SELECT asset_id FROM knowledge_documents WHERE doc_id = %s", (doc_id,)
-                ).fetchone()
-                if row is None:
-                    return False
                 self._writes.delete_documents(conn, [doc_id])
         asset_id = row[0]
         if asset_id and self.asset_store is not None:

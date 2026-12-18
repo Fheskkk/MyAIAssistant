@@ -16,7 +16,8 @@ from src.knowledge.retrieve_pg import PgBM25Recaller
 def verify_knowledge(dsn: str, schema: str, baseline: dict) -> dict:
     """恢复后知识域对账：计数 + golden query 命中（失败 = status=failed）。"""
     store = PGKnowledgeStore(dsn, schema=schema)
-    documents = store.list_documents()
+    # 计数口径与 A1 前一致：恢复对账含内置日记库（资料面列表默认不列日记）。
+    documents = store.list_documents(include_diary=True)
     golden = baseline.get("golden_query")
     result = {
         "status": "ok",

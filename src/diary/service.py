@@ -19,9 +19,9 @@ from pathlib import Path
 
 from loguru import logger
 
+from src.common.library import DIARY_LIBRARY_ID  # 内置库标识单一来源
 from src.storage import governance as durable
 
-DIARY_LIBRARY_ID = "diary"
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DAILY_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.md$")
 _IMPORT_FILENAME_RE = re.compile(

@@ -301,6 +301,7 @@ from src.adapters.web import _capture
 from src.adapters.web import monitor as _monitor
 from src.adapters.web._speech_queue import SpeechTurnQueue
 from src.common import paths as _common_paths
+from src.common.library import DEFAULT_LIBRARY_ID, valid_library_id
 from src.common.logging import log_speech_call
 from src.events import new_event, new_session_id
 from src.storage.assets import image_media_types
@@ -2245,7 +2246,14 @@ class WebAdapter:
                 return JSONResponse(
                     {"error": f"资料入库失败：{exc}"}, status_code=400
                 )
-            return JSONResponse({"kb_id": kb_id, "mode": mode})
+            # A2 身份增量：kb_id 即 doc_id（集合路径以 doc_id=kb_id 落库），聊天
+            # 资料落在 default 库；旧键 kb_id/mode 不变（薄适配层）。
+            return JSONResponse({
+                "kb_id": kb_id,
+                "mode": mode,
+                "doc_id": kb_id,
+                "library_id": DEFAULT_LIBRARY_ID,
+            })
 
         @app.get("/files/{kb_id}", deprecated=True)
         async def file_meta(kb_id: str) -> JSONResponse:
@@ -2264,6 +2272,10 @@ class WebAdapter:
                 return JSONResponse(
                     {"error": f"资料不存在或已删除：{kb_id}"}, status_code=410
                 )
+            # A2 身份增量：同一资料的身份统一为 doc_id + library_id；旧键不变。
+            info = dict(info)
+            info.setdefault("doc_id", info.get("kb_id") or kb_id)
+            info.setdefault("library_id", DEFAULT_LIBRARY_ID)
             return JSONResponse(info)
 
         @app.delete("/files/{kb_id}", deprecated=True)
@@ -2406,12 +2418,25 @@ class WebAdapter:
                     "storage_failed": 503,
                     "pg_failed": 503,
                     "invalid_library": 400,
+                    "library_readonly": 403,
                 }.get(str(kind or ""), 400)
 
             @app.get("/knowledge/files")
-            async def knowledge_files_list() -> JSONResponse:
+            async def knowledge_files_list(library_id: str | None = None) -> JSONResponse:
+                """GET /knowledge/files：资料列表（主路径）。
+
+                `?library_id=` 精确过滤某个逻辑库（缺省 = 全部可展示库，兼容
+                旧客户端）；内置日记库不出现在列表里（查询层过滤，不靠前端）。
+                非法库标识 → 400。契约见 docs/design/knowledge-api.md §3。
+                """
+                if library_id is not None and not valid_library_id(library_id):
+                    return JSONResponse(
+                        {"error": f"知识库标识非法：{library_id}"}, status_code=400
+                    )
                 try:
-                    documents = await asyncio.to_thread(knowledge.list_documents)
+                    documents = await asyncio.to_thread(
+                        knowledge.list_documents, library_id
+                    )
                 except Exception as exc:  # noqa: BLE001 — 读面失败明确降级
                     logger.warning("知识资料列表读取失败：{}", exc.__class__.__name__)
                     return JSONResponse(
@@ -2484,8 +2509,16 @@ class WebAdapter:
 
             @app.delete("/knowledge/files/{doc_id}")
             async def knowledge_file_delete(doc_id: str) -> JSONResponse:
+                from src.knowledge.documents import ReadOnlyLibraryError
+
                 try:
                     deleted = await asyncio.to_thread(knowledge.delete, doc_id)
+                except ReadOnlyLibraryError as exc:
+                    # 内置日记库在资料面只读：删了也会被夜间对账重建，必须 403。
+                    logger.info("拒绝从资料面删除内置库文档：{}", doc_id)
+                    return JSONResponse(
+                        {"error": str(exc), "library_readonly": True}, status_code=403
+                    )
                 except Exception as exc:  # noqa: BLE001 — 删除失败带说明
                     logger.warning("知识资料删除失败：{}", exc.__class__.__name__)
                     return JSONResponse(
@@ -4467,7 +4500,14 @@ class WebAdapter:
             "web 图片资料入库：{}（{} bytes → {}，caption {} chars，ast={}）",
             filename, len(content), sniffed, len(caption), ast_id,
         )
-        return JSONResponse({"kb_id": kb_id, "mode": mode, "asset_id": ast_id})
+        return JSONResponse({
+            "kb_id": kb_id,
+            "mode": mode,
+            "asset_id": ast_id,
+            # A2 身份增量（与文本资料同一套 doc_id/library_id 语义）。
+            "doc_id": kb_id,
+            "library_id": DEFAULT_LIBRARY_ID,
+        })
 
     async def _describe_or_placeholder(self, vision, image: bytes, mime: str):
         """② 图片转写步（_transcribe_or_placeholder 同构）：transcribe（同步

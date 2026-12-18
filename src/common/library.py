@@ -14,6 +14,11 @@ from __future__ import annotations
 DEFAULT_LIBRARY_ID = "default"
 DEFAULT_LIBRARY_NAME = "默认知识库"
 
+# 内置日记库：资料面（/knowledge/files 列表、上传、删除）对它只读——条目由
+# 日记页写原文后经索引器落库，不能从资料面增删（见 docs/design/knowledge-api.md）。
+DIARY_LIBRARY_ID = "diary"
+READONLY_LIBRARY_IDS = frozenset({DIARY_LIBRARY_ID})
+
 
 def normalize_library_id(value) -> str:
     """库标识归一：None/空白 → 默认库；其余去首尾空白原样返回。"""
