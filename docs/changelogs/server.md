@@ -45,6 +45,10 @@
 * 是否不兼容：否。A9a 的库/图库端点全部是新增；`GET /knowledge/libraries` 只增键；`GET /knowledge/access` 目录多出内置 `gallery`（`ai_access=false`）属增量，旧客户端不识别也不会误开。新增的 415 `unsupported_media`（音视频）与 400 `library_type_mismatch`（图库拒收文本 / 资料库拒收图片）只作用于此前会产生错误数据或乱码的请求，属修正。旧客户端不传 `X-Client-*` 头、不解析新帧时行为不变；旧客户端继续使用 `GET /history/{sid}` / `before_ts` / `oldest_ts`、`GET /memory/status`、`/memory/embedding/*` 也照常工作。知识资料列表不再包含日记条目、日记库在资料面改为 403 属修正（此前会产生“删了又回来”的错误数据），日记原文与索引不受影响。注意：新客户端 + 旧服务端时 `session_id` / `before` 会被旧服务端忽略、`/recall/status` 与 `/knowledge/embeddings/*` 会 404（记忆页降级为“状态不可用”、向量空间卡报不可用），跨大版本升级请先升级服务端再升级客户端。定时任务执行体的模型可见工具新增两个只读知识工具（见上），接口形状不变；A8 主对话新增直调工具与预算延期只改变模型可调用的工具范围，不改变任何 HTTP 接口或事件形状。
 * 用户操作：升级后重启后端即可，迁移 015 自动执行（只增表/列，旧数据无损）。图库 AI 访问默认关闭：需要 AI 检索图库时在「记忆 → 知识库」显式开启，或调用 `PUT /knowledge/access/gallery`。库删除为软删除（可恢复），恢复后 AI 访问仍保持关闭，需要时再次开启。如需声明客户端最低版本，在 `.env` 中设置 `ASSISTANT_MIN_PC_VERSION` / `ASSISTANT_MIN_ANDROID_VERSION` 后重启后端。
 
+* 变更内容：CORS 预检补齐 `PATCH`（`allow_methods` 增加 `PATCH`，其余动词、来源白名单与自定义头不变）。A9a 的库/图库条目编辑与相册/标签改名走 `PATCH`，此前桌面端与安卓端的保存会在浏览器/WebView 预检阶段被拦下；新增 `tests/unit/test_web_cors_preflight.py` 锁定客户端实际使用的动词（含 `PATCH`）与 `X-Client-*` 头，来源白名单之外的预检仍被拒。
+* 是否不兼容：否。只放宽预检允许动词，未新增/修改端点，未放宽来源白名单与鉴权。
+* 用户操作：无需操作。更新服务端后，桌面「图库条目编辑」与安卓「保存备注/相册/标签」直接恢复。
+
 ## 0.10.0
 
 * 变更内容：首次发布。后端采用 PostgreSQL/pgvector 存储与本地分类资产目录，提供 HTTP/WebSocket 接口、对话原文回忆、知识库、日记与灵魂演化等能力；提供只读版本查询接口 `GET /version`。

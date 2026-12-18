@@ -94,11 +94,15 @@ export interface GalleryItem {
   size?: number
   status?: string
   caption_preview?: string
-  tags?: string[]
+  /** 服务端返回 `{tag_id,name}` 对象数组；旧数据/测试替身可能是纯名字。 */
+  tags?: GalleryTagRef[]
   url?: string | null
   /** 最近删除列表额外给出的到期时刻。 */
   expires_at?: string | null
 }
+
+/** 条目标签的两种形状（A9a 实际返回对象数组，客户端必须两种都认）。 */
+export type GalleryTagRef = string | { tag_id?: string; name?: string }
 
 export interface GalleryPage {
   items: GalleryItem[]

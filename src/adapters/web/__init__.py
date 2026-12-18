@@ -1420,11 +1420,14 @@ class WebAdapter:
         allow-methods/headers 按 API 面最小集；精确匹配禁 *（归一化层已滤）；
         不带 cookie 的 Bearer 面 → allow_credentials=False）。
         安卓客户端每个请求都带 X-Client-Version / X-Client-Platform（版本兼容
-        上报），预检必须放行这两个头，否则 WebView 侧全部请求被浏览器拦下。"""
+        上报），预检必须放行这两个头，否则 WebView 侧全部请求被浏览器拦下。
+        PATCH 是 A9a 库/图库条目与相册/标签编辑的唯一动词（桌面与安卓共用同一
+        契约），漏掉会让预检通过不了、界面表现为“保存没反应/网络错误”；新增写面
+        动词时必须同步这里（回归测试见 tests/unit/test_web_cors_preflight.py）。"""
         self._app.add_middleware(
             CORSMiddleware,
             allow_origins=list(origins),
-            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=[
                 "Authorization",
                 "Content-Type",

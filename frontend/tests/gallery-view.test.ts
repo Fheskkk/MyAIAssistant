@@ -57,7 +57,7 @@ const ITEM: GalleryItem = {
   size: 2048,
   filename: 'sea.jpg',
   created_at: '2026-12-01T10:00:00Z',
-  tags: ['风景', '夏天'],
+  tags: [{ tag_id: 'tag_one', name: '风景' }, { tag_id: 'tag_two', name: '夏天' }],
   caption_preview: '一片黄昏下的海面',
 }
 
@@ -174,6 +174,35 @@ describe('图库主界面', () => {
     expect(host.textContent).toContain('风景')
     expect(host.querySelector('[data-testid="gallery-storage"]')?.textContent).toContain('2 张')
     expect(host.querySelector('[data-testid="gallery-index"]')?.textContent).toContain('已就绪')
+  })
+
+  it('标签对象与纯字符串两种形状都渲染成名字，不出现 [object Object]', async () => {
+    const stringTagged: GalleryItem = {
+      ...SECOND_ITEM,
+      doc_id: 'kdoc_c',
+      asset_id: 'ast_three',
+      title: '猫',
+      tags: ['萌宠'],
+    }
+    api.listGalleryItems.mockResolvedValue({
+      items: [ITEM, stringTagged],
+      next_cursor: null,
+      count: 2,
+    })
+    const { host } = mount()
+    await flush()
+
+    expect(host.querySelectorAll('.gallery-card-tags .gallery-chip')).toHaveLength(3)
+    expect(host.textContent).toContain('风景')
+    expect(host.textContent).toContain('夏天')
+    expect(host.textContent).toContain('萌宠')
+    expect(host.textContent).not.toContain('[object Object]')
+
+    // 详情里的标签输入同样取名字（对象形状不能变成 [object Object]）
+    ;(host.querySelector('.gallery-thumb') as HTMLElement).click()
+    await flush()
+    const tags = host.querySelector('[data-testid="gallery-detail-tags"]') as HTMLInputElement
+    expect(tags.value).toBe('风景、夏天')
   })
 
   it('缩略图走 A9a 的 thumbnail 端点', async () => {

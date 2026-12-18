@@ -179,8 +179,17 @@ function selectAllVisible(): void {
   selected.value = new Set(items.value.map((item) => item.doc_id))
 }
 
+/** 标签归一化：A9a 返回 `{tag_id,name}` 对象数组，旧数据可能是纯名字。
+ *  两种形状都只取出名字，避免模板把对象渲染成 `[object Object]`。 */
 function tagNames(item: GalleryItem): string[] {
-  return Array.isArray(item.tags) ? item.tags : []
+  if (!Array.isArray(item.tags)) return []
+  const names: string[] = []
+  for (const tag of item.tags) {
+    const raw = typeof tag === 'string' ? tag : String(tag?.name ?? '')
+    const name = raw.trim()
+    if (name && !names.includes(name)) names.push(name)
+  }
+  return names
 }
 
 /** 图库库元信息（AI 访问 + 索引状态）与目录、相册、标签、占用一起刷新。 */
