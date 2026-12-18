@@ -2107,11 +2107,12 @@ onUnmounted(() => {
 
       <!-- 输入区 -->
       <div class="chat-input-area">
-        <!-- 浮钮（following=false 显形——固定输入区上方右侧，圆胶囊 + 向下箭头 +
-             新消息计数点（暂停期 assistant delta 首帧计数）。两种语义：跳转看旧消息后
-             是「回到最新」（重拉首页并回底），普通上滚是「回到底部」（滚底 + 恢复跟随） -->
+        <!-- 浮钮（following=false 显形；canReturnLatest 时即使贴底也显形——搜索跳转的
+             锚点页往往正好落在页底，following 会被 restoreFollow 置真，只靠 !following
+             会让「回到最新」消失）。两种语义：跳转看旧消息后是「回到最新」（重拉首页并
+             回底），普通上滚是「回到底部」（滚底 + 恢复跟随） -->
         <button
-          v-if="!following"
+          v-if="!following || canReturnLatest"
           type="button"
           class="scroll-bottom-btn"
           :aria-label="canReturnLatest ? '回到最新' : '回到底部'"

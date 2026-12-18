@@ -37,10 +37,10 @@ index 9f7b4e7..e649465 100644
 +  auto_recall: false       # 零点击召回总开关（布尔）
 +  auto_recall_k: 3         # 每轮召回条数（正整数；小 k 防噪声与成本）
 diff --git a/docs/changelogs/android.md b/docs/changelogs/android.md
-index 80680ff..9b2e5c2 100644
+index 80680ff..3203189 100644
 --- a/docs/changelogs/android.md
 +++ b/docs/changelogs/android.md
-@@ -1,5 +1,42 @@
+@@ -1,5 +1,43 @@
  # 安卓端发布说明
  
 +## 未发布（0.10.0 之后）
@@ -52,6 +52,7 @@ index 80680ff..9b2e5c2 100644
 +* 变更内容（UI2 收口）：查找浮层层级从 40 提到 75（与图库/设置同族），压过底部四页签（60）——底部 56dp + 安全区不再露出、点按不会误切页签；360/320 宽（键盘收起）实测覆盖。
 +* 变更内容（UI2 收口）：跳转前解除滚动跟随，跳转后停在目标消息（新条目到达不再被拉回底部）；跳转失败不关浮层、错误留在原位；消费 `has_newer` 驱动「回到最新」；停在旧消息页发消息时先回最新再发。
 +* 变更内容（UI2 收口）：命中超过显示上限时文案改为「共 N 条，显示前 M 条，请缩小关键词」；旧服务端 404 统一提示「服务端不支持搜索，请升级服务端」。
++* 变更内容（修复）：页签切换不再丢对话滚动位置。KeepAlive 复用组件时滚动容器重新插入会把 `scrollTop` 归零，此前只有草稿被保住、消息列表回到顶部；现在 `onScroll` 持续记录位置，`onActivated` 按状态恢复——跟随态回到底部（含流式中），暂停态回到离开前的位置。
 +* 用户操作：无需操作。
 +
 +* 变更内容：新增底部四个页签「对话 / 记账 / 形象 / 我的」（56dp + 安全区），页面改为保活：切页签不丢对话草稿、滚动位置、流式输出，账本的月份与页内标签、形象的动画相位也保持。键盘弹出时页签隐藏，失焦恢复；360×640 与 320×568 不换行。
@@ -84,10 +85,10 @@ index 80680ff..9b2e5c2 100644
  
  * 变更内容：首次发布。安卓客户端提供对话、语音通话、账本与基础设置，支持应用锁、桌面小部件与应用内更新。
 diff --git a/docs/changelogs/pc.md b/docs/changelogs/pc.md
-index 1afa316..79afefc 100644
+index 1afa316..607a302 100644
 --- a/docs/changelogs/pc.md
 +++ b/docs/changelogs/pc.md
-@@ -1,5 +1,47 @@
+@@ -1,5 +1,48 @@
  # PC 桌面端发布说明
  
 +## 未发布（0.10.0 之后）
@@ -102,6 +103,7 @@ index 1afa316..79afefc 100644
 +* 变更内容（UI2 收口）：侧栏「共 N 条消息」不再只在打开时算一次——助手回复落账后重拉计数；切换连接档案后先清零（不把上一套后端的数字留在侧栏）。
 +* 变更内容（UI2 收口）：消费服务端 `has_newer`——窗口之上还有更新消息时浮钮显示「回到最新」（不再只有锚点跳转才出现）；停在旧消息页直接发消息时先回最新页再发，避免时间线中段留缺口。
 +* 变更内容（UI2 收口）：查找浮层命中超过显示上限时改写成「共 N 条，显示前 M 条，请缩小关键词」；旧服务端 404 统一提示「服务端不支持搜索，请升级服务端」；关闭浮层后焦点回到打开前的入口按钮（Esc/关闭都不把焦点丢给 body）。
++* 变更内容（修复）：搜索跳转后的「回到最新」不再依赖「未跟随」状态——锚点页往往正好落在页底，滚动事件会把跟随态置回真、浮钮随之消失。现在浮钮条件改为 `!following || canReturnLatest`，跳到旧消息后立刻就有「回到最新」。
 +* 接口缺口（只记录，未加端点）：搜索是按子串匹配、不做分词与相关性排序；命中数量与摘要窗口固定，暂不支持正则/按角色过滤；`GET /history?anchor=` 不支持「同时取更新方向」的分页（回到最新需重拉首页）。
 +
 +* 变更内容（A10b）：设置 → 模型改为两个分区「渠道管理 / 用途配置」，独立「模型库」页退场。展开渠道即可看到该渠道的模型（模型名 + 用途标签 + 类型/模态/价格），并在渠道内直接添加、编辑、删除模型；拉取模型、渠道增删改测、余额与健康状态保留。被用途绑定的模型不允许直接删除，弹层会列出用途并引导去「用途配置」改绑，不会静默解绑。
@@ -136,13 +138,17 @@ index 1afa316..79afefc 100644
  
  * 变更内容：首次发布。Windows 桌面客户端提供对话、记忆与知识库、日记、账本、灵魂、Live2D 形象、观测看板与自动更新。
 diff --git a/docs/changelogs/server.md b/docs/changelogs/server.md
-index 2333933..27d305b 100644
+index 2333933..b6568c8 100644
 --- a/docs/changelogs/server.md
 +++ b/docs/changelogs/server.md
-@@ -1,7 +1,62 @@
+@@ -1,7 +1,66 @@
  # 服务器后端发布说明
  
 +## 未发布（0.10.0 之后）
++
++* 变更内容（修复）：`src/knowledge/__init__.py` 补导出 `load_library_plans`（实现仍在 `src/knowledge/config.py`，包面只转出、保持单一来源）。此前 `src/main.py` 用包面引用 `knowledge_unit.load_library_plans`，启动时知识库实体面装配抛 AttributeError，A9a 端点整体按 503 缺席——表现是电脑端图库/知识库页面打不开、安卓图库页 unavailable。补导出后 `GET /knowledge/libraries/gallery/items` 等实体面端点恢复正常；没有用 try/except 吞掉装配错误。
++* 是否不兼容：否。只加一个包级导出。
++* 用户操作：无需操作；升级后图库/知识库页面直接恢复。
 +
 +* 变更内容（UI2）：新增 `GET /history/search?q=&limit=&session_id=` —— 全局历史关键词查找。数据源与 `GET /history` 同一条内存时间线（`_global_timeline_messages()`），**不新增数据库表、不新增索引、零写入**；大小写不敏感的内容子串匹配，覆盖全部历史。响应 `{items, total}`，每条命中带 `event_id`（跳转锚点）、`ts`、`session_id`、`role`、`excerpt`（命中处前 40 / 后 120 字符窗口）与前后各至多 2 条 `message_view`（`before` 更旧、`after` 更新，均按时间升序）。`q` 缺席/仅空白/超 200 字符 → 400；`limit` 非数字 → 400、缺省 20、上限 50 钳制；`session_id` 空串 → 400；无命中 → 200 + 空 `items`。
 +* 变更内容（UI2）：`GET /history` 增加三个纯增量字段——请求参数 `anchor`（以该 `event_id` 为页最新端返回 `limit` 条，供「搜索 → 跳到对应消息」定位；锚点不在作用域内 → 404）、响应 `total`（作用域内 message 总数，供侧栏「总消息数」）、响应 `has_newer`（本页之上是否还有更新消息）。`messages` 条目字段集与既有语义不变，旧客户端忽略即可。
@@ -7396,7 +7402,7 @@ index 7eaef8c..cc6cf14 100644
  
        <section v-else-if="view === 'transactions'" class="ledger card-surface" aria-label="账目明细">
 diff --git a/frontend/src/views/ChatView.vue b/frontend/src/views/ChatView.vue
-index a710f87..7c6ce0c 100644
+index a710f87..afc6ba1 100644
 --- a/frontend/src/views/ChatView.vue
 +++ b/frontend/src/views/ChatView.vue
 @@ -7,7 +7,8 @@
@@ -8677,18 +8683,20 @@ index a710f87..7c6ce0c 100644
            <span v-else>{{ brand.ai_name }}</span>
          </div>
          <h1 style="font-size: 20px; font-weight: 600; color: var(--text-body); margin-bottom: 12px">有什么可以帮助你的？</h1>
-@@ -2117,18 +2107,18 @@ onUnmounted(() => {
+@@ -2117,18 +2107,19 @@ onUnmounted(() => {
  
        <!-- 输入区 -->
        <div class="chat-input-area">
 -        <!-- 回到底部浮钮（following=false 显形——固定输入区上方右侧，
 -             圆胶囊 + 向下箭头 + 新消息计数点（暂停期 assistant delta 首帧计数）；
 -             点击 → 滚底 + 恢复跟随 + 计数归零消隐；零后端请求） -->
-+        <!-- 浮钮（following=false 显形——固定输入区上方右侧，圆胶囊 + 向下箭头 +
-+             新消息计数点（暂停期 assistant delta 首帧计数）。两种语义：跳转看旧消息后
-+             是「回到最新」（重拉首页并回底），普通上滚是「回到底部」（滚底 + 恢复跟随） -->
++        <!-- 浮钮（following=false 显形；canReturnLatest 时即使贴底也显形——搜索跳转的
++             锚点页往往正好落在页底，following 会被 restoreFollow 置真，只靠 !following
++             会让「回到最新」消失）。两种语义：跳转看旧消息后是「回到最新」（重拉首页并
++             回底），普通上滚是「回到底部」（滚底 + 恢复跟随） -->
          <button
-           v-if="!following"
+-          v-if="!following"
++          v-if="!following || canReturnLatest"
            type="button"
            class="scroll-bottom-btn"
 -          aria-label="回到底部"
@@ -8701,7 +8709,7 @@ index a710f87..7c6ce0c 100644
            <span v-if="newMsgCount > 0" class="scroll-bottom-count">{{ newMsgCount }}</span>
          </button>
          <ErrorBanner :message="error" />
-@@ -2344,17 +2334,22 @@ onUnmounted(() => {
+@@ -2344,17 +2335,22 @@ onUnmounted(() => {
            </button>
          </div>
        </div>
@@ -8733,7 +8741,7 @@ index a710f87..7c6ce0c 100644
    </div>
  </template>
  
-@@ -2368,33 +2363,6 @@ onUnmounted(() => {
+@@ -2368,33 +2364,6 @@ onUnmounted(() => {
    padding: 6px 0 10px;
    user-select: none;
  }
@@ -8767,7 +8775,7 @@ index a710f87..7c6ce0c 100644
  /* 浮钮定位锚（.scroll-bottom-btn 本体样式在 style.css，absolute
   * 相对本区 → 固定输入区上方右侧，与 statusNotice 错层不遮挡） */
  .chat-input-area { position: relative; }
-@@ -2435,17 +2403,6 @@ onUnmounted(() => {
+@@ -2435,17 +2404,6 @@ onUnmounted(() => {
   * scroll-behavior，浮钮点击的 scrollTop 直写即平滑动画；jsdom 无布局面即时落底。
   * 恢复跟随后的流式滚底/历史翻页锚定直写不经本类，保持即时语义 */
  .chat-follow-smooth { scroll-behavior: smooth; }
@@ -8785,7 +8793,7 @@ index a710f87..7c6ce0c 100644
  .chat-empty {
    flex: 1;
    display: flex;
-@@ -2578,7 +2535,44 @@ onUnmounted(() => {
+@@ -2578,7 +2536,44 @@ onUnmounted(() => {
  
  .tool-asset-link {
    display: block;
@@ -12982,7 +12990,7 @@ index 0affabe..2a32e80 100644
          if (type === 'audio') {
            // audio 帧解析（asset_id 必须是 ast_ 前缀形态、speech_id 非空——畸形帧忽略不炸流）
 diff --git a/frontend/tests/chat-incomplete-marker.test.ts b/frontend/tests/chat-incomplete-marker.test.ts
-index 8414d95..2429b9a 100644
+index 8414d95..2fb342e 100644
 --- a/frontend/tests/chat-incomplete-marker.test.ts
 +++ b/frontend/tests/chat-incomplete-marker.test.ts
 @@ -33,7 +33,7 @@ const routeState = vi.hoisted(() => ({ query: {} as Record<string, string> }))
@@ -13039,7 +13047,7 @@ index 8414d95..2429b9a 100644
      return {}
    })
  }
-@@ -704,42 +715,149 @@ describe('ChatView 停止/中断后的对账', () => {
+@@ -704,42 +715,156 @@ describe('ChatView 停止/中断后的对账', () => {
      expect(host.textContent).not.toContain('很久以前')
    })
  
@@ -13139,6 +13147,13 @@ index 8414d95..2429b9a 100644
 +    // 跳转看的是旧消息：浮钮显形且文案是「回到最新」
 +    const floater = [...host.querySelectorAll('.scroll-bottom-btn')].pop()
 +    expect(floater?.textContent ?? '').toContain('回到最新')
++
++    // 回归（P2-2）：锚点页往往正好落在页底，滚动事件会把 following 置回 true；
++    // 此时浮钮必须仍然在（canReturnLatest 独立于 following）
++    const scroller = host.querySelector('.chat-messages') as HTMLElement
++    scroller.dispatchEvent(new Event('scroll'))
++    await settle()
++    expect(host.querySelectorAll('.scroll-bottom-btn'), '贴底也必须保留「回到最新」').toHaveLength(1)
 +  })
 +
 +  it('从跳转页直接发送：先回最新再发，时间线中段不留缺口', async () => {
@@ -13175,7 +13190,13 @@ index 8414d95..2429b9a 100644
 +    const host = mount()
 +    await settle()
 +    expect(host.textContent).toContain('很久以前的一条')
-+
+ 
+-    // 旧会话的残片原样保留一份（没有被新会话的回复顶替掉）；新会话的回复照常显示。
+-    // 单会话窗里本地流式拼出的完成气泡没有 eventId，通用刷新会再追加服务端那份：
+-    // 那是既有行为，这里不断言新回复的份数。
+-    const texts = assistantMessages(host).map((bubble) => bubble.textContent ?? '')
+-    expect(texts.filter((text) => text.includes('刚才说到一半'))).toHaveLength(1)
+-    expect(texts.some((text) => text.includes('新话题的回答'))).toBe(true)
 +    await submit(host, '从旧消息页发一条')
 +    await settle()
 +
@@ -13204,19 +13225,13 @@ index 8414d95..2429b9a 100644
 +    routeState.query = { anchor: 'evt_gone' }
 +    const host = mount()
 +    await settle()
- 
--    // 旧会话的残片原样保留一份（没有被新会话的回复顶替掉）；新会话的回复照常显示。
--    // 单会话窗里本地流式拼出的完成气泡没有 eventId，通用刷新会再追加服务端那份：
--    // 那是既有行为，这里不断言新回复的份数。
--    const texts = assistantMessages(host).map((bubble) => bubble.textContent ?? '')
--    expect(texts.filter((text) => text.includes('刚才说到一半'))).toHaveLength(1)
--    expect(texts.some((text) => text.includes('新话题的回答'))).toBe(true)
++
 +    expect(host.textContent).toContain('无法定位这条消息')
 +    expect(host.textContent).toContain('最新一条')
    })
  })
  
-@@ -781,4 +899,64 @@ describe('ChatView 无会话首发先建会话', () => {
+@@ -781,4 +906,64 @@ describe('ChatView 无会话首发先建会话', () => {
      expect(host.querySelectorAll('[data-testid="chat-message"].msg-user'), '用户发的消息仍留在窗里').toHaveLength(1)
      expect(host.querySelector('.thinking-dots'), '发送失败后不应一直显示思考中').toBeNull()
    })
@@ -20798,7 +20813,7 @@ index 0000000..cae6a19
 +  </div>
 +</template>
 diff --git a/mobile/src/views/ChatView.vue b/mobile/src/views/ChatView.vue
-index 285f7dd..7b54d43 100644
+index 285f7dd..2d892de 100644
 --- a/mobile/src/views/ChatView.vue
 +++ b/mobile/src/views/ChatView.vue
 @@ -4,39 +4,53 @@
@@ -20808,7 +20823,7 @@ index 285f7dd..7b54d43 100644
 -import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 -import { App as CapacitorApp } from '@capacitor/app'
 -import type { PluginListenerHandle } from '@capacitor/core'
-+import { computed, nextTick, onMounted, ref, watch } from 'vue'
++import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
  
  import { renderMarkdown } from '../core/markdown'
  import type { DisplayEntry } from '../core/merge'
@@ -20896,7 +20911,48 @@ index 285f7dd..7b54d43 100644
  function isAtBottom(): boolean {
    const el = scroller.value
    if (!el) return true
-@@ -151,12 +143,42 @@ watch(
+@@ -111,6 +103,8 @@ function onScroll(): void {
+   following.value = isAtBottom()
+   const el = scroller.value
+   if (!el) return
++  // 页签切换保活用：离开前的位置在滚动时就记下（onDeactivated 时 DOM 已搬走，读不到）
++  lastScrollTop = el.scrollTop
+   if (el.scrollTop > LOAD_OLDER_THRESHOLD_PX) return
+   // 内容未溢出时不自动触发（避免一进页就连续翻旧页）
+   if (el.scrollHeight <= el.clientHeight + LOAD_OLDER_THRESHOLD_PX) return
+@@ -141,6 +135,31 @@ async function scrollToBottom(): Promise<void> {
+   if (el) el.scrollTop = el.scrollHeight
+ }
+ 
++// ── 页签保活：KeepAlive 复用组件时滚动容器重新插入会把 scrollTop 归零 ──
++/** 离开时的滚动位置（onScroll 持续更新；0 = 从未滚动/新会话） */
++let lastScrollTop = 0
++
++onDeactivated(() => {
++  // 兜底：离开瞬间再抓一次（此时容器通常还在）
++  const el = scroller.value
++  if (el) lastScrollTop = el.scrollTop
++})
++
++onActivated(() => {
++  const el = scroller.value
++  if (!el) return
++  if (following.value) {
++    // 跟随态：本来就该贴底（含流式中）
++    void scrollToBottom()
++    return
++  }
++  // 暂停态：恢复到离开前的位置（下一页渲染完再写一次，避免被布局抖动覆盖）
++  el.scrollTop = lastScrollTop
++  void nextTick(() => {
++    if (scroller.value && !following.value) scroller.value.scrollTop = lastScrollTop
++  })
++})
++
+ watch(
+   () => [entries.value.length, chat.streamingText, chat.confirmCard] as const,
+   () => {
+@@ -151,12 +170,42 @@ watch(
  async function onSend(): Promise<void> {
    const text = draft.value.trim()
    if (!text) return
@@ -20939,7 +20995,7 @@ index 285f7dd..7b54d43 100644
  function onBubbleAction(entry: DisplayEntry): void {
    if (entry.outboxState !== 'failed' || !entry.clientMessageId) return
    // 长按丢弃由模板 contextmenu 处理；点按 = 重试
-@@ -192,37 +214,201 @@ function openSettings(): void {
+@@ -192,37 +241,201 @@ function openSettings(): void {
    emit('open-settings')
  }
  
@@ -21158,7 +21214,7 @@ index 285f7dd..7b54d43 100644
      <button v-if="chat.banner" class="banner" @click="dismissBanner">
        {{ chat.banner }}（点按关闭）
      </button>
-@@ -232,6 +418,7 @@ onUnmounted(() => {
+@@ -232,6 +445,7 @@ onUnmounted(() => {
  
      <main ref="scroller" class="messages" @scroll="onScroll">
        <div v-if="loadingOlder" class="older-hint">加载更早消息…</div>
@@ -21166,7 +21222,7 @@ index 285f7dd..7b54d43 100644
  
        <div v-if="!entries.length" class="empty-hint">
          <div class="empty-icon">✳</div>
-@@ -243,7 +430,8 @@ onUnmounted(() => {
+@@ -243,7 +457,8 @@ onUnmounted(() => {
          v-for="entry in entries"
          :key="entry.key"
          class="msg"
@@ -21176,7 +21232,7 @@ index 285f7dd..7b54d43 100644
        >
          <div class="message-row">
            <div class="msg-avatar" :class="entry.role" aria-hidden="true">
-@@ -264,6 +452,11 @@ onUnmounted(() => {
+@@ -264,6 +479,11 @@ onUnmounted(() => {
              >
                <span class="bubble-text" v-html="renderMarkdown(entry.content)"></span>
                <span v-if="entry.streaming" class="cursor">▍</span>
@@ -21188,7 +21244,7 @@ index 285f7dd..7b54d43 100644
              </div>
              <div class="meta">
                <span v-if="entry.outboxState === 'pending'">发送中…</span>
-@@ -272,25 +465,55 @@ onUnmounted(() => {
+@@ -272,25 +492,55 @@ onUnmounted(() => {
                </span>
                <span v-else>
                  <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
@@ -21234,8 +21290,7 @@ index 285f7dd..7b54d43 100644
 +            type="button"
 +            :disabled="chat.confirmBusy"
 +            @click="respondConfirm(false)"
-           >
--            {{ option }}
++          >
 +            拒绝
 +          </button>
 +          <button
@@ -21243,7 +21298,8 @@ index 285f7dd..7b54d43 100644
 +            type="button"
 +            :disabled="chat.confirmBusy"
 +            @click="respondConfirm(true)"
-+          >
+           >
+-            {{ option }}
 +            确认
            </button>
          </div>
@@ -21251,7 +21307,7 @@ index 285f7dd..7b54d43 100644
        </div>
      </main>
  
-@@ -313,7 +536,27 @@ onUnmounted(() => {
+@@ -313,7 +563,27 @@ onUnmounted(() => {
        </div>
      </section>
  
@@ -21279,7 +21335,7 @@ index 285f7dd..7b54d43 100644
        <button
          class="call-toggle"
          :class="{ active: callActive }"
-@@ -337,5 +580,74 @@ onUnmounted(() => {
+@@ -337,5 +607,74 @@ onUnmounted(() => {
        ></textarea>
        <button class="send-btn" :disabled="!draft.trim() || callActive" @click="onSend">发送</button>
      </footer>
@@ -23222,6 +23278,178 @@ index 0000000..10a3556
 +    expect(host.querySelector('[data-testid="chat-save-to-gallery"]')?.textContent)
 +      .toContain('已在图库')
 +    expect(host.textContent).toContain('这张图已经在图库里了')
++  })
++})
+diff --git a/mobile/tests/chat-keepalive-scroll.test.ts b/mobile/tests/chat-keepalive-scroll.test.ts
+new file mode 100644
+index 0000000..8847792
+--- /dev/null
++++ b/mobile/tests/chat-keepalive-scroll.test.ts
+@@ -0,0 +1,166 @@
++// @vitest-environment jsdom
++
++import { KeepAlive, createApp, defineComponent, h, nextTick, ref } from 'vue'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++
++/**
++ * UI2（安卓）页签保活：KeepAlive 复用组件时滚动容器重新插入会把 scrollTop 归零。
++ * 用真实 ChatView + 真实的 KeepAlive 缓存机制，只把滚动几何与 scrollTop 写入打桩，
++ * 断言「激活时把离开前的位置写回去」。
++ */
++
++vi.mock('../src/stores/settings', async () => {
++  const { reactive } = await import('vue')
++  return {
++    settings: reactive({ serverBase: '', apiToken: '', githubToken: '', lastSessionId: '' }),
++    updateSettings: vi.fn(async () => {}),
++  }
++})
++vi.mock('../src/stores/brand', async () => {
++  const { reactive } = await import('vue')
++  return {
++    loadBrand: vi.fn(),
++    avatars: reactive({ ai: '', user: '' }),
++    brand: reactive({ ai_name: 'AI', user_name: '我' }),
++  }
++})
++vi.mock('../src/call', () => ({
++  call: {
++    state: { value: 'idle' },
++    error: { value: '' },
++    userText: { value: '' },
++    assistantText: { value: '' },
++    start: vi.fn(),
++    stop: vi.fn(),
++    interrupt: vi.fn(),
++  },
++}))
++vi.mock('@capacitor/app', () => ({
++  App: { addListener: vi.fn(async () => ({ remove: vi.fn() })) },
++}))
++
++import ChatView from '../src/views/ChatView.vue'
++import { chat } from '../src/stores/chat'
++
++async function flush(): Promise<void> {
++  for (let i = 0; i < 10; i += 1) await Promise.resolve()
++  await nextTick()
++}
++
++const SCROLL_HEIGHT = 10_000
++const CLIENT_HEIGHT = 1_000
++
++let scrollWrites: number[] = []
++const scrollValues = new Map<Element, number>()
++
++beforeEach(() => {
++  document.body.innerHTML = ''
++  scrollWrites = []
++  scrollValues.clear()
++  // 几何打桩：jsdom 没有布局，isAtBottom / scrollToBottom 需要真实量级
++  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
++    configurable: true,
++    get: () => SCROLL_HEIGHT,
++  })
++  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
++    configurable: true,
++    get: () => CLIENT_HEIGHT,
++  })
++  Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
++    configurable: true,
++    get(this: HTMLElement) { return scrollValues.get(this) ?? 0 },
++    set(this: HTMLElement, value: number) {
++      scrollWrites.push(value)
++      scrollValues.set(this, value)
++    },
++  })
++  Object.assign(chat, {
++    currentSid: 's1',
++    status: 'open',
++    timeline: Array.from({ length: 30 }, (_, index) => ({
++      eventId: `evt_${index}`,
++      ts: `2026-12-01T09:${String(index).padStart(2, '0')}:00+08:00`,
++      role: index % 2 === 0 ? 'user' : 'assistant',
++      content: `第 ${index} 条`,
++    })),
++    outbox: [],
++    streaming: false,
++    streamingText: '',
++    pendingIncomplete: false,
++    running: false,
++    runTurnRef: '',
++    banner: '',
++    authError: false,
++    confirmCard: null,
++    jumpedAway: false,
++    hasNewer: false,
++  })
++})
++
++afterEach(() => {
++  delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
++  delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
++  delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop
++})
++
++/** 页签容器替身：KeepAlive 里放一个 v-if 的 ChatView（切页签 = 缓存/激活） */
++function mountTabs(): { host: HTMLElement; show: ReturnType<typeof ref<boolean>> } {
++  const show = ref(true)
++  const Tabs = defineComponent({
++    setup() {
++      return () => h(KeepAlive, null, {
++        default: () => (show.value ? h(ChatView) : null),
++      })
++    },
++  })
++  const host = document.createElement('div')
++  document.body.appendChild(host)
++  createApp(Tabs).mount(host)
++  return { host, show }
++}
++
++describe('安卓页签切换：对话列表滚动位置', () => {
++  it('对话→记账→形象→我的→对话：回到对话时停在离开前的位置', async () => {
++    const { host, show } = mountTabs()
++    await flush()
++
++    const scroller = host.querySelector('.messages') as HTMLElement
++    expect(scroller, '对话页应有滚动容器').not.toBeNull()
++
++    // 用户上滚到中间：位置记录 + 跟随关闭
++    scrollValues.set(scroller, 4200)
++    scroller.dispatchEvent(new Event('scroll'))
++    await flush()
++
++    // 切走四个页签再回来（KeepAlive 缓存 → 失活/激活）
++    scrollWrites = []
++    show.value = false
++    await flush()
++    show.value = true
++    await flush()
++
++    // 激活时把位置写回（不是 0，也不是滚到底）
++    expect(scrollWrites, '激活时应恢复离开前的 scrollTop').toContain(4200)
++    expect(scrollWrites).not.toContain(SCROLL_HEIGHT)
++    expect(scroller.scrollTop).toBe(4200)
++  })
++
++  it('跟随态（贴底）激活：直接回到底部，不留在旧位置', async () => {
++    const { host, show } = mountTabs()
++    await flush()
++
++    const scroller = host.querySelector('.messages') as HTMLElement
++    // 贴底：scrollTop = scrollHeight - clientHeight → isAtBottom 为真
++    scrollValues.set(scroller, SCROLL_HEIGHT - CLIENT_HEIGHT)
++    scroller.dispatchEvent(new Event('scroll'))
++    await flush()
++
++    scrollWrites = []
++    show.value = false
++    await flush()
++    show.value = true
++    await flush()
++
++    expect(scrollWrites, '跟随态应滚到底（scrollTop = scrollHeight）').toContain(SCROLL_HEIGHT)
 +  })
 +})
 diff --git a/mobile/tests/chat-search-jump.test.ts b/mobile/tests/chat-search-jump.test.ts
@@ -35888,6 +36116,35 @@ index c13a77f..c4f6f97 100644
  # 系统提示词模板（接口契约骨架，代码常量冻结不进配置）：title/instruction
  # 注入首轮 ctx（作为宽检索 token）；calendar_facts = 日历事实 JSON（holidays/
  # workdays 当年数据；表空 = 「无日历数据」——日历事实数据优先的）。
+diff --git a/src/knowledge/__init__.py b/src/knowledge/__init__.py
+index e72be72..2e3519e 100644
+--- a/src/knowledge/__init__.py
++++ b/src/knowledge/__init__.py
+@@ -12,7 +12,7 @@ knowledge → memory/tools/adapters/speech。共享数据类型 Chunk 定义在
+ 
+ 公开导出面：
+ - KnowledgeBase；Chunk；knowledge_* collection 命名函数与 MODE_* 常量；
+-- 配置面 KnowledgeConfig / load_knowledge_config / 出厂默认常量。
++- 配置面 KnowledgeConfig / load_knowledge_config / load_library_plans / 出厂默认常量。
+ """
+ 
+ from __future__ import annotations
+@@ -36,6 +36,7 @@ from src.knowledge.config import (
+     load_ingest_config,
+     load_knowledge_config,
+     load_libraries_config,
++    load_library_plans,
+ )
+ from src.knowledge.libraries import (
+     LibraryReconciler,
+@@ -88,6 +89,7 @@ __all__ = [
+     "load_ingest_config",
+     "load_knowledge_config",
+     "load_libraries_config",
++    "load_library_plans",
+     "session_collection",
+     "structured_summary",
+ ]
 diff --git a/src/knowledge/access.py b/src/knowledge/access.py
 index c4db7c7..65afcf7 100644
 --- a/src/knowledge/access.py
@@ -43300,6 +43557,47 @@ index af82421..7cd1f34 100644
                          lambda *args, **kwargs: _FakeStore([]))
  
      diary_authorised = main_module._manual_diary_access_check()
+diff --git a/tests/unit/test_knowledge_assembly_exports.py b/tests/unit/test_knowledge_assembly_exports.py
+new file mode 100644
+index 0000000..7eddf7c
+--- /dev/null
++++ b/tests/unit/test_knowledge_assembly_exports.py
+@@ -0,0 +1,35 @@
++"""知识域装配面的导出契约。
++
++回归的是第二轮验收的 P1：`src/main.py` 用包面引用 `knowledge_unit.load_library_plans`，
++但 `src/knowledge/__init__.py` 没有导出它（实现一直在 `src/knowledge/config.py`），
++导致启动时知识库实体面装配失败、A9a 端点整体 503（图库/知识库页面不可用）。
++
++这里守两件事：
++1. 包面必须导出 `load_library_plans`，且与 config 里的是同一个对象（单一来源，不是复制）；
++2. `main.py` 里所有 `knowledge_unit.<name>` 引用都必须真实存在——以后再加装配点也拦得住。
++"""
++
++from __future__ import annotations
++
++import re
++from pathlib import Path
++
++from src import knowledge as knowledge_unit
++from src.knowledge import config as knowledge_config
++
++_MAIN_PATH = Path(__file__).resolve().parents[2] / "src" / "main.py"
++
++
++def test_package_reexports_load_library_plans():
++    assert hasattr(knowledge_unit, "load_library_plans")
++    assert "load_library_plans" in knowledge_unit.__all__
++    # 单一来源：包面只是转出，实现仍在 config（不是另写一份）
++    assert knowledge_unit.load_library_plans is knowledge_config.load_library_plans
++
++
++def test_every_knowledge_unit_attribute_used_in_main_exists():
++    source = _MAIN_PATH.read_text(encoding="utf-8")
++    used = sorted(set(re.findall(r"knowledge_unit\.([A-Za-z_][A-Za-z0-9_]*)", source)))
++    assert used, "装配根应当仍然通过 knowledge_unit 包面引用知识域"
++    missing = [name for name in used if not hasattr(knowledge_unit, name)]
++    assert missing == [], f"src/main.py 引用了知识域不存在的导出：{missing}"
 diff --git a/tests/unit/test_knowledge_entry_merge.py b/tests/unit/test_knowledge_entry_merge.py
 new file mode 100644
 index 0000000..6cdf2f6

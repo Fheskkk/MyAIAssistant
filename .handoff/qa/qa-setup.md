@@ -61,7 +61,12 @@ docker compose ps postgres        # 等到 healthy
 ```bash
 bash ~/qa/scripts/bootstrap-pg.sh
 # 期望输出：schema_migrations: N 条 / pgvector: 0.8.x
+#           builtin libraries: ['default', 'diary', 'gallery']
 ```
+
+脚本在建库、跑迁移之后还会**幂等补种三个内置库**（`default` / `diary` / `gallery`）。
+图库页与 `/knowledge/libraries/gallery/items` 依赖 `gallery` 这一行，缺了会被误判成
+「实体面 503」——复测时先看这行有没有 seed 上。
 
 > 迁移包含 `005_pgvector.sql`、`014_conversation_recall.sql`、`015_knowledge_libraries.sql`；
 > 用 A 方式时容器自带 pgvector，扩展会自动建上。
@@ -117,8 +122,9 @@ bash ~/qa/scripts/healthcheck.sh
 ```
 
 它会：查 `/version` → 两个界面是否在 → 新建会话发一条「QA 自测：你好」→ 等助手回复落库 →
-读 `/history`（含 `total`）→ 搜 `/history/search?q=你好` → 用命中 `event_id` 取 `anchor` 页。
-最后打印两个界面地址和令牌。
+读 `/history`（含 `total`）→ 搜 `/history/search?q=你好` → 用命中 `event_id` 取 `anchor` 页
+→ 再打 `/knowledge/libraries` 与 `/knowledge/libraries/gallery/items`（两者都不能 503，
+且库清单里必须有 gallery）。最后打印两个界面地址和令牌。
 
 期望尾部输出：
 

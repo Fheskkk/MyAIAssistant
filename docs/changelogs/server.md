@@ -2,6 +2,10 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（修复）：`src/knowledge/__init__.py` 补导出 `load_library_plans`（实现仍在 `src/knowledge/config.py`，包面只转出、保持单一来源）。此前 `src/main.py` 用包面引用 `knowledge_unit.load_library_plans`，启动时知识库实体面装配抛 AttributeError，A9a 端点整体按 503 缺席——表现是电脑端图库/知识库页面打不开、安卓图库页 unavailable。补导出后 `GET /knowledge/libraries/gallery/items` 等实体面端点恢复正常；没有用 try/except 吞掉装配错误。
+* 是否不兼容：否。只加一个包级导出。
+* 用户操作：无需操作；升级后图库/知识库页面直接恢复。
+
 * 变更内容（UI2）：新增 `GET /history/search?q=&limit=&session_id=` —— 全局历史关键词查找。数据源与 `GET /history` 同一条内存时间线（`_global_timeline_messages()`），**不新增数据库表、不新增索引、零写入**；大小写不敏感的内容子串匹配，覆盖全部历史。响应 `{items, total}`，每条命中带 `event_id`（跳转锚点）、`ts`、`session_id`、`role`、`excerpt`（命中处前 40 / 后 120 字符窗口）与前后各至多 2 条 `message_view`（`before` 更旧、`after` 更新，均按时间升序）。`q` 缺席/仅空白/超 200 字符 → 400；`limit` 非数字 → 400、缺省 20、上限 50 钳制；`session_id` 空串 → 400；无命中 → 200 + 空 `items`。
 * 变更内容（UI2）：`GET /history` 增加三个纯增量字段——请求参数 `anchor`（以该 `event_id` 为页最新端返回 `limit` 条，供「搜索 → 跳到对应消息」定位；锚点不在作用域内 → 404）、响应 `total`（作用域内 message 总数，供侧栏「总消息数」）、响应 `has_newer`（本页之上是否还有更新消息）。`messages` 条目字段集与既有语义不变，旧客户端忽略即可。
 * 契约文档：`docs/design/conversation-history.md` 第 6 节由「预留」改为已实现契约（请求/响应/错误码/客户端约定），第 2.5 节记录 `anchor`/`total`/`has_newer`。

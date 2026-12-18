@@ -52,6 +52,31 @@ apply_migrations(os.environ["QA_PG_DSN"])
 print("migrations applied")
 PY
 
+echo "== 内置库种子（default / diary / gallery；幂等）=="
+"$QA_PY" - <<'PYSEED'
+import os
+import psycopg
+
+rows = [
+    ("default", "默认知识库", "聊天上传与未指定库的资料落点", "text", "default", "upload"),
+    ("diary", "日记", "日记原文与索引，只能从日记页操作", "text", "diary", "diary"),
+    ("gallery", "图库", "收藏、相册导入与上传的图片", "image", "gallery", "gallery"),
+]
+with psycopg.connect(os.environ["QA_PG_DSN"], autocommit=True) as conn:
+    for library_id, name, description, type_, builtin, source_kind in rows:
+        conn.execute(
+            "INSERT INTO knowledge_libraries"
+            " (library_id, name, description, type, builtin, source_kind)"
+            " VALUES (%s, %s, %s, %s, %s, %s)"
+            " ON CONFLICT (library_id) DO NOTHING",
+            (library_id, name, description, type_, builtin, source_kind),
+        )
+    present = [r[0] for r in conn.execute(
+        "SELECT library_id FROM knowledge_libraries WHERE builtin IS NOT NULL"
+        " ORDER BY library_id").fetchall()]
+print("builtin libraries:", present)
+PYSEED
+
 echo "== 校验 =="
 "$QA_PY" - <<'PY'
 import os

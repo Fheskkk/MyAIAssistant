@@ -12,7 +12,7 @@ knowledge → memory/tools/adapters/speech。共享数据类型 Chunk 定义在
 
 公开导出面：
 - KnowledgeBase；Chunk；knowledge_* collection 命名函数与 MODE_* 常量；
-- 配置面 KnowledgeConfig / load_knowledge_config / 出厂默认常量。
+- 配置面 KnowledgeConfig / load_knowledge_config / load_library_plans / 出厂默认常量。
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from src.knowledge.config import (
     load_ingest_config,
     load_knowledge_config,
     load_libraries_config,
+    load_library_plans,
 )
 from src.knowledge.libraries import (
     LibraryReconciler,
@@ -88,6 +89,7 @@ __all__ = [
     "load_ingest_config",
     "load_knowledge_config",
     "load_libraries_config",
+    "load_library_plans",
     "session_collection",
     "structured_summary",
 ]

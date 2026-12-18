@@ -4,7 +4,7 @@
  * 单窗跨会话全局时间线（滑到顶部加载更早）+ 消息流（全局快照 + 待发 + 流式草稿合并渲染）
  * + 发送/停止/确认卡 + 前台语音通话 + 跟随滚动。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 
 import { renderMarkdown } from '../core/markdown'
 import type { DisplayEntry } from '../core/merge'
@@ -103,6 +103,8 @@ function onScroll(): void {
   following.value = isAtBottom()
   const el = scroller.value
   if (!el) return
+  // 页签切换保活用：离开前的位置在滚动时就记下（onDeactivated 时 DOM 已搬走，读不到）
+  lastScrollTop = el.scrollTop
   if (el.scrollTop > LOAD_OLDER_THRESHOLD_PX) return
   // 内容未溢出时不自动触发（避免一进页就连续翻旧页）
   if (el.scrollHeight <= el.clientHeight + LOAD_OLDER_THRESHOLD_PX) return
@@ -132,6 +134,31 @@ async function scrollToBottom(): Promise<void> {
   const el = scroller.value
   if (el) el.scrollTop = el.scrollHeight
 }
+
+// ── 页签保活：KeepAlive 复用组件时滚动容器重新插入会把 scrollTop 归零 ──
+/** 离开时的滚动位置（onScroll 持续更新；0 = 从未滚动/新会话） */
+let lastScrollTop = 0
+
+onDeactivated(() => {
+  // 兜底：离开瞬间再抓一次（此时容器通常还在）
+  const el = scroller.value
+  if (el) lastScrollTop = el.scrollTop
+})
+
+onActivated(() => {
+  const el = scroller.value
+  if (!el) return
+  if (following.value) {
+    // 跟随态：本来就该贴底（含流式中）
+    void scrollToBottom()
+    return
+  }
+  // 暂停态：恢复到离开前的位置（下一页渲染完再写一次，避免被布局抖动覆盖）
+  el.scrollTop = lastScrollTop
+  void nextTick(() => {
+    if (scroller.value && !following.value) scroller.value.scrollTop = lastScrollTop
+  })
+})
 
 watch(
   () => [entries.value.length, chat.streamingText, chat.confirmCard] as const,

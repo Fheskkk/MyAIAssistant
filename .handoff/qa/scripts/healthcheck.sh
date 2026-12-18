@@ -70,6 +70,14 @@ print("anchor page:", [m.get("event_id") for m in anchored.get("messages") or []
 print("OK")
 PY
 
+echo "== 知识库/图库实体面（A9a；503 = 装配失败）=="
+for path in "/knowledge/libraries" "/knowledge/libraries/gallery/items"; do
+  code=$(curl -s -o /dev/null -w "%{http_code}" "${AUTH[@]}" "$QA_BACKEND$path")
+  echo "GET $path -> $code"
+done
+curl -s "${AUTH[@]}" "$QA_BACKEND/knowledge/libraries" \
+  | "$QA_PY" -c 'import json,sys; data=json.load(sys.stdin); ids=[l.get("library_id") for l in (data.get("libraries") or [])]; print("libraries:", ids); print("gallery 在位:", "gallery" in ids)'
+
 echo "== 面板地址 =="
 echo "电脑端：http://localhost:${QA_PC_PORT:-5173}/"
 echo "安卓端：http://localhost:${QA_MOBILE_PORT:-5180}/"

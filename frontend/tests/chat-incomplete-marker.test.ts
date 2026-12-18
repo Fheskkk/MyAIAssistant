@@ -790,6 +790,13 @@ describe('ChatView 消息查找跳转', () => {
     // 跳转看的是旧消息：浮钮显形且文案是「回到最新」
     const floater = [...host.querySelectorAll('.scroll-bottom-btn')].pop()
     expect(floater?.textContent ?? '').toContain('回到最新')
+
+    // 回归（P2-2）：锚点页往往正好落在页底，滚动事件会把 following 置回 true；
+    // 此时浮钮必须仍然在（canReturnLatest 独立于 following）
+    const scroller = host.querySelector('.chat-messages') as HTMLElement
+    scroller.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(host.querySelectorAll('.scroll-bottom-btn'), '贴底也必须保留「回到最新」').toHaveLength(1)
   })
 
   it('从跳转页直接发送：先回最新再发，时间线中段不留缺口', async () => {
