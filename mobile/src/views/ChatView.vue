@@ -32,7 +32,7 @@ import {
   stopCurrentRun,
   transcript,
 } from '../stores/chat'
-import { searchHistory } from '../api/client'
+import { ApiError, searchHistory } from '../api/client'
 import type { HistorySearchHit } from '../api/client'
 
 const emit = defineEmits<{
@@ -258,7 +258,11 @@ async function runSearch(): Promise<void> {
     searchTotal.value = result.total
     searched.value = true
   } catch (e) {
-    searchError.value = e instanceof Error ? e.message : String(e)
+    // 404 = 旧服务端没有这个端点：与 changelog 同一句文案，不冒充「没找到」
+    searchError.value =
+      e instanceof ApiError && e.status === 404
+        ? '服务端不支持搜索，请升级服务端'
+        : e instanceof Error ? e.message : String(e)
     searchItems.value = []
     searched.value = false
   } finally {
@@ -268,9 +272,15 @@ async function runSearch(): Promise<void> {
 
 /** 点结果：拉锚点页替换时间线 → 关浮层 → 滚到目标并短暂高亮 */
 async function openSearchHit(hit: HistorySearchHit): Promise<void> {
-  closeSearch()
+  // 先解除跟随：否则 entries 长度变化会把视图又拉回底部，落不到目标消息
+  following.value = false
   const ok = await jumpToAnchor(hit.event_id)
-  if (!ok) return
+  if (!ok) {
+    // 失败不关浮层：错误留在原位（浮层里），用户可以直接改词重搜
+    searchError.value = '无法定位这条消息，可能已被删除；请换个关键词重试'
+    return
+  }
+  closeSearch()
   await nextTick()
   // 展示层的 key = `evt:<event_id>`（merge.ts 口径），用它定位与高亮
   const key = `evt:${hit.event_id}`
@@ -527,7 +537,7 @@ onMounted(() => {
     </section>
 
     <button
-      v-if="chat.jumpedAway"
+      v-if="chat.hasNewer || chat.jumpedAway"
       class="return-latest"
       type="button"
       data-testid="chat-return-latest"
@@ -603,7 +613,12 @@ onMounted(() => {
           没有找到包含「{{ searchKeyword }}」的消息
         </p>
         <template v-else-if="searchItems.length">
-          <p class="search-count">共 {{ searchTotal }} 条结果</p>
+          <p class="search-count">
+            <template v-if="searchItems.length < searchTotal">
+              共 {{ searchTotal }} 条，显示前 {{ searchItems.length }} 条，请缩小关键词
+            </template>
+            <template v-else>共 {{ searchTotal }} 条结果</template>
+          </p>
           <button
             v-for="hit in searchItems"
             :key="hit.event_id"

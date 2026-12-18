@@ -33,7 +33,7 @@ const routeState = vi.hoisted(() => ({ query: {} as Record<string, string> }))
 
 vi.mock('vue-router', () => ({
   useRoute: () => routeState,
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }))
 
 const streamHandlers = vi.hoisted(() => ({ current: null as Record<string, (...args: unknown[]) => void> | null }))
@@ -790,6 +790,52 @@ describe('ChatView 消息查找跳转', () => {
     // 跳转看的是旧消息：浮钮显形且文案是「回到最新」
     const floater = [...host.querySelectorAll('.scroll-bottom-btn')].pop()
     expect(floater?.textContent ?? '').toContain('回到最新')
+  })
+
+  it('从跳转页直接发送：先回最新再发，时间线中段不留缺口', async () => {
+    const paths: string[] = []
+    mocks.apiRequest.mockImplementation(async (method: string, path: string) => {
+      paths.push(path)
+      if (path.includes('anchor=')) {
+        return {
+          messages: [{
+            event_id: 'evt_b', ts: '2026-01-01T10:00:00+08:00', role: 'user',
+            content: '很久以前的一条', session_id: 'sess_1',
+          }],
+          has_more: false,
+          next_before: null,
+          total: 5,
+          has_newer: true,
+        }
+      }
+      if (path.startsWith('history/voice')) return { messages: {} }
+      if (path.startsWith('history/search')) return { items: [], total: 0 }
+      if (path.startsWith('history?limit=0')) return { messages: [], has_more: false, total: 5 }
+      return {
+        messages: [{
+          event_id: 'evt_newest', ts: '2026-01-02T10:00:00+08:00', role: 'assistant',
+          content: '最新的一条', session_id: 'sess_2',
+        }],
+        has_more: false,
+        next_before: null,
+        total: 5,
+        has_newer: false,
+      }
+    })
+    routeState.query = { anchor: 'evt_b' }
+    const host = mount()
+    await settle()
+    expect(host.textContent).toContain('很久以前的一条')
+
+    await submit(host, '从旧消息页发一条')
+    await settle()
+
+    // 发送前先补了「无锚点」的最新页（不是直接往旧页尾部追加）
+    expect(host.textContent).toContain('最新的一条')
+    expect(host.textContent).toContain('从旧消息页发一条')
+    const newestRequests = paths.filter((path) => path.startsWith('history?limit=50'))
+    expect(newestRequests.length).toBeGreaterThan(0)
+    expect(newestRequests[newestRequests.length - 1]).not.toContain('anchor=')
   })
 
   it('跳转失败时退回最新页，不把窗口留空', async () => {

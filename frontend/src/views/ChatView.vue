@@ -391,6 +391,13 @@ const visibleEntries = computed(() =>
 
 /** 搜索跳转过的窗（浮钮文案切换为「回到最新」；回到最新页后复位） */
 const jumpedAway = ref(false)
+/** 当前窗口之上是否还有更新的消息（服务端 has_newer） */
+const hasNewer = ref(false)
+/** 浮钮要不要变成「回到最新」：只有「跳转看旧消息」且之上确有更新时才重拉首页；
+ *  普通上滚仍是「回到底部」（重拉会丢掉已加载的更早分页，没必要）。 */
+const canReturnLatest = computed(() => jumpedAway.value && hasNewer.value)
+/** URL 里的锚点参数即将被清掉，且首页已由调用方重拉——watcher 不要重复拉一次 */
+let suppressAnchorReset = false
 /** 短暂高亮的目标消息（搜索跳转后约 2s 自动去掉） */
 const highlightEventId = ref('')
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
@@ -693,6 +700,8 @@ function handleDone(): void {
   if (last && last.role === 'assistant') last.streaming = false
   // accepted ≠ stopped：取消轮保持「已停止」态，不被 done 帧改写成 completed
   if (runPhase.value === 'running' || runPhase.value === 'stopping') finishRun('completed')
+  // 助手回复落账后总分随之变化：重拉一次计数（轻量，失败静默）
+  void refreshGlobalTotal()
 }
 
 /** run_state：内核在 turn_execution 落账后下发的真实终态（非收尾元数据帧） */
@@ -1198,6 +1207,7 @@ async function loadGlobalFirstPage(): Promise<void> {
     globalCursor.value = pageCursor(data)
     setTimelineTotal(data.total)
     jumpedAway.value = false
+    hasNewer.value = false
     void scrollToBottom()
     void loadHistoryVoiceAssets()
   } catch (e) {
@@ -1272,6 +1282,7 @@ async function jumpToAnchor(anchor: string): Promise<void> {
     noMore.value = data.has_more !== true
     globalCursor.value = pageCursor(data)
     setTimelineTotal(data.total)
+    hasNewer.value = data.has_newer !== false
     void loadHistoryVoiceAssets()
     await revealAnchor(anchor)
   } catch (e) {
@@ -1284,17 +1295,37 @@ async function jumpToAnchor(anchor: string): Promise<void> {
 /** 浮钮：跳转态 = 回到最新一页并回底（清掉锚点参数 → 路由 watcher 重拉首页）；
  *  普通态 = 滚底 + 恢复跟随。 */
 function onScrollBottomClick(): void {
-  if (jumpedAway.value) {
+  if (canReturnLatest.value) {
     jumpedAway.value = false
+    hasNewer.value = false
     clearHighlight()
     highlightEventId.value = ''
     restoreFollow()
-    void router.replace({ path: '/' })
+    // 首页由这里重拉；清锚点的路由变化不再触发第二次拉取
+    suppressAnchorReset = true
+    if (routeAnchor.value) void router.replace({ path: '/' })
+    void loadGlobalFirstPage()
     return
   }
   restoreFollow()
   const el = transcriptEl.value
   if (el) el.scrollTop = el.scrollHeight
+}
+
+/** 发送前的窗口前置：停在旧消息页时先回最新，避免新消息落进时间线中段（刷新后留缺口）。 */
+async function ensureLatestWindow(): Promise<void> {
+  if (!jumpedAway.value && !hasNewer.value) return
+  jumpedAway.value = false
+  hasNewer.value = false
+  clearHighlight()
+  highlightEventId.value = ''
+  restoreFollow()
+  // await 首页：先替换 transcript 再插乐观条，避免迟到的首页把它们冲掉
+  await loadGlobalFirstPage()
+  if (routeAnchor.value) {
+    suppressAnchorReset = true
+    void router.replace({ path: '/' })
+  }
 }
 
 function canLoadOlderGlobal(): boolean {
@@ -1335,6 +1366,8 @@ async function loadOlderGlobal(): Promise<void> {
       transcript.value = [...older.slice().reverse().map(toEntry), ...transcript.value]
       globalCursor.value = pageCursor(data)
       noMore.value = data.has_more !== true
+      // 插入了更旧的条目：窗口之上一定有更新（新服务端给 has_newer，旧服务端按语义推定）
+      hasNewer.value = data.has_newer !== false
       applyHistoryVoiceAssets()
       if (!historyVoiceLoaded) void loadHistoryVoiceAssets()
       // 滚动锚定：视口保持在 prepend 前的位置，不跳
@@ -1386,6 +1419,8 @@ async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
   restoreFollow()
   awaitingReply.value = true
   notifyCompanionSent() // 发送 → thinking（error 定时器作废）
+  // 先回最新再发（旧消息页里直接发会在时间线中段留永久缺口）
+  await ensureLatestWindow()
   // 重试沿用原幂等键：万一上一次其实已落账（响应丢失），服务端去重不会产生第二条
   const clientMessageId = retryOf?.clientMessageId || newClientMessageId()
   const optimistic: ChatEntry = retryOf ?? {
@@ -1739,11 +1774,17 @@ watch(routeAnchor, (anchor, prev) => {
     void jumpToAnchor(anchor)
     return
   }
+  if (suppressAnchorReset) {
+    suppressAnchorReset = false
+    return
+  }
   if (!routeSession.value) resetForGlobal()
 })
 
 // 切换连接档案 = 旧 WS/语音/在途会话状态全部作废，草稿按新作用域重载。
 watch(connectionEpoch, () => {
+  // 换连接档案 = 换后端：上一套库的总条数不能留在侧栏
+  setTimelineTotal(0)
   connection?.dispose()
   connection = null
   clearAudioQueue()
@@ -2073,11 +2114,11 @@ onUnmounted(() => {
           v-if="!following"
           type="button"
           class="scroll-bottom-btn"
-          :aria-label="jumpedAway ? '回到最新' : '回到底部'"
+          :aria-label="canReturnLatest ? '回到最新' : '回到底部'"
           @click="onScrollBottomClick"
         >
           <span aria-hidden="true">↓</span>
-          <span>{{ jumpedAway ? '回到最新' : '回到底部' }}</span>
+          <span>{{ canReturnLatest ? '回到最新' : '回到底部' }}</span>
           <span v-if="newMsgCount > 0" class="scroll-bottom-count">{{ newMsgCount }}</span>
         </button>
         <ErrorBanner :message="error" />

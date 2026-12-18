@@ -82,6 +82,8 @@ export interface ChatState {
   imageUploading: boolean
   /** 窗口被搜索结果跳到旧消息（显示「回到最新」；回最新后复位）。 */
   jumpedAway: boolean
+  /** 当前窗口之上还有更新的消息（服务端 has_newer；驱动「回到最新」显形）。 */
+  hasNewer: boolean
 }
 
 export interface CommandNotice {
@@ -115,6 +117,7 @@ export const chat = reactive<ChatState>({
   compatBlock: null,
   imageUploading: false,
   jumpedAway: false,
+  hasNewer: false,
 })
 
 export const transcript = computed<DisplayEntry[]>(() =>
@@ -222,6 +225,7 @@ export async function reloadAll(): Promise<void> {
   chat.compatBlock = null
   chat.imageUploading = false
   chat.jumpedAway = false
+  chat.hasNewer = false
   chat.authError = false
   chat.banner = ''
   chat.running = false
@@ -271,6 +275,8 @@ export function refreshTimeline(): Promise<void> {
         chat.timelineHasMore = page.has_more === true
         applyTimelineCursor(page, ascending)
         timelineInitialized = true
+        // 首页 = 窗底最新：不再有「更新的消息」
+        chat.hasNewer = false
       } else {
         mergeTimeline(ascending)
       }
@@ -311,6 +317,8 @@ export async function loadOlderTimeline(): Promise<boolean> {
     chat.timeline = [...additions, ...chat.timeline]
     applyTimelineCursor(page, additions)
     chat.timelineHasMore = page.has_more === true
+    // 插入了更旧的条目：窗口之上一定有更新（新服务端给 has_newer，旧服务端按语义推定为真）
+    chat.hasNewer = page.has_newer !== false
     return true
   } catch (error) {
     if (generation === timelineGeneration) handleApiError(error)
@@ -358,6 +366,7 @@ export async function jumpToAnchor(anchor: string): Promise<boolean> {
     applyTimelineCursor(page, ascending)
     timelineInitialized = true
     chat.jumpedAway = true
+    chat.hasNewer = page.has_newer !== false
     return true
   } catch (error) {
     handleApiError(error)
@@ -368,10 +377,17 @@ export async function jumpToAnchor(anchor: string): Promise<boolean> {
 /** 回到最新：清掉锚点视图，重拉最新一页（替换而非合并）。 */
 export async function backToLatest(): Promise<void> {
   chat.jumpedAway = false
+  chat.hasNewer = false
   timelineInitialized = false
   chat.timeline = []
   chat.timelineHasMore = false
   await refreshTimeline()
+}
+
+/** 发送前的窗口前置：窗口停在旧消息页时先回到最新，避免新消息落进时间线中段
+ *  （服务端按最新落账，旧页再刷新就会看到永久缺口）。 */
+async function ensureLatestWindow(): Promise<void> {
+  if (chat.jumpedAway || chat.hasNewer) await backToLatest()
 }
 
 // ── 当前会话快照（对账/收口，不直接展示） ──
@@ -564,6 +580,7 @@ export async function sendMessage(text: string): Promise<void> {
     chat.banner = UPGRADE_HINT
     return
   }
+  await ensureLatestWindow()
   const sid = await ensureSession()
   if (!sid) return
   const entry: OutboxEntry = {
@@ -586,6 +603,7 @@ export async function sendImage(file: File): Promise<void> {
     return
   }
   if (chat.imageUploading) return
+  await ensureLatestWindow()
   const sid = await ensureSession()
   if (!sid) return
   chat.imageUploading = true

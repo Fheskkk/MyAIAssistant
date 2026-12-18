@@ -1,124 +1,128 @@
-UI2 状态文件（单窗口连续消息流 / 消息查找 / 聊天密度与失败重试）
+UI2 状态文件（第二版：验收修复 + QA 起包）
 ===========================================================
-基线：4f85f46（A10b） 分支：fix/baseline-merge  未提交、未推送
-补丁：fix-merge/UI2.patch（git diff 4f85f46 --binary，新文件已 git add -N）
+基线：A10b = 4f85f46；分支 fix/baseline-merge。
+注意：HEAD 已不在 4f85f46——23:31 出现一个非本次操作产生的提交 ffd3911
+（traeagent「feat: update workspace」，把 UI2 第一批工作区内容 + .handoff 快照提交了）。
+本轮的验收修复仍是**未提交**的工作区改动；本轮没有再提交、也没有推送。
+所有补丁都相对 4f85f46 / e297934 导出，已排除 .handoff。
 
-一、后端（src/adapters/web/routers/history.py）
-1. 新增 GET /history/search?q=&limit=&session_id=
-   - 数据源 = 与 GET /history 同一条内存时间线（_global_timeline_messages()）；
-     零新表、零新索引、零写入（读路径 CQRS）。
-   - 大小写不敏感内容子串匹配，覆盖全部历史；session_id 可限定作用域。
-   - 响应 {items, total}；每条 item = event_id / ts / session_id / role / excerpt /
-     before[≤2] / after[≤2]（before 更旧、after 更新，均按时间升序）。
-   - excerpt = 命中处前 40 / 后 120 字符窗口，越界补省略号。
-   - 错误：q 缺席/空白/超 200 字符 400；limit 非数字 400（缺省 20、上限 50 钳制）；
-     session_id 空串 400；无命中 200 + 空 items（不是 404）。
-2. GET /history 增量字段（向后兼容）
-   - 请求 anchor=<event_id>：以锚点为页最新端返回 limit 条（锚点及其更旧），
-     忽略 before/before_ts；锚点不在作用域内 → 404。
-   - 响应 total（作用域内 message 总数，供侧栏总消息数）、has_newer（页顶之上是否还有更新消息）。
-   - messages 条目字段集与既有语义不变。
-3. 路由快照同步：/history/search 注册在 /history/voice 之后、/history/{session_id} 之前
-   （精确段优先），tests/unit/test_web_route_snapshot.py 已更新。
+一、测试验收阻塞项（已修）
+1) 安卓搜索浮层被底部四页签盖住
+   - 改：mobile/src/style.css `.search-overlay` z-index 40 → 75（与图库 .gallery-shell 同族，
+     高于 .app-tabbar 的 60；设置 85 / 图片查看 80 / 弹窗 90 不动）。
+   - 验证（真浏览器 + CDP Emulation，键盘收起态）：
+     · 360×740：浮层矩形 [0,0,360,740]，overlay z=75 / tabbar z=60；
+       四个页签中心点 elementFromPoint 全部命中浮层内部（insideOverlay=true）。
+     · 320×640：同上，四点全部 insideOverlay=true；docScrollWidth=320 无横向溢出。
+     · 结论：底部 56dp + 安全区被完整盖住，点页签区域不会切页。
 
-二、桌面端（frontend/）
-1. 单窗口连续消息流
-   - 删除会话分组（sessionBlocks / 块头 / 未知会话兜底组 / openSessionBlock）；
-   - 删除顶部会话条（Session + sid）与底部「Session · N 条消息 · N 字」信息条；
-   - 删除 `/new` 斜杠命令（现在提示「未知命令：/new」），随之删除只服务于它的回归用例；
-   - 全局窗与单会话窗共用一套平铺消息流；顶端只保留一行轻提示（加载中/已到最早）。
-2. 侧栏（AppSidebar）
-   - 不列会话；新增「查找消息」入口（打开浮层）与「共 N 条消息」（来自 /history 的 total，
-     发送成功后用 limit=0 的同一端点刷新计数，失败静默）。
-3. 消息查找浮层（新文件 components/MessageSearchPanel.vue + stores/messageSearch.ts）
-   - 空查询提示 / 搜索中 / 失败可重试 / 无结果四态；结果显示角色、时间、关键词高亮摘要、
-     前后文、共 N 条结果。
-   - 点结果 → router.push({ path: '/', query: { anchor: event_id } })；
-     ChatView 以 /history?anchor= 拉锚点页、scrollIntoView 居中、短暂高亮 2.2s；
-     浮钮文案变「回到最新」（router.replace('/') → 重新拉首页并回底）。
-   - 锚点来自路由参数：可刷新、可后退；跳转失败退回最新页并提示「无法定位这条消息」。
-4. 发送失败重试
-   - ChatEntry 新增 sendFailed（值 = 失败原因）；POST /chat 或建会话失败时标记在原消息上；
-   - 操作行新增「重试」+「发送失败」文案（悬停看完整原因），重试沿用同一条消息与同一
-     client_message_id（服务端幂等去重，不新增气泡、不重复落账）。
-5. 密度
-   - 消息间距 20px→12px、正文行高 1.82→1.72、消息区 padding 20/24→14/20、
-     输入区 12/24→8/20、头像 36→32px；操作行仍固定 22px 占位（不推动布局）。
-6. 未动：Tauri 原生能力（托盘/钥匙串/自动更新）、A 配色 token、模型管理、图库、
-   知识库、MCP、监测、连接、形象、账本、日记、灵魂。
+2) 安卓跳转后被 entries 变化拉回底部
+   - 改：openSearchHit 先 `following.value = false` 再跳转；跳转成功后滚动定位目标。
+   - 测试：mobile/tests/chat-search-jump.test.ts「跳转后停在目标消息」——监视 scrollTop
+     写入，跳转后追加新条目断言 0 次滚底写入，且 scrollIntoView 落在 `evt:<id>` 上。
 
-三、安卓端（mobile/）
-1. 保持四个页签与 keep-alive（草稿、滚动位置不变）；对话流本就无日期分隔/会话分组，
-   本轮确认并锁定（新增用例）。
-2. 每条消息 meta 补「复制」（点按后 1.2s 显示「已复制」，clipboard 失败走 execCommand 兜底）；
-   时间改 HH:MM 单显，完整日期放 title/aria-label；发送中/发送失败点按重试/长按移除不变。
-3. 头部新增「查找」入口（与图库并列）；全屏查找浮层走同一 /history/search，
-   四态齐全、关键词高亮、前后文；点结果 → stores/chat.jumpToAnchor(event_id)
-   替换时间线并滚动高亮，底部出现「回到最新」→ backToLatest() 重拉首页回底。
-4. api/client.ts 新增 getHistoryAtAnchor / searchHistory（增量，旧调用不变）。
+二、本批一起修（已修）
+3) 从旧消息位置直接发送会留永久缺口
+   - 桌面：`ensureLatestWindow()` —— jumpedAway/has_newer 为真时先 await 首页（替换 transcript）
+     再插乐观条，并清掉 URL 的 anchor（suppressAnchorReset 防止 watcher 重复拉一次）。
+   - 安卓：store `ensureLatestWindow()`，sendMessage / sendImage 前置调用 backToLatest()。
+   - 测试：桌面 chat-incomplete-marker「从跳转页直接发送：先回最新再发，时间线中段不留缺口」
+     （断言最后一个首页请求不带 anchor，且新旧内容都在窗里）。
 
-四、文档
-- docs/design/conversation-history.md：第 6 节由「预留」改为已实现契约（请求/响应/错误/客户端约定）；
-  新增 2.5 节（anchor/total/has_newer）；第 4 节会话分组的结论同步为 UI2 现状。
-- docs/changelogs/server.md / pc.md / android.md 各补 UI2 条目（变更内容、是否不兼容、用户操作、接口缺口）。
+4) 「共 N 条结果」在命中超上限时误导
+   - 两端都改为：`items.length < total` → 「共 N 条，显示前 M 条，请缩小关键词」；
+     恰好相等时仍是「共 N 条结果」。
+   - 测试：桌面 message-search「命中超过显示上限…」、安卓 chat-search-jump 同名单测。
 
-五、测试结果（全部在本机实跑）
-- 后端：python -m compileall -q src scripts → 通过
-        python -m pytest tests -q → 1607 passed, 135 skipped, 1 failed
-        唯一失败：tests/unit/test_tools_registry_access_gate.py::
-        test_a_symlink_loop_is_denied_with_the_generic_text_and_no_server_path[authorised-area]
-        原因：预览 venv 是 Python 3.13.5，Path.resolve() 对符号链接环不再抛错（返回路径）；
-        该用例按 Python 3.11 行为写。本轮未触碰 src/tools，属环境差异，非本轮改动引入。
-        本轮新增/更新的用例全部通过（test_history_timeline_contract.py 13 项、路由快照）。
-- 桌面：npm run typecheck → 通过
-        npm test -- --run → 59 文件 / 380 用例通过
-        npm run build → 通过（dist 产物未进补丁）
-- 安卓：npm run typecheck → 通过
-        npm test -- --run → 32 文件 / 203 用例通过
-        npm run build → 通过；npx cap sync android → 通过（3 个插件同步）
+5) 旧服务端 404 文案与 changelog 不一致
+   - 两端统一为「服务端不支持搜索，请升级服务端」（ApiError.status === 404 分支）。
+   - 测试：桌面 message-search「旧服务端没有搜索端点（404）」、安卓同名用例。
 
-六、预览环境验证（真实浏览器，非空壳）
-- 后端已重启加载新代码：0.0.0.0:8800（PID 变更），/history 与 /history/search 实测返回真实落库数据。
-- 桌面预览 http://localhost:5173/（令牌 preview-443d49f2ddcaf2fddc4db0be，Vite 同源代理）：
-  · 无会话条/无会话分组/无 session-id；每条消息下方有 HH:MM + 复制；
-  · 侧栏有「查找消息」与「共 N 条消息」（发送后从 6 → 7 实时更新）；
-  · 查找「你好」→ 共 2 条结果（角色/日期/高亮/前后文）；点结果 → URL 带 ?anchor=、
-    列表跳到目标消息并高亮、浮钮变「回到最新」；点它 → URL 复位、回到底部；
-  · 发送「搜索之后还正常吗」→ 用户气泡 + 助手流式回复 + 计数更新。
-- 安卓预览 http://localhost:5180/：四页签（对话/记账/形象/我的）在；消息 meta 时间+复制在；
-  头部 🔍 打开全屏查找 → 「你好」共 2 条 → 点结果跳转高亮 → 「回到最新」回底。
-- 窗口尺寸：用 xdotool 把桌面窗口从 1214×860 缩到 940×700 后复查，侧栏「查找消息」与
-  消息操作行（复制）仍在无溢出；缩回原尺寸。更小尺寸（如 768 宽）未逐一验证（见未跑项）。
+6) 桌面侧栏总消息数只在挂载时算一次
+   - 改：handleDone（助手回复落账）追加一次 refreshGlobalTotal()；
+     watch(connectionEpoch) 先 setTimelineTotal(0)（换后端不沿用上一套数字）。
+   - 计数请求 = `GET /history?limit=0`（同一端点、零消息载荷），失败静默保留上次值。
 
-七、未跑项 / 限制
-1. 窄窗口（<900px 宽）未逐档验证：浏览器自动化工具不支持改视口，只在 940×700 手测一档。
-2. 发送失败重试只做了单测（含幂等键复用断言）；预览里没有制造 POST /chat 失败，
-   避免影响正在使用的预览数据。
-3. Tauri 原生壳（托盘/钥匙串/自动更新）与安卓真机（相机/分享/安全存储）本轮未跑，
-   本轮未改这些代码路径。
-4. Gradle 编译与真机安装未跑（只做了 npx cap sync android）。
-5. 搜索是按子串匹配、无分词与相关性排序；命中上限 50，摘要窗口固定。
+7) has_newer 没人消费
+   - 两端都消费（不删契约）：
+     · 桌面：新增 hasNewer + `canReturnLatest = jumpedAway && hasNewer`——跳转看旧消息且之上
+       确有更新时浮钮变「回到最新」（重拉首页并回底）；普通上滚仍是「回到底部」（不重拉，
+       不丢已加载的更早分页）。首页请求把 hasNewer 置 false，翻旧页/锚点页按服务端值置位。
+     · 安卓：chat.hasNewer 由 anchor 页/更早分页写入，「回到最新」按钮显形条件改为
+       `chat.jumpedAway || chat.hasNewer`；首页刷新与 backToLatest 清零。
 
-八、风险
-1. GET /history 全量内存收集 + 逐条子串匹配：当前量级（千条/日）毫秒级；历史量级再上一个
-   数量级时需要换成 PG 侧检索（索引/全文）——已在契约与 changelog 记录为后续位。
-2. 搜索跳转用 ?anchor= 替换整窗：跳到旧页后窗口只含锚点及更旧消息，「回到最新」重拉首页；
-   期间若正好有流式回合，本地流式气泡会被替换（服务端仍会落账，回最新后可见）。
-3. 侧栏总数在缩窗/切档后依赖一次 /history 首页请求；请求失败时保留上次值（不显示伪造数字）。
-4. 删除 /new 后没有「新建会话」入口：这是产品单窗口口径，但会话仍是内部概念（临时资料
-   随 session_ended 清理），需要在产品上确认「何时结束会话」的后续方案。
-5. 安卓 meta 行多了「复制」，窄屏（320dp）下与时间同排；已用 flex + 不换行验证，但未做真机字号放大（无障碍大字体）复测。
+8) 安卓跳转失败只出横幅、浮层已关；桌面 Esc/焦点回收
+   - 安卓：失败不关浮层，错误写在浮层原位（「无法定位这条消息，可能已被删除；请换个关键词重试」）。
+     测试：chat-search-jump「跳转失败：浮层不关，错误留在原位」。
+   - 桌面：Esc 本来就冒泡到遮罩已可关闭；本轮补焦点回收——打开时记住 activeElement，
+     关闭（Esc/✕/点遮罩）后回焦到入口按钮。测试：message-search「关闭后焦点回到打开前的入口按钮」。
+   - 未修（记录）：桌面浮层不做焦点陷阱（Tab 可走到页面其它元素），单窗口产品可接受，
+     后续做无障碍硬化时一起补。
 
-九、补丁信息
-- 文件数：21
-- 大小：136053 字节
-- sha256：946b5c108b1832599880286d7bab4a6e8c3577d3f2ea1b1062109aed9c3abf38
-- 在 4f85f46 的干净副本上 git apply --check 通过（+2026 / -480）
-- 清单：docs/changelogs/{server,pc,android}.md、docs/design/conversation-history.md、
-  frontend/src/{App.vue,style.css}、frontend/src/components/{AppSidebar,MessageSearchPanel}.vue、
-  frontend/src/stores/messageSearch.ts、frontend/src/views/ChatView.vue、
-  frontend/tests/{chat-incomplete-marker,message-search}.test.ts、
-  mobile/src/{api/client.ts,stores/chat.ts,style.css,views/ChatView.vue}、
-  mobile/tests/{chat-anchor,chat-view}.test.ts、
-  src/adapters/web/routers/history.py、
-  tests/unit/{test_history_timeline_contract,test_web_route_snapshot}.py
+三之零、真实浏览器复验（CDP 实点，非模拟）
+- 电脑端预览 5173：侧栏「查找消息」→ 搜「你好」→「共 2 条结果」→ 点第一条 →
+  URL 变 `#/?anchor=evt_...` 且目标消息带 `.msg-flash` 高亮 → 浮钮文案「回到最新」→
+  点它 → URL 复原 `#/`、浮钮消失、聊天区 atBottom=true、侧栏「共 8 条消息」。
+- 安卓界面预览 5180（CDP 窄视口 360/320）：见第一节第 1 条。
+- QA 干净副本 5273：前端代理直通后端（/history/search 经 5273 返回真实命中）。
+
+三、测试结果（本轮实跑）
+- 后端：compileall 通过；pytest tests -q → 1607 passed / 135 skipped / 1 failed
+  · 唯一失败仍是 tests/unit/test_tools_registry_access_gate.py 的符号链接环用例：
+    本机 venv 是 Python 3.13（resolve() 对环不再抛错），项目目标是 3.11；本轮未触碰 src/tools。
+- 桌面：typecheck 通过；vitest 59 文件 / 384 用例通过；build 通过。
+- 安卓：typecheck 通过；vitest 33 文件 / 207 用例通过；build 通过；npx cap sync android 通过。
+
+四、QA 起包（含干净副本实测）
+路径：/trae/shared/agv2_30cea4c5c01dd52528ebc10916d60acd5e1c587c/qa/
+内容：
+- A0-UI2.patch        累计补丁（e297934 → 当前工作区），237 文件，2110170 字节，
+                      sha256 51346925e6d2bcfbfd4960b8d5400e45a8d2d35f6abeee1de5b338a75cdccbfd
+                      （已排除 .handoff；干净 e297934 副本 git apply --check 通过）
+- qa-setup.md         从零到能发消息的完整步骤（补丁落地、venv、PG、迁移、Mock、后端、两端、自检）
+- qa.env.example      环境变量模板（仓库/venv/PG/端口/令牌，全在 qa.env 里改）
+- scripts/mock_llm.py            Mock LLM（OpenAI 兼容；端口走 MOCK_LLM_PORT，缺省 8899）
+- scripts/configs/models.local.yaml / speech.local.yaml   运行时覆盖层（把渠道指到 Mock）
+- scripts/pc/vite.config.ts      电脑端 Vite（0.0.0.0 + 同源代理 + 预置连接档案/令牌）
+- scripts/mobile/vite.config.ts  安卓界面 Vite（同上；__APP_VERSION__ 读 package.json）
+- scripts/bootstrap-pg.sh        建库 + 应用 migrations/*.sql（幂等）+ 校验 pgvector
+- scripts/start-mock.sh / start-backend.sh / start-pc.sh / start-mobile.sh / healthcheck.sh
+不含 node_modules、.git、任何运行时数据；所有配置都在仓库外（$QA_DIR），仓库零改动。
+
+干净副本实测（按 qa-setup.md 逐条走）：
+- 副本：git archive e297934 → /tmp/qa-verify/repo；`git apply --check` 通过后应用。
+- 依赖：python3 -m venv + pip install -r requirements.txt -r requirements-dev.txt 通过
+  （内网镜像缺 annotated-doc==0.0.7 / annotated-types==0.8.0，补 --index-url https://pypi.org/simple 后成功；
+   已在 qa-setup.md 写明这条坑）。前端两端 npm install 通过（frontend 358 包 / mobile 245 包）。
+- 数据库：新库 assistant_qa 从零建库 → migrations applied → schema_migrations 8 条、pgvector 0.8.0。
+- 起服务（为避免占用预览端口，本次用 8810/5273/5280/8898；qa-setup.md 缺省是 8800/5173/5180/8899）：
+  Mock 8898 ✓、后端 8810 ✓（/version 200）、电脑端 5273 ✓（200）、安卓界面 5280 ✓（200）。
+- healthcheck.sh 实跑输出：
+    session: ses_01a289d6-...
+    user  message: 这是本地预览用的模拟回复…我收到了你的消息：「QA 自测：你好」
+    assistant : 同上（Mock 复读）
+    total     : 2
+    search total: 2 items: 2
+    search anchor: evt_01a289d6-91ab-70e6-b6f3-8694953d513d | excerpt: …
+    anchor page: ['evt_...91ab', 'evt_...8f8c'] has_newer: False
+    OK
+  即：干净副本上从零 → 建库迁移 → 起三端 → 发消息 → 流式回复落库 → 拉历史（含 total）
+  → 关键词搜索 → 按 anchor 定位，整条链路通。
+- 边界：本机 PG 是 17.12（compose 里给的是 pgvector/pg16），不影响脚本；qa-setup.md 已注明两种起法。
+
+五、补丁（增量，供交接 A10b → UI2）
+- 路径：/trae/shared/agv2_2f0153512c395b3b1e657378aea464bdd9e9db7f/fix-merge/UI2.patch
+- 22 文件 / 164465 字节 / sha256 9c4920cd05fb83bd5a365fb3ee9472be16d7e48404037857ca8bf2b9320d891f
+  （已排除 .handoff；干净 4f85f46 副本 git apply --check 通过）
+- 在 4f85f46 干净副本上 git apply --check 通过。
+- 工作区副本（供预览/下载）：workspace/.handoff/UI2.patch 与 .handoff/qa/（用完可删）
+
+六、本轮仍未修 / 已知边界
+1. 桌面搜索浮层无焦点陷阱（Tab 可离开浮层）；Esc 关闭与焦点回收已可用。
+2. 后台任务面板、确认卡等既有浮层不在本轮范围，层级未统一梳理（只保证了搜索浮层压过页签）。
+3. 发送失败的浏览器实操仍未做（用单测 + 幂等键断言覆盖），避免污染正在用的预览数据。
+4. 桌面窄窗（<900px）只验到 940×700；更窄档位靠样式保证（浮层 min(680px,100%) + 16px 内边距），
+   未逐档实测。安卓 360/320 已实测。
+5. Tauri 原生壳（托盘/钥匙串/自动更新）与安卓真机（相机/分享/安全存储）、Gradle 编译未跑。
+6. 搜索仍是子串匹配、无分词/相关性排序；命中上限 50（桌面浮层一次取 30）。
+7. 全量内存匹配：历史量级再上一个数量级时需要换 PG 侧检索（已在契约与 changelog 记录）。

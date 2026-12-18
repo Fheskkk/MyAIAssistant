@@ -2105,7 +2105,9 @@ textarea:focus {
 .search-overlay {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  /* 与图库/设置同族的全屏层：必须压过底部四页签（app-tabbar z-index 60），
+     否则底部 56dp + 安全区会露出来、点按会误切页签 */
+  z-index: 75;
   display: flex;
   flex-direction: column;
   padding-top: var(--safe-top);

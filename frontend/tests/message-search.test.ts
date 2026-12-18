@@ -117,7 +117,9 @@ describe('消息查找浮层', () => {
     expect(String(called[1])).toContain('history/search')
     expect(decodeURIComponent(String(called[1]))).toContain('q=天气')
 
-    expect(document.body.textContent).toContain('共 3 条结果')
+    // 命中 3 条但只返回 1 条：讲清「显示前 1 条」，不让人以为能全部看到
+    expect(document.body.textContent).toContain('共 3 条')
+    expect(document.body.textContent).toContain('显示前 1 条')
     expect(document.body.textContent).toContain('09:05')
     expect(document.body.textContent).toContain('昨天聊到出行')
     expect(document.body.textContent).toContain('那明天呢')
@@ -146,6 +148,52 @@ describe('消息查找浮层', () => {
     retry?.dispatchEvent(new Event('click'))
     await flush()
     expect(document.body.textContent).toContain('共 1 条结果')
+  })
+
+  it('命中超过显示上限时说明只显示前 M 条，不写成「全都在」', async () => {
+    mocks.apiRequest.mockResolvedValue({
+      total: 87,
+      items: Array.from({ length: 3 }, (_, index) => ({
+        event_id: `evt_${index}`, ts: '2026-12-18T10:00:00+08:00', role: 'user',
+        excerpt: '天气', before: [], after: [],
+      })),
+    })
+    const host = mount(MessageSearchPanel)
+    openMessageSearch()
+    await flush()
+    await search(host, '天气')
+
+    const count = document.querySelector('[data-testid="message-search-count"]')?.textContent ?? ''
+    expect(count).toContain('共 87 条')
+    expect(count).toContain('显示前 3 条')
+    expect(count).toContain('请缩小关键词')
+  })
+
+  it('旧服务端没有搜索端点（404）：提示升级服务端，而不是「没找到」', async () => {
+    const { ApiError } = await import('../src/api/client')
+    mocks.apiRequest.mockRejectedValueOnce(new ApiError('http', 404, 'Not Found'))
+    const host = mount(MessageSearchPanel)
+    openMessageSearch()
+    await flush()
+    await search(host, '天气')
+
+    expect(document.body.textContent).toContain('服务端不支持搜索，请升级服务端')
+    expect(document.querySelector('[data-testid="message-search-empty"]')).toBeNull()
+  })
+
+  it('关闭后焦点回到打开前的入口按钮（Esc 不把焦点丢给 body）', async () => {
+    const host = mount(MessageSearchPanel)
+    const opener = document.createElement('button')
+    host.appendChild(opener)
+    opener.focus()
+
+    openMessageSearch()
+    await flush()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('message-search-input')
+
+    closeMessageSearch()
+    await flush()
+    expect(document.activeElement).toBe(opener)
   })
 
   it('点结果：关浮层并带着锚点跳回对话页', async () => {

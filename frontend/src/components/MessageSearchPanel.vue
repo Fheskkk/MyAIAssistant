@@ -12,7 +12,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { apiRequest } from '../api/client'
+import { ApiError, apiRequest } from '../api/client'
 import { brand } from '../stores/brand'
 import { closeMessageSearch, searchOpen } from '../stores/messageSearch'
 
@@ -51,6 +51,8 @@ const inputEl = ref<HTMLInputElement | null>(null)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 /** 请求序号：迟到的旧响应不覆盖新结果 */
 let requestSeq = 0
+/** 打开前的焦点元素：关闭时还焦点（Esc/关闭按钮后不落回 body） */
+let restoreFocusEl: HTMLElement | null = null
 
 const keyword = computed(() => query.value.trim())
 const canSearch = computed(() => keyword.value.length > 0)
@@ -88,8 +90,11 @@ async function runSearch(): Promise<void> {
     searched.value = true
   } catch (e) {
     if (seq !== requestSeq) return
-    // 旧服务端没有该端点（404）：明确降级，不让用户以为是「没找到」
-    error.value = e instanceof Error ? e.message : String(e)
+    // 旧服务端没有该端点（404）：与 changelog 同一句文案，别让用户以为是「没找到」
+    error.value =
+      e instanceof ApiError && e.status === 404
+        ? '服务端不支持搜索，请升级服务端'
+        : e instanceof Error ? e.message : String(e)
     items.value = []
     searched.value = false
   } finally {
@@ -110,8 +115,15 @@ watch(query, scheduleSearch)
 watch(searchOpen, (open) => {
   if (!open) {
     clearDebounce()
+    const target = restoreFocusEl
+    restoreFocusEl = null
+    // 回焦到入口按钮：Esc 关闭后键盘不落在 body（读屏与 Tab 序都从这里续）
+    if (target && document.body.contains(target)) target.focus()
     return
   }
+  restoreFocusEl = document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : null
   void nextTick(() => {
     inputEl.value?.focus()
     inputEl.value?.select()
@@ -228,7 +240,12 @@ function contextLine(message: ContextMessage): string {
             没有找到包含「{{ keyword }}」的消息
           </p>
           <template v-else-if="items.length">
-            <p class="search-count" data-testid="message-search-count">共 {{ total }} 条结果</p>
+            <p class="search-count" data-testid="message-search-count">
+              <template v-if="items.length < total">
+                共 {{ total }} 条，显示前 {{ items.length }} 条，请缩小关键词
+              </template>
+              <template v-else>共 {{ total }} 条结果</template>
+            </p>
             <ul class="search-results">
               <li v-for="hit in items" :key="hit.event_id">
                 <button type="button" class="search-hit" @click="jumpTo(hit)">
