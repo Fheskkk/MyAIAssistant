@@ -39,6 +39,12 @@
   --border-soft: rgba(199,180,255,0.12);
   --accent: #b79cff;
   --accent-dim: #9b7bf0;
+  /* A9b：A 方案（深梅紫 + 暖珊瑚）专档——只服务图库/知识库新界面；
+     不改既有语义 token、不做全局换肤（全局四页签/形象页按 A10 设计定稿统一）。 */
+  --accent-warm: #f08a72;
+  --accent-warm-dim: #d9705a;
+  --plum-deep: #2a0f2b;
+  --plum-surface: rgba(58,22,52,0.72);
   --warn: #e8b878;
   --danger: #f08196;
   --success: #7fce9f;
@@ -190,6 +196,11 @@
   --border-soft: #f3effd;
   --accent: #7e5be6;
   --accent-dim: #6e4cd6;
+  /* A9b：A 方案（深梅紫 + 暖珊瑚）专档——白昼槽取同色系的深梅紫 + 暖珊瑚。 */
+  --accent-warm: #e0664c;
+  --accent-warm-dim: #c8523a;
+  --plum-deep: #4a1e3f;
+  --plum-surface: rgba(255,242,246,0.88);
   --warn: #b27417;
   --danger: #c93b41;
   --success: #3e8e68;

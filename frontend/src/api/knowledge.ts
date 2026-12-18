@@ -1,0 +1,472 @@
+/**
+ * api/knowledge ——A9a 冻结的知识库/图库端点（只封装已有契约，不造新端点）。
+ *
+ * 分工：
+ * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、软删除/恢复、索引状态/重建）。
+ * - 按库资料：`/knowledge/libraries/{id}/files`（文本/混合库，游标分页）。
+ * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
+ * - 旧 `/knowledge/files` 与 `/files` 族仍在（KnowledgeFilesCard / 聊天上传继续用），
+ *   本模块不替代它们。
+ *
+ * 约定：错误体是扁平 `{error, detail}`，`apiRequest` 已抛 `ApiError`，界面上层只
+ * 需要把 `message` 呈给用户；409 的 `current_revision` 等附加键从 `error.body` 读。
+ */
+import { apiRequest } from './client'
+
+export type LibraryType = 'text' | 'image' | 'mixed'
+export type LibraryStatus = 'active' | 'indexing' | 'error' | 'archived'
+
+/** 向量空间显示块：A9a 恒「跟随全局」（逐库覆盖未开启）。 */
+export interface LibraryEmbedding {
+  space_id?: string | null
+  provider?: string | null
+  model?: string | null
+  dimensions?: number | null
+  status?: string
+  inherited: boolean
+  display: string
+}
+
+export interface LibraryIndexStatus {
+  state: 'empty' | 'ready' | 'partial' | 'indexing' | 'error'
+  documents: number
+  failed_documents: number
+  chunks: number
+  vectors: number
+  missing_vectors: number
+  space_id?: string | null
+  last_indexed_at?: string | null
+  job?: LibraryIndexJob | null
+}
+
+export interface LibraryIndexJob {
+  job_id: string
+  library_id: string
+  space_id?: string | null
+  mode: 'missing' | 'full'
+  state: 'queued' | 'running' | 'ready' | 'failed'
+  processed: number
+  total: number
+  error?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface KnowledgeLibrary {
+  library_id: string
+  name: string
+  description?: string
+  type: LibraryType
+  type_label?: string
+  builtin?: string | null
+  source_kind?: string
+  status: LibraryStatus
+  ai_access: boolean
+  revision?: number
+  created_at?: string | null
+  updated_at?: string | null
+  embedding?: LibraryEmbedding
+  index?: LibraryIndexStatus
+}
+
+export interface LibraryListBody {
+  default_library_id: string
+  libraries: KnowledgeLibrary[]
+  count: number
+}
+
+/** 图库条目（`knowledge_documents` 行 + 侧表；原件只有 asset_id 引用）。 */
+export interface GalleryItem {
+  doc_id: string
+  library_id: string
+  asset_id: string
+  album_id?: string | null
+  album_name?: string | null
+  title?: string | null
+  note?: string
+  width?: number | null
+  height?: number | null
+  source?: string
+  deleted_at?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  filename?: string | null
+  size?: number
+  status?: string
+  caption_preview?: string
+  tags?: string[]
+  url?: string | null
+  /** 最近删除列表额外给出的到期时刻。 */
+  expires_at?: string | null
+}
+
+export interface GalleryPage {
+  items: GalleryItem[]
+  next_cursor?: string | null
+  count: number
+}
+
+export interface GalleryAlbum {
+  album_id: string
+  library_id?: string
+  name: string
+  sort_order?: number
+  item_count?: number
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface GalleryTag {
+  tag_id: string
+  library_id?: string
+  name: string
+  item_count?: number
+  created_at?: string | null
+}
+
+export interface GalleryStorage {
+  items: number
+  bytes: number
+  trash_items: number
+  trash_bytes: number
+  albums: { album_id: string; name: string; items: number; bytes: number }[]
+  unfiled: { items: number; bytes: number }
+}
+
+export interface TrashPage extends GalleryPage {
+  retention_days: number
+  purged_expired: number
+}
+
+/** 按库资料（与 `/knowledge/files` 的 Document 同形状，服务端分页）。 */
+export interface LibraryFile {
+  doc_id: string
+  filename: string
+  library_id?: string | null
+  content_type?: string | null
+  ext?: string | null
+  size?: number | null
+  sha256?: string | null
+  status: string
+  error?: string | null
+  chunk_count?: number | null
+  created_at?: string | null
+  version?: number | null
+}
+
+export interface LibraryFilePage {
+  items: LibraryFile[]
+  next_cursor?: string | null
+}
+
+export interface BatchResult {
+  action: string
+  requested: number
+  succeeded: number
+  failed: { doc_id: string; error: string }[]
+}
+
+function query(params: Record<string, string | number | boolean | null | undefined>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text ? `?${text}` : ''
+}
+
+function libraryPath(libraryId: string): string {
+  return `knowledge/libraries/${encodeURIComponent(libraryId)}`
+}
+
+// ---------------------------------------------------------------- 库实体
+
+export function listLibraries(options?: {
+  includeIndex?: boolean
+  includeArchived?: boolean
+}): Promise<LibraryListBody> {
+  return apiRequest<LibraryListBody>(
+    'GET',
+    `knowledge/libraries${query({
+      include: options?.includeIndex ? 'index' : undefined,
+      include_archived: options?.includeArchived ? 1 : undefined,
+    })}`,
+  )
+}
+
+export function getLibrary(libraryId: string): Promise<KnowledgeLibrary> {
+  return apiRequest<KnowledgeLibrary>('GET', libraryPath(libraryId))
+}
+
+export function createLibrary(payload: {
+  name: string
+  description?: string
+  type?: LibraryType
+}): Promise<KnowledgeLibrary> {
+  return apiRequest<KnowledgeLibrary>('POST', 'knowledge/libraries', payload)
+}
+
+export function updateLibrary(
+  libraryId: string,
+  payload: {
+    name?: string
+    description?: string
+    type?: LibraryType
+    ai_access?: boolean
+    expected_revision?: number
+  },
+): Promise<KnowledgeLibrary> {
+  return apiRequest<KnowledgeLibrary>('PATCH', libraryPath(libraryId), payload)
+}
+
+/** 软删除（库记录标记删除，原件与索引保留；恢复走 restoreLibrary）。 */
+export function deleteLibrary(libraryId: string): Promise<{ deleted: boolean }> {
+  return apiRequest<{ deleted: boolean }>(
+    'DELETE', `${libraryPath(libraryId)}${query({ confirm: libraryId })}`)
+}
+
+export function restoreLibrary(libraryId: string): Promise<KnowledgeLibrary> {
+  return apiRequest<KnowledgeLibrary>('POST', `${libraryPath(libraryId)}/restore`)
+}
+
+// ---------------------------------------------------------------- 逐库索引
+
+export function getLibraryIndex(libraryId: string): Promise<LibraryIndexStatus> {
+  return apiRequest<LibraryIndexStatus>('GET', `${libraryPath(libraryId)}/index`)
+}
+
+export function rebuildLibraryIndex(
+  libraryId: string,
+  mode: 'missing' | 'full' = 'missing',
+): Promise<LibraryIndexJob> {
+  return apiRequest<LibraryIndexJob>(
+    'POST', `${libraryPath(libraryId)}/index/rebuild`, { mode })
+}
+
+export function getLibraryIndexJob(libraryId: string, jobId: string): Promise<LibraryIndexJob> {
+  return apiRequest<LibraryIndexJob>(
+    'GET',
+    `${libraryPath(libraryId)}/index/jobs/${encodeURIComponent(jobId)}`,
+  )
+}
+
+// ---------------------------------------------------------------- 按库资料
+
+export function listLibraryFiles(
+  libraryId: string,
+  options?: { status?: string; q?: string; limit?: number; cursor?: string | null },
+): Promise<LibraryFilePage> {
+  return apiRequest<LibraryFilePage>(
+    'GET',
+    `${libraryPath(libraryId)}/files${query({
+      status: options?.status,
+      q: options?.q,
+      limit: options?.limit,
+      cursor: options?.cursor,
+    })}`,
+  )
+}
+
+export function uploadLibraryFile(
+  libraryId: string, file: File | Blob, filename?: string,
+): Promise<Record<string, unknown>> {
+  const form = new FormData()
+  form.append('file', file, filename ?? (file instanceof File ? file.name : 'upload'))
+  return apiRequest<Record<string, unknown>>(
+    'POST', `${libraryPath(libraryId)}/files`, form)
+}
+
+export function deleteLibraryFile(
+  libraryId: string, docId: string,
+): Promise<{ deleted: boolean }> {
+  return apiRequest<{ deleted: boolean }>(
+    'DELETE', `${libraryPath(libraryId)}/files/${encodeURIComponent(docId)}`)
+}
+
+// ---------------------------------------------------------------- 图库条目
+
+export function listGalleryItems(
+  libraryId: string,
+  options?: {
+    album_id?: string
+    tag?: string
+    q?: string
+    limit?: number
+    cursor?: string | null
+  },
+): Promise<GalleryPage> {
+  return apiRequest<GalleryPage>(
+    'GET',
+    `${libraryPath(libraryId)}/items${query({
+      album_id: options?.album_id,
+      tag: options?.tag,
+      q: options?.q,
+      limit: options?.limit,
+      cursor: options?.cursor,
+    })}`,
+  )
+}
+
+/** 图片上传入图库（服务端做画面描述 + 文本索引；音视频 415）。 */
+export function uploadGalleryImage(
+  libraryId: string, file: File | Blob, filename?: string,
+): Promise<{ item?: GalleryItem; duplicate?: boolean }> {
+  const form = new FormData()
+  form.append('file', file, filename ?? (file instanceof File ? file.name : 'image.jpg'))
+  return apiRequest<{ item?: GalleryItem; duplicate?: boolean }>(
+    'POST', `${libraryPath(libraryId)}/images`, form)
+}
+
+/** 引用已有资产入图库（对话图片「存入图库」，不复制字节）。 */
+export function referenceGalleryAsset(
+  libraryId: string,
+  payload: {
+    asset_id: string
+    title?: string
+    note?: string
+    album_id?: string | null
+    tags?: string[]
+  },
+): Promise<{ item?: GalleryItem; duplicate?: boolean; doc_id?: string }> {
+  return apiRequest<{ item?: GalleryItem; duplicate?: boolean; doc_id?: string }>(
+    'POST', `${libraryPath(libraryId)}/items`, payload)
+}
+
+export function getGalleryItem(libraryId: string, docId: string): Promise<GalleryItem> {
+  return apiRequest<GalleryItem>(
+    'GET', `${libraryPath(libraryId)}/items/${encodeURIComponent(docId)}`)
+}
+
+export function updateGalleryItem(
+  libraryId: string,
+  docId: string,
+  payload: { title?: string; note?: string; album_id?: string | null; tags?: string[] },
+): Promise<GalleryItem> {
+  return apiRequest<GalleryItem>(
+    'PATCH', `${libraryPath(libraryId)}/items/${encodeURIComponent(docId)}`, payload)
+}
+
+/** 删除照片 = 进「最近删除」（30 天内可恢复）。 */
+export function deleteGalleryItem(
+  libraryId: string, docId: string,
+): Promise<{ deleted: boolean; trash: boolean; retention_days: number; expires_at: string }> {
+  return apiRequest<{
+    deleted: boolean
+    trash: boolean
+    retention_days: number
+    expires_at: string
+  }>('DELETE', `${libraryPath(libraryId)}/items/${encodeURIComponent(docId)}`)
+}
+
+export type GalleryBatchAction = 'delete' | 'restore' | 'add_tags' | 'remove_tags' | 'set_album'
+
+export function batchGalleryItems(
+  libraryId: string,
+  payload: {
+    action: GalleryBatchAction
+    doc_ids: string[]
+    album_id?: string | null
+    tags?: string[]
+  },
+): Promise<BatchResult> {
+  return apiRequest<BatchResult>(
+    'POST', `${libraryPath(libraryId)}/items/batch`, payload)
+}
+
+export function searchGallery(
+  libraryId: string, q: string, limit = 50,
+): Promise<{ query: string; items: GalleryItem[]; count: number }> {
+  return apiRequest<{ query: string; items: GalleryItem[]; count: number }>(
+    'GET', `${libraryPath(libraryId)}/search${query({ q, limit })}`)
+}
+
+export function galleryStorage(libraryId: string): Promise<GalleryStorage> {
+  return apiRequest<GalleryStorage>('GET', `${libraryPath(libraryId)}/storage`)
+}
+
+// ---------------------------------------------------------------- 相册/标签
+
+export function listAlbums(libraryId: string): Promise<{ albums: GalleryAlbum[]; count: number }> {
+  return apiRequest<{ albums: GalleryAlbum[]; count: number }>(
+    'GET', `${libraryPath(libraryId)}/albums`)
+}
+
+export function createAlbum(
+  libraryId: string, name: string,
+): Promise<{ album: GalleryAlbum }> {
+  return apiRequest<{ album: GalleryAlbum }>(
+    'POST', `${libraryPath(libraryId)}/albums`, { name })
+}
+
+export function renameAlbum(
+  libraryId: string, albumId: string, name: string,
+): Promise<{ album: GalleryAlbum }> {
+  return apiRequest<{ album: GalleryAlbum }>(
+    'PATCH',
+    `${libraryPath(libraryId)}/albums/${encodeURIComponent(albumId)}`,
+    { name },
+  )
+}
+
+/** 删相册只把图放回「未整理」，不删图。 */
+export function deleteAlbum(
+  libraryId: string, albumId: string,
+): Promise<{ deleted: boolean; items_unfiled: number }> {
+  return apiRequest<{ deleted: boolean; items_unfiled: number }>(
+    'DELETE', `${libraryPath(libraryId)}/albums/${encodeURIComponent(albumId)}`)
+}
+
+export function listTags(libraryId: string): Promise<{ tags: GalleryTag[]; count: number }> {
+  return apiRequest<{ tags: GalleryTag[]; count: number }>(
+    'GET', `${libraryPath(libraryId)}/tags`)
+}
+
+export function createTag(libraryId: string, name: string): Promise<{ tag: GalleryTag }> {
+  return apiRequest<{ tag: GalleryTag }>(
+    'POST', `${libraryPath(libraryId)}/tags`, { name })
+}
+
+export function renameTag(
+  libraryId: string, tagId: string, name: string,
+): Promise<{ tag: GalleryTag }> {
+  return apiRequest<{ tag: GalleryTag }>(
+    'PATCH', `${libraryPath(libraryId)}/tags/${encodeURIComponent(tagId)}`, { name })
+}
+
+/** 删标签只解绑，不删图。 */
+export function deleteTag(
+  libraryId: string, tagId: string,
+): Promise<{ deleted: boolean; items_untagged: number }> {
+  return apiRequest<{ deleted: boolean; items_untagged: number }>(
+    'DELETE', `${libraryPath(libraryId)}/tags/${encodeURIComponent(tagId)}`)
+}
+
+// ---------------------------------------------------------------- 最近删除
+
+export function listTrash(
+  libraryId: string, options?: { limit?: number; cursor?: string | null },
+): Promise<TrashPage> {
+  return apiRequest<TrashPage>(
+    'GET',
+    `${libraryPath(libraryId)}/trash${query({
+      limit: options?.limit,
+      cursor: options?.cursor,
+    })}`,
+  )
+}
+
+export function restoreTrashItem(
+  libraryId: string, docId: string,
+): Promise<{ restored: boolean; item: GalleryItem }> {
+  return apiRequest<{ restored: boolean; item: GalleryItem }>(
+    'POST', `${libraryPath(libraryId)}/trash/${encodeURIComponent(docId)}/restore`)
+}
+
+/** 清空最近删除（真删文档/切片/向量；原件按引用计数移交资产回收站）。 */
+export function purgeTrash(
+  libraryId: string,
+): Promise<{ purged: number; documents_removed: number; assets_trashed: number }> {
+  return apiRequest<{ purged: number; documents_removed: number; assets_trashed: number }>(
+    'DELETE', `${libraryPath(libraryId)}/trash${query({ confirm: 1 })}`)
+}

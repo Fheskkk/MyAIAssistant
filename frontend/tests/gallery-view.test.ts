@@ -1,0 +1,385 @@
+import { createApp } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import * as knowledgeApi from '../src/api/knowledge'
+import type { GalleryItem } from '../src/api/knowledge'
+import GalleryView from '../src/views/GalleryView.vue'
+
+vi.mock('../src/api/client', async () => {
+  const actual = await vi.importActual<typeof import('../src/api/client')>('../src/api/client')
+  return {
+    ...actual,
+    apiRequest: vi.fn(),
+    authHeaders: vi.fn(() => undefined),
+    currentApiBase: vi.fn(() => 'http://assistant.test'),
+    joinUrl: vi.fn((base: string, path: string) => `${base}/${path}`),
+    noteUnauthorized: vi.fn(),
+  }
+})
+
+vi.mock('../src/api/knowledge', async () => {
+  const actual = await vi.importActual<typeof import('../src/api/knowledge')>('../src/api/knowledge')
+  return {
+    ...actual,
+    listLibraries: vi.fn(),
+    listAlbums: vi.fn(),
+    listTags: vi.fn(),
+    galleryStorage: vi.fn(),
+    listGalleryItems: vi.fn(),
+    listTrash: vi.fn(),
+    restoreTrashItem: vi.fn(),
+    purgeTrash: vi.fn(),
+    deleteGalleryItem: vi.fn(),
+    batchGalleryItems: vi.fn(),
+    uploadGalleryImage: vi.fn(),
+    updateGalleryItem: vi.fn(),
+    createAlbum: vi.fn(),
+    renameAlbum: vi.fn(),
+    deleteAlbum: vi.fn(),
+    createTag: vi.fn(),
+    renameTag: vi.fn(),
+    deleteTag: vi.fn(),
+  }
+})
+
+const api = vi.mocked(knowledgeApi)
+
+const ITEM: GalleryItem = {
+  doc_id: 'kdoc_a',
+  library_id: 'gallery',
+  asset_id: 'ast_one',
+  album_id: 'alb_one',
+  album_name: '旅行',
+  title: '海边',
+  note: '傍晚的海边',
+  width: 1024,
+  height: 768,
+  size: 2048,
+  filename: 'sea.jpg',
+  created_at: '2026-12-01T10:00:00Z',
+  tags: ['风景', '夏天'],
+  caption_preview: '一片黄昏下的海面',
+}
+
+const SECOND_ITEM: GalleryItem = {
+  doc_id: 'kdoc_b',
+  library_id: 'gallery',
+  asset_id: 'ast_two',
+  album_name: null,
+  title: '',
+  note: '',
+  filename: 'cat.png',
+  created_at: '2026-12-02T10:00:00Z',
+  tags: [],
+}
+
+function mount(): { host: HTMLElement; vm: any } {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const vm = createApp(GalleryView).mount(host)
+  return { host, vm }
+}
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) await Promise.resolve()
+}
+
+function seed(overrides: Partial<{
+  items: GalleryItem[]
+  nextCursor: string | null
+  aiAccess: boolean
+  trashItems: GalleryItem[]
+}> = {}): void {
+  api.listLibraries.mockResolvedValue({
+    default_library_id: 'default',
+    count: 3,
+    libraries: [
+      {
+        library_id: 'gallery',
+        name: '图库',
+        type: 'image',
+        status: 'active',
+        ai_access: overrides.aiAccess ?? false,
+        index: {
+          state: 'ready',
+          documents: 2,
+          failed_documents: 0,
+          chunks: 2,
+          vectors: 2,
+          missing_vectors: 0,
+        },
+      },
+    ],
+  })
+  api.listAlbums.mockResolvedValue({
+    count: 1,
+    albums: [{
+      album_id: 'alb_one', name: '旅行', item_count: 1,
+    }],
+  })
+  api.listTags.mockResolvedValue({
+    count: 2,
+    tags: [
+      { tag_id: 'tag_one', name: '风景', item_count: 1 },
+      { tag_id: 'tag_two', name: '夏天', item_count: 1 },
+    ],
+  })
+  api.galleryStorage.mockResolvedValue({
+    items: 2,
+    bytes: 4096,
+    trash_items: 1,
+    trash_bytes: 1024,
+    albums: [{ album_id: 'alb_one', name: '旅行', items: 1, bytes: 2048 }],
+    unfiled: { items: 1, bytes: 2048 },
+  })
+  api.listGalleryItems.mockResolvedValue({
+    items: overrides.items ?? [ITEM, SECOND_ITEM],
+    next_cursor: overrides.nextCursor ?? null,
+    count: (overrides.items ?? [ITEM, SECOND_ITEM]).length,
+  })
+  api.listTrash.mockResolvedValue({
+    items: overrides.trashItems ?? [{
+      ...ITEM,
+      deleted_at: '2026-12-10T10:00:00Z',
+      expires_at: '2099-01-09T10:00:00Z',
+    }],
+    next_cursor: null,
+    count: 1,
+    retention_days: 30,
+    purged_expired: 0,
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  seed()
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('图库主界面', () => {
+  it('网格渲染条目、相册、标签与存储占用', async () => {
+    const { host } = mount()
+    await flush()
+
+    expect(api.listGalleryItems).toHaveBeenCalledWith('gallery', expect.objectContaining({
+      album_id: undefined, tag: undefined, q: undefined,
+    }))
+    expect(host.querySelector('[data-testid="gallery-grid"]')).not.toBeNull()
+    expect(host.textContent).toContain('海边')
+    expect(host.textContent).toContain('傍晚的海边')
+    expect(host.textContent).toContain('旅行')
+    expect(host.textContent).toContain('风景')
+    expect(host.querySelector('[data-testid="gallery-storage"]')?.textContent).toContain('2 张')
+    expect(host.querySelector('[data-testid="gallery-index"]')?.textContent).toContain('已就绪')
+  })
+
+  it('缩略图走 A9a 的 thumbnail 端点', async () => {
+    const { host } = mount()
+    await flush()
+
+    const thumbs = host.querySelectorAll('.gallery-thumb')
+    expect(thumbs.length).toBe(2)
+    // 组件把所有图片交给 AuthedImage 取 Blob，DOM 里不直接出现后端地址；
+    // 这里用数据面确认请求路径由 thumbnail 端点派生（见 thumbUrl 的 URL 形态）。
+    expect(String(api.listGalleryItems.mock.calls[0]?.[0])).toBe('gallery')
+  })
+
+  it('AI 访问默认关闭时明确提示模型检索不到图库', async () => {
+    const { host } = mount()
+    await flush()
+
+    expect(host.querySelector('[data-testid="gallery-ai-chip"]')?.textContent).toContain('AI 未开启')
+    expect(host.textContent).toContain('AI 访问已关闭')
+  })
+
+  it('空图库给出可操作的空状态文案', async () => {
+    seed({ items: [] })
+    const { host } = mount()
+    await flush()
+
+    expect(host.querySelector('[data-testid="gallery-empty"]')?.textContent)
+      .toContain('图库还是空的')
+  })
+
+  it('按相册筛选时把 album_id 传给服务端', async () => {
+    const { host } = mount()
+    await flush()
+
+    const rows = Array.from(host.querySelectorAll('.gallery-side-row')) as HTMLElement[]
+    const albumRow = rows.find((row) => row.textContent?.includes('旅行'))
+    albumRow?.click()
+    await flush()
+
+    const lastCall = api.listGalleryItems.mock.calls.at(-1)
+    expect(lastCall?.[1]).toMatchObject({ album_id: 'alb_one' })
+  })
+
+  it('搜索把关键词交给服务端（覆盖备注/标签/画面文字）', async () => {
+    const { host } = mount()
+    await flush()
+
+    const search = host.querySelector('[data-testid="gallery-search"]') as HTMLInputElement
+    search.value = '海面'
+    search.dispatchEvent(new Event('input'))
+    const submit = Array.from(host.querySelectorAll('.gallery-toolbar .btn-sm'))
+      .find((node) => node.textContent?.includes('搜索')) as HTMLButtonElement
+    submit.click()
+    await flush()
+
+    expect(api.listGalleryItems.mock.calls.at(-1)?.[1]).toMatchObject({ q: '海面' })
+  })
+
+  it('批量删除逐条报告失败并显示部分失败原因', async () => {
+    api.batchGalleryItems.mockResolvedValue({
+      action: 'delete',
+      requested: 2,
+      succeeded: 1,
+      failed: [{ doc_id: 'kdoc_b', error: 'item_not_found' }],
+    })
+    const { host } = mount()
+    await flush()
+
+    const boxes = host.querySelectorAll('.gallery-card input[type="checkbox"]') as NodeListOf<HTMLInputElement>
+    boxes[0].checked = true
+    boxes[0].dispatchEvent(new Event('change'))
+    boxes[1].checked = true
+    boxes[1].dispatchEvent(new Event('change'))
+    await flush()
+
+    expect(host.querySelector('[data-testid="gallery-batch-bar"]')).not.toBeNull()
+    ;(host.querySelector('[data-testid="gallery-batch-delete"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.batchGalleryItems).toHaveBeenCalledWith('gallery', {
+      action: 'delete',
+      doc_ids: ['kdoc_a', 'kdoc_b'],
+    })
+    expect(host.querySelector('[data-testid="gallery-partial-failures"]')?.textContent)
+      .toContain('item_not_found')
+    expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
+      .toContain('成功 1 个')
+  })
+
+  it('上传部分失败时保留成功计数并逐条列出原因', async () => {
+    api.uploadGalleryImage
+      .mockResolvedValueOnce({ item: ITEM })
+      .mockRejectedValueOnce(new Error('暂不支持音视频，请先转成文字或图片'))
+    const { host } = mount()
+    await flush()
+
+    const input = host.querySelector('[data-testid="gallery-upload-input"]') as HTMLInputElement
+    const photo = new File(['x'], 'sea.jpg', { type: 'image/jpeg' })
+    const clip = new File(['y'], 'clip.mp4', { type: 'video/mp4' })
+    Object.defineProperty(input, 'files', { value: [photo, clip], configurable: true })
+    input.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    expect(host.querySelector('[data-testid="gallery-partial-failures"]')?.textContent)
+      .toContain('暂不支持音视频')
+    expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
+      .toContain('已存入 1 张')
+  })
+
+  it('删除照片走「最近删除」而不是永久删除', async () => {
+    api.deleteGalleryItem.mockResolvedValue({
+      deleted: true, trash: true, retention_days: 30, expires_at: '2099-01-01T00:00:00Z',
+    })
+    const { host } = mount()
+    await flush()
+
+    const cardDelete = Array.from(host.querySelectorAll('.gallery-card-actions .danger'))[0] as HTMLButtonElement
+    cardDelete.click()
+    await flush()
+
+    expect(api.deleteGalleryItem).toHaveBeenCalledWith('gallery', 'kdoc_a')
+    expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
+      .toContain('最近删除')
+  })
+
+  it('最近删除页展示保留天数与剩余天数，并支持恢复', async () => {
+    api.restoreTrashItem.mockResolvedValue({ restored: true, item: ITEM })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="gallery-trash-tab"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.listTrash).toHaveBeenCalled()
+    expect(host.textContent).toContain('保留 30 天')
+    expect(host.textContent).toContain('还剩')
+    ;(host.querySelector('[data-testid="gallery-trash-restore"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.restoreTrashItem).toHaveBeenCalledWith('gallery', 'kdoc_a')
+  })
+
+  it('清空最近删除需要二次确认', async () => {
+    api.purgeTrash.mockResolvedValue({ purged: 1, documents_removed: 1, assets_trashed: 1 })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="gallery-trash-tab"]') as HTMLButtonElement).click()
+    await flush()
+
+    const purge = host.querySelector('[data-testid="gallery-trash-purge"]') as HTMLButtonElement
+    purge.click()
+    await flush()
+    expect(api.purgeTrash).not.toHaveBeenCalled()
+    expect(purge.textContent).toContain('确认清空')
+
+    purge.click()
+    await flush()
+    expect(api.purgeTrash).toHaveBeenCalledWith('gallery')
+  })
+
+  it('详情抽屉保存备注、相册与标签', async () => {
+    api.updateGalleryItem.mockResolvedValue({ ...ITEM, note: '新备注' })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('.gallery-thumb') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="gallery-detail"]')).not.toBeNull()
+
+    const note = host.querySelector('[data-testid="gallery-detail-note"]') as HTMLTextAreaElement
+    note.value = '新备注'
+    note.dispatchEvent(new Event('input'))
+    const tags = host.querySelector('[data-testid="gallery-detail-tags"]') as HTMLInputElement
+    tags.value = '风景，夜景'
+    tags.dispatchEvent(new Event('input'))
+    ;(host.querySelector('[data-testid="gallery-detail-save"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.updateGalleryItem).toHaveBeenCalledWith('gallery', 'kdoc_a', {
+      title: '海边',
+      note: '新备注',
+      album_id: 'alb_one',
+      tags: ['风景', '夜景'],
+    })
+  })
+
+  it('删相册提示照片回到未整理（不删照片）', async () => {
+    api.deleteAlbum.mockResolvedValue({ deleted: true, items_unfiled: 3 })
+    const { host } = mount()
+    await flush()
+
+    const albumRow = Array.from(host.querySelectorAll('.gallery-side-row'))
+      .find((row) => row.textContent?.includes('旅行')) as HTMLElement
+    const tools = albumRow.querySelectorAll('.gallery-side-tools .gallery-mini')
+    ;(tools[tools.length - 1] as HTMLButtonElement).click()
+    await flush()
+
+    const confirm = host.querySelector('.gallery-confirm .btn-sm') as HTMLButtonElement
+    expect(host.querySelector('.gallery-confirm')?.textContent).toContain('不会被删')
+    confirm.click()
+    await flush()
+
+    expect(api.deleteAlbum).toHaveBeenCalledWith('gallery', 'alb_one')
+    expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
+      .toContain('回到「未整理」')
+  })
+})

@@ -1,0 +1,293 @@
+import { createApp } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import * as knowledgeApi from '../src/api/knowledge'
+import type { KnowledgeLibrary } from '../src/api/knowledge'
+import KnowledgeLibrariesCard from '../src/views/settings/KnowledgeLibrariesCard.vue'
+
+vi.mock('../src/api/client', async () => {
+  const actual = await vi.importActual<typeof import('../src/api/client')>('../src/api/client')
+  return { ...actual, apiRequest: vi.fn() }
+})
+
+vi.mock('../src/api/knowledge', async () => {
+  const actual = await vi.importActual<typeof import('../src/api/knowledge')>('../src/api/knowledge')
+  return {
+    ...actual,
+    listLibraries: vi.fn(),
+    getLibraryIndex: vi.fn(),
+    createLibrary: vi.fn(),
+    updateLibrary: vi.fn(),
+    deleteLibrary: vi.fn(),
+    restoreLibrary: vi.fn(),
+    rebuildLibraryIndex: vi.fn(),
+  }
+})
+
+const api = vi.mocked(knowledgeApi)
+
+const DEFAULT_LIB: KnowledgeLibrary = {
+  library_id: 'default',
+  name: '默认知识库',
+  type: 'mixed',
+  type_label: '混合',
+  builtin: 'default',
+  source_kind: 'upload',
+  status: 'active',
+  ai_access: true,
+  revision: 4,
+  updated_at: '2026-12-01T00:00:00Z',
+  embedding: { inherited: true, display: '跟随全局', space_id: 'sp_1' },
+  index: {
+    state: 'ready',
+    documents: 3,
+    failed_documents: 0,
+    chunks: 8,
+    vectors: 8,
+    missing_vectors: 0,
+  },
+}
+
+const DIARY_LIB: KnowledgeLibrary = {
+  library_id: 'diary',
+  name: '日记',
+  type: 'text',
+  builtin: 'diary',
+  source_kind: 'diary',
+  status: 'active',
+  ai_access: false,
+  revision: 1,
+  index: {
+    state: 'partial',
+    documents: 12,
+    failed_documents: 0,
+    chunks: 40,
+    vectors: 30,
+    missing_vectors: 10,
+  },
+}
+
+const NOTES_LIB: KnowledgeLibrary = {
+  library_id: 'lib_abc',
+  name: '读书笔记',
+  description: '读书摘录',
+  type: 'text',
+  builtin: null,
+  source_kind: 'upload',
+  status: 'active',
+  ai_access: false,
+  revision: 2,
+  index: {
+    state: 'empty',
+    documents: 0,
+    failed_documents: 0,
+    chunks: 0,
+    vectors: 0,
+    missing_vectors: 0,
+  },
+}
+
+const ARCHIVED_LIB: KnowledgeLibrary = {
+  library_id: 'lib_gone',
+  name: '旧库',
+  type: 'text',
+  builtin: null,
+  source_kind: 'upload',
+  status: 'archived',
+  ai_access: false,
+  revision: 5,
+}
+
+function mount(): { host: HTMLElement; vm: any } {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const vm = createApp(KnowledgeLibrariesCard).mount(host)
+  return { host, vm }
+}
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) await Promise.resolve()
+}
+
+function seed(libraries: KnowledgeLibrary[] = [DEFAULT_LIB, DIARY_LIB, NOTES_LIB]): void {
+  api.listLibraries.mockResolvedValue({
+    default_library_id: 'default',
+    libraries,
+    count: libraries.length,
+  })
+  api.getLibraryIndex.mockImplementation(async (libraryId: string) => {
+    const row = libraries.find((item) => item.library_id === libraryId)
+    return row?.index ?? {
+      state: 'empty',
+      documents: 0,
+      failed_documents: 0,
+      chunks: 0,
+      vectors: 0,
+      missing_vectors: 0,
+    }
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  seed()
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('知识库管理卡', () => {
+  it('列出内置三库与自建库，并显示类型/索引/AI 访问', async () => {
+    const { host } = mount()
+    await flush()
+
+    expect(api.listLibraries).toHaveBeenCalledWith({ includeIndex: true, includeArchived: true })
+    expect(host.textContent).toContain('默认知识库')
+    expect(host.textContent).toContain('日记')
+    expect(host.textContent).toContain('读书笔记')
+    expect(host.textContent).toContain('已就绪')
+    expect(host.textContent).toContain('AI 可读')
+  })
+
+  it('内置库不可删除、日记库只读（无编辑入口、无重建入口）', async () => {
+    const { host } = mount()
+    await flush()
+
+    const diaryRow = host.querySelector('[data-library-id="diary"]') as HTMLElement
+    diaryRow.click()
+    await flush()
+
+    expect(host.textContent).toContain('由日记页驱动')
+    expect(host.querySelector('[data-testid="library-edit"]')).toBeNull()
+    expect(host.querySelector('[data-testid="library-delete"]')).toBeNull()
+    expect(host.querySelector('[data-testid="library-rebuild"]')).toBeNull()
+  })
+
+  it('默认库：可编辑、可改 AI 访问（PATCH 带 ai_access）', async () => {
+    api.updateLibrary.mockResolvedValue({ ...DEFAULT_LIB, ai_access: false })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="default"]') as HTMLElement).click()
+    await flush()
+    const toggle = host.querySelector('[data-testid="library-ai-access"]') as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+    toggle.checked = false
+    toggle.dispatchEvent(new Event('change'))
+    await flush()
+
+    expect(api.updateLibrary).toHaveBeenCalledWith('default', { ai_access: false })
+    expect(host.querySelector('[data-testid="library-notice"]')?.textContent)
+      .toContain('已关闭 AI')
+  })
+
+  it('新建知识库提交名称/说明/类型并选中新库', async () => {
+    api.createLibrary.mockResolvedValue({ ...NOTES_LIB, library_id: 'lib_new', name: '新库' })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="library-create-open"]') as HTMLButtonElement).click()
+    await flush()
+    const inputs = host.querySelectorAll('[data-testid="library-create-form"] input')
+    ;(inputs[0] as HTMLInputElement).value = '新库'
+    ;(inputs[0] as HTMLInputElement).dispatchEvent(new Event('input'))
+    ;(inputs[1] as HTMLInputElement).value = '放论文'
+    ;(inputs[1] as HTMLInputElement).dispatchEvent(new Event('input'))
+    ;(host.querySelector('[data-testid="library-create-submit"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+
+    expect(api.createLibrary).toHaveBeenCalledWith({
+      name: '新库', description: '放论文', type: 'text',
+    })
+    expect(host.querySelector('[data-testid="library-notice"]')?.textContent).toContain('已创建')
+  })
+
+  it('删除库要二次确认，确认后走软删除', async () => {
+    api.deleteLibrary.mockResolvedValue({ deleted: true })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="lib_abc"]') as HTMLElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="library-delete"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.deleteLibrary).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('软删除')
+    ;(host.querySelector('[data-testid="library-delete-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.deleteLibrary).toHaveBeenCalledWith('lib_abc')
+    expect(host.querySelector('[data-testid="library-notice"]')?.textContent)
+      .toContain('可恢复')
+  })
+
+  it('已删除的库显示恢复入口，恢复后提示 AI 访问仍关闭', async () => {
+    seed([DEFAULT_LIB, ARCHIVED_LIB])
+    api.restoreLibrary.mockResolvedValue({ ...ARCHIVED_LIB, status: 'active' })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="lib_gone"]') as HTMLElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="library-restore"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.restoreLibrary).toHaveBeenCalledWith('lib_gone')
+    expect(host.querySelector('[data-testid="library-notice"]')?.textContent)
+      .toContain('AI 访问仍保持关闭')
+  })
+
+  it('重建索引要二次确认，并把模式传给服务端（只影响该库）', async () => {
+    api.rebuildLibraryIndex.mockResolvedValue({
+      job_id: 'kjob_1',
+      library_id: 'default',
+      mode: 'full',
+      state: 'queued',
+      processed: 0,
+      total: 8,
+    })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="default"]') as HTMLElement).click()
+    await flush()
+    const mode = host.querySelector('.library-mode') as HTMLSelectElement
+    mode.value = 'full'
+    mode.dispatchEvent(new Event('change'))
+    ;(host.querySelector('[data-testid="library-rebuild"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.rebuildLibraryIndex).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('只影响这个库')
+    ;(host.querySelector('[data-testid="library-rebuild-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.rebuildLibraryIndex).toHaveBeenCalledWith('default', 'full')
+  })
+
+  it('库内还有资料时提示改类型需要先移空', async () => {
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="default"]') as HTMLElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="library-edit"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(host.querySelector('[data-testid="library-edit-form"]')?.textContent)
+      .toContain('改类型需要先把资料移空')
+  })
+
+  it('向量模型显示「跟随全局」（不做逐库选择）', async () => {
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="default"]') as HTMLElement).click()
+    await flush()
+
+    expect(host.textContent).toContain('跟随全局')
+  })
+})

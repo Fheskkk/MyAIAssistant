@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router'
 
 import { connectionState, type ConnectionState } from '../stores/connection'
 
-export type AppSection = 'chat' | 'memory' | 'diary' | 'accounting' | 'soul' | 'settings' | 'companion'
+export type AppSection = 'chat' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'soul' | 'settings' | 'companion'
 
 defineProps<{ active: AppSection }>()
 defineEmits<{ select: [section: AppSection] }>()
@@ -13,6 +13,7 @@ const navItems: Array<{ id: AppSection; label: string; icon: string; section: st
   { id: 'chat', label: '对话', icon: '💬', section: '日常' },
   { id: 'memory', label: '记忆', icon: '🧠', section: '日常' },
   { id: 'diary', label: '日记', icon: '📔', section: '日常' },
+  { id: 'gallery', label: '图库', icon: '🖼', section: '日常' },
   { id: 'accounting', label: '账本', icon: '💰', section: '日常' },
   { id: 'soul', label: '灵魂', icon: '🌙', section: '日常' },
 ]
@@ -76,8 +77,16 @@ const statusClass = computed(() => {
       ></span>
       <span class="side-status-tip" role="tooltip">{{ statusLabel }}</span>
     </div>
-    <RouterLink to="/settings" class="nav-item settings-gear" :class="{ active: active === 'settings' }" aria-label="系统配置" :aria-current="active === 'settings' ? 'page' : undefined">
-      <span class="nav-icon">⚙</span><span class="nav-label">系统配置</span>
+    <!-- A9b：设置入口按已定规范只留齿轮图标、无文字；悬停/读屏给「设置」。 -->
+    <RouterLink
+      to="/settings"
+      class="nav-item settings-gear"
+      :class="{ active: active === 'settings' }"
+      title="设置"
+      aria-label="设置"
+      :aria-current="active === 'settings' ? 'page' : undefined"
+    >
+      <span class="nav-icon">⚙</span>
     </RouterLink>
   </div>
 </template>

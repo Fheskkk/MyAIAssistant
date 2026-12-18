@@ -61,6 +61,7 @@ import { audioWorkletSupported } from '../composables/useAudioCapture'
 import { useVoiceSession } from '../composables/useVoiceSession'
 import ErrorBanner from '../components/ErrorBanner.vue'
 import AuthedImage from '../components/AuthedImage.vue'
+import SaveToGalleryButton from '../components/gallery/SaveToGalleryButton.vue'
 import RunStopButton from '../components/RunStopButton.vue'
 import BackgroundTaskPanel from '../components/BackgroundTaskPanel.vue'
 import { useRunControl } from '../composables/useRunControl'
@@ -1912,18 +1913,24 @@ onUnmounted(() => {
                   <!-- 图片气泡（assetKind=image → assets 逐条缩略图；
                        缺省走下方语音占位条） -->
                   <div v-if="msg.assetKind === 'image'" class="tool-assets chat-image-assets">
-                    <button
+                    <div
                       v-for="astId in msg.assets || []"
                       :key="astId"
-                      type="button"
-                      class="tool-asset-link"
-                      data-testid="chat-image-asset"
-                      :data-asset-id="astId"
-                      :aria-label="`查看图片（${astId}）`"
-                      @click="openAssetPreview(assetSrc(astId))"
+                      class="chat-image-cell"
                     >
-                      <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
-                    </button>
+                      <button
+                        type="button"
+                        class="tool-asset-link"
+                        data-testid="chat-image-asset"
+                        :data-asset-id="astId"
+                        :aria-label="`查看图片（${astId}）`"
+                        @click="openAssetPreview(assetSrc(astId))"
+                      >
+                        <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
+                      </button>
+                      <!-- A9b：聊天图片不自动进图库；这里是唯一显式入口（长期保存 vs 仅本轮） -->
+                      <SaveToGalleryButton :asset-id="astId" />
+                    </div>
                   </div>
                   <template v-else>
                   <button
@@ -2109,18 +2116,23 @@ onUnmounted(() => {
               <!-- 图片气泡（assetKind=image → assets 逐条缩略图；
                    缺省走下方语音占位条） -->
               <div v-if="msg.assetKind === 'image'" class="tool-assets chat-image-assets">
-                <button
+                <div
                   v-for="astId in msg.assets || []"
                   :key="astId"
-                  type="button"
-                  class="tool-asset-link"
-                  data-testid="chat-image-asset"
-                  :data-asset-id="astId"
-                  :aria-label="`查看图片（${astId}）`"
-                  @click="openAssetPreview(assetSrc(astId))"
+                  class="chat-image-cell"
                 >
-                  <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
-                </button>
+                  <button
+                    type="button"
+                    class="tool-asset-link"
+                    data-testid="chat-image-asset"
+                    :data-asset-id="astId"
+                    :aria-label="`查看图片（${astId}）`"
+                    @click="openAssetPreview(assetSrc(astId))"
+                  >
+                    <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
+                  </button>
+                  <SaveToGalleryButton :asset-id="astId" />
+                </div>
               </div>
               <template v-else>
               <button

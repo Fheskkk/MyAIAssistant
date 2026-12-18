@@ -5,12 +5,15 @@
  * 普通提炼记忆已退场，本页只做状态与授权，不做对话原文搜索：
  * - 对话原文库说明（收录什么/不收录什么）+ GET /recall/status 的
  *   conversation_index 索引状态（键缺席时明确显示「状态不可用」，不展示 0）；
- * - 知识库 AI 访问授权卡（KnowledgeLibraryAccessCard）；
+ * - 知识库列表与详情（KnowledgeLibrariesCard：内置三库 + 自建库的外观、类型、
+ *   AI 访问、索引状态、新建/改名/改类型/软删除/恢复/按库重建）；
+ * - 知识库 AI 访问授权卡（KnowledgeLibraryAccessCard，与新卡是同一开关）；
  * - 知识资料页签（KnowledgeFilesCard：上传、处理状态、摘要与删除）。
  */
 import { onMounted, ref } from 'vue'
 import { apiRequest } from '../api/client'
 import KnowledgeFilesCard from './settings/KnowledgeFilesCard.vue'
+import KnowledgeLibrariesCard from './settings/KnowledgeLibrariesCard.vue'
 import KnowledgeLibraryAccessCard from './settings/KnowledgeLibraryAccessCard.vue'
 
 interface ConversationIndexStatus {
@@ -70,6 +73,8 @@ onMounted(() => {
           <span v-if="conversationIndex.pending_messages">（有新消息尚待处理）</span>
         </div>
       </section>
+
+      <KnowledgeLibrariesCard />
 
       <KnowledgeLibraryAccessCard />
 
