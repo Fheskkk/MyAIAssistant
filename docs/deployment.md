@@ -1,0 +1,94 @@
+# 部署与备份
+
+## 生产运行目录
+
+生产部署建议使用专用克隆，把数据、日志、覆盖层与 `.env` 放在代码仓库之外。支持两种配置方式：
+
+1. **简单统一目录（推荐）**：在服务进程环境中设置 `ASSISTANT_PROFILE=prod` 和 `ASSISTANT_RUNTIME_DIR=/path/to/assistant-runtime`。程序使用其中的 `.env`、`configs/`、`data/`、`logs/`，无需逐项配置四个路径。该变量决定 `.env` 的位置，应写在 systemd `Environment=` 或容器环境等进程级配置中，不能只写在它所定位的 `.env` 内。
+2. **高级分离目录**：分别显式设置 `ASSISTANT_DATA_DIR`、`ASSISTANT_LOG_DIR`、`ASSISTANT_LOCAL_CONFIG_DIR`、`ASSISTANT_ENV_FILE`，并保持各组件互不嵌套。
+
+无论哪种方式，都应以**实际运行后端的用户**初始化并授权整个运行目录，例如：
+
+```bash
+sudo mkdir -p /path/to/assistant-runtime
+sudo chown -R assistant:assistant /path/to/assistant-runtime
+sudo -u assistant python -m src.common.config_lifecycle init --env
+sudo -u assistant python -m src.common.config_lifecycle check
+```
+
+`check` 会真实探测 `secrets.local.yaml`、`models.local.yaml` 和 `speech.local.yaml` 的原子写入能力，不要求 `.env` 可写。不要使用 `chmod 777`；如果日志提示 `PermissionError`、`EROFS` 或 `EBUSY`，请检查服务用户、配置目录权限、只读文件系统和挂载方式。容器部署应挂载**整个运行目录**或它的 `configs/` 父目录；`.env` 可单独只读挂载，但 secrets 与覆盖层所在目录必须允许“临时文件 + rename”原子替换。
+
+## 运维命令面
+
+生产部署准备（升级到批准提交、部署前快照与回滚）使用只读的运维命令面 `scripts/delivery.py`：它只体检、打印步骤和做快照，不会自动部署，也不会启动或停止服务。子命令逐条独立，占位值经带守卫的 shell 变量传入（未设置即报错退出，不会拼出半截命令）：
+
+```bash
+python scripts/delivery.py doctor --frontend
+```
+
+```bash
+: "${TARGET_SHA:?设置为批准的提交号（十六进制）}"
+python scripts/delivery.py plan --target "$TARGET_SHA"
+```
+
+```bash
+: "${SNAPSHOT_PARENT:?设置为已存在的快照父目录绝对路径（仓库外）}"
+python scripts/delivery.py snapshot --service-stopped --dest "$SNAPSHOT_PARENT"
+```
+
+```bash
+: "${SNAPSHOT_DIR:?设置为 snapshot 输出的快照目录}"
+python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
+```
+
+`plan` / `snapshot` 面向生产身份。部署前快照的 `local-config` 组件会包含 `secrets.local.yaml`，供回滚使用；恢复旧代码前请确认密钥引用与快照配套。
+
+## 备份与恢复
+
+- `scripts/backup.py` 普通模式只是文件镜像，不含 PostgreSQL；日常定时备份使用 `scripts/scheduled_joint_backup.py`（包含 PostgreSQL 逻辑备份、包校验与保留期），需要部署者自行用 cron、systemd 定时器或其他调度工具定时运行，参数与运行规则见[联合备份与干净环境恢复](../deploy/backup-restore.md)。
+- 切换或回滚前使用停写联合备份（PostgreSQL/pgvector、本地资产目录、日记原文、`avatars/`、服务端身份、非密钥配置、`soul/` / `state/` / 历史版本目录与账本 SQLite）：
+
+  ```bash
+  python scripts/backup.py --joint --root data --configs configs --out /path/to/joint-backup
+  python scripts/restore.py --backup /path/to/joint-backup --root data-restored   # 只校验
+  python scripts/restore.py --backup /path/to/joint-backup --root data-restored --apply
+  ```
+
+- 只有事件链、投影滞后、被引用资产、RAG golden query、向量空间、任务读模型、当前形象、账本、配置、头像与身份等对账项全部通过，才会写 `restore-complete.json`；失败不写成功标记。
+- 备份包不包含 `.env`、`*.local.yaml` 与任何模型运行密钥，恢复后需按 `.env.example` 重新配置密钥与本机差异。每日在线备份不停服务，本地文件与数据库之间可能存在秒级跨介质偏差；严格一致的备份请使用停写流程。
+- 完整备份格式、恢复步骤、失败停止条件与逐项对账说明见[deploy/backup-restore.md](../deploy/backup-restore.md)。
+
+## 存储与监测
+
+- **事件存储**：PostgreSQL 是唯一运行时权威。文字会话、工具事件、事务 outbox 和会话读模型写入 PostgreSQL；`/sessions` 与 `/history/{session_id}` 查询投影，`/monitor/eventstream` 从 PostgreSQL 聚合。
+- **资产目录**：统一保存在 `data/assets/`，按类型与资产 ID 分片，目录即权威：
+
+  ```text
+  data/assets/
+  ├── image/<id前2位>/<id第3-4位>/ast_<id>.<ext>
+  ├── audio/<id前2位>/<id第3-4位>/ast_<id>.<ext>
+  ├── document/<id前2位>/<id第3-4位>/ast_<id>.<ext>
+  ├── other/<id前2位>/<id第3-4位>/ast_<id>.<ext>
+  ├── incoming/    # 未完成写入，不对外读取
+  └── trash/       # 删除后移入，不直接物理销毁
+  ```
+
+  `ast_` ID、事件引用和 `/assets/{ast_id}` 保持不变；原始文件名只作为知识文档元数据。只读盘点分类数量、重复 ID、非法路径、incoming 与 trash（不自动删除文件）：
+
+  ```bash
+  python scripts/reconcile_assets.py --root data
+  ```
+
+- **音频资产**：STT 原始录音、实时语音 WAV 与 TTS 单句音频走同一资产落盘步骤；资产落盘失败只丢音频，文本回答与消息主路保留，不生成伪造资产引用。
+- **知识资料**：原件保存在本地资产目录，PostgreSQL 保存文档、版本、提取文本、chunk 与向量；对话上传的永久资料、会话临时件与长期文件按 `scope` 区分。
+- **监测**：设置页「监测」通过 `GET /monitor/storage` 显示 PostgreSQL、pgvector、投影状态、本地资产目录和当前权威后端；`GET /monitor/tasks` 显示任务运行摘要；语音块显示持久化成功/失败计数与 `persist_ms` p50/p90 分位；`GET /monitor/eventstream` 提供事件流聚合。
+
+## 发布通道与版本号
+
+桌面客户端（Windows）与安卓客户端（APK）均从 GitHub Releases 下载安装包：
+
+- **正式版（`Latest`）**：同时包含 PC 安装包与安卓 APK；桌面端通过仓库 `updates/latest.json` 自动检查更新并校验签名，安卓端通过正式发布时生成并提交到 `updates/` 的安卓更新清单检查更新并拉起系统安装器。
+- **开发版预发布（`dev` Pre-release）**：主分支每次推送通过 CI 后自动构建并覆盖更新，供提前体验测试，不影响正式版 `Latest` 与自动更新通道。
+- **版本号**：后端（`src/version.py`）、PC（`frontend/src-tauri/tauri.conf.json` 等）、安卓（`mobile/android/app/build.gradle` 等）各自独立维护三段式 `X.Y.Z`；后端可通过 `GET /version` 查询当前版本。
+- 发布说明分端记录在 [服务器](changelogs/server.md)、[PC](changelogs/pc.md)、[安卓](changelogs/android.md)。
+- 正式安装包和签名产物只由 GitHub Actions 生成；CI 不向服务器推送代码，也不执行服务器部署。

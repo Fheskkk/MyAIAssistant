@@ -1,0 +1,113 @@
+# 配置说明
+
+## 配置分层
+
+| 层 | 文件 | 入库 | 用途 |
+|---|---|---|---|
+| 默认层 | `configs/*.yaml`（models / speech / image / backup / mcp / memory / proactive / companion / knowledge 等） | 是 | 出厂通用形态，克隆即用 |
+| 本机覆盖层 | `configs/*.local.yaml`（或 `ASSISTANT_LOCAL_CONFIG_DIR` 指定目录） | 否（gitignored） | 你的 provider 绑定、备份路径等差异键；只保存密钥引用 |
+| 启动密钥层 | `.env`（或 `ASSISTANT_ENV_FILE`）/ 进程环境变量 | 否（gitignored） | 管理员维护的静态 Provider Key、API Token 与部署参数；应用只读 |
+| 运行时密钥层 | `ASSISTANT_LOCAL_CONFIG_DIR/secrets.local.yaml` | 否（gitignored，`0600`） | 客户端新增/更换的 LLM、语音 Provider Key；不进入 `os.environ` |
+
+装载优先级：显式参数 > 环境变量 > `.local` 覆盖 > 入库默认。覆盖语义按家族不同：models / speech / image 的 `config_version: 1` 覆盖层逐层继承出厂默认（只写差异键），backup / memory / proactive / knowledge 逐键覆盖，companion 逐键叠加，mcp 按服务名合并。
+
+覆盖层不入库，所以 `git pull` 不会改写你的覆盖层文件；每次更新后运行：
+
+```bash
+python -m src.common.config_lifecycle check
+```
+
+确认各配置版本与格式有效。
+
+## 密钥管理
+
+- 密钥只写在 gitignored 的 `.env`（编辑器直接编辑，权限 `0600`），或由管理员通过进程环境变量注入；YAML 配置里只写 `${ENV_VAR}` 引用。
+- `.env` 可对服务进程只读。桌面端设置新增渠道或更换 Key 时，应用只原子更新 `secrets.local.yaml`，并在 `models.local.yaml` / `speech.local.yaml` 写 `api_key_ref: runtime:providers/<name>` 或 `runtime:speech/<name>`；`api_key` 与 `api_key_ref` 互斥。
+- 管理员预置的 `api_key: ${OPENAI_API_KEY}` 等环境引用继续有效，不会被批量复制或删除；只有客户端主动修改该渠道 Key 时才改为 `runtime:` 引用。普通 URL、模型、角色和参数修改不读取或改写运行时密钥。
+- `check` 与 `scripts/delivery.py doctor` 会真实探测 `secrets.local.yaml`、`models.local.yaml` 和 `speech.local.yaml` 的原子写入能力，不要求 `.env` 可写。不要使用 `chmod 777`；如果日志提示 `PermissionError`、`EROFS` 或 `EBUSY`，请检查服务用户、配置目录权限、只读文件系统和挂载方式。
+- 联合备份默认排除 `secrets.local.yaml`；部署前快照的 `local-config` 组件会完整纳入该文件，用于回滚。
+
+## 模型与密钥
+
+默认配置 `configs/models.yaml` 提供出厂模型绑定：
+
+- `providers`：厂商与 OpenAI 兼容接口地址，默认预置 `openai`、`dashscope`，密钥分别引用 `.env` 中的 `OPENAI_API_KEY`、`DASHSCOPE_API_KEY`。
+- `roles`：全局角色到模型的绑定，例如 `chat`（对话）、`soul_refine`（灵魂提炼）、`soul_review`（灵魂修改复核）、`compress`（上下文压缩）、`injection_guard`（注入检测）、`task_runner`（定时任务）、`vision`（图片理解，出厂缺席）、`embedding`（检索向量，需显式绑定）、`rerank`（检索精排，可选）。
+- `budgets`：各角色的最大输出 token 与超时，缺省使用程序内置值。
+
+**首次启动前必须绑定 `roles.embedding`**。后端只使用 PostgreSQL/pgvector 检索，没有本地默认 embedding 模型；`embedding` 缺席、渠道悬空或密钥缺失时，后端会拒绝启动（不会静默降级到对话模型）。在 `configs/models.local.yaml` 写差异键即可，例如：
+
+```yaml
+config_version: 1
+roles:
+  chat: openai/gpt-4o
+  embedding: openai/text-embedding-3-small
+```
+
+同时在 `.env` 中填写 `OPENAI_API_KEY`。如果使用其他服务商，请把 `providers` 中对应渠道的 `base_url` / `api_key` 与 `roles` 一并写进覆盖层，并设置相应环境变量。可先运行 `python -m src.common.config_lifecycle check` 检查键名和缺失变量。
+
+后端启动后，桌面端「设置 → 模型设置」提供可视化配置：模型渠道、模型库、用途绑定、向量空间管理与重排开关。更换 embedding 模型后，在新向量空间构建完成进度可查看，并可切换；旧空间归档只读保留。
+
+## 知识库与检索
+
+- 全局检索与生成默认值在 `configs/knowledge.yaml` 的 `knowledge.retrieval` / `knowledge.generation`；`knowledge.libraries.<library_id>` 可按知识库覆盖差异键（例如关闭 rerank、限制 top_k、绑定独立生成角色与提示词）。
+- 聊天输入区可选择知识库范围；未选择时使用全局默认，并且只在已授权 AI 访问的库内检索。AI 访问授权在桌面端「记忆」页逐库管理，新建或新上传到的库默认不授权。
+- 上传资料时可指定 `library_id`（缺省 `default`）；对话临时件与长期资料由服务端按 `scope` 区分，清理与转长期在同一事务面完成。
+- embedding 调用不可用时，检索降级为关键词检索；单个向量空间不可用时同样降级为同一 PostgreSQL 文本的关键词检索。
+- 手动重建对话原文索引：`python -m src.main --reindex-conversations`。
+
+## 渠道与可选组件
+
+### 飞书
+
+设置 `ASSISTANT_ENABLE_FEISHU=1`，并在 `.env` 中填写：
+
+- `ASSISTANT_FEISHU_APP_ID` / `ASSISTANT_FEISHU_APP_SECRET`：飞书应用凭证。
+- `ASSISTANT_FEISHU_ENCRYPT_KEY`：仅接收事件回调（webhook 入站）时需要，用于签名校验；留空则入站事件一律验签失败被拒（主动推送仍可用）。
+- `ASSISTANT_FEISHU_OPEN_ID`：主动推送的默认收件人。
+- 监听地址与端口由 `ASSISTANT_FEISHU_HOST` / `ASSISTANT_FEISHU_PORT` 控制。
+
+未启用飞书时保持空值即可。其余环境变量说明见 `.env.example` 注释。
+
+### MCP 服务
+
+- 连接真实 stdio MCP server 时安装官方 SDK：`python -m pip install "mcp>=1.0,<3.0"`（仅此场景需要）。
+- server 声明见 `configs/mcp.yaml` 注释示例；出厂为空表，不改变默认行为。
+- 添加、启停、删除通过桌面端「设置 → MCP」面板完成，写入本机覆盖层 `mcp.local.yaml`，热重扫无需重启。
+- 通过 MCP 接入的外部工具（`mcp__*`）不受知识库 AI 访问授权开关约束，它们能访问什么由各 MCP 服务自己的配置决定。
+
+### Live2D 形象
+
+- 形象模块出厂关闭（`configs/companion.yaml` 中 `enabled: false`）。启用时在设置页切换到一个形象，也可在本机覆盖层 `configs/companion.local.yaml` 设置 `enabled: true` 与 `active_skin`（当前形象的 id，对应 `<数据根>/avatars/<id>/` 目录）。
+- 形象运行库 Live2D Cubism Core 因许可约束不入库。可用脚本下载到 gitignored 目录：
+
+  ```bash
+  python scripts/fetch_live2d_assets.py
+  ```
+
+  下载前请自行确认 Live2D Cubism SDK 的许可条款。脚本只下载运行库，不提供形象模型。
+- 设置页可扫描 `<数据根>/avatars/<id>/` 目录并切换形象；也可在设置页导入 ZIP（会自动校验路径、条目数、大小与压缩比）。详细行为见[功能说明](features.md#桌面形象live2d)。
+
+### 品牌、头像与名称
+
+- 头像上传存于 `<数据根>/brand/`（`brand.json` 与 `<名字>-头像.png`），仓库自带的默认头像位于 `configs/brand.example/`。
+- 名称权威记录在 `<数据根>/state/identity_names.json`；改名入口为桌面端设置「外观」页名称卡（`PUT /config/brand/names`），模型不提供改名工具。
+
+## 环境变量速查
+
+| 变量 | 作用 |
+|---|---|
+| `ASSISTANT_ENABLE_WEB` | 设为 `1` 启用 HTTP/WebSocket 服务（桌面与安卓连接所需） |
+| `ASSISTANT_WEB_HOST` / `ASSISTANT_WEB_PORT` | Web 监听地址与端口，默认 `127.0.0.1:8800` |
+| `ASSISTANT_API_TOKEN` | Web/WS 访问令牌；未设置时只允许本机 loopback 访问 |
+| `ASSISTANT_WEB_CORS_ORIGINS` | 精确 origin 白名单，逗号分隔；桌面端需 `http://tauri.localhost`，安卓端需 `http://localhost` |
+| `ASSISTANT_HEADLESS` / `ASSISTANT_TERMINAL` | `ASSISTANT_HEADLESS=1` 或 `ASSISTANT_TERMINAL=0` 关闭终端 stdin 感官，systemd/容器/后台运行应设置 |
+| `ASSISTANT_ENABLE_FEISHU` | 设为 `1` 启用飞书渠道 |
+| `ASSISTANT_PROFILE` | 运行身份：`dev`（默认）、`test`、`prod` |
+| `ASSISTANT_RUNTIME_DIR` | 统一运行目录；未单独指定时派生 `.env`、`configs/`、`data/`、`logs/` |
+| `ASSISTANT_POSTGRES_DSN` | PostgreSQL 连接串，默认 `postgresql://assistant:assistant@127.0.0.1:55432/assistant` |
+| `ASSISTANT_POSTGRES_SCHEMA` | PostgreSQL schema，默认 `public` |
+| `OPENAI_API_KEY` / `DASHSCOPE_API_KEY` 等 | 模型厂商密钥引用对应的环境变量，具体以 `configs/models.yaml` 为准 |
+| `TAVILY_API_KEY` / `BRAVE_API_KEY` | `web_search` 联网搜索工具的主/备渠道密钥（可选，未配置时工具提示未配置；可写入 `.env` 或进程环境变量） |
+
+完整模板与注释见仓库根目录的 `.env.example`；生产目录配置见[部署与备份](deployment.md#生产运行目录)。

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Assistant Desktop",
+  "version": "0.10.0",
+  "identifier": "com.assistant.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MyAIAssistant",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 600,
+        "resizable": true,
+        "decorations": false,
+        "fullscreen": false
+      },
+      {
+        "label": "overlay",
+        "title": "Assistant Overlay",
+        "url": "index.html#/companion?mode=overlay",
+        "width": 248,
+        "height": 340,
+        "minWidth": 180,
+        "minHeight": 200,
+        "maxWidth": 800,
+        "maxHeight": 1000,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": true,
+        "fullscreen": false
+      },
+      {
+        "label": "companion-parts",
+        "title": "形象控制",
+        "url": "index.html#/companion-parts?mode=panel",
+        "width": 240,
+        "height": 360,
+        "minWidth": 220,
+        "minHeight": 240,
+        "transparent": false,
+        "decorations": false,
+        "shadow": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false,
+        "fullscreen": false
+      }
+    ],
+    "trayIcon": {
+      "id": "main",
+      "iconPath": "icons/icon.png",
+      "tooltip": "Assistant Desktop"
+    },
+    "security": {
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPDATA/resources/**/*"]
+      }
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENDQkJGRDA2RTcyRDg2NUEKUldSYWhpM25CdjI3ekdkRmV4aDJwT3N3ZUdtMDF0UjVESm5SNEVJdzRFbGg5ZW1oeFovSWxmSFcK",
+      "endpoints": [
+        "https://raw.githubusercontent.com/Fheskkk/MyAIAssistant/main/updates/latest.json"
+      ]
+    }
+  }
+}

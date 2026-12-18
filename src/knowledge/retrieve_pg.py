@@ -1,0 +1,379 @@
+"""knowledge/retrieve_pg.py ——PostgreSQL 知识 chunk 的混合检索（知识域入口）。
+
+ 我是：知识域的检索器——`knowledge_documents`/`knowledge_chunks` 为正文权威，
+pgvector 为向量召回；BM25 腿、向量腿、RRF、rerank 复用 `src/retrieval` 公共
+内核。我不是：对话原文检索——回忆过去的对话归 `src/recall/`。
+
+逐库方案：`knowledge.libraries.<id>.retrieval` 控制 BM25/向量开关、RRF、精排、
+候选与 top-k；单库查询使用该库方案，多库/全库在方案一致时复用，否则使用
+全局默认方案。逻辑库共用同一组表，不建每库 collection。
+"""
+
+from __future__ import annotations
+
+from src.knowledge.config import (
+    GenerationPlan,
+    LibraryPlan,
+    RetrievalPlan,
+    load_library_plans,
+)
+from src.retrieval import bm25 as _bm25
+from src.retrieval import (
+    Candidate,
+    RetrievalPipeline,
+    RetrievalResult,
+    RerankGate,
+)
+from src.storage.pg_vector_store import chunk_key
+
+SOURCE_KNOWLEDGE = "knowledge"
+
+
+def _knowledge_metadata(row: dict, *, space_id: str | None = None) -> dict:
+    raw = dict(row.get("metadata") or {})
+    original_source = str(raw.get("source") or "")
+    metadata = {
+        **raw,
+        "doc_id": str(row["doc_id"]),
+        "library_id": str(row["library_id"]),
+        "filename": str(row.get("filename") or raw.get("filename") or ""),
+        "chunk_index": int(row["seq"]),
+        "version": int(row["version"]),
+        "source": SOURCE_KNOWLEDGE,
+    }
+    if original_source and original_source != SOURCE_KNOWLEDGE:
+        metadata.setdefault("ingest_source", original_source)
+    if space_id:
+        metadata["space_id"] = space_id
+    return metadata
+
+
+def _library_set(library_ids) -> tuple[str, ...] | None:
+    """归一检索范围：None/空 = 全库；字符串 = 单库；其余 = 去重保序列表。"""
+    if library_ids is None:
+        return None
+    if isinstance(library_ids, str):
+        text = library_ids.strip()
+        return (text,) if text else None
+    try:
+        items = tuple(dict.fromkeys(
+            str(item).strip() for item in library_ids if str(item).strip()
+        ))
+    except TypeError:
+        return None
+    return items or None
+
+
+class PgBM25Recaller:
+    """知识 chunk 的 CJK BM25 腿（每次查询重建索引：删除/新增即时可见）。"""
+
+    name = "bm25"
+
+    def __init__(self, store, k1: float = _bm25.DEFAULT_K1,
+                 b: float = _bm25.DEFAULT_B, *, library_ids=None,
+                 space_id: str | None = None) -> None:
+        self._store = store
+        self._k1 = float(k1)
+        self._b = float(b)
+        self._library_ids = _library_set(library_ids)
+        self._space_id = space_id
+
+    def recall(self, query, k: int) -> list[dict]:
+        rows = self._store.iter_chunks()
+        if self._library_ids is not None:
+            allowed = set(self._library_ids)
+            rows = [row for row in rows if str(row["library_id"]) in allowed]
+        by_key = {
+            chunk_key(row["doc_id"], row["version"], row["seq"]): row for row in rows
+        }
+        index = _bm25.BM25Index(
+            ((key, row["text"]) for key, row in by_key.items()),
+            k1=self._k1, b=self._b,
+        )
+        return [
+            {
+                "id": key,
+                "document": by_key[key]["text"],
+                "metadata": _knowledge_metadata(
+                    by_key[key], space_id=self._space_id),
+                "score": float(score),
+            }
+            for key, score in index.search(query, k)
+        ]
+
+
+class PgVectorRecaller:
+    """知识 chunk 的 pgvector 向量腿（query 现嵌；腿异常由上层降级）。"""
+
+    name = "vector"
+
+    def __init__(self, vector_store, embedder, provider=None, *,
+                 library_ids=None) -> None:
+        self._vector_store = vector_store
+        self._embedder = embedder
+        self._provider = provider
+        self._library_ids = _library_set(library_ids)
+
+    def recall(self, query, k: int) -> list[dict]:
+        store = self._vector_store
+        embedder = self._embedder
+        if self._provider is not None:
+            store = self._provider()
+            embedder = getattr(store, "embedder", None) if store is not None else None
+        if store is None or embedder is None:
+            return []
+        vectors = embedder.embed([str(query or "")])
+        if not vectors:
+            return []
+        filters = None
+        if self._library_ids is not None:
+            if len(self._library_ids) == 1:
+                filters = {"library_id": self._library_ids[0]}
+            else:
+                filters = {"library_ids": list(self._library_ids)}
+        hits = store.search(vectors[0], k, filters=filters)
+        out: list[dict] = []
+        for hit in hits:
+            metadata = _knowledge_metadata(
+                {
+                    "doc_id": hit["metadata"].get("doc_id"),
+                    "version": hit["metadata"].get("version", 1),
+                    "seq": hit["metadata"].get("seq", hit["metadata"].get("chunk_index", 0)),
+                    "filename": hit["metadata"].get("filename"),
+                    "library_id": hit["metadata"]["library_id"],
+                    "metadata": hit["metadata"],
+                },
+                space_id=store.space_id,
+            )
+            out.append({
+                **hit,
+                "metadata": metadata,
+                "score": float(hit.get("similarity", 0.0) or 0.0),
+            })
+        return out
+
+
+class PgKnowledgeRetriever:
+    """知识库检索器：按逐库方案执行 BM25/向量 → RRF → 可选精排。
+
+    `retrieve(query, k=None, library_ids=None)`；`k` 缺省取方案 `top_k`，
+    显式 `k` 作为上限收紧。
+    """
+
+    name = "pg_knowledge"
+
+    def __init__(self, knowledge_store, vector_store=None, embedder=None, *,
+                 plans: dict[str, LibraryPlan] | None = None,
+                 plan_provider=None, reranker=None, vector_store_provider=None,
+                 rerank_enabled=None) -> None:
+        self._store = knowledge_store
+        self._vector_store = vector_store
+        self._embedder = embedder
+        self._vector_store_provider = vector_store_provider
+        self._plans = dict(plans or {})
+        self._plan_provider = plan_provider
+        self._base_reranker = reranker
+        self._rerank_enabled = rerank_enabled
+        self._last_pipeline: RetrievalPipeline | None = None
+        self._last_plan: LibraryPlan | None = None
+        self._default_pipeline = self._build_pipeline(
+            self.default_plan(), None)
+
+    # -------------------------------------------------------------- 方案解析
+
+    def plans(self) -> dict[str, LibraryPlan]:
+        """当前生效方案（构造注入优先；provider 在场时按其结果刷新）。"""
+        if self._plan_provider is not None:
+            try:
+                loaded = self._plan_provider()
+                if isinstance(loaded, dict) and loaded:
+                    self._plans = dict(loaded)
+            except Exception:  # noqa: BLE001 — 方案装载失败沿用上轮快照
+                pass
+        if not self._plans:
+            self._plans = {plan.library_id: plan for plan in load_library_plans().values()}
+        return self._plans
+
+    def default_plan(self) -> LibraryPlan:
+        plans = self.plans()
+        return plans.get("default") or LibraryPlan(
+            library_id="default", name="默认知识库",
+            retrieval=RetrievalPlan(), generation=GenerationPlan(),
+        )
+
+    def generation_plan(self, library_id: str | None) -> GenerationPlan:
+        plans = self.plans()
+        key = str(library_id or "").strip() or "default"
+        plan = plans.get(key) or plans.get("default")
+        return plan.generation if plan is not None else GenerationPlan()
+
+    def plan_for(self, library_ids=None) -> LibraryPlan:
+        """选择本次查询方案：单库用该库；多库一致时复用；否则全局默认。"""
+        ids = _library_set(library_ids)
+        plans = self.plans()
+        default = self.default_plan()
+        if not ids:
+            return default
+        if len(ids) == 1:
+            return plans.get(ids[0], default)
+        selected = [plans.get(item, default) for item in ids]
+        first = selected[0]
+        if all(item.retrieval == first.retrieval for item in selected[1:]):
+            return first
+        return default
+
+    # -------------------------------------------------------------- 索引维护
+
+    @property
+    def legs(self) -> dict:
+        pipeline = self._last_pipeline or self._default_pipeline
+        return dict(pipeline.legs)
+
+    @property
+    def space_id(self) -> str | None:
+        return self._vector_store.space_id if self._vector_store is not None else None
+
+    @property
+    def knowledge_store(self):
+        """检索所用的 PGKnowledgeStore（授权目录与 knowledge_read 续读共用）。"""
+        return self._store
+
+    def index(self) -> dict:
+        return self.reindex()
+
+    def reindex(self) -> dict:
+        """当前 ready chunk → 向量空间（增量：只 embedding 新 chunk_key）。"""
+        rows = self._store.iter_chunks()
+        vector_store = self._vector_store
+        embedder = self._embedder
+        if vector_store is None and self._vector_store_provider is not None:
+            vector_store = self._vector_store_provider()
+            embedder = getattr(vector_store, "embedder", None) if vector_store else None
+        report = {
+            "chunks": len(rows),
+            "existing": 0,
+            "embedded": 0,
+            "space_id": vector_store.space_id if vector_store else None,
+        }
+        if vector_store is None or embedder is None or not rows:
+            return report
+        existing = vector_store.existing_keys()
+        missing = [
+            row for row in rows
+            if chunk_key(row["doc_id"], row["version"], row["seq"]) not in existing
+        ]
+        report["existing"] = len(rows) - len(missing)
+        if not missing:
+            return report
+        batch_size = max(1, int(getattr(embedder, "batch_size", 64) or 64))
+        space_id = vector_store.space_id
+        embedded = 0
+        for start in range(0, len(missing), batch_size):
+            batch = missing[start:start + batch_size]
+            vectors = embedder.embed([row["text"] for row in batch])
+            chunks = [
+                {
+                    "chunk_key": chunk_key(row["doc_id"], row["version"], row["seq"]),
+                    "doc_id": row["doc_id"],
+                    "version": row["version"],
+                    "seq": row["seq"],
+                    "text": row["text"],
+                    "metadata": _knowledge_metadata(row, space_id=space_id),
+                }
+                for row in batch
+            ]
+            embedded += vector_store.upsert(chunks, vectors)
+        report["embedded"] = embedded
+        return report
+
+    # -------------------------------------------------------------- 检索面
+
+    def _build_pipeline(self, plan: LibraryPlan,
+                        library_ids) -> RetrievalPipeline:
+        recallers = []
+        space_id = self._vector_store.space_id if self._vector_store is not None else None
+        if plan.retrieval.bm25:
+            recallers.append(PgBM25Recaller(
+                self._store, plan.retrieval.bm25_k1, plan.retrieval.bm25_b,
+                library_ids=library_ids, space_id=space_id,
+            ))
+        vector_ready = self._vector_store_provider is not None or (
+            self._vector_store is not None and self._embedder is not None
+        )
+        if plan.retrieval.vector and vector_ready:
+            recallers.append(PgVectorRecaller(
+                self._vector_store, self._embedder,
+                provider=self._vector_store_provider,
+                library_ids=library_ids,
+            ))
+        reranker = None
+        if self._base_reranker is not None:
+            def _enabled(plan=plan) -> bool:
+                if not plan.retrieval.rerank:
+                    return False
+                if self._rerank_enabled is not None:
+                    return bool(self._rerank_enabled())
+                return True
+            reranker = RerankGate(self._base_reranker, _enabled)
+        return RetrievalPipeline(
+            recallers, rrf_k=plan.retrieval.rrf_k, reranker=reranker)
+
+    def _effective_k(self, plan: LibraryPlan, k) -> int:
+        top_k = max(1, int(plan.retrieval.top_k or 5))
+        if k is None:
+            return top_k
+        try:
+            return max(1, min(int(k), top_k))
+        except (TypeError, ValueError):
+            return top_k
+
+    def retrieve(self, query, k: int | None = None,
+                 library_ids=None) -> RetrievalResult:
+        ids = _library_set(library_ids)
+        plan = self.plan_for(ids)
+        pipeline = self._build_pipeline(plan, ids)
+        result = pipeline.retrieve(str(query or ""), self._effective_k(plan, k))
+        self._last_pipeline = pipeline
+        self._last_plan = plan
+        result.chain.update(
+            library_ids=list(ids) if ids else "all",
+            library_plan=plan.library_id,
+            top_k=plan.retrieval.top_k,
+        )
+        return result
+
+    def recall(self, query, k: int | None = None, library_ids=None) -> list[Candidate]:
+        ids = _library_set(library_ids)
+        plan = self.plan_for(ids)
+        pipeline = self._build_pipeline(plan, ids)
+        candidates = pipeline.recall(str(query or ""), self._effective_k(plan, k))
+        self._last_pipeline = pipeline
+        self._last_plan = plan
+        return candidates
+
+    def retrieval_status(self) -> dict:
+        pipeline = self._last_pipeline or self._default_pipeline
+        status = pipeline.status()
+        plan = self._last_plan or self.default_plan()
+        status.update(
+            plan=plan.library_id,
+            top_k=plan.retrieval.top_k,
+            bm25=plan.retrieval.bm25,
+            vector=plan.retrieval.vector,
+            rerank_enabled=plan.retrieval.rerank,
+        )
+        return status
+
+    @property
+    def last_chain(self) -> dict:
+        pipeline = self._last_pipeline or self._default_pipeline
+        return pipeline.last_chain
+
+    @property
+    def last_timings(self) -> dict:
+        pipeline = self._last_pipeline or self._default_pipeline
+        return pipeline.last_timings
+
+    def observation(self) -> dict:
+        pipeline = self._last_pipeline or self._default_pipeline
+        return pipeline.observation()

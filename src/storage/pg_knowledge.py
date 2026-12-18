@@ -1,0 +1,643 @@
+"""storage/pg_knowledge.py ——知识资料原件、提取文本与确定性 chunk 的 PostgreSQL 权威面。
+
+`/files` 上传、会话临时件与大文件域由 `knowledge.pg_collections` 写入同一组表，
+以 `scope`/`session_id`/`mode=file_search` 区分；本模块负责 /knowledge/files 的
+文档上传、版本与读面。三份权威各有唯一落点：
+- 原件字节：本地目录 AssetStore（source="knowledge"）；
+- 提取文本：knowledge_document_versions.text；
+- 确定性 chunk：knowledge_chunks（由 knowledge.chunking 生成）。
+
+重复上传按 sha256 去重：同一内容只保留一份文档/版本/chunk。解析失败、空文本、
+不支持格式与存储/数据库故障返回结构化失败并尽可能登记 failed 行，绝不留下
+status=ready 的半成品；原件已上传但 PG 写入失败时补偿删除对象。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import mimetypes
+import os
+import re
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
+
+from loguru import logger
+from psycopg.types.json import Jsonb
+
+from src.common.library import (
+    DEFAULT_LIBRARY_ID,
+    normalize_library_id,
+    valid_library_id,
+)
+from src.knowledge.chunking import chunk_doc, structured_summary
+from src.storage.file_parser import ParsedDoc, parse
+from src.storage.pg_event_store import apply_migrations
+
+_SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SUPPORTED_EXTS = frozenset({"txt", "md", "markdown", "pdf"})
+
+_DOC_COLUMNS = (
+    "doc_id, filename, content_type, ext, size, sha256, asset_id, status, error, "
+    "created_at, library_id"
+)
+_DOC_KEYS = (
+    "doc_id", "filename", "content_type", "ext", "size", "sha256", "asset_id",
+    "status", "error", "created_at", "library_id",
+)
+
+
+def knowledge_store_from_env(asset_store=None, environ=None) -> "PGKnowledgeStore | None":
+    """知识开关 → PG 实例；未设置返回 None（未经启动装配的库级使用），非法值拒绝。
+
+    启动装配已把缺省写回为 postgres，生产路径必然返回实例；构造失败向上抛，
+    由装配根执行启动失败关闭（不回退到其他存储）。
+    """
+    from src.storage import config as storage_config
+
+    config = storage_config.knowledge_postgres_config(environ)
+    if config is None:
+        return None
+    dsn, schema = config
+    return PGKnowledgeStore(dsn, schema=schema, asset_store=asset_store)
+
+
+def _ext_of(filename: str) -> str:
+    return PurePosixPath(str(filename or "")).suffix.lower().lstrip(".")
+
+
+def _stem(filename: str) -> str:
+    name = PurePosixPath(str(filename or "")).name
+    return name[: -len(_ext_of(name)) - 1] if _ext_of(name) else (name or "未命名资料")
+
+
+def _iso(value):
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def _doc_row(row) -> dict:
+    item = dict(zip(_DOC_KEYS, row))
+    item["created_at"] = _iso(item.get("created_at"))
+    return item
+
+
+def _summary(text: str, filename: str, ext: str) -> str:
+    """提取文本 → 结构化摘要（MD 保留标题层级，其余单节首句；不调 LLM）。"""
+    if ext in {"md", "markdown"}:
+        try:
+            return structured_summary(parse(text.encode("utf-8"), filename))
+        except Exception:  # noqa: BLE001 — 摘要失败不阻断读取
+            pass
+    title = _stem(filename)
+    doc = ParsedDoc(text=text, title=title, sections=[(title, text)] if text.strip() else [])
+    return structured_summary(doc)
+
+
+class PGKnowledgeStore:
+    backend = "postgres"
+
+    def __init__(self, dsn: str, *, schema: str = "public", asset_store=None) -> None:
+        if not _SCHEMA_RE.fullmatch(schema):
+            raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
+        self.dsn = dsn
+        self.schema = schema
+        self.asset_store = asset_store
+        apply_migrations(dsn, schema)
+
+    def _connect(self):
+        import psycopg
+
+        conn = psycopg.connect(self.dsn)
+        conn.execute(f'SET search_path TO "{self.schema}"')
+        return conn
+
+    # ------------------------------------------------------------------ 上传
+
+    def ingest(self, filename: str, data: bytes, content_type: str | None = None, *,
+               source: str = "upload", library_id: str | None = None) -> dict:
+        """上传入库；返回结构化结果（ready / failed），不向上抛业务失败。
+
+        `library_id` 缺省 = 默认逻辑库；非法标识只返回结构化失败，不写库。
+        """
+        name = str(filename or "").strip() or "未命名资料"
+        raw = bytes(data or b"")
+        digest = hashlib.sha256(raw).hexdigest()
+        ext = _ext_of(name)
+        content_type = content_type or mimetypes.guess_type(name)[0]
+        library = normalize_library_id(library_id)
+        if not valid_library_id(library):
+            return self._invalid(
+                name, digest, "知识库标识非法（不得为空/含路径分隔符/..）"
+            )
+
+        existing = self._existing_for_ingest(digest, library)
+        if existing is not None and existing.get("error_kind"):
+            return existing
+        if existing is not None and existing["status"] == "ready":
+            detail = self.get(existing["doc_id"]) or {}
+            return {
+                "status": "ready",
+                "duplicate": True,
+                "doc_id": existing["doc_id"],
+                "filename": existing["filename"],
+                "chunk_count": int(detail.get("chunk_count") or 0),
+                "sha256": digest,
+                "asset_id": existing.get("asset_id"),
+                "library_id": library,
+            }
+        if existing is not None:
+            try:
+                self._delete_row(existing["doc_id"])
+            except Exception as exc:  # noqa: BLE001 — 旧失败行清理失败按 PG 故障
+                return self._fail(
+                    name, raw, digest, ext, content_type, "pg_failed",
+                    f"文档元数据读取失败：{exc.__class__.__name__}",
+                    library_id=library,
+                )
+
+        if ext not in _SUPPORTED_EXTS:
+            return self._fail(
+                name, raw, digest, ext, content_type, "unsupported",
+                f"不支持的文件格式：.{ext or '未知'}（仅支持 txt/md/markdown/pdf）",
+                library_id=library,
+            )
+
+        try:
+            doc = parse(raw, name)
+        except Exception as exc:  # noqa: BLE001 — 解析失败登记可见错误
+            return self._fail(
+                name, raw, digest, ext, content_type, "parse_failed",
+                f"解析失败：{exc.__class__.__name__}",
+                library_id=library,
+            )
+        text = str(doc.text or "")
+        if not text.strip():
+            return self._fail(
+                name, raw, digest, ext, content_type, "empty_text",
+                "空文本（无可用正文）",
+                library_id=library,
+            )
+        try:
+            chunks = chunk_doc(doc)
+        except Exception as exc:  # noqa: BLE001 — 切块失败同样不伪装成功
+            return self._fail(
+                name, raw, digest, ext, content_type, "parse_failed",
+                f"切块失败：{exc.__class__.__name__}",
+                library_id=library,
+            )
+        if not chunks:
+            return self._fail(
+                name, raw, digest, ext, content_type, "empty_text",
+                "空文本（无可检索片段）",
+                library_id=library,
+            )
+        if self.asset_store is None:
+            return self._fail(
+                name, raw, digest, ext, content_type, "asset_store_missing",
+                "原件存储未装配（需要本地资产目录）",
+                library_id=library,
+            )
+
+        try:
+            asset_id = self.asset_store.save(raw, ext, source=source)
+        except Exception as exc:  # noqa: BLE001 — 本地文件失败登记可见错误
+            return self._fail(
+                name, raw, digest, ext, content_type, "storage_failed",
+                f"原件存储失败：{exc.__class__.__name__}",
+                library_id=library,
+            )
+
+        doc_id = self._doc_id(digest, library)
+        try:
+            inserted = self._persist_ready(
+                doc_id, name, content_type, ext, len(raw), digest, asset_id,
+                text, chunks, doc.title, source, library,
+            )
+        except Exception as exc:  # noqa: BLE001 — PG 失败补偿原件，且不落 ready
+            try:
+                if not self._asset_referenced(asset_id):
+                    self.asset_store.delete(asset_id)
+            except Exception as cleanup:  # noqa: BLE001 — 补偿失败只留日志
+                logger.warning(
+                    "知识原件补偿删除失败（{}）：{}",
+                    cleanup.__class__.__name__, asset_id,
+                )
+            return self._fail(
+                name, raw, digest, ext, content_type, "pg_failed",
+                f"文档元数据写入失败：{exc.__class__.__name__}",
+                library_id=library,
+            )
+
+        if not inserted:
+            existing = self._existing_by_sha(digest, library)
+            if existing is not None:
+                detail = self.get(existing["doc_id"]) or {}
+                return {
+                    "status": "ready",
+                    "duplicate": True,
+                    "doc_id": existing["doc_id"],
+                    "filename": existing["filename"],
+                    "chunk_count": int(detail.get("chunk_count") or 0),
+                    "sha256": digest,
+                    "asset_id": existing.get("asset_id"),
+                    "library_id": library,
+                }
+            return self._fail(
+                name, raw, digest, ext, content_type, "pg_failed",
+                "文档元数据写入未返回记录",
+                library_id=library,
+            )
+
+        return {
+            "status": "ready",
+            "duplicate": False,
+            "doc_id": doc_id,
+            "filename": name,
+            "chunk_count": len(chunks),
+            "sha256": digest,
+            "asset_id": asset_id,
+            "library_id": library,
+        }
+
+    def _persist_ready(self, doc_id: str, filename: str, content_type, ext: str,
+                       size: int, digest: str, asset_id: str, text: str,
+                       chunks: list[str], title: str, source: str,
+                       library_id: str = DEFAULT_LIBRARY_ID) -> bool:
+        """单事务写入文档 + 版本 + 全部 chunk；库内 sha 冲突返回 False。"""
+        with self._connect() as conn:
+            with conn.transaction():
+                row = conn.execute(
+                    f"""
+                    INSERT INTO knowledge_documents(
+                        doc_id, filename, content_type, ext, size, sha256, asset_id,
+                        status, error, library_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'ready', NULL, %s)
+                    ON CONFLICT (library_id, sha256) WHERE library_id <> 'diary' DO NOTHING
+                    RETURNING doc_id
+                    """,
+                    (doc_id, filename, content_type, ext, size, digest, asset_id,
+                     library_id),
+                ).fetchone()
+                if row is None:
+                    return False
+                conn.execute(
+                    """
+                    INSERT INTO knowledge_document_versions(doc_id, version, text, chunk_count)
+                    VALUES (%s, 1, %s, %s)
+                    """,
+                    (doc_id, text, len(chunks)),
+                )
+                for seq, chunk in enumerate(chunks):
+                    conn.execute(
+                        """
+                        INSERT INTO knowledge_chunks(doc_id, version, seq, text, metadata)
+                        VALUES (%s, 1, %s, %s, %s)
+                        """,
+                        (doc_id, seq, chunk, Jsonb({
+                            "chunk_index": seq,
+                            "filename": filename,
+                            "title": title,
+                            "source": source,
+                            "library_id": library_id,
+                        })),
+                    )
+        return True
+
+    def _invalid(self, filename: str, digest: str, message: str) -> dict:
+        """非法库标识等入参失败：不写任何行，只返回结构化失败。"""
+        return {
+            "status": "failed",
+            "duplicate": False,
+            "error_kind": "invalid_library",
+            "error": message,
+            "doc_id": "",
+            "filename": filename,
+            "chunk_count": 0,
+            "sha256": digest,
+            "asset_id": None,
+        }
+
+    def _fail(self, filename: str, data: bytes, digest: str, ext: str,
+              content_type, kind: str, message: str,
+              *, library_id: str = DEFAULT_LIBRARY_ID) -> dict:
+        """登记 failed 行（不覆盖同库已 ready 的同 sha 文档）；PG 不可用则仅返回。"""
+        doc_id = self._doc_id(digest, library_id)
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO knowledge_documents(
+                        doc_id, filename, content_type, ext, size, sha256, asset_id,
+                        status, error, library_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, NULL, 'failed', %s, %s)
+                    ON CONFLICT (library_id, sha256) WHERE library_id <> 'diary' DO UPDATE SET
+                        filename = EXCLUDED.filename,
+                        content_type = EXCLUDED.content_type,
+                        ext = EXCLUDED.ext,
+                        size = EXCLUDED.size,
+                        status = 'failed',
+                        error = EXCLUDED.error
+                    WHERE knowledge_documents.status <> 'ready'
+                    """,
+                    (doc_id, filename, content_type, ext, len(data), digest,
+                     message, library_id),
+                )
+        except Exception as exc:  # noqa: BLE001 — PG 故障时保持结构化失败即可
+            logger.warning("知识失败记录落库失败（{}）：{}", exc.__class__.__name__, filename)
+        return {
+            "status": "failed",
+            "duplicate": False,
+            "error_kind": kind,
+            "error": message,
+            "doc_id": doc_id,
+            "filename": filename,
+            "chunk_count": 0,
+            "sha256": digest,
+            "asset_id": None,
+            "library_id": library_id,
+        }
+
+    def _doc_id(self, digest: str, library_id: str = DEFAULT_LIBRARY_ID) -> str:
+        """文档 ID：默认库只由内容摘要派生，其他库再带库命名空间。"""
+        if library_id == DEFAULT_LIBRARY_ID:
+            return f"kdoc_{digest[:32]}"
+        namespace = hashlib.sha256(
+            f"{library_id}|{digest}".encode("utf-8")
+        ).hexdigest()
+        return f"kdoc_{namespace[:32]}"
+
+    def _delete_row(self, doc_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM knowledge_documents WHERE doc_id = %s", (doc_id,))
+
+    def _existing_for_ingest(self, digest: str,
+                             library_id: str = DEFAULT_LIBRARY_ID) -> dict | None:
+        """库内查重；PG 不可用时返回结构化失败哨兵（不抛到路由层）。"""
+        try:
+            return self._existing_by_sha(digest, library_id)
+        except Exception as exc:  # noqa: BLE001 — 数据库不可用 = 可见失败
+            return {
+                "status": "failed",
+                "duplicate": False,
+                "error_kind": "pg_failed",
+                "error": f"文档元数据读取失败：{exc.__class__.__name__}",
+                "doc_id": self._doc_id(digest, library_id),
+                "filename": "",
+                "chunk_count": 0,
+                "sha256": digest,
+                "asset_id": None,
+                "library_id": library_id,
+            }
+
+    def _existing_by_sha(self, digest: str,
+                         library_id: str = DEFAULT_LIBRARY_ID) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT {_DOC_COLUMNS} FROM knowledge_documents "
+                "WHERE sha256 = %s AND library_id = %s",
+                (digest, library_id),
+            ).fetchone()
+        return _doc_row(row) if row is not None else None
+
+    # ------------------------------------------------------------------ 读面
+
+    def list_documents(self) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT d.doc_id, d.filename, d.content_type, d.ext, d.size, d.sha256,
+                       d.asset_id, d.status, d.error, d.created_at, d.library_id,
+                       COALESCE(v.version, 0), COALESCE(v.chunk_count, 0)
+                FROM knowledge_documents d
+                LEFT JOIN LATERAL (
+                    SELECT version, chunk_count FROM knowledge_document_versions
+                    WHERE doc_id = d.doc_id ORDER BY version DESC LIMIT 1
+                ) v ON true
+                WHERE d.mode = 'document'
+                ORDER BY d.created_at DESC, d.doc_id
+                """
+            ).fetchall()
+        documents = []
+        for row in rows:
+            item = _doc_row(row[: len(_DOC_KEYS)])
+            item["version"] = int(row[len(_DOC_KEYS)])
+            item["chunk_count"] = int(row[len(_DOC_KEYS) + 1])
+            documents.append(item)
+        return documents
+
+    def get(self, doc_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT d.doc_id, d.filename, d.content_type, d.ext, d.size, d.sha256,
+                       d.asset_id, d.status, d.error, d.created_at, d.library_id,
+                       v.version, v.text, v.chunk_count
+                FROM knowledge_documents d
+                LEFT JOIN LATERAL (
+                    SELECT version, text, chunk_count FROM knowledge_document_versions
+                    WHERE doc_id = d.doc_id ORDER BY version DESC LIMIT 1
+                ) v ON true
+                WHERE d.doc_id = %s
+                """,
+                (doc_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            version = row[len(_DOC_KEYS)]
+            text = row[len(_DOC_KEYS) + 1]
+            chunk_count = row[len(_DOC_KEYS) + 2]
+            chunks = conn.execute(
+                "SELECT seq, text, metadata FROM knowledge_chunks "
+                "WHERE doc_id = %s AND version = %s ORDER BY seq",
+                (doc_id, version or 0),
+            ).fetchall() if version else []
+        item = _doc_row(row[: len(_DOC_KEYS)])
+        item.update(
+            version=int(version or 0),
+            chunk_count=int(chunk_count or 0),
+            summary=_summary(str(text or ""), item["filename"], item["ext"])
+            if text else "",
+            preview=str(text or "")[:800],
+            chunks=[
+                {"seq": int(seq), "text": chunk, "metadata": dict(metadata or {})}
+                for seq, chunk, metadata in chunks
+            ],
+        )
+        return item
+
+    def iter_chunks(self) -> list[dict]:
+        """全部 ready 文档的当前版本 chunk（检索/向量索引的权威读面）。
+
+        只返回 status=ready 的文档与最新版本的 chunk；已删除文档因行删除自然
+        缺席。按 doc_id/version/seq 确定性排序。
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.doc_id, c.version, c.seq, c.text, c.metadata, d.filename,
+                       d.library_id, d.scope
+                FROM knowledge_chunks c
+                JOIN knowledge_documents d ON d.doc_id = c.doc_id
+                JOIN LATERAL (
+                    SELECT max(version) AS version
+                    FROM knowledge_document_versions v
+                    WHERE v.doc_id = c.doc_id
+                ) latest ON latest.version = c.version
+                WHERE d.status = 'ready' AND d.scope = 'permanent'
+                ORDER BY c.doc_id, c.version, c.seq
+                """
+            ).fetchall()
+        return [
+            {
+                "doc_id": str(doc_id),
+                "version": int(version),
+                "seq": int(seq),
+                "text": str(text),
+                "metadata": {
+                    **dict(metadata or {}),
+                    "scope": "permanent",
+                    "library_id": str(library_id or DEFAULT_LIBRARY_ID),
+                },
+                "filename": str(filename or ""),
+                "library_id": str(library_id or DEFAULT_LIBRARY_ID),
+            }
+            for doc_id, version, seq, text, metadata, filename, library_id, _scope in rows
+        ]
+
+    # ------------------------------------------------------------------ 知识库授权读面
+
+    def permanent_library_ids(self) -> list[str]:
+        """ready 且 scope='permanent' 的文档出现过的 library_id（库目录并集来源之一）。
+
+        与 ``iter_chunks`` 同一过滤条件（status='ready' AND scope='permanent'），
+        不含会话临时文件（scope='session'）的 library_id——会话附件不是库。
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT library_id FROM knowledge_documents "
+                "WHERE status = 'ready' AND scope = 'permanent'"
+            ).fetchall()
+        return sorted({str(row[0] or DEFAULT_LIBRARY_ID) for row in rows})
+
+    def read_window(self, doc_id: str, seq: int, *, direction: str = "around",
+                    count: int = 3) -> dict | None:
+        """``knowledge_read`` 后端：当前版本里以 seq 为锚点的相邻 chunk 窗口。
+
+        只读 ``scope='permanent'`` 且 ``status='ready'`` 的文档；不存在、非法
+        direction/count 或锚点 seq 不在当前版本范围内 → None（调用方按"没有找到
+        这份资料"降级，不编造窗口）。当前版本 = ``knowledge_document_versions``
+        的 max(version)（与 ``iter_chunks`` 同一口径）。
+
+        返回 ``{doc_id, filename, library_id, scope, status, version,
+        chunk_count, chunks: [{seq, text}], has_more_before, has_more_after}``；
+        ``chunks`` 按 seq 升序，窗口范围由 direction 决定：
+        - ``before``：锚点之前至多 count 条（不含锚点）；
+        - ``after``：锚点之后至多 count 条（不含锚点）；
+        - ``around``：以锚点为中心，前后各取一半（含锚点），共至多 count 条。
+        """
+        if direction not in ("before", "after", "around"):
+            return None
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            return None
+        with self._connect() as conn:
+            doc_row = conn.execute(
+                "SELECT doc_id, filename, library_id, scope, status "
+                "FROM knowledge_documents "
+                "WHERE doc_id = %s AND status = 'ready' AND scope = 'permanent'",
+                (doc_id,),
+            ).fetchone()
+            if doc_row is None:
+                return None
+            version_row = conn.execute(
+                "SELECT max(version) FROM knowledge_document_versions WHERE doc_id = %s",
+                (doc_id,),
+            ).fetchone()
+            version = version_row[0] if version_row else None
+            if not version:
+                return None
+            chunk_count_row = conn.execute(
+                "SELECT count(*) FROM knowledge_chunks WHERE doc_id = %s AND version = %s",
+                (doc_id, version),
+            ).fetchone()
+            chunk_count = int(chunk_count_row[0]) if chunk_count_row else 0
+            anchor_row = conn.execute(
+                "SELECT 1 FROM knowledge_chunks WHERE doc_id = %s AND version = %s AND seq = %s",
+                (doc_id, version, seq),
+            ).fetchone()
+            if anchor_row is None:
+                return None
+            if direction == "before":
+                lo, hi = max(0, seq - count), seq - 1
+            elif direction == "after":
+                lo, hi = seq + 1, seq + count
+            else:
+                half = count // 2
+                lo, hi = seq - half, seq + (count - 1 - half)
+            lo = max(0, lo)
+            rows = conn.execute(
+                "SELECT seq, text FROM knowledge_chunks "
+                "WHERE doc_id = %s AND version = %s AND seq BETWEEN %s AND %s "
+                "ORDER BY seq",
+                (doc_id, version, lo, hi),
+            ).fetchall()
+        chunks = [{"seq": int(row_seq), "text": str(text)} for row_seq, text in rows]
+        return {
+            "doc_id": str(doc_row[0]),
+            "filename": str(doc_row[1] or ""),
+            "library_id": str(doc_row[2] or DEFAULT_LIBRARY_ID),
+            "scope": str(doc_row[3] or "permanent"),
+            "status": str(doc_row[4] or "ready"),
+            "version": int(version),
+            "chunk_count": chunk_count,
+            "chunks": chunks,
+            "has_more_before": bool(chunks) and chunks[0]["seq"] > 0,
+            "has_more_after": bool(chunks) and chunks[-1]["seq"] < chunk_count - 1,
+        }
+
+    # ------------------------------------------------------------------ 删除
+
+    def delete(self, doc_id: str) -> bool:
+        """删除文档（级联版本/chunk）与其在所有向量空间的向量，并尽力把原件移入资产 trash。
+
+        knowledge_chunk_vectors 没有指向 knowledge_documents/knowledge_chunks 的外键
+        （见 migrations/005_pgvector.sql），文档删除不会级联清理向量；必须在同一
+        事务内显式删除，否则会在每个向量空间（含已归档的空间）留下冒充当前内容的
+        孤儿向量。
+        """
+        with self._connect() as conn:
+            with conn.transaction():
+                row = conn.execute(
+                    "SELECT asset_id FROM knowledge_documents WHERE doc_id = %s", (doc_id,)
+                ).fetchone()
+                if row is None:
+                    return False
+                conn.execute(
+                    "DELETE FROM knowledge_chunk_vectors WHERE doc_id = %s", (doc_id,)
+                )
+                conn.execute("DELETE FROM knowledge_documents WHERE doc_id = %s", (doc_id,))
+        asset_id = row[0]
+        if asset_id and self.asset_store is not None:
+            try:
+                # 同一原件可被多个逻辑库的同内容文档共享：仍被引用则不删
+                if self._asset_referenced(asset_id):
+                    logger.info("知识原件仍被其他文档引用，保留：{}", asset_id)
+                else:
+                    self.asset_store.delete(asset_id)
+            except Exception as exc:  # noqa: BLE001 — DB 已失效语料，原件清理留日志
+                logger.warning("知识原件删除失败（{}）：{}", exc.__class__.__name__, asset_id)
+        return True
+
+    def _asset_referenced(self, asset_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM knowledge_documents WHERE asset_id = %s LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+            if row is not None:
+                return True
+            # 聊天/工具事件也可能引用同一 ast_ ID。不能仅凭知识文档已删除就
+            # 把原件移入 trash；payload JSONB 的资产数组做最小存在性检查。
+            event = conn.execute(
+                "SELECT 1 FROM events WHERE payload->'assets' ? %s LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+        return event is not None

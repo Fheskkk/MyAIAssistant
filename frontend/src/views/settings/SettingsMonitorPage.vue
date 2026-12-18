@@ -1,0 +1,681 @@
+<script setup lang="ts">
+/**
+ * SettingsMonitorPage（settings/monitor）——后台监测页。
+ *
+ * 五块只读面板，各自独立三态（约定：loading-skeleton 骨架 / empty-state 空态 /
+ * ErrorBanner 错误条——单块失败不连坐其余块）：
+ * - 事件流统计：GET /monitor/eventstream（按天分桶条形图 + 类型分布表 + 体积）；
+ * - 投影状态：GET /monitor/projections（位点/落后水位/快照物化/意图水位/节流最近放行）；
+ * - 提炼健康度：GET /monitor/refine（各管道最近落账/产出量/未销账意图/任务裁决分布）；
+ * - LLM 计量：GET /monitor/llm?window=24h|7d（按角色/模型表 + 时延分桶图）；
+ * - 主动性：GET /monitor/proactive（reason code 分布图 + 判定时间线；未开启 = 诚实标注）。
+ * - 语音：GET /monitor/speech（speech_calls.jsonl 最近 N 条：TTS/ASR
+ *   首响 p50/p90、降级率、按 mode 计数）。失败只在块内弱提示（观测增强面，不计入五块错误条）。
+ * 刷新 = 进页拉取 + 手动「刷新」钮（v1 不轮询——实时推送）。图表 = MiniBarChart
+ * 零依赖自绘。本页零写面：只发 GET。
+ */
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { apiRequest } from '../../api/client'
+import ErrorBanner from '../../components/ErrorBanner.vue'
+import MiniBarChart, { type BarItem } from '../../components/MiniBarChart.vue'
+import {
+  refineStatus,
+  refineStatusError,
+  refreshRefineStatus,
+  subscribeRefineStatus,
+  unsubscribeRefineStatus,
+} from '../../stores/refineStatus'
+import { interruptAckMs, interruptLatencyMs, lateAudioDropped, playbackMetrics } from '../../stores/voice'
+import StorageHealthCard from './StorageHealthCard.vue'
+
+interface DayRow {
+  date: string
+  count: number
+  bytes: number
+}
+interface EventstreamBody {
+  total: number
+  total_bytes: number
+  day_count: number
+  last_event_ts: string | null
+  by_type: Record<string, number>
+  days: DayRow[]
+}
+interface CursorView {
+  date: string
+  line: number
+  lag_events: number | null
+}
+interface ProjectionsBody {
+  head: { date: string; line: number } | null
+  soul_cursor: { events: CursorView | null }
+  snapshot: { present: boolean; last_applied: CursorView | null; tail_ts: string | null; mtime: string | null }
+  folded_sessions_count: number | null
+  intention: {
+    open: number | null
+    done: number | null
+    cancelled: number | null
+    watermark_event_id: string | null
+    watermark_ts: string | null
+    materialized_at: string | null
+  }
+  throttle: { fires_total: number; last_fire_per_topic: { topic_key: string; source: string | null; at: string }[] }
+}
+interface PipelineView {
+  last_run_ts: string | null
+  outputs_total: number
+  outputs_24h: number
+  outputs_7d: number
+  pending_intents?: number
+  verdicts?: Record<string, number>
+  last_skip_reason?: string | null
+}
+interface RefineBody {
+  pipelines: Record<string, PipelineView>
+}
+interface LlmStat {
+  calls: number
+  errors: number
+  error_rate: number
+  avg_latency_ms: number | null
+  out_chars: number
+  tokens: number | null
+}
+interface LlmBody extends LlmStat {
+  window: string
+  source_present: boolean
+  by_role: Record<string, LlmStat>
+  by_model: Record<string, LlmStat>
+  latency_buckets: { label: string; count: number }[]
+  scan: { files: number; lines: number; malformed_lines: number; truncated: boolean }
+}
+interface ProactiveBody {
+  enabled: boolean | null
+  interval_minutes: number | null
+  decisions_24h: { total: number; approved: number; by_reason: Record<string, number> }
+  last_allow_ts: string | null
+  next_tick_eta: string | null
+  timeline: { ts: string; approved: boolean; reason_code: string | null; topic_key: string | null }[]
+}
+
+interface SpeechStat {
+  count?: number
+  p50_first_ms: number | null
+  p90_first_ms: number | null
+  degraded_rate: number | null
+  by_mode: Record<string, number>
+}
+interface SpeechBody {
+  window: number
+  tts: SpeechStat
+  asr: SpeechStat
+  persistence?: { count: number; ok: number; failed: number; p50_ms: number | null; p90_ms: number | null }
+  playback?: PlaybackView
+  cancel?: CancelView
+}
+interface PlaybackView {
+  count: number
+  first_audio: { p50_ms: number | null; p95_ms: number | null }
+  gaps: { p50_ms: number | null; p95_ms: number | null }
+  prefetch_lag: { p50_ms: number | null; p95_ms: number | null }
+  underruns: number
+  underrun_rate: number | null
+  sequence_ok: boolean
+}
+interface CancelView {
+  count: number
+  cancel_ms: { p50_ms: number | null; p95_ms: number | null }
+  late_audio_dropped: number
+  endpoint_early_truncated: number
+  last_generation: number | null
+}
+
+type BlockKey = 'eventstream' | 'projections' | 'refine' | 'llm' | 'proactive' | 'speech'
+
+interface BlockState<T> {
+  loading: boolean
+  error: string
+  data: T | null
+}
+
+function block<T>(): BlockState<T> {
+  return reactive({ loading: false, error: '', data: null }) as BlockState<T>
+}
+
+const es = block<EventstreamBody>()
+const pj = block<ProjectionsBody>()
+const rf = block<RefineBody>()
+const lm = block<LlmBody>()
+const pa = block<ProactiveBody>()
+const sp = block<SpeechBody>()
+const storageCard = ref<{ reload: () => Promise<void> } | null>(null)
+const llmWindow = ref<'24h' | '7d'>('24h')
+
+async function load<T>(state: BlockState<T>, path: string): Promise<void> {
+  state.loading = true
+  state.error = ''
+  try {
+    state.data = await apiRequest<T>('GET', path)
+  } catch (e) {
+    state.data = null
+    state.error = e instanceof Error ? e.message : String(e)
+  } finally {
+    state.loading = false
+  }
+}
+
+const LOADERS: Record<BlockKey, () => Promise<void>> = {
+  eventstream: () => load(es, 'monitor/eventstream'),
+  projections: () => load(pj, 'monitor/projections'),
+  refine: () => load(rf, 'monitor/refine'),
+  llm: () => load(lm, `monitor/llm?window=${llmWindow.value}`),
+  proactive: () => load(pa, 'monitor/proactive'),
+  speech: () => load(sp, 'monitor/speech'),
+}
+
+const refreshing = ref(false)
+async function refreshAll(): Promise<void> {
+  refreshing.value = true
+  try {
+    const tasks = Object.values(LOADERS).map((fn) => fn())
+    if (storageCard.value) tasks.push(storageCard.value.reload())
+    await Promise.all(tasks)
+  } finally {
+    refreshing.value = false
+  }
+}
+
+function switchWindow(w: '24h' | '7d'): void {
+  if (llmWindow.value === w) return
+  llmWindow.value = w
+  void LOADERS.llm()
+}
+
+// ── 派生视图 ──
+const dayBars = computed<BarItem[]>(() =>
+  (es.data?.days ?? []).map((d) => ({ label: d.date.slice(5), value: d.count })),
+)
+const typeRows = computed(() => Object.entries(es.data?.by_type ?? {}))
+const roleRows = computed(() => Object.entries(lm.data?.by_role ?? {}))
+const modelRows = computed(() => Object.entries(lm.data?.by_model ?? {}))
+const latencyBars = computed<BarItem[]>(() =>
+  (lm.data?.latency_buckets ?? []).map((b) => ({ label: b.label, value: b.count })),
+)
+const reasonBars = computed<BarItem[]>(() =>
+  Object.entries(pa.data?.decisions_24h.by_reason ?? {}).map(([k, v]) => ({ label: REASON_LABELS[k] ?? k, value: v })),
+)
+
+// 语音：有数 = 任一侧有首响分位或 mode 计数（全 null/空表 = 空态，零伪造）
+function speechHasData(st: SpeechStat | undefined): boolean {
+  return !!st && (st.p50_first_ms !== null || Object.keys(st.by_mode ?? {}).length > 0)
+}
+const speechRows = computed(() =>
+  (['tts', 'asr'] as const)
+    .map((k) => ({ key: k, label: k === 'tts' ? 'TTS 合成' : 'ASR 转写', stat: sp.data?.[k] }))
+    .filter((r) => speechHasData(r.stat)),
+)
+const speechModeBars = computed<BarItem[]>(() =>
+  Object.entries(sp.data?.tts.by_mode ?? {}).map(([k, v]) => ({ label: MODE_LABELS[k] ?? k, value: v })),
+)
+const MODE_LABELS: Record<string, string> = { stream: 'stream 流式', whole: 'whole 整段', degraded: 'degraded 降级' }
+function fmtMs(v: number | null | undefined): string {
+  return v === null || v === undefined ? '—' : `${Math.round(v)}`
+}
+
+const PIPELINE_LABELS: Record<string, string> = {
+  soul: '灵魂提炼',
+  compressor: '上下文压缩',
+  tasks: '定时任务',
+}
+const REASON_LABELS: Record<string, string> = {
+  approved: '放行',
+  cooldown_active: '冷却',
+  source_decayed: '衰减',
+  quiet_hours: '安静',
+  no_fresh_intent: '无意图',
+  budget_exhausted: '额度',
+}
+const ROLE_LABELS: Record<string, string> = { unlabeled: '未标注（chat/任务环）' }
+
+const pipelineRows = computed(() => Object.entries(rf.data?.pipelines ?? {}))
+const refineEmpty = computed(
+  () => rf.data !== null && pipelineRows.value.every(([, p]) => p.outputs_total === 0),
+)
+
+// ── 提炼运行状态（自动同步，与顶栏徽标共享单例轮询） ──
+const RUNTIME_LABELS: Record<string, string> = {
+  soul: '灵魂提炼',
+}
+const RUNTIME_STATE_LABELS: Record<string, string> = {
+  idle: '空闲', running: '运行中', waiting: '等待中', attention: '异常',
+}
+const runtimeRows = computed(() =>
+  Object.entries(refineStatus.value?.pipelines ?? {})
+    .map(([key, p]) => ({ key, label: RUNTIME_LABELS[key] ?? key, ...p }))
+    .sort((a, b) => {
+      const order = Object.keys(RUNTIME_LABELS)
+      return order.indexOf(a.key) - order.indexOf(b.key)
+    }),
+)
+function runtimePercent(p: { processed: number; total: number | null }): number | null {
+  if (!p.total || p.total <= 0) return null
+  return Math.min(100, Math.round((p.processed / p.total) * 100))
+}
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+function fmtTs(ts: string | null | undefined): string {
+  return ts ? ts.replace('T', ' ').slice(0, 19) : '—'
+}
+function fmtCursor(c: CursorView | null): string {
+  if (!c) return '未跑过（位点缺席）'
+  return `${c.date} 第 ${c.line} 行 · 落后 ${c.lag_events ?? '?'} 条`
+}
+function fmtPct(r: number): string {
+  return `${(r * 100).toFixed(1)}%`
+}
+
+onMounted(() => {
+  for (const loader of Object.values(LOADERS)) void loader()
+  subscribeRefineStatus()
+  void refreshRefineStatus()
+})
+onUnmounted(unsubscribeRefineStatus)
+</script>
+
+<template>
+  <div class="settings-page-body monitor-page" data-testid="monitor-page">
+    <div class="settings-section">
+      <div class="flex items-center justify-between mb-3">
+        <div class="text-xs text-slate-500">只读投影 · 提炼运行状态自动同步 · 其余由事件流/状态位点/遥测日志现算，手动刷新</div>
+        <button
+          type="button"
+          class="send-btn"
+          data-testid="monitor-refresh"
+          :disabled="refreshing"
+          @click="refreshAll"
+        >
+          {{ refreshing ? '刷新中…' : '刷新' }}
+        </button>
+      </div>
+
+      <!-- ── 存储服务 ── -->
+      <StorageHealthCard ref="storageCard" />
+
+      <!-- ── 事件流统计 ── -->
+      <section class="memory-card mb-3" data-testid="monitor-block-eventstream">
+        <div class="text-sm font-semibold text-slate-200 mb-2">事件流统计</div>
+        <ErrorBanner :message="es.error" />
+        <div v-if="es.loading && !es.data" class="loading-skeleton" aria-hidden="true">
+          <div class="loading-skeleton-bar"></div>
+          <div class="loading-skeleton-line"></div>
+        </div>
+        <template v-else-if="es.data && es.data.total > 0">
+          <div class="monitor-kpis">
+            <div><span class="monitor-kpi-value" data-testid="monitor-es-total">{{ es.data.total }}</span> 条事件</div>
+            <div><span class="monitor-kpi-value">{{ es.data.day_count }}</span> 个统计日</div>
+            <div><span class="monitor-kpi-value">{{ fmtBytes(es.data.total_bytes) }}</span> 体积</div>
+            <div>最新 <span class="font-mono">{{ fmtTs(es.data.last_event_ts) }}</span></div>
+          </div>
+          <div class="text-xs text-slate-500 mb-1">
+            按天分布（最近 {{ es.data.days.length }} 个统计日）
+          </div>
+          <MiniBarChart :items="dayBars" label="事件按天分布" />
+          <table class="monitor-table mt-2" data-testid="monitor-es-types">
+            <thead><tr><th>事件类型</th><th>条数</th></tr></thead>
+            <tbody>
+              <tr v-for="[t, n] in typeRows" :key="t"><td class="font-mono">{{ t }}</td><td>{{ n }}</td></tr>
+            </tbody>
+          </table>
+        </template>
+        <div v-else-if="es.data" class="empty-state" data-testid="monitor-es-empty">事件流还是空的——第一句话落下后，这里会开始计数。</div>
+      </section>
+
+      <!-- ── 投影状态 ── -->
+      <section class="memory-card mb-3" data-testid="monitor-block-projections">
+        <div class="text-sm font-semibold text-slate-200 mb-2">投影状态</div>
+        <ErrorBanner :message="pj.error" />
+        <div v-if="pj.loading && !pj.data" class="loading-skeleton" aria-hidden="true">
+          <div class="loading-skeleton-line"></div>
+          <div class="loading-skeleton-line"></div>
+        </div>
+        <template v-else-if="pj.data && pj.data.head">
+          <table class="monitor-table" data-testid="monitor-pj-table">
+            <tbody>
+              <tr><td>事件流头</td><td class="font-mono">{{ pj.data.head.date }} 第 {{ pj.data.head.line }} 行</td></tr>
+              <tr><td>灵魂提炼位点（事件）</td><td>{{ fmtCursor(pj.data.soul_cursor.events) }}</td></tr>
+              <tr>
+                <td>会话快照</td>
+                <td>
+                  <template v-if="pj.data.snapshot.present">
+                    {{ fmtCursor(pj.data.snapshot.last_applied) }} · 物化 {{ fmtTs(pj.data.snapshot.mtime) }} · 折叠会话 {{ pj.data.folded_sessions_count ?? 0 }}
+                  </template>
+                  <template v-else>无快照（启动走全量重放）</template>
+                </td>
+              </tr>
+              <tr>
+                <td>意图视图</td>
+                <td>
+                  进行中 {{ pj.data.intention.open ?? '?' }} · 完成 {{ pj.data.intention.done ?? '?' }} · 取消 {{ pj.data.intention.cancelled ?? '?' }}
+                  · 水位 {{ fmtTs(pj.data.intention.watermark_ts) }}
+                </td>
+              </tr>
+              <tr>
+                <td>主动性节流</td>
+                <td>
+                  累计放行 {{ pj.data.throttle.fires_total }}
+                  <span v-if="pj.data.throttle.last_fire_per_topic.length">
+                    · 最近：{{ pj.data.throttle.last_fire_per_topic[0].topic_key }}（{{ fmtTs(pj.data.throttle.last_fire_per_topic[0].at) }}）
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+        <div v-else-if="pj.data" class="empty-state" data-testid="monitor-pj-empty">还没有可投影的事件——位点与水位会在第一次提炼后出现。</div>
+      </section>
+
+      <!-- ── 提炼运行状态（自动同步） ── -->
+      <section class="memory-card mb-3" data-testid="monitor-block-refine-runtime">
+        <div class="flex items-center justify-between mb-2">
+          <div class="text-sm font-semibold text-slate-200">提炼运行状态</div>
+          <div class="text-xs text-slate-500">
+            自动同步<span v-if="refineStatus?.nightly_at"> · 夜间 {{ refineStatus.nightly_at }}</span>
+          </div>
+        </div>
+        <ErrorBanner :message="refineStatusError" />
+        <table v-if="runtimeRows.length" class="monitor-table" data-testid="monitor-refine-runtime">
+          <thead><tr><th>管道</th><th>状态</th><th>进度</th><th>待处理</th><th>最近运行</th><th>备注</th></tr></thead>
+          <tbody>
+            <tr v-for="row in runtimeRows" :key="row.key">
+              <td>{{ row.label }}</td>
+              <td>
+                <span class="runtime-state" :class="`is-${row.state}`">
+                  {{ RUNTIME_STATE_LABELS[row.state] ?? row.state }}
+                </span>
+              </td>
+              <td>
+                <div v-if="row.state === 'running'" class="runtime-progress">
+                  <span v-if="runtimePercent(row) !== null" class="runtime-track" aria-hidden="true">
+                    <span class="runtime-fill" :style="{ width: `${runtimePercent(row)}%` }"></span>
+                  </span>
+                  <span class="font-mono">
+                    {{ row.processed }}<template v-if="row.total">/{{ row.total }}</template>
+                  </span>
+                </div>
+                <span v-else class="text-xs text-slate-500">—</span>
+              </td>
+              <td>{{ row.pending ?? '—' }}</td>
+              <td class="font-mono">{{ fmtTs(row.finished_at ?? row.started_at) }}</td>
+              <td class="text-xs">{{ row.message || row.error || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else-if="!refineStatus" class="empty-state" data-testid="monitor-refine-runtime-empty">状态同步中…</div>
+        <div v-else class="empty-state">还没有提炼运行记录。</div>
+      </section>
+
+      <!-- ── 提炼健康度 ── -->
+      <section class="memory-card mb-3" data-testid="monitor-block-refine">
+        <div class="text-sm font-semibold text-slate-200 mb-2">提炼健康度</div>
+        <ErrorBanner :message="rf.error" />
+        <div v-if="rf.loading && !rf.data" class="loading-skeleton" aria-hidden="true">
+          <div class="loading-skeleton-line"></div>
+        </div>
+        <template v-else-if="rf.data && !refineEmpty">
+          <div class="text-xs text-slate-500 mb-2">「最近运行」按落账推断（零产出的运行不落账）</div>
+          <table class="monitor-table" data-testid="monitor-rf-table">
+            <thead><tr><th>管道</th><th>最近运行</th><th>24h</th><th>7d</th><th>累计</th><th>备注</th></tr></thead>
+            <tbody>
+              <tr v-for="[name, p] in pipelineRows" :key="name">
+                <td>{{ PIPELINE_LABELS[name] ?? name }}</td>
+                <td class="font-mono">{{ fmtTs(p.last_run_ts) }}</td>
+                <td>{{ p.outputs_24h }}</td>
+                <td>{{ p.outputs_7d }}</td>
+                <td>{{ p.outputs_total }}</td>
+                <td class="text-xs">
+                  <span v-if="p.pending_intents">未销账意图 {{ p.pending_intents }}</span>
+                  <span v-if="p.verdicts">推送 {{ p.verdicts.message ?? 0 }} / 跳过 {{ p.verdicts.skip ?? 0 }} / 降级 {{ p.verdicts.degraded ?? 0 }}</span>
+                  <span v-if="p.last_skip_reason"> · 最近跳过：{{ p.last_skip_reason }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+        <div v-else-if="rf.data" class="empty-state" data-testid="monitor-rf-empty">提炼链尚无落账——夜间提炼跑过之后这里会有记录。</div>
+      </section>
+
+      <!-- ── LLM 计量 ── -->
+      <section class="memory-card mb-3" data-testid="monitor-block-llm">
+        <div class="flex items-center justify-between mb-2">
+          <div class="text-sm font-semibold text-slate-200">LLM 计量</div>
+          <div class="flex gap-2">
+            <button
+              v-for="w in (['24h', '7d'] as const)"
+              :key="w"
+              type="button"
+              class="tab"
+              :class="{ active: llmWindow === w }"
+              :data-testid="`monitor-llm-window-${w}`"
+              @click="switchWindow(w)"
+            >
+              {{ w }}
+            </button>
+          </div>
+        </div>
+        <ErrorBanner :message="lm.error" />
+        <div v-if="lm.loading && !lm.data" class="loading-skeleton" aria-hidden="true">
+          <div class="loading-skeleton-line"></div>
+        </div>
+        <template v-else-if="lm.data && lm.data.calls > 0">
+          <div class="monitor-kpis">
+            <div><span class="monitor-kpi-value" data-testid="monitor-llm-calls">{{ lm.data.calls }}</span> 次调用</div>
+            <div><span class="monitor-kpi-value">{{ fmtPct(lm.data.error_rate) }}</span> 失败率</div>
+            <div><span class="monitor-kpi-value">{{ lm.data.avg_latency_ms ?? '—' }}</span> ms 平均时延</div>
+            <div><span class="monitor-kpi-value">{{ lm.data.tokens ?? '—' }}</span> tokens</div>
+          </div>
+          <div v-if="lm.data.scan.truncated || lm.data.scan.malformed_lines" class="text-xs monitor-warn mb-2">
+            <span v-if="lm.data.scan.truncated">尾扫达到上限，统计为部分窗口；</span>
+            <span v-if="lm.data.scan.malformed_lines">跳过坏行 {{ lm.data.scan.malformed_lines }} 条</span>
+          </div>
+          <table class="monitor-table" data-testid="monitor-llm-roles">
+            <thead><tr><th>角色</th><th>调用</th><th>失败</th><th>平均时延</th><th>产出字数</th></tr></thead>
+            <tbody>
+              <tr v-for="[role, s] in roleRows" :key="role">
+                <td>{{ ROLE_LABELS[role] ?? role }}</td>
+                <td>{{ s.calls }}</td>
+                <td>{{ s.errors }}</td>
+                <td>{{ s.avg_latency_ms ?? '—' }}</td>
+                <td>{{ s.out_chars }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <table class="monitor-table mt-2" data-testid="monitor-llm-models">
+            <thead><tr><th>模型</th><th>调用</th><th>失败率</th><th>平均时延</th></tr></thead>
+            <tbody>
+              <tr v-for="[model, s] in modelRows" :key="model">
+                <td class="font-mono">{{ model }}</td>
+                <td>{{ s.calls }}</td>
+                <td>{{ fmtPct(s.error_rate) }}</td>
+                <td>{{ s.avg_latency_ms ?? '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="text-xs text-slate-500 mt-2 mb-1">时延分布（ms）</div>
+          <MiniBarChart :items="latencyBars" label="LLM 时延分布" :height="96" />
+        </template>
+        <div v-else-if="lm.data" class="empty-state" data-testid="monitor-llm-empty">
+          {{ lm.data.source_present ? `近 ${lm.data.window} 没有 LLM 调用记录。` : '还没有 LLM 遥测日志（llm_calls.jsonl 缺席）。' }}
+        </div>
+      </section>
+
+      <!-- ── 语音── -->
+      <section class="memory-card mb-3" data-testid="monitor-block-speech">
+        <div class="text-sm font-semibold text-slate-200 mb-2">语音</div>
+        <div v-if="sp.error" class="text-xs monitor-warn mb-2" role="status" data-testid="monitor-speech-error">
+          语音遥测暂不可用：{{ sp.error }}
+        </div>
+        <div class="text-xs text-slate-500 mb-2" data-testid="monitor-speech-local">
+          本机播放队列：首音 {{ fmtMs(playbackMetrics.firstAudioMs) }} ms · 最近句间空隙 {{ fmtMs(playbackMetrics.lastGapMs) }} ms · underrun {{ playbackMetrics.underruns }} / {{ playbackMetrics.sentences }} 句
+          · 本地打断 {{ fmtMs(interruptLatencyMs) }} ms · 确认等待 {{ fmtMs(interruptAckMs) }} ms · 迟到音频 {{ lateAudioDropped }} 块
+        </div>
+        <div v-if="sp.loading && !sp.data" class="loading-skeleton" aria-hidden="true">
+          <div class="loading-skeleton-line"></div>
+        </div>
+        <template v-else-if="sp.data && (speechRows.length || sp.data.cancel?.count)">
+          <div class="text-xs text-slate-500 mb-2">最近 {{ sp.data.window }} 条调用 · 首响 = 提交到首块可交付（ms）</div>
+          <table v-if="speechRows.length" class="monitor-table" data-testid="monitor-speech-table">
+            <thead><tr><th>链路</th><th>首响 p50</th><th>首响 p90</th><th>降级率</th><th>按模式</th></tr></thead>
+            <tbody>
+              <tr v-for="row in speechRows" :key="row.key">
+                <td>{{ row.label }}</td>
+                <td>{{ fmtMs(row.stat!.p50_first_ms) }}</td>
+                <td>{{ fmtMs(row.stat!.p90_first_ms) }}</td>
+                <td>{{ row.stat!.degraded_rate === null ? '—' : fmtPct(row.stat!.degraded_rate) }}</td>
+                <td class="text-xs">
+                  <span v-for="(n, mode) in row.stat!.by_mode" :key="mode" class="mr-2">{{ mode }} {{ n }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="sp.data.persistence?.count" class="text-xs text-slate-500 mt-2" data-testid="monitor-speech-persist">
+            音频持久化：成功 {{ sp.data.persistence.ok }} / 失败 {{ sp.data.persistence.failed }} · p50 {{ fmtMs(sp.data.persistence.p50_ms) }} ms · p90 {{ fmtMs(sp.data.persistence.p90_ms) }} ms
+          </div>
+          <div v-if="sp.data.playback?.count" class="text-xs text-slate-500 mt-2" data-testid="monitor-speech-playback">
+            播放侧：首音 p50 {{ fmtMs(sp.data.playback.first_audio.p50_ms) }} / p95 {{ fmtMs(sp.data.playback.first_audio.p95_ms) }} ms
+            · 句间空隙 p50 {{ fmtMs(sp.data.playback.gaps.p50_ms) }} ms
+            · 预取滞后 p50 {{ fmtMs(sp.data.playback.prefetch_lag.p50_ms) }} ms
+            · underrun {{ sp.data.playback.underruns }}
+            {{ sp.data.playback.underrun_rate === null ? '' : `（${fmtPct(sp.data.playback.underrun_rate)}）` }}
+            <span v-if="!sp.data.playback.sequence_ok" class="monitor-warn">· 顺序异常</span>
+          </div>
+          <div v-if="sp.data.cancel?.count" class="text-xs text-slate-500 mt-2" data-testid="monitor-speech-cancel">
+            插话取消：耗时 p50 {{ fmtMs(sp.data.cancel.cancel_ms.p50_ms) }} / p95 {{ fmtMs(sp.data.cancel.cancel_ms.p95_ms) }} ms
+            · 取消后迟到音频 {{ sp.data.cancel.late_audio_dropped }} 块
+            · 端点过早截断 {{ sp.data.cancel.endpoint_early_truncated }} 句
+            <span v-if="sp.data.cancel.last_generation !== null">· 最近代次 {{ sp.data.cancel.last_generation }}</span>
+          </div>
+          <template v-if="speechModeBars.length">
+            <div class="text-xs text-slate-500 mt-2 mb-1">TTS 模式分布</div>
+            <MiniBarChart :items="speechModeBars" label="TTS 模式分布" :height="96" />
+          </template>
+        </template>
+        <div v-else-if="sp.data" class="empty-state" data-testid="monitor-speech-empty">
+          还没有语音调用记录（speech_calls.jsonl 为空）——说一句话或开启语音合成后这里会出现首响统计。
+        </div>
+      </section>
+
+      <!-- ── 主动性 ── -->
+      <section class="memory-card mb-3" data-testid="monitor-block-proactive">
+        <div class="text-sm font-semibold text-slate-200 mb-2">主动性</div>
+        <ErrorBanner :message="pa.error" />
+        <div v-if="pa.loading && !pa.data" class="loading-skeleton" aria-hidden="true">
+          <div class="loading-skeleton-line"></div>
+        </div>
+        <template v-else-if="pa.data">
+          <div class="text-xs text-slate-500 mb-2" data-testid="monitor-pa-state">
+            {{ pa.data.enabled === true ? `已开启 · 巡检间隔 ${pa.data.interval_minutes ?? '?'} 分钟` : pa.data.enabled === false ? '未开启（出厂关闭）' : '开关状态未知' }}
+            <span v-if="pa.data.next_tick_eta"> · 下次巡检约 {{ fmtTs(pa.data.next_tick_eta) }}</span>
+            <span v-if="pa.data.last_allow_ts"> · 最近放行 {{ fmtTs(pa.data.last_allow_ts) }}</span>
+          </div>
+          <template v-if="pa.data.timeline.length">
+            <div class="text-xs text-slate-500 mb-1">近 24h 判定 {{ pa.data.decisions_24h.total }} 次（放行 {{ pa.data.decisions_24h.approved }}）</div>
+            <MiniBarChart :items="reasonBars" label="主动性判定原因分布" :height="96" />
+            <table class="monitor-table mt-2" data-testid="monitor-pa-timeline">
+              <thead><tr><th>时刻</th><th>结果</th><th>原因</th><th>话题</th></tr></thead>
+              <tbody>
+                <tr v-for="row in pa.data.timeline" :key="row.ts + (row.reason_code ?? '')">
+                  <td class="font-mono">{{ fmtTs(row.ts) }}</td>
+                  <td>{{ row.approved ? '放行' : '拒绝' }}</td>
+                  <td>{{ REASON_LABELS[row.reason_code ?? ''] ?? row.reason_code ?? '—' }}</td>
+                  <td>{{ row.topic_key ?? '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </template>
+          <div v-else class="empty-state" data-testid="monitor-pa-empty">还没有主动性判定记录。</div>
+        </template>
+      </section>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+/* 色值全走主题 token（零新字面量） */
+.monitor-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 8px;
+}
+.monitor-kpi-value {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+.monitor-warn {
+  color: var(--warn);
+}
+.monitor-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--text-body);
+}
+.monitor-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border-soft);
+  padding: 4px 6px;
+}
+.monitor-table td {
+  border-bottom: 1px solid var(--border-dim);
+  padding: 4px 6px;
+  word-break: break-word;
+}
+.runtime-state {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.runtime-state.is-running {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.runtime-state.is-waiting {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.runtime-state.is-attention {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.runtime-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.runtime-track {
+  width: 72px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border-soft);
+}
+.runtime-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+</style>

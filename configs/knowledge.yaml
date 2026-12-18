@@ -1,0 +1,76 @@
+# configs/knowledge.yaml ——知识面出厂默认（独立配置家族）。
+#
+# 本机差异只进覆盖层 knowledge.local.yaml（gitignored；config_version: 1 的
+# 部分覆盖层，knowledge: 段逐键继承本文件）。全部键带出厂默认——文件缺席/
+# 键缺席/值非法一律回落代码内同值默认。
+#
+# 三层路由以 doc.text 字符数为判据：
+#   < small_tier_max_chars            → injected（全文待注入，不进任何 collection）
+#   small - large（含两端）            → indexed（摘要注入 + 全文入 scope collection）
+#   > large_tier_min_chars            → indexed+file_search（大档双域落库）
+# 切块：段落分片 → ≤ chunk_target_chars 装箱 → 超长段落按句边界切至
+# chunk_hard_max_chars；节标题进每个切片首部。摘要与 pending 上限只影响
+# injected 预算，file_search_k 只影响大文件工具召回。
+config_version: 1
+knowledge:
+  # ——三层路由阈值（字符数；正整数）
+  small_tier_max_chars: 4000   # 小档上限（严格小于 = 注入档，不进库）
+  large_tier_min_chars: 20000  # 大档下限（严格大于 = 双域落库 + file_search）
+  # ——切块（字符数；正整数）
+  chunk_target_chars: 800      # 切片装箱目标（段落装箱上限）
+  chunk_hard_max_chars: 1200   # 单片硬上限（超长段落按句边界硬切）
+  # ——摘要与待注入态预算
+  summary_max_chars: 2000      # 结构化摘要总字符上限（injected 预算保护）
+  summary_max_sections: 24     # 摘要收录的节 headings 上限
+  pending_limit: 50            # 待注入态条数上限（超出淘汰最旧）
+  # ——file_search 大文件工具
+  file_search_k: 3             # 每个大文件 collection 的召回数
+  # ——个人资料摄取
+  # root 空串 = 未配置不启用；whitelist 非空时只读白名单子目录（根目录文件
+  # 不读）；blacklist = 相对摄取根的自定义 glob（内置黑名单 .obsidian/.trash/
+  # .stfolder/.syncthing 与临时文件恒生效，不可关闭）。
+  ingest:
+    root: ""                   # 摄取根（绝对路径优先；相对路径由装配根以仓库根归一；空 = 不启用）
+    whitelist: []              # 子目录白名单（相对摄取根；空 = 全根）
+    blacklist: []              # 自定义黑名单 glob 列表（相对摄取根）
+    backfill_limit: 50         # backfill 每轮最多摄取文件数（正整数；旧→新分批）
+    # 近期窗口预热（正整数月数；0 = 关闭 = 纯旧→新）。调度 backfill 摄取序
+    # 按此键决定：近 N 月批次先行，再消化其余存量。
+    prewarm_months: 3
+  # ——知识检索方案（PG/pgvector 共用组件；逐库可覆盖）
+  # BM25、向量、RRF、rerank 实现共用，参数按库生效。单库查询使用该库方案；
+  # 多库/全库在方案一致时复用，否则使用本段全局默认。
+  retrieval:
+    bm25: true               # BM25 关键词腿
+    vector: true             # pgvector 向量腿
+    rrf_k: 60                # RRF 常数（正整数）
+    bm25_k1: 1.5             # BM25 词频饱和参数（非负）
+    bm25_b: 0.75             # BM25 文档长度归一（0–1）
+    rerank: true             # 精排开关（失败/超时回退融合序）
+    rerank_candidates: 10    # 送精排候选上限
+    rerank_oversample: 3     # 精排在场时每腿召回放大倍数
+    top_k: 5                 # 该方案默认返回条数（调用方 k 只能收紧）
+  # ——知识生成方案（逐库可覆盖；role 须在 models.yaml roles 中声明）
+  generation:
+    role: chat               # 生成角色；role=chat 即复用对话客户端
+    system_prompt: ""        # 选中该库时追加到 system prompt 的提示词
+    max_context_chars: 4000  # 该库知识注入上下文预算（字符）
+  # ——逻辑库逐库策略覆盖（白名单子目录 = library）
+  # {library_id: {name?, chunk_target_chars?, chunk_hard_max_chars?,
+  #               retrieval?, generation?}}；name 为展示名（缺省 = 子目录名）；
+  # 策略缺省键继承全局 chunk_target_chars / chunk_hard_max_chars；retrieval/
+  # generation 只写差异键，其余继承上方全局默认。库标识必须是非空字符串、
+  # 不得含路径分隔符或 ".."；整数/布尔等非字符串键由装载器与 check 同口径
+  # 拒绝（不静默转字符串）；未知策略键/非正数值由 check 报键名。libraries
+  # 配置变化（含整段删除/空对象回默认）由摄取后 LibraryReconciler 对账落
+  # library_renamed / library_policy_applied T0 事件。
+  # 示例：
+  #   libraries:
+  #     notes:
+  #       name: 笔记
+  #       retrieval: {rerank: false, top_k: 3}
+  #       generation:
+  #         role: chat
+  #         system_prompt: "回答优先引用笔记资料，并标注文件名。"
+  #         max_context_chars: 3000
+  libraries: {}

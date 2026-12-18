@@ -1,0 +1,61 @@
+# configs/speech.yaml ——语音供应商配置（两段式 + params 段）。
+#
+# 出厂默认 = providers 空表 → 语音出站/入站功能缺席降级（配置缺席不炸装配——
+# 飞书感官默认关闭同款哲学；web 对话 chunk 帧序列零行为差）。真实 provider
+# 绑定走 configs/speech.local.yaml 覆盖层（gitignored，`*.local.yaml` 全覆盖）
+# 或 ASSISTANT_SPEECH_YAML 环境变量——tracked 文件不含任何真实绑定。
+#
+# 装载优先级（与 models.yaml 同构约定）：
+#   显式参数（main 装配可注入）> ASSISTANT_SPEECH_YAML 环境变量
+#   > configs/speech.local.yaml（存在才用）> configs/speech.yaml（本文件）。
+#   全部缺席/空 → 降级（TTS/ASR 客户端不装配，对话零影响）。
+#
+# 密钥零入库红线：api_key 一律写 ${ENV_VAR} 引用形态（装载/构造期展开；
+# 变量缺席 = 客户端降级 None + 日志点名变量）。密钥值只存在于环境变量。
+#
+# schema（三段）：
+# providers:                                        # 第一层：厂商
+#   dashscope:
+#     base_url: https://dashscope.aliyuncs.com/api/v1
+#     api_key: ${DASHSCOPE_API_KEY}                 # 密钥只写 ${ENV_VAR} 引用
+# roles:                                            # 第二层：角色 → "provider键/模型名"
+# tts: dashscope/cosyvoice-v1 # TTS 出站（本实现消费）
+#   asr: dashscope/paraformer-v2                    # ASR 入站（语音适配器消费；缺席合法）
+# params:                                           # 第三段：合成参数（roles 同级；
+#   tts: {voice: longxiaochun, format: mp3, sample_rate: 22050}
+# voices: {<model>: <音色全名含版本后缀>} # 音色-模型绑定（可选；
+#                                                   # 缺席/未命中 → 回退 voice 单值）
+#                                                   # 全键带出厂默认，新增键无默认
+#                                                   # = 装载期拒绝）
+# #  句级流式 TTS 四键（可选，缺席 = 出厂默认）：
+#         sentence_min_chars: 2         # 最短句长（内容字数，短句并入后句；int ≥ 1）
+#         soft_flush_idle_s: 1.0        # 文本空闲多久把残余当一句提交（0 = 关闭）
+#         max_concurrent: 3             # 并行合成上限（web 适配器实例级，多会话共享；int ≥ 1）
+#         per_sentence_timeout_s: 10.0  # 逐句合成护栏秒数（> 0；超时只丢该句）
+# #  TTS 流式协议三键（可选，缺席 = 出厂默认）：
+#         stream: true                  # 流式合成（CosyVoice WS 长连接 + 前端 Web Audio 排队即播；
+# # false = 全程整段，等价 ；流式失败逐句自动回落整段）
+#         stream_sample_rate: 24000     # 流式 PCM16 单声道采样率（int > 0；直通前端，服务端不重采样）
+#         first_chunk_gap_ms: 30        # 前端首块起播留白毫秒（int ≥ 0；前端出厂常量同值）
+# web: #  web 投递两键（可选，缺席 = 出厂默认）
+#     render_buffer_s: 2.0          # 首连前缓冲：从未连过 WS 的会话，文本帧暂存秒数 / flush 等首连上限（≥ 0；0 = 关闭）
+#     render_buffer_frames: 64      # 首连前缓冲单会话帧数上限（int ≥ 1；超额丢弃新帧 + 日志）
+# asr: #  实时 ASR 上行三键（可选，缺席 = 出厂默认）
+#     stream: true                  # 流式识别（Paraformer 实时 WS，边说边识别 + partial 回显；
+#                                   # false = 上行累积后整段转写；流式失败自动回落整段）
+#     max_frame_ms: 120             # 上行单帧时长上限毫秒（int ≥ 1；超限关闭 1009）
+#     min_audio_ms: 100             # 最短有效录音毫秒（int ≥ 0；不足即丢弃，零事件零 asset）
+# #  VAD 四键（可选，缺席 = 出厂默认）
+#     vad: client                   # 断句源：client（前端能量 VAD，静音即自动提交）/ provider（上游
+#                                   # Paraformer VAD 断句后服务端主动收尾，前端只做 ×3 兜底）/ off（只靠停止按钮）
+#                                   # 写 "off" 或 off 均可（YAML 1.1 未加引号的 off 装载为 false，按 off 处理）
+#                                   # 裸 off / false / no 均装载为 false → 一律按 off；true/on/yes 拒绝装载
+#     vad_threshold_db: -40.0       # 前端能量 VAD 阈值 dBFS（有限数值；AI 播放期自动 +6 dB 抑制回声误触）
+#     vad_silence_ms: 1000          # 连续静音毫秒 → 自动 end（int ≥ 1；provider 模式即上游静音阈值，夹到 200..6000）
+#     vad_min_speech_ms: 200        # 累计响段毫秒才算开口（int ≥ 0；过滤咳嗽/碰麦等短促噪声）
+#
+# 供应商可插拔：换讯飞/豆包 = 加客户端类（src/speech/providers.py）+ providers
+# 追加一行；消费面（web 渲染面鸭子注入）零改动。
+
+config_version: 1          # 配置格式版本（src/common/config_version；高于程序支持即拒绝装载）
+providers: {}

@@ -1,0 +1,30 @@
+# configs/mcp.yaml ——MCP 通用桥接 server 声明（tracked 出厂默认 = 空表；
+# / ， 外部能力接入）。
+#
+# 装载优先级：环境变量 > configs/mcp.local.yaml（覆盖层，
+# gitignored——前端管理面板的写面只落这里）> 本文件（tracked 默认）。
+# 本文件是出厂默认，永不改写本机差异——添加/启停/删除请走前端设置页「MCP 服务」
+# 面板（写 mcp.local.yaml）或手工建 mcp.local.yaml。
+#
+# 字段说明（目前仅支持 stdio 传输）：
+#   name       server 标识（^[a-z0-9_]+$；工具注册名 = mcp__<name>__<tool>）
+#   transport  stdio（当前唯一支持）
+#   command    stdio 启动命令
+#   args       启动参数列表
+#   env        子进程环境变量——密钥只写 ${ENV_VAR} 引用（红线：真实值永不入库）
+#   enabled    停开闸（false = 工具摘除）
+#   confirm    true = 本 server 全部工具调用先走确认流（未确认不执行）
+#   timeout_s  单次调用超时（秒，缺省 30）
+#
+# 注释示例（整文件生效面 = servers 键；出厂默认零 server = 空配置零行为差）：
+# servers:
+#   - name: filesystem
+#     transport: stdio
+#     command: npx
+#     args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+#     env: { API_KEY: "${SOME_ENV_VAR}" }
+#     enabled: true
+#     confirm: false
+#     timeout_s: 30
+config_version: 1          # 配置格式版本（src/common/config_version；高于程序支持即拒绝装载）
+servers: []

@@ -1,0 +1,15 @@
+# image.local.yaml ——本机生图覆盖层（由 config_lifecycle init 从本模板生成）。
+#
+# 改写后即本机覆盖层，git 永不触碰（configs/*.local.yaml 全 gitignored）。
+# 密钥真实值只存在于环境变量（${ENV_VAR} 引用形态，零入库）——设置对应环境
+# 变量并解开下方注释，生图即生效（运行中改写数秒内热更，无需重启）；
+# 全部保持注释 = 与出厂默认零行为差（image_gen 不注册）。
+#
+# providers:
+#   bailian:
+#     vendor: bailian_wanx
+#     base_url: https://dashscope.aliyuncs.com/api/v1
+#     api_key: ${DASHSCOPE_API_KEY}
+# generate: bailian/<生图模型名>
+
+config_version: 1

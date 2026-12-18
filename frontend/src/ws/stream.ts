@@ -1,0 +1,667 @@
+/**
+ * ws/stream ——WS 流客户端。
+ *
+ * - 一律使用全局 WebSocket 构造器（浏览器标准形态；测试以全局替身拦截；
+ *   禁第三方 WS 库——亦为 Tauri 兼容要求）。
+ * - 断线自动重连：初始延迟 500ms（≤1000ms 约定），指数退避、5s 封顶；
+ * 退避曲线不作断言，只锁判定窗内重连成功。
+ * - 不缓冲不重放：客户端只追加增量，重连后不回放既有消息。
+ * - 帧解析 parseStreamFrame：只接受当前后端 JSON 文本帧——
+ *   {type:'chunk', session_id, delta} 产生文本增量，{type:'done'} 产生收尾；
+ *   非 JSON、无 type 和未知 type 不产文本或收尾。
+ * -  扩展（tool-call 内联卡 / 统一确认卡）：{type:'tool_call'}
+ *   与 {type:'confirm_request'} 请求帧解析为结构化事件。
+ * -  扩展（白名单第六族帧）：{type:'emotion', label} 显式识别
+ *   为非收尾元数据帧——label 合法字符串 → {emotion:{label}} 解析产物（与 chunk/audio
+ *   平级）；label 畸形（缺失/非串/空串）→ 忽略整帧零产物且不触发 done。
+ *   其余未知 type 同样忽略。
+ * -  扩展（tool_result 资产帧）：{type:'tool_result', call_id,
+ *   tool_name, assets} 显式识别为非收尾元数据帧——assets 过滤为 ast_ 前缀串，非空 →
+ *   {toolResult:{callId, toolName, assets}}；畸形（无合法 asset）→ 忽略整帧零产物且
+ *   不触发 done（与 emotion/audio 畸形忽略规则一致）。
+ * - 扩展：流式音频帧：{type:'audio_chunk'}
+ *   header → {audioChunk:{speechId,seq,sampleRate,channels,encoding[,part]}}；
+ *   {type:'audio_done'} → {audioDone:{speechId,seq}}（该句权威结束，非回合收尾）；
+ *   畸形 → 忽略整帧零产物且不触发 done。二进制帧（Blob/ArrayBuffer）在 socket 层先于
+ *   parseStreamFrame 分流：与最近一条 audio_chunk header 配对后经 onAudioBinary
+ *   (header, bytes) 回调；无 header 的孤儿二进制丢弃并计数（console.debug）。
+ * - 扩展（上行识别中间结果）：{type:'asr_partial', text} →
+ *   {asrPartial:{text}}，非收尾元数据帧；text 非串 →
+ *   忽略整帧零产物且不触发 done。final 不发帧（落事件后走既有 chunk 流）。
+ * - 扩展（实时语音落账投影 / 空回合丢弃）：{type:'user_message', event_id, content, ts,
+ *   assets} → {userMessage}；{type:'asr_discarded'} → {asrDiscarded:true}。两者均为非收尾
+ *   元数据帧；畸形 user_message 忽略整帧。
+ * - 扩展（打断确认）：{type:'user_activity', interrupted_speech_id} →
+ *   {userActivity:{interruptedSpeechId}}，非收尾元数据帧。
+ * - 扩展（引用帧）：{type:'citations', session_id, citations:[CitationDTO...]}
+ *   显式认帧为非收尾元数据帧；非法条目过滤、
+ *   空数组 → 零引用条（不触发收尾）。
+ * - 扩展（截屏控制帧族）：{type:'capture_request'|'capture_result'|
+ *   'capture_error'} 在下行认领后交壳捕获管线（shell/capture）——capture_request
+ *   触发光标屏捕获并经同一下行连接回帧（上行 /audio 仅录音时存在）；
+ *   回帧类型下行收到即忽略。认领先于 parseStreamFrame，避免 capture_* 控制帧
+ *   被当作未知帧丢弃；非 capture 帧零行为差。
+ *   每次捕获（成功/失败）经 stores/captureBadge 触发壳端角标（可感知面，
+ *   纯本地零上报）。
+ */
+import { currentProfileScope, readStoredApiToken } from '../api/base'
+import { markConnectionAuthFailed } from '../stores/connection'
+import { connectionEpoch } from '../stores/connectionEpoch'
+import { currentApiBase, toWsUrl } from '../api/client'
+// capture 控制帧族管线 + 壳端角标通知面（依赖方向：ws → shell/store
+// 单向，shell/capture 零回指本件——无环）
+import { createShellCapture } from '../shell/capture'
+import { notifyCaptureBadge } from '../stores/captureBadge'
+
+export type StreamStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
+
+export interface ToolCallEvent {
+  id: string
+  name: string
+  args: Record<string, unknown>
+  status: string
+}
+
+export interface ConfirmRequestEvent {
+  id: string
+  question: string
+  options: string[]
+}
+
+/**audio 附加帧（与 chunk 平级——句级 TTS 合成产物投递载体）；
+ *  speech_id/seq 让流式句的留档帧据此免重复自动播放 */
+export interface AudioFrameEvent {
+  assetId: string
+  format: string
+  speechId: string
+  seq?: number
+  /** 会话内单调代次（旧代次迟到帧由播放层丢弃） */
+  generation?: number
+}
+
+/**emotion 附加帧（情绪叠加层数据源——label 六族白名单在 契约；
+ *  表情是唯一表达面，前端零 UI 文本呈现） */
+export interface EmotionFrameEvent {
+  label: string
+}
+
+/**tool_result 资产帧（工具生成资产引用——tool-call 卡内图片渲染数据源） */
+export interface ToolResultFrameEvent {
+  callId: string
+  toolName: string
+  assets: string[]
+}
+
+/**audio_chunk header（紧随一帧二进制裸 PCM16 LE；part = >256KB 分片序号） */
+export interface AudioChunkHeader {
+  speechId: string
+  seq: number
+  sampleRate: number
+  channels: number
+  encoding: 'pcm16'
+  part?: number
+  /** 会话内单调代次（旧代次块由播放层丢弃并计数） */
+  generation?: number
+}
+
+/**audio_done（该句最后一块之后的权威结束帧） */
+export interface AudioDoneEvent {
+  speechId: string
+  seq: number
+  generation?: number
+}
+
+/**asr_partial（实时识别中间结果——输入框回显数据源，不落事件流） */
+export interface AsrPartialEvent {
+  text: string
+}
+
+/**user_message（实时语音 final 落账后的服务端投影——主窗与 overlay 共 sid 的上屏面；
+ *  非收尾元数据帧。event_id 唯一，前端按此去重） */
+export interface UserMessageEvent {
+  eventId: string
+  content: string
+  ts: string
+  assets: string[]
+}
+
+/**user_activity（服务端确认打断——该 speechId 的后续合成已取消；非回合收尾） */
+export interface UserActivityEvent {
+  interruptedSpeechId: string | null
+  /** 被取消轮代次（新代次严格更大） */
+  generation?: number
+}
+
+/**指令结果帧：斜杠命令的用户可读回显 + 结构化 args（状态快照等）。
+ *  命令不落 message。 */
+export interface CommandFrameEvent {
+  name: string
+  summary: string
+  args: Record<string, unknown>
+}
+
+/**运行终态帧：{type:'run_state', session_id, turn_ref, state}。
+ *  只在 turn_execution 持久化后到达；非收尾元数据帧（不得触发 done）。 */
+export interface RunStateEvent {
+  sessionId: string
+  turnRef: string
+  state: string
+}
+
+/**引用 DTO（本轮知识引用的展示面；正文与引用分离）。
+ *  event_id/version_hash 仅随帧传输，不进入可见文本。 */
+export interface CitationDto {
+  source: string
+  source_type: string
+  filename: string
+  location: string
+  excerpt?: string
+  start?: number
+  end?: number
+  event_id?: string
+  version_hash?: string
+}
+
+export interface ParsedStreamFrame {
+  delta?: string
+  done?: boolean
+  toolCall?: ToolCallEvent
+  confirmRequest?: ConfirmRequestEvent
+  audio?: AudioFrameEvent
+  emotion?: EmotionFrameEvent
+  toolResult?: ToolResultFrameEvent
+  audioChunk?: AudioChunkHeader
+  audioDone?: AudioDoneEvent
+  asrPartial?: AsrPartialEvent
+  userMessage?: UserMessageEvent
+  /**自动收尾的空回合丢弃通知（非收尾元数据帧；UI 据此立即重新收音） */
+  asrDiscarded?: true
+  userActivity?: UserActivityEvent
+  citations?: CitationDto[]
+  command?: CommandFrameEvent
+  runState?: RunStateEvent
+}
+
+export interface StreamHandlers {
+  onDelta: (delta: string) => void
+  onDone?: () => void
+  onStatus?: (status: StreamStatus) => void
+  /**tool_call 请求帧（tool-call 内联卡数据源） */
+  onToolCall?: (event: ToolCallEvent) => void
+  /**confirm_request 请求帧（统一确认卡数据源） */
+  onConfirmRequest?: (event: ConfirmRequestEvent) => void
+  /**audio 附加帧（语音播放条数据源） */
+  onAudio?: (event: AudioFrameEvent) => void
+  /**emotion 附加帧（情绪叠加层数据源；可选挂接——不挂零影响） */
+  onEmotion?: (event: EmotionFrameEvent) => void
+  /**tool_result 资产帧（tool-call 卡图片渲染数据源；可选挂接——不挂零影响） */
+  onToolResult?: (event: ToolResultFrameEvent) => void
+  /**audio_chunk header（可选挂接；配对由 socket 层完成） */
+  onAudioChunk?: (header: AudioChunkHeader) => void
+  /**audio_done（该句权威结束；非回合收尾） */
+  onAudioDone?: (event: AudioDoneEvent) => void
+  /**二进制 PCM 帧（已与最近 header 配对；孤儿帧不回调） */
+  onAudioBinary?: (header: AudioChunkHeader, bytes: ArrayBuffer) => void
+  /**asr_partial（实时识别回显；非回合收尾） */
+  onAsrPartial?: (event: AsrPartialEvent) => void
+  /**user_message（实时语音 final 的用户消息投影；非回合收尾） */
+  onUserMessage?: (event: UserMessageEvent) => void
+  /**asr_discarded（自动收尾空回合被服务端丢弃；UI 立即重新收音） */
+  onAsrDiscarded?: () => void
+  /**user_activity（打断确认；非回合收尾） */
+  onUserActivity?: (event: UserActivityEvent) => void
+  /**citations（本轮知识引用；非回合收尾，空数组 = 零引用条） */
+  onCitations?: (citations: CitationDto[]) => void
+  /**command（斜杠指令结果；非回合收尾——命令不产对话 delta） */
+  onCommand?: (event: CommandFrameEvent) => void
+  /**run_state（真实运行终态；非收尾元数据帧——取消确认以此为准） */
+  onRunState?: (event: RunStateEvent) => void
+}
+
+const RECONNECT_BASE_DELAY_MS = 500
+const RECONNECT_MAX_DELAY_MS = 5000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNonNegInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+/**audio_chunk header 校验（speech_id 非空串、seq 非负整数、sample_rate 正数；
+ *  channels 缺省 1、encoding 缺省 pcm16，其余编码不可解 → 畸形） */
+function parseAudioChunk(frame: Record<string, unknown>): AudioChunkHeader | null {
+  const speechId = typeof frame.speech_id === 'string' ? frame.speech_id : ''
+  if (!speechId || !isNonNegInt(frame.seq)) return null
+  const sampleRate = frame.sample_rate
+  if (typeof sampleRate !== 'number' || !Number.isFinite(sampleRate) || sampleRate <= 0) return null
+  const channels = frame.channels === undefined ? 1 : frame.channels
+  if (!isNonNegInt(channels) || channels < 1) return null
+  if (frame.encoding !== undefined && frame.encoding !== 'pcm16') return null
+  const header: AudioChunkHeader = { speechId, seq: frame.seq, sampleRate, channels, encoding: 'pcm16' }
+  if (frame.part !== undefined) {
+    if (!isNonNegInt(frame.part)) return null
+    header.part = frame.part
+  }
+  if (isNonNegInt(frame.generation)) header.generation = frame.generation
+  return header
+}
+
+function parseCitationRows(raw: unknown): CitationDto[] {
+  if (!Array.isArray(raw)) return []
+  const out: CitationDto[] = []
+  for (const row of raw) {
+    if (!isRecord(row)) continue
+    const filename = typeof row.filename === 'string' ? row.filename : ''
+    const location = typeof row.location === 'string' ? row.location : ''
+    if (!filename || !location) continue
+    const item: CitationDto = {
+      source: typeof row.source === 'string' ? row.source : '',
+      source_type: typeof row.source_type === 'string' ? row.source_type : '',
+      filename,
+      location,
+    }
+    if (typeof row.excerpt === 'string' && row.excerpt) item.excerpt = row.excerpt
+    if (typeof row.start === 'number' && Number.isFinite(row.start)) item.start = row.start
+    if (typeof row.end === 'number' && Number.isFinite(row.end)) item.end = row.end
+    if (typeof row.event_id === 'string') item.event_id = row.event_id
+    if (typeof row.version_hash === 'string') item.version_hash = row.version_hash
+    out.push(item)
+  }
+  return out
+}
+
+export function parseStreamFrame(text: string): ParsedStreamFrame {
+  const trimmed = text.trim()
+  if (trimmed) {
+    try {
+      const frame: unknown = JSON.parse(trimmed)
+      if (isRecord(frame)) {
+        const type = typeof frame.type === 'string' ? frame.type : ''
+        if (type === 'chunk') {
+          return typeof frame.delta === 'string' && frame.delta ? { delta: frame.delta } : {}
+        }
+        if (type === 'done') return { done: true }
+        if (type === 'tool_call') {
+          return {
+            toolCall: {
+              id: typeof frame.id === 'string' ? frame.id : '',
+              name: typeof frame.name === 'string' ? frame.name : 'tool',
+              args: isRecord(frame.args) ? frame.args : {},
+              status: typeof frame.status === 'string' ? frame.status : 'running',
+            },
+          }
+        }
+        if (type === 'confirm_request') {
+          return {
+            confirmRequest: {
+              id: typeof frame.id === 'string' ? frame.id : '',
+              question: typeof frame.question === 'string' ? frame.question : '',
+              options: Array.isArray(frame.options)
+                ? frame.options.filter((item): item is string => typeof item === 'string')
+                : [],
+            },
+          }
+        }
+        if (type === 'audio') {
+          // audio 帧解析（asset_id 必须是 ast_ 前缀形态、speech_id 非空——畸形帧忽略不炸流）
+          const assetId = typeof frame.asset_id === 'string' ? frame.asset_id : ''
+          const speechId = typeof frame.speech_id === 'string' ? frame.speech_id : ''
+          if (!assetId.startsWith('ast_') || !speechId) return {}
+          const audio: AudioFrameEvent = {
+            assetId,
+            format: typeof frame.format === 'string' ? frame.format : 'mp3',
+            speechId,
+          }
+          if (isNonNegInt(frame.seq)) audio.seq = frame.seq
+          if (isNonNegInt(frame.generation)) audio.generation = frame.generation
+          return { audio }
+        }
+        if (type === 'audio_chunk') {
+          // 流式音频头显式认帧；畸形帧忽略且不收尾
+          const header = parseAudioChunk(frame)
+          return header ? { audioChunk: header } : {}
+        }
+        if (type === 'audio_done') {
+          const speechId = typeof frame.speech_id === 'string' ? frame.speech_id : ''
+          if (!speechId || !isNonNegInt(frame.seq)) return {}
+          const done: AudioDoneEvent = { speechId, seq: frame.seq }
+          if (isNonNegInt(frame.generation)) done.generation = frame.generation
+          return { audioDone: done }
+        }
+        if (type === 'asr_partial') {
+          // 识别中间结果显式认帧（非收尾元数据帧）；text 畸形 → 忽略整帧且不收尾
+          return typeof frame.text === 'string' ? { asrPartial: { text: frame.text } } : {}
+        }
+        if (type === 'user_message') {
+          // 实时语音落账投影（非收尾元数据帧）：event_id/content 缺一即忽略整帧
+          const eventId = typeof frame.event_id === 'string' ? frame.event_id : ''
+          const content = typeof frame.content === 'string' ? frame.content : ''
+          if (!eventId || !content) return {}
+          const assets = Array.isArray(frame.assets)
+            ? frame.assets.filter((a): a is string => typeof a === 'string' && a.startsWith('ast_'))
+            : []
+          return {
+            userMessage: {
+              eventId,
+              content,
+              ts: typeof frame.ts === 'string' ? frame.ts : '',
+              assets,
+            },
+          }
+        }
+        if (type === 'asr_discarded') {
+          // 自动收尾空回合丢弃：显式认帧为非收尾元数据帧
+          return { asrDiscarded: true }
+        }
+        if (type === 'user_activity') {
+          // 打断确认显式认帧为非收尾元数据帧
+          const id = frame.interrupted_speech_id
+          const activity: UserActivityEvent = {
+            interruptedSpeechId: typeof id === 'string' && id ? id : null,
+          }
+          if (isNonNegInt(frame.generation)) activity.generation = frame.generation
+          return { userActivity: activity }
+        }
+        if (type === 'emotion') {
+          // emotion 帧显式认帧（白名单第六族——非收尾元数据帧）。label 合法
+          // 字符串 → {emotion:{label}}；label 畸形（缺失/非串/空串）→ 忽略整帧零产物
+          // 且不触发 done（「忽略 ≠ 收尾」——与 audio 畸形忽略规则一致，流继续）。
+          // 未知 type 由末尾统一忽略。
+          if (typeof frame.label !== 'string' || !frame.label) return {}
+          return { emotion: { label: frame.label } }
+        }
+        if (type === 'tool_result') {
+          // 资产帧显式认帧（非收尾元数据帧）。assets 只收 ast_ 前缀串；无合法
+          // asset → 忽略整帧零产物且不触发 done（「忽略 ≠ 收尾」）。
+          const assets = Array.isArray(frame.assets)
+            ? frame.assets.filter((a): a is string => typeof a === 'string' && /^ast_[0-9a-f]{32}$/.test(a))
+            : []
+          if (!assets.length) return {}
+          return {
+            toolResult: {
+              callId: typeof frame.call_id === 'string' ? frame.call_id : '',
+              toolName: typeof frame.tool_name === 'string' ? frame.tool_name : 'tool',
+              assets,
+            },
+          }
+        }
+        if (type === 'citations') {
+          // 引用帧显式认帧为非收尾元数据帧。
+          // 畸形/空数组 → 零产物（空引用 = 零引用条，不触发收尾）。
+          return { citations: parseCitationRows(frame.citations) }
+        }
+        if (type === 'run_state') {
+          // 运行终态帧显式认帧为非收尾元数据帧。
+          // state 缺失/非串 → 忽略整帧零产物且不触发收尾。
+          const state = typeof frame.state === 'string' ? frame.state.trim() : ''
+          if (!state) return {}
+          return {
+            runState: {
+              sessionId: typeof frame.session_id === 'string' ? frame.session_id : '',
+              turnRef: typeof frame.turn_ref === 'string' ? frame.turn_ref : '',
+              state,
+            },
+          }
+        }
+        if (type === 'command') {
+          // 指令结果帧显式认帧为非收尾元数据帧。
+          // name/result_summary 非法（缺失/非串/空）→ 忽略整帧零产物且不触发收尾。
+          const name = typeof frame.name === 'string' ? frame.name.trim() : ''
+          const summary = typeof frame.result_summary === 'string' ? frame.result_summary : ''
+          if (!name || !summary) return {}
+          return {
+            command: {
+              name,
+              summary,
+              args: isRecord(frame.args) ? frame.args : {},
+            },
+          }
+        }
+        return {}
+      }
+    } catch {
+      /* 非当前 JSON 帧：忽略 */
+    }
+  }
+  return {}
+}
+
+/** 活跃连接登记：档案切换统一关闭，避免旧后端帧串入。 */
+const liveStreams = new Set<StreamConnection>()
+
+/** 当前活跃 WS 连接数（测试/观测面）。 */
+export function activeStreamCount(): number {
+  return liveStreams.size
+}
+
+/** 主动关闭全部 WS 连接（切换档案；幂等）。 */
+export function closeAllStreams(): void {
+  for (const stream of Array.from(liveStreams)) {
+    stream.dispose()
+  }
+  liveStreams.clear()
+}
+
+export class StreamConnection {
+  private readonly sid: string
+  private readonly handlers: StreamHandlers
+  private ws: WebSocket | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private attempts = 0
+  private disposed = false
+  /** 连接归属的档案作用域：切换档案后旧连接不得重连/回填。 */
+  private readonly scope: string
+  /** 连接归属的代次：切换后迟到帧即使作用域相同也作废。 */
+  private readonly epoch: number
+  /**最近一条待配对 audio_chunk header（header 与二进制紧邻，单槽即可） */
+  private pendingAudioHeader: AudioChunkHeader | null = null
+  /**Blob 形态二进制按到达序串行解包（保配对与块序） */
+  private binaryChain: Promise<void> = Promise.resolve()
+  /** capture 帧族管线（每连接一份，send 绑定本连接下行 socket） */
+  private captureEntry: { handleMessage: (text: string) => boolean } | null = null
+  /**孤儿二进制丢弃计数（诊断面） */
+  orphanBinaryCount = 0
+
+  constructor(sid: string, handlers: StreamHandlers) {
+    this.sid = sid
+    this.handlers = handlers
+    this.scope = currentProfileScope()
+    this.epoch = connectionEpoch.value
+    liveStreams.add(this)
+  }
+
+  get session(): string {
+    return this.sid
+  }
+
+  private scopeIsCurrent(): boolean {
+    return !this.disposed
+      && this.epoch === connectionEpoch.value
+      && this.scope === currentProfileScope()
+  }
+
+  connect(): void {
+    if (this.disposed) return
+    if (!this.scopeIsCurrent()) {
+      this.dispose()
+      return
+    }
+    // 单连接守卫：同一时刻至多一条连接（重复帧 = 重复渲染）
+    if (this.ws && (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)) {
+      return
+    }
+    this.clearTimer()
+    this.setStatus(this.attempts === 0 ? 'connecting' : 'reconnecting')
+    // apiToken 非空 → WS URL 派生后附 ?token=（URLSearchParams
+    // 编码——禁字符串拼接；token 含 +&= 类字符不破坏 URL）。token 空 → URL 逐字节不动。
+    let url: string
+    try {
+      url = toWsUrl(currentApiBase(), `stream/${encodeURIComponent(this.sid)}`)
+    } catch {
+      // 未配置档案 = 声明式离线，不隐式回落同源。
+      this.setStatus('closed')
+      return
+    }
+    const token = readStoredApiToken()
+    if (token) {
+      const wsUrl = new URL(url)
+      wsUrl.searchParams.set('token', token)
+      url = wsUrl.href
+    }
+    const socket = new WebSocket(url)
+    this.ws = socket
+    this.pendingAudioHeader = null
+    // capture 管线挂接（每连接重建——send 绑定本连接 socket；
+    // 回帧走常驻下行连接，上行 /audio 仅录音时存在）。角标经
+    // stores/captureBadge（失败亦触发——每次捕获可感知；纯本地零上报）。
+    this.captureEntry = createShellCapture({
+      send: (frame) => {
+        this.sendText(typeof frame === 'string' ? frame : JSON.stringify(frame))
+      },
+      showBadge: notifyCaptureBadge,
+    })
+    try {
+      socket.binaryType = 'arraybuffer' // ：二进制同步到达（Blob 形态仍兼容）
+    } catch {
+      /* 替身环境容忍 */
+    }
+    // 一律 addEventListener（不用 onX 属性）：与浏览器标准一致；同时规避
+    // "dispatchEvent 隐式调用 onX 属性 + ws-fake 手动调用 onX"的双重派发面。
+    socket.addEventListener('open', () => {
+      if (this.ws !== socket) return
+      this.attempts = 0
+      this.setStatus('open')
+    })
+    socket.addEventListener('message', (event: MessageEvent) => {
+      if (this.ws !== socket) return
+      // 档案已切换 → 旧连接立即作废（迟到帧零回填）。
+      if (!this.scopeIsCurrent()) {
+        this.dispose()
+        return
+      }
+      if (typeof event.data !== 'string') {
+        this.handleBinary(event.data)
+        return
+      }
+      const data = event.data
+      if (!data) return
+      // capture 帧族认领（true = 已消费）——先于 parseStreamFrame，
+      // 避免控制帧被当作未知帧丢弃。子串预探让其他帧族零额外 JSON 解析。
+      if (data.includes('capture_') && this.captureEntry?.handleMessage(data) === true) return
+      const frame = parseStreamFrame(data)
+      if (frame.audioChunk) {
+        this.pendingAudioHeader = frame.audioChunk
+        this.handlers.onAudioChunk?.(frame.audioChunk)
+      }
+      if (frame.audioDone) this.handlers.onAudioDone?.(frame.audioDone)
+      if (frame.delta) this.handlers.onDelta(frame.delta)
+      if (frame.toolCall) this.handlers.onToolCall?.(frame.toolCall)
+      if (frame.confirmRequest) this.handlers.onConfirmRequest?.(frame.confirmRequest)
+      if (frame.audio) this.handlers.onAudio?.(frame.audio)
+      if (frame.emotion) this.handlers.onEmotion?.(frame.emotion)
+      if (frame.toolResult) this.handlers.onToolResult?.(frame.toolResult)
+      if (frame.asrPartial) this.handlers.onAsrPartial?.(frame.asrPartial)
+      if (frame.userMessage) this.handlers.onUserMessage?.(frame.userMessage)
+      if (frame.asrDiscarded) this.handlers.onAsrDiscarded?.()
+      if (frame.userActivity) this.handlers.onUserActivity?.(frame.userActivity)
+      if (frame.citations) this.handlers.onCitations?.(frame.citations)
+      if (frame.command) this.handlers.onCommand?.(frame.command)
+      if (frame.runState) this.handlers.onRunState?.(frame.runState)
+      if (frame.done) this.handlers.onDone?.()
+    })
+    socket.addEventListener('error', () => {
+      /* 错误随 close 事件统一处理 */
+    })
+    socket.addEventListener('close', (event: CloseEvent) => {
+      if (this.ws !== socket) return
+      this.ws = null
+      // 4401 = 认证失败关闭（令牌被后端拒绝）——置 auth-failed 态
+      // 且不再重连（状态留待用户改 token；其余关闭码维持原有重连语义——指数退避 5s 封顶）。
+      if (event?.code === 4401) {
+        markConnectionAuthFailed()
+        return
+      }
+      this.scheduleReconnect()
+    })
+  }
+
+  /**：二进制帧分流——与最近 header 配对后回调，孤儿丢弃计数；
+   *  永不进入 parseStreamFrame / onDelta / onDone。 */
+  private handleBinary(data: unknown): void {
+    const header = this.pendingAudioHeader
+    this.pendingAudioHeader = null
+    const isBlob = typeof Blob !== 'undefined' && data instanceof Blob
+    if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data) && !isBlob) return
+    if (!header) {
+      this.orphanBinaryCount += 1
+      console.debug(`[stream] 丢弃未配对的音频二进制帧（累计 ${this.orphanBinaryCount}）`)
+      return
+    }
+    const deliver = (bytes: ArrayBuffer): void => {
+      if (this.disposed) return
+      this.handlers.onAudioBinary?.(header, bytes)
+    }
+    if (data instanceof ArrayBuffer) {
+      deliver(data)
+    } else if (ArrayBuffer.isView(data)) {
+      deliver(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer)
+    } else {
+      const blob = data as Blob
+      this.binaryChain = this.binaryChain
+        .then(() => blob.arrayBuffer())
+        .then(deliver)
+        .catch(() => undefined)
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.disposed) return
+    this.setStatus('reconnecting')
+    const delay = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** this.attempts, RECONNECT_MAX_DELAY_MS)
+    this.attempts += 1
+    this.clearTimer()
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.connect()
+    }, delay)
+  }
+
+  /** 下行文本发送（capture 回帧等壳→服务器控制面）；连接非 OPEN 静默丢弃
+   * （返回 false——服务端按超时收口，壳侧零重试零排队）。 */
+  sendText(text: string): boolean {
+    const socket = this.ws
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false
+    try {
+      socket.send(text)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    liveStreams.delete(this)
+    this.captureEntry = null
+    this.clearTimer()
+    const socket = this.ws
+    this.ws = null
+    if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) {
+      socket.close(1000, 'client disposed') // 主动关闭：disposed 已置位，不触发重连
+    }
+    this.setStatus('closed')
+  }
+
+  private setStatus(status: StreamStatus): void {
+    if (!this.disposed || status === 'closed') this.handlers.onStatus?.(status)
+  }
+
+  private clearTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+  }
+}

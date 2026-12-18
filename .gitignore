@@ -1,0 +1,45 @@
+# 本机密钥与工具设置
+/.env
+/.env.*
+!/.env.example
+*.key
+
+# Python 本地缓存与测试输出
+/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/state/*.lock
+
+# Node / 前端本地依赖与产物
+node_modules/
+/frontend/dist/
+/frontend/public/live2d/
+/mobile/dist/
+
+# Tauri 本机构建产物
+/frontend/src-tauri/target/
+/frontend/src-tauri/gen/
+
+# 本机配置（含客户端写入的运行时 Provider 密钥）
+/configs/*.local.yaml
+secrets.local.yaml
+.secrets.local.yaml.lock
+.secrets.local.yaml.*.tmp
+
+# 运行时数据与日志
+/data/
+/logs/
+
+# 本机备份归档（0700，含密钥与用户数据）
+/backup/
+# scripts/backup.py 缺省文件镜像目录（configs/backup.yaml 的 local_dir；含用户数据）
+/backups/
+
+# 本机 AI 开发产物、工具目录与说明文件（不入库）
+/.agent/
+/.claude/
+/.screenshots/
+/.trae/
+/AGENTS.md
+/CLAUDE.md

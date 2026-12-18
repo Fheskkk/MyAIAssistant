@@ -1,0 +1,38 @@
+# configs/image.yaml ——生图渠道配置（image providers 第三族）。
+#
+# 出厂默认 = providers 空表 + generate 绑定缺席 → 生图能力声明式缺席：image_gen
+# 工具不注册（模型看不见即能力缺席，零 503 零运行时错误面）。真实绑定走
+# configs/image.local.yaml 覆盖层（gitignored，`*.local.yaml` 全覆盖）或
+# ASSISTANT_IMAGE_YAML 环境变量——tracked 文件不含任何真实绑定。
+#
+# 装载优先级（speech.yaml 同构约定）：
+#   ASSISTANT_IMAGE_YAML 环境变量（指名文件整体装载）
+#   > configs/image.local.yaml（存在才用；config_version: 1 逐层继承本文件）
+#   > configs/image.yaml（本文件）。
+#   全部缺席/空/非法 → image_client = None（照常启动，image_gen 不注册）。
+#
+# 热更：运行中改写/删除覆盖层后数秒内自动重载（装配根轮询文件指纹）——
+#   绑定可用 → image_gen 注册/换入新客户端；绑定摘除 → image_gen 注销。
+#
+# 密钥零入库红线：api_key 一律写 ${ENV_VAR} 引用形态（客户端构造期展开；
+# 变量缺席 = 客户端降级 None + 日志点名变量）。
+#
+# schema：
+# providers:                                       # 渠道台账（名字自定）
+#   bailian:
+#     vendor: bailian_wanx                         # 注册表：bailian_wanx | openai_images
+#     base_url: https://dashscope.aliyuncs.com/api/v1
+#     api_key: ${DASHSCOPE_API_KEY}                # 密钥只写 ${ENV_VAR} 引用
+#     params:                                      # 可选（全键带出厂默认）
+#       size: 1024x1024                            # 缺省尺寸（工具未指定 size 时）
+#       sizes: [1024x1024, 720x1280, 1280x720]     # 工具 size 白名单（缺省 = vendor 声明集）
+#       timeout: 120                               # 单次生成总超时秒（含异步轮询）
+#   compat:
+#     vendor: openai_images                        # OpenAI 兼容 POST /images/generations
+#     base_url: https://example.invalid/v1
+#     api_key: ${IMAGE_COMPAT_API_KEY}
+#     params: {response_format: b64_json}          # null = 不发该字段（部分模型只回 b64）
+# generate: bailian/<生图模型名>                    # 绑定键：provider/model
+
+config_version: 1          # 配置格式版本（src/common/config_version；高于程序支持即拒绝装载）
+providers: {}

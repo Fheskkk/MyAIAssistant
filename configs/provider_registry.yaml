@@ -1,0 +1,171 @@
+# configs/provider_registry.yaml ——LLM 服务商注册表（tracked 出厂默认数据层）。
+#
+# 「哪家服务商有什么模型、各模型有什么能力、各家 API 有什么方言」的单一事实源。
+# 本表是**数据层非用户配置层**：用户的渠道绑定仍走 models.yaml（显式参数 > 环境变量 >
+# *.local.yaml > *.yaml 层级哲学不动）；本表不进覆盖层族、不经管理写面、零密钥
+# （密钥只在 models.yaml 以环境变量引用形态书写）。消费面装配期读表、进程内冻结
+# （channel_capabilities.yaml 同款口径）；表缺失/损坏 = 装配期拒绝 + 日志（不静默空表）。
+#
+# schema 冻结（src/llm/registry.py 校验；演进 = 追加条目不改键集——channel_capabilities 同款纪律）：
+#   schema_version: 1
+#   dialects.<名>:  auth (bearer | header) / auth_header（auth=header 时必填）/
+#                   max_tokens_param / extra_body（映射，可空）/
+#                   measured {vendor, version, why}（实测注释——三键必填，扫描可审计）
+#   tiers.<名>:     roles [角色...] / requires [能力位...]（角色 → 能力要求；只告警不换模型）
+#   providers.<名>: display / protocol / base_url_shape（端点 URL 或 null）/
+#                   extra_body_dialect?（缺省 openai_strict）/ notes_measured /
+#                   models.<通配>: {caps: {能力位: bool}}
+#   能力位：vision / tool_use / embedding / tts / asr；协议：openai_compatible（工厂已覆盖）/
+#   anthropic_messages（登记未覆盖——命中即显式报错，不静默换协议）。
+#
+# 通配判定：fnmatch、大小写不敏感（模式一律小写书写）、匹配模型名末段（"vendor/model"
+# 路由器形态取最后一段）；跨全部条目汇总——某能力位任一命中条目声明 false = false
+# （先判），否则任一声明 true = true，否则未声明（保守 = 无该能力）。同一通配全表
+# 唯一（重复 = 坏表）。
+# 模型名不命中任何条目 = 「不在表」：能力位声明式缺席 + 告警，绝不替换绑定模型。
+#
+# base_url_shape：工厂按 models.yaml 渠道 base_url 的 scheme+host 与之对表选方言；null =
+# 模型族条目（只承载模型能力知识，端点未收录——经路由器/自建端点访问）。未命中任何条目的
+# 端点 = openai_compatible + openai_strict（默认形态）。
+#
+# 收录纪律：宁缺毋滥（免费 tier 开箱否决在案；不预置 14+ 家）。notes_measured 如实写校准
+# 来源——本表条目均按官方文档校准，本实现全离线，未做真机复验。
+
+schema_version: 1
+
+dialects:
+  openai_strict:
+    auth: bearer
+    max_tokens_param: max_tokens
+    extra_body: {}
+    measured:
+      vendor: OpenAI 兼容基线（openai / dashscope compatible-mode 共用）
+      version: chat/completions v1 官方文档形态
+      why: 基线方言 = 标准 OpenAI 兼容请求体（Authorization Bearer + max_tokens，无附加报文）；本实现离线未真机复验
+
+tiers:
+  chat:
+    roles: [chat, soul_refine, task_runner, compress, injection_guard, rerank]
+    requires: []
+  vision:
+    roles: [vision]
+    requires: [vision]
+  embedding: #  第八角色（embeddings 端点；不在表/未声明 = 告警不换模型）
+    roles: [embedding]
+    requires: [embedding]
+
+providers:
+  openai:
+    display: OpenAI
+    protocol: openai_compatible
+    base_url_shape: https://api.openai.com/v1
+    extra_body_dialect: openai_strict
+    notes_measured: 按官方文档校准；本实现未真机验证
+    models:
+      "o3-mini*": {caps: {vision: false}}
+      "gpt-4o*": {caps: {vision: true}}
+      "chatgpt-4o*": {caps: {vision: true}}
+      "gpt-4.1*": {caps: {vision: true}}
+      "gpt-4-turbo*": {caps: {vision: true}}
+      "gpt-4-vision*": {caps: {vision: true}}
+      "gpt-5*": {caps: {vision: true}}
+      "o3*": {caps: {vision: true}}
+      "o4-mini*": {caps: {vision: true}}
+
+  dashscope:
+    display: 阿里云百炼（通义 compatible-mode）
+    protocol: openai_compatible
+    base_url_shape: https://dashscope.aliyuncs.com/compatible-mode/v1
+    extra_body_dialect: openai_strict
+    notes_measured: 按官方文档校准（OpenAI 兼容模式）；文本型号 tool_use 依官方文档声明，本实现未真机验证
+    models:
+      "qwen-vl*": {caps: {vision: true}}
+      "qwen2-vl*": {caps: {vision: true}}
+      "qwen2.5-vl*": {caps: {vision: true}}
+      "qwen3-vl*": {caps: {vision: true}}
+      "qwen-omni*": {caps: {vision: true}}
+      "qwen2.5-omni*": {caps: {vision: true}}
+      "qvq-*": {caps: {vision: true}}
+      "qwen-max*": {caps: {tool_use: true}}
+      "qwen-plus*": {caps: {tool_use: true}}
+      "qwen-turbo*": {caps: {tool_use: true}}
+
+  anthropic:
+    display: Anthropic（模型族条目）
+    protocol: openai_compatible
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 模型族条目（端点未收录，经 OpenAI 兼容路由器访问）；本实现未真机验证
+    models:
+      "claude-2*": {caps: {vision: false}}
+      "claude-instant*": {caps: {vision: false}}
+      "claude-*": {caps: {vision: true}}
+
+  google:
+    display: Google（模型族条目）
+    protocol: openai_compatible
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 模型族条目（端点未收录）；本实现未真机验证
+    models:
+      "gemini-*": {caps: {vision: true}}
+      "gemma-3*": {caps: {vision: true}}
+
+  volcengine:
+    display: 字节豆包（模型族条目）
+    protocol: openai_compatible
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 模型族条目（端点未收录）；本实现未真机验证
+    models:
+      "doubao-vision*": {caps: {vision: true}}
+      "doubao-*-vision*": {caps: {vision: true}}
+      "doubao-seed-1.6*": {caps: {vision: true}}
+
+  zhipu:
+    display: 智谱（模型族条目）
+    protocol: openai_compatible
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 模型族条目（端点未收录）；本实现未真机验证
+    models:
+      "glm-4v*": {caps: {vision: true}}
+      "glm-4.1v*": {caps: {vision: true}}
+      "glm-4.5v*": {caps: {vision: true}}
+
+  moonshot:
+    display: Moonshot（模型族条目）
+    protocol: openai_compatible
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 模型族条目（端点未收录）；本实现未真机验证
+    models:
+      "kimi-vl*": {caps: {vision: true}}
+
+  open_vl:
+    display: 开源/其他 VL 模型族（自建端点常见形态）
+    protocol: openai_compatible
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 模型族条目（端点未收录）；本实现未真机验证
+    models:
+      "llava*": {caps: {vision: true}}
+      "pixtral*": {caps: {vision: true}}
+      "internvl*": {caps: {vision: true}}
+      "minicpm-v*": {caps: {vision: true}}
+      "step-1v*": {caps: {vision: true}}
+
+  generic:
+    display: 通用型号形态（跨厂商后缀通配）
+    protocol: openai_compatible
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 跨厂商命名形态（排除行与通用后缀行）；本实现未真机验证
+    models:
+      "*-audio-*": {caps: {vision: false}}
+      "*-transcribe*": {caps: {vision: false, asr: true}}
+      "*-tts*": {caps: {vision: false, tts: true}}
+      "*embedding*": {caps: {vision: false, embedding: true}}
+      "*-vision*": {caps: {vision: true}}
+      "*-vl": {caps: {vision: true}}
+      "*-vl-*": {caps: {vision: true}}

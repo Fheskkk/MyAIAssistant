@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="." />
+    <cache-path name="my_cache_images" path="." />
+    <!-- 账本导出/模板与 APK 更新分享；不暴露 data 根、数据库或令牌。 -->
+    <cache-path name="share" path="share/" />
+    <cache-path name="update" path="." />
+</paths>

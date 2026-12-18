@@ -1,0 +1,4 @@
+# 产物不入库（红线）；依赖不入库（根 .gitignore 已有 node_modules/，此处兜底）
+dist/
+node_modules/
+*.local

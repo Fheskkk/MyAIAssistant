@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "默认最小权限面：壳不暴露插件专属能力给视图层（core:default 并集，按需再加）。应用自定义命令（含连接令牌 save/get/delete_connection_token 的 core invoke）不属插件 ACL，由主窗口/形象窗口直接调用。",
+  "windows": ["main", "overlay", "companion-parts"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,528 @@
+/**
+ * stores/connection ——前端运行时连接面（多后端档案 / 桌面-only）。
+ *
+ * - 档案元数据（id/name/base_url/server_id/credential_ref/last_used）存
+ *   localStorage；访问令牌只经 desktop/secureStore 进系统安全存储，模块内仅
+ *   保留运行时缓存。base_url 必须是 http(s) 绝对地址。
+ * - 切换档案：递增 connectionEpoch → abort 在途 apiRequest → 关闭全部 WS →
+ *   停止语音播放 → 重置按 `profile_id:server_id` 作用域隔离的草稿/临时态 →
+ *   水合新令牌 → 探测 `/identity` 回填 server_id。
+ * - 草稿/临时状态隔离走 stores/scopedState（键由 api/base.currentProfileScope
+ *   派生）；连接历史零上传，Live2D 形象/模型目录留在各自后端，不做跨档案同步。
+ * - token 不进 localStorage/URL 历史/日志/错误文案（探测/身份请求只放头）。
+ */
+import { computed, ref } from 'vue'
+import {
+  abortAllRequests,
+  currentApiBase,
+  joinUrl,
+} from '../api/client'
+import {
+  LS_CONNECTION_REVISION,
+  clearRuntimeApiToken,
+  credentialRefFor,
+  currentProfileScope,
+  normalizeBase,
+  readActiveProfileId,
+  readStoredApiToken,
+  readStoredProfiles,
+  setRuntimeApiToken,
+  writeActiveProfileId,
+  writeConnectionRevision,
+  writeStoredProfiles,
+  type ConnectionProfileMeta,
+} from '../api/base'
+import { connectionEpoch } from './connectionEpoch'
+import {
+  deleteConnectionToken,
+  getConnectionToken,
+  saveConnectionToken,
+} from '../desktop/secureStore'
+import { closeAllStreams } from '../ws/stream'
+import { stopVoicePlayback } from './voice'
+import { runProfileResetHandlers } from './profileActivity'
+import { resetScopedTemporaryState } from './scopedState'
+import { clearAuthAppError } from './app-error'
+
+export { connectionEpoch }
+
+export type ConnectionProfile = ConnectionProfileMeta
+
+// ── 档案状态（模块单例；App/设置页/测试共用） ───────────────────────────────
+
+/** 全部连接档案（localStorage 元数据镜像；token 不在此）。 */
+export const profiles = ref<ConnectionProfile[]>([])
+/** 当前档案 id（'' = 尚未选择）。 */
+export const activeProfileId = ref('')
+/** 档案与当前令牌水合完成。 */
+export const profilesReady = ref(false)
+/** 档案/安全存储错误（用户可读；不含 token）。 */
+export const connectionProfileError = ref('')
+/** server_id 探测错误（不阻断对话；设置页展示）。 */
+export const connectionIdentityError = ref('')
+
+export const activeProfile = computed<ConnectionProfile | null>(
+  () => profiles.value.find((profile) => profile.id === activeProfileId.value) ?? null,
+)
+
+/** 当前档案的后端持久身份（未探测 = ''）。 */
+export const serverId = computed<string>(() => activeProfile.value?.server_id ?? '')
+
+/** 当前作用域键 `profile_id:server_id`（草稿/临时状态隔离面）。 */
+export const profileScope = computed<string>(() => {
+  const profile = activeProfile.value
+  return profile ? `${profile.id}:${profile.server_id}` : ':'
+})
+
+// ── 连接状态 ────────────────────────────────────────────────────────────────
+
+export type ConnectionState =
+  | 'configured'
+  | 'unconfigured'
+  | 'checking'
+  | 'connected'
+  | 'auth-failed'
+  | 'unreachable'
+
+export const connectionState = ref<ConnectionState>('unconfigured')
+
+export function markConnectionAuthFailed(): void {
+  connectionState.value = 'auth-failed'
+}
+
+// ── 档案初始化 ───────────────────────────────────────────────────────────────
+
+let initPromise: Promise<void> | null = null
+
+function generateProfileId(): string {
+  const cryptoApi = typeof crypto !== 'undefined' ? crypto : null
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    return `prf_${cryptoApi.randomUUID()}`
+  }
+  return `prf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : '未知错误'
+}
+
+function persistProfiles(): void {
+  writeStoredProfiles(profiles.value)
+}
+
+function persistActive(): void {
+  writeActiveProfileId(activeProfileId.value)
+}
+
+function loadProfilesIntoState(): void {
+  const stored = readStoredProfiles()
+  profiles.value = stored.map((profile) => ({ ...profile }))
+  let active = readActiveProfileId()
+  if (!profiles.value.some((profile) => profile.id === active)) {
+    active = profiles.value[0]?.id ?? ''
+  }
+  activeProfileId.value = active
+  if (active) persistActive()
+}
+
+async function hydrateActiveToken(): Promise<void> {
+  const profile = activeProfile.value
+  if (!profile) {
+    setRuntimeApiToken('')
+    return
+  }
+  try {
+    const token = await getConnectionToken(profile.id)
+    // 水合在途时档案已切换：旧令牌不得覆盖新档案缓存。
+    if (activeProfile.value?.id === profile.id) setRuntimeApiToken(token ?? '')
+  } catch (error) {
+    // 安全存储失败时显式报错，不把令牌写入 localStorage。
+    if (activeProfile.value?.id === profile.id) {
+      setRuntimeApiToken('')
+      connectionProfileError.value =
+        `无法从系统安全存储读取令牌：${errorMessage(error)}`
+    }
+  }
+}
+
+/** 令牌水合闸门：水合在途时，ensure 调用者（含 apiRequest）必须等令牌落缓存。 */
+let tokenHydration: Promise<void> | null = null
+
+function startTokenHydration(): Promise<void> {
+  const run = hydrateActiveToken().finally(() => {
+    if (tokenHydration === run) tokenHydration = null
+  })
+  tokenHydration = run
+  return run
+}
+
+/** 幂等初始化：读取档案 → 水合当前令牌。任何失败不抛给 UI。 */
+export function ensureConnectionProfiles(): Promise<void> {
+  if (initPromise) return initPromise
+  // 档案已就绪但令牌仍在安全存储水合中：等闸门关闭，杜绝启动首屏裸发请求。
+  if (profilesReady.value) return tokenHydration ?? Promise.resolve()
+  initPromise = (async () => {
+    loadProfilesIntoState()
+    if (activeProfile.value) {
+      connectionState.value = 'configured'
+      await startTokenHydration()
+    } else {
+      setRuntimeApiToken('')
+    }
+    // 必须在水合完成后才标记就绪，否则并发请求会读到空令牌 → HTTP 401。
+    profilesReady.value = true
+  })().finally(() => {
+    initPromise = null
+  })
+  return initPromise
+}
+
+// ── 档案 CRUD ───────────────────────────────────────────────────────────────
+
+export interface ProfileInput {
+  name: string
+  baseUrl: string
+  /** 留空 = 不修改/不设置（编辑时保留原令牌）。 */
+  token?: string
+}
+
+const ADDRESS_VALID_RE = /^https?:\/\//i
+
+function validateBaseInput(baseUrl: string): string {
+  const normalized = normalizeBase(baseUrl)
+  if (!normalized) {
+    throw new Error('服务器地址不能为空：桌面客户端需要 http:// 或 https:// 地址')
+  }
+  if (!ADDRESS_VALID_RE.test(normalized)) {
+    throw new Error('服务器地址无效：须以 http:// 或 https:// 开头')
+  }
+  return normalized
+}
+
+export async function addProfile(input: ProfileInput): Promise<ConnectionProfile> {
+  await ensureConnectionProfiles()
+  const baseUrl = validateBaseInput(input.baseUrl)
+  const name = (input.name || '').trim() || `连接 ${profiles.value.length + 1}`
+  const id = generateProfileId()
+  const profile: ConnectionProfile = {
+    id,
+    name,
+    base_url: baseUrl,
+    server_id: '',
+    last_used: nowIso(),
+    credential_ref: credentialRefFor(id),
+  }
+  profiles.value = [...profiles.value, profile]
+  persistProfiles()
+  if (!activeProfileId.value) {
+    activeProfileId.value = profile.id
+    persistActive()
+    setRuntimeApiToken('')
+    writeConnectionRevision()
+  }
+  if (input.token && input.token.trim()) {
+    try {
+      await saveConnectionToken(profile.id, input.token.trim())
+      if (activeProfileId.value === profile.id) setRuntimeApiToken(input.token.trim())
+    } catch (error) {
+      connectionProfileError.value = `保存访问令牌失败：${errorMessage(error)}`
+    }
+  }
+  if (baseUrl || profile.id === activeProfileId.value) {
+    try {
+      await refreshProfileServerId(profile.id)
+    } catch {
+      /* 身份探测失败不阻断档案创建；设置页展示错误 */
+    }
+  }
+  return profile
+}
+
+export async function updateProfile(
+  profileId: string,
+  patch: Partial<ProfileInput>,
+): Promise<ConnectionProfile> {
+  await ensureConnectionProfiles()
+  const index = profiles.value.findIndex((profile) => profile.id === profileId)
+  if (index < 0) throw new Error('连接档案不存在')
+  const current = profiles.value[index]
+  const baseUrl = patch.baseUrl !== undefined
+    ? validateBaseInput(patch.baseUrl)
+    : current.base_url
+  const baseChanged = baseUrl !== current.base_url
+  const next: ConnectionProfile = {
+    ...current,
+    name: patch.name !== undefined && patch.name.trim() ? patch.name.trim() : current.name,
+    base_url: baseUrl,
+    server_id: baseChanged ? '' : current.server_id,
+    last_used: nowIso(),
+  }
+  const copy = [...profiles.value]
+  copy[index] = next
+  profiles.value = copy
+  persistProfiles()
+
+  // 修改当前档案地址 = 换后端；旧 WS/语音/HTTP 必须立即作废。
+  if (baseChanged && profileId === activeProfileId.value) {
+    cancelProfileActivity()
+    resetScopedTemporaryState()
+    connectionState.value = 'configured'
+    connectionProfileError.value = ''
+    connectionIdentityError.value = ''
+    writeConnectionRevision()
+  }
+
+  if (patch.token !== undefined && patch.token.trim()) {
+    try {
+      await saveConnectionToken(profileId, patch.token.trim())
+      if (profileId === activeProfileId.value) setRuntimeApiToken(patch.token.trim())
+    } catch (error) {
+      connectionProfileError.value = `保存访问令牌失败：${errorMessage(error)}`
+    }
+  }
+  if (baseChanged && (baseUrl || profileId === activeProfileId.value)) {
+    try {
+      await refreshProfileServerId(profileId)
+    } catch {
+      /* 同上 */
+    }
+  }
+  return next
+}
+
+export async function deleteProfile(profileId: string): Promise<void> {
+  await ensureConnectionProfiles()
+  const target = profiles.value.find((profile) => profile.id === profileId)
+  if (!target) return
+  const wasActive = profileId === activeProfileId.value
+  if (wasActive) cancelProfileActivity()
+
+  try {
+    await deleteConnectionToken(profileId)
+  } catch (error) {
+    connectionProfileError.value = `删除安全存储令牌失败：${errorMessage(error)}`
+  }
+
+  const remaining = profiles.value.filter((profile) => profile.id !== profileId)
+  profiles.value = remaining
+  persistProfiles()
+
+  if (!wasActive) return
+  activeProfileId.value = ''
+  persistActive()
+  clearRuntimeApiToken()
+  if (remaining.length) {
+    await switchProfile(remaining[0].id)
+  } else {
+    setRuntimeApiToken('')
+    connectionState.value = 'unconfigured'
+    writeConnectionRevision()
+  }
+}
+
+/** 取消当前档案的全部在途活动（切换/删除共用）。 */
+export function cancelProfileActivity(): void {
+  connectionEpoch.value += 1
+  abortAllRequests()
+  closeAllStreams()
+  stopVoicePlayback()
+  runProfileResetHandlers()
+  clearAuthAppError()
+}
+
+export async function switchProfile(profileId: string): Promise<void> {
+  await ensureConnectionProfiles()
+  const target = profiles.value.find((profile) => profile.id === profileId)
+  if (!target) throw new Error('连接档案不存在')
+  if (profileId === activeProfileId.value) {
+    try {
+      await refreshProfileServerId(profileId)
+    } catch {
+      /* 已选档案重复切换 = 仅刷新身份 */
+    }
+    return
+  }
+
+  cancelProfileActivity()
+  activeProfileId.value = profileId
+  target.last_used = nowIso()
+  profiles.value = [...profiles.value]
+  persistProfiles()
+  persistActive()
+  writeConnectionRevision()
+  resetScopedTemporaryState()
+  connectionState.value = 'configured'
+  connectionProfileError.value = ''
+  connectionIdentityError.value = ''
+  await startTokenHydration()
+  try {
+    await refreshProfileServerId(profileId)
+  } catch (error) {
+    connectionIdentityError.value = `无法读取后端身份：${errorMessage(error)}`
+  }
+}
+
+// ── 身份/连接探测（显式档案 base+token，不切当前档案） ─────────────────────
+
+async function tokenForProfile(profileId: string): Promise<string> {
+  if (profileId === activeProfileId.value) {
+    const cached = readStoredApiToken()
+    if (cached) return cached
+  }
+  try {
+    return (await getConnectionToken(profileId)) ?? ''
+  } catch {
+    return profileId === activeProfileId.value ? readStoredApiToken() : ''
+  }
+}
+
+/** GET /identity：回填并持久化档案的 server_id（token 只放请求头）。 */
+export async function refreshProfileServerId(profileId: string): Promise<string> {
+  await ensureConnectionProfiles()
+  const profile = profiles.value.find((item) => item.id === profileId)
+  if (!profile) throw new Error('连接档案不存在')
+  const token = await tokenForProfile(profileId)
+  const headers: Record<string, string> = {}
+  if (token) headers.Authorization = `Bearer ${token}`
+  const url = joinUrl(profile.base_url, 'identity')
+  const response = await fetch(url, { headers: Object.keys(headers).length ? headers : undefined })
+  if (!response.ok) throw new Error(`身份端点 HTTP ${response.status}`)
+  const payload = (await response.json()) as { server_id?: unknown }
+  const id = typeof payload?.server_id === 'string' ? payload.server_id : ''
+  if (!id) throw new Error('身份端点响应缺 server_id')
+  const current = profiles.value.find((item) => item.id === profileId)
+  if (current) {
+    current.server_id = id
+    current.last_used = nowIso()
+    profiles.value = [...profiles.value]
+    persistProfiles()
+  }
+  return id
+}
+
+export async function refreshActiveProfileIdentity(): Promise<string> {
+  await ensureConnectionProfiles()
+  if (!activeProfileId.value) return ''
+  return refreshProfileServerId(activeProfileId.value)
+}
+
+export type ProbeResult = 'connected' | 'auth-failed' | 'unreachable'
+
+/** 测试指定档案连接：GET /config（2xx/401/其余），不切换当前档案。 */
+export async function probeProfile(profileId: string): Promise<ProbeResult> {
+  await ensureConnectionProfiles()
+  const profile = profiles.value.find((item) => item.id === profileId)
+  if (!profile) return 'unreachable'
+  const token = await tokenForProfile(profileId)
+  const headers: Record<string, string> = {}
+  if (token) headers.Authorization = `Bearer ${token}`
+  try {
+    const response = await fetch(joinUrl(profile.base_url, 'config'), {
+      headers: Object.keys(headers).length ? headers : undefined,
+    })
+    if (response.ok) return 'connected'
+    if (response.status === 401) return 'auth-failed'
+    return 'unreachable'
+  } catch {
+    return 'unreachable'
+  }
+}
+
+// ── 连接探活（overlay 语音可用性） ──────────────────────────────────────────
+
+let probeChain: Promise<unknown> = Promise.resolve()
+
+function doProbe(): Promise<ProbeResult> {
+  let url: string
+  try {
+    url = joinUrl(currentApiBase(), 'config')
+  } catch {
+    connectionState.value = 'unconfigured'
+    return Promise.resolve('unreachable')
+  }
+  const headers: Record<string, string> = {}
+  const token = readStoredApiToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  return fetch(url, {
+    headers: Object.keys(headers).length ? headers : undefined,
+  })
+    .then((response) => {
+      if (response.ok) {
+        connectionState.value = 'connected'
+        clearAuthAppError()
+        return 'connected'
+      }
+      if (response.status === 401) {
+        markConnectionAuthFailed()
+        return 'auth-failed'
+      }
+      connectionState.value = 'unreachable'
+      return 'unreachable'
+    })
+    .catch(() => {
+      connectionState.value = 'unreachable'
+      return 'unreachable'
+    })
+}
+
+export async function probeConnection(): Promise<ProbeResult> {
+  await ensureConnectionProfiles()
+  connectionState.value = 'checking'
+  const run = probeChain.then(doProbe)
+  probeChain = run.catch(() => undefined)
+  return run
+}
+
+/** 测试专用：复位模块内存态（localStorage 由测试自行清理）。 */
+export function __resetConnectionProfilesForTests(): void {
+  profiles.value = []
+  activeProfileId.value = ''
+  profilesReady.value = false
+  connectionEpoch.value = 0
+  connectionProfileError.value = ''
+  connectionIdentityError.value = ''
+  connectionState.value = 'unconfigured'
+  initPromise = null
+  probeChain = Promise.resolve()
+  clearRuntimeApiToken()
+  abortAllRequests()
+  closeAllStreams()
+}
+
+/** 当前作用域（调试/测试用；与 scopedState 同源）。 */
+export function currentScope(): string {
+  return currentProfileScope()
+}
+
+/**
+ * 其他窗口（主窗/overlay）切换或改址后，本窗口取消旧活动并重载当前档案。
+ * storage 事件只触达其他窗口，故不会形成广播回环。
+ */
+async function handleExternalConnectionChange(): Promise<void> {
+  cancelProfileActivity()
+  profilesReady.value = false
+  initPromise = null
+  await ensureConnectionProfiles()
+  resetScopedTemporaryState()
+  connectionProfileError.value = ''
+  connectionIdentityError.value = ''
+  connectionState.value = activeProfile.value ? 'configured' : 'unconfigured'
+  if (activeProfile.value) {
+    try {
+      await refreshProfileServerId(activeProfile.value.id)
+    } catch (error) {
+      connectionIdentityError.value = `无法读取后端身份：${errorMessage(error)}`
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key !== LS_CONNECTION_REVISION) return
+    void handleExternalConnectionChange()
+  })
+}

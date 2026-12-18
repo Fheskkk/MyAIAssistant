@@ -1,0 +1,315 @@
+/**
+ * chat/historyMerge ——会话历史与服务端快照的增量合并（跨端同步核心）。
+ *
+ * 场景：PC 与手机共用同一后端会话。手机发言/回复期间 PC 可能断线，
+ * WS 断线不重放（后端语义），本地转录必须靠 GET /history 快照补齐。
+ *
+ * 合并规则（只增不改，唯二的就地升级）：
+ * 1. 本地已提交条目（有 eventId）按 event_id 去重，不重复追加；
+ * 2. 本地乐观条目（有 clientMessageId、无 eventId）与快照中同幂等键的
+ *    用户消息配对 → 就地升级（补 eventId/权威内容），不产生第二条气泡；
+ * 3. 其余快照条目按服务端升序插入：流式气泡在场时插在它之前（保持
+ *    "用户消息在回复之前"的时序）；若插入的是 assistant 且时间戳不早于
+ *    占位气泡创建时刻 → 该轮已收尾（断线期间，或被停止/中断后按已展示
+ *    文字落账），权威消息替换本地残片（防"段落重复"）；更早的缺失消息
+ *    仍走插入分支。占位气泡有两种：流式中的（streaming）与停止/中断后
+ *    待对账的（awaitingReconcile：不再流式，但仍是权威回复原地升级的
+ *    目标）；候选不止一个时认领「时间戳不晚于该消息的最近一个」，待对账
+ *    的气泡不作为插入锚点。
+ *    待对账的气泡优先按位置认领，与时间戳无关（客户端与服务端时钟差几秒，时间戳
+ *    规则就会漏认或错配）：它正前方的本地用户条目（event_id 或 client_message_id）
+ *    在快照里对得上时，认领那条用户消息之后、下一条用户消息之前（位置 = 快照里的先后，
+ *    即服务端落账顺序）、尚未在窗里的 assistant 消息：主动消息（proactive）不算回复，
+ *    优先取带 incomplete 的第一条（被停止/中断落账的回复；排在它前面的接力投递等不顶替
+ *    它），没有 incomplete 的才取第一条。配对未知——前面没有
+ *    带键的用户条目、快照里没有那条用户消息、或中间隔着本地才有的 assistant 气泡
+ *    （前面的用户消息属于更早的回合，不可信）——才回退到上面的时间戳规则。流式中的
+ *    气泡一直走时间戳规则。
+ *    原地升级时沿用占位气泡上只存在于本地的部分（工具调用卡、知识引用：/history
+ *    没有它们）。
+ *    紧跟在被认领回复之后的失败提示（execution_failed：后面某一轮模型调用失败、前面几轮
+ *    已展示过文字时，后端在落账未完成回复之后紧接着落的提示；没有任何流式帧带它，只会来自
+ *    快照）一并就位在它后面：取回复之后连续的 execution_failed 消息，遇到别的消息（含下一条
+ *    用户消息）为止，已经在窗里的不重复。待对账的与流式中的占位气泡都一样：run_state 帧随
+ *    断线丢失时，失败的那一轮仍标着流式，认领它时同样要带上，否则整段合并会把失败提示追加
+ *    到末尾，排在之后本地发的消息后面。整段合并里它不再另行追加到末尾；
+ * 4. 给出 snapshotSeq 时：标记序号小于它、且没有任何消息认领的待对账气泡，
+ *    说明这份快照（在停止之后才发出）里这一轮没有落账回复，清除标记，
+ *    收口为普通气泡。没给序号的合并不会收口任何气泡；
+ * 5. claimOnly 时只做认领（第 3 条的替换与第 4 条的收口），不追加、不插入、
+ *    不配对乐观条目：给不负责整段会话合并的窗口用。唯一的例外是随认领就位的失败提示
+ *    （第 3 条）：它不经任何流式帧，窗口里没有现成的气泡，不放就永远看不到。
+ *
+ * 返回新数组（不原地修改传入的 transcript；条目对象按需浅拷贝）。
+ * 纯函数，无框架依赖，便于单测覆盖。
+ */
+
+export interface MergeEntryShape {
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  timestamp: string
+  eventId?: string
+  clientMessageId?: string
+  streaming?: boolean
+  /** 停止/中断后等待服务端快照对账的占位气泡：已不再流式，但仍是权威回复原地升级的
+   *  目标。值 = 标记时刻的历史快照序号；只有序号更大的快照才能确认「这一轮没有
+   *  落账回复」。注意 0 是合法值，判断一律用 !== undefined。 */
+  awaitingReconcile?: number
+  /** 未完成回复标记：被停止/中断时按已展示文字落账的回复。 */
+  incomplete?: boolean
+  /** 只存在于本地的部分（/history 不返回）：占位气泡被权威回复原地升级时沿用。 */
+  toolCalls?: unknown[]
+  citations?: unknown[]
+}
+
+export interface ServerHistoryMessage {
+  role?: string
+  content?: string
+  ts?: string
+  event_id?: string
+  client_message_id?: string
+  incomplete?: boolean
+  /** 主动消息（提醒等，不是对用户消息的回复）：后端的消息视图每条都带这个布尔键。 */
+  proactive?: boolean
+  /** 模型调用失败后落账的失败提示：消息视图只在为 true 时带这个键。 */
+  execution_failed?: boolean
+}
+
+function tsValue(ts: string | undefined): number {
+  if (!ts) return Number.NaN
+  const parsed = Date.parse(ts)
+  return Number.isNaN(parsed) ? Number.NaN : parsed
+}
+
+/** 可被权威回复原地升级的占位气泡：无 eventId，且仍在流式或待对账。 */
+function isReconcileTarget(item: MergeEntryShape): boolean {
+  return !item.eventId && (item.streaming === true || item.awaitingReconcile !== undefined)
+}
+
+/** 本地条目在快照里的配对键：event_id 或 client_message_id（缺哪个就是空串）。 */
+interface PairingKey {
+  eventId: string
+  clientMessageId: string
+}
+
+function pairingKeyOf(item: MergeEntryShape): PairingKey | null {
+  const eventId = item.eventId ?? ''
+  const clientMessageId = item.clientMessageId ?? ''
+  return eventId || clientMessageId ? { eventId, clientMessageId } : null
+}
+
+function isSameMessage(key: PairingKey, message: ServerHistoryMessage): boolean {
+  return (key.eventId !== '' && key.eventId === (message.event_id ?? ''))
+    || (key.clientMessageId !== '' && key.clientMessageId === (message.client_message_id ?? ''))
+}
+
+/**
+ * 待对账占位气泡所属回合的用户消息键：它前面最近的本地用户条目（跳过已落账的历史
+ * assistant 条目）。中间隔着本地才有的 assistant 气泡（无 eventId）时，那条用户条目
+ * 属于更早的回合（例如他端回合的用户消息没来得及上屏），配对不可信，按未知处理。
+ */
+function pairedUserKey(working: MergeEntryShape[], index: number): PairingKey | null {
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const item = working[cursor]
+    if (item.role === 'user') return pairingKeyOf(item)
+    if (item.role === 'assistant' && !item.eventId) return null
+  }
+  return null
+}
+
+/**
+ * 用户消息之后、下一条用户消息之前这一段里，这一轮的回复（没有 = null）。候选是尚未在窗里、
+ * 不是主动消息（proactive：提醒之类，不是回复）的 assistant 消息。被停止/中断的回合落账的
+ * 回复带 incomplete，所以优先取段内第一条带 incomplete 的：排在它前面的别的 assistant 消息
+ * （用户的回合在等会话锁期间落账的接力投递等）不顶替它。段内没有 incomplete 的才取第一条
+ * 候选（停止与正常收尾赛跑、失败提示）。
+ */
+function firstReplyAfter(
+  messages: ServerHistoryMessage[],
+  userIndex: number,
+  knownEventIds: Set<string>,
+): ServerHistoryMessage | null {
+  let first: ServerHistoryMessage | null = null
+  for (let cursor = userIndex + 1; cursor < messages.length; cursor += 1) {
+    const message = messages[cursor]
+    if (message.role === 'user') break
+    if (message.role !== 'assistant' || message.proactive === true) continue
+    if (message.event_id && knownEventIds.has(message.event_id)) continue
+    if (message.incomplete === true) return message
+    if (!first) first = message
+  }
+  return first
+}
+
+/**
+ * 紧跟在 messages[replyIndex]（被占位气泡认领的回复）之后的失败提示：连续的 execution_failed
+ * 的 assistant 消息，遇到别的消息（别的 assistant 消息、下一条用户消息）就停；已经在窗里的
+ * （按 event_id）不再取，避免重复。
+ */
+function failureNoticesAfter(
+  messages: ServerHistoryMessage[],
+  replyIndex: number,
+  knownEventIds: Set<string>,
+): ServerHistoryMessage[] {
+  const notices: ServerHistoryMessage[] = []
+  for (let cursor = replyIndex + 1; cursor < messages.length; cursor += 1) {
+    const message = messages[cursor]
+    if (message.role !== 'assistant' || message.execution_failed !== true) break
+    if (message.event_id && knownEventIds.has(message.event_id)) continue
+    notices.push(message)
+  }
+  return notices
+}
+
+/**
+ * 配对已知的待对账占位气泡 → 它在这份快照里应认领的那条回复（null = 这一轮在快照里
+ * 没有回复）。配对未知的气泡不在表里：它们走时间戳规则。
+ */
+function expectedReplies<T extends MergeEntryShape>(
+  working: T[],
+  messages: ServerHistoryMessage[],
+  knownEventIds: Set<string>,
+): Map<T, ServerHistoryMessage | null> {
+  const expected = new Map<T, ServerHistoryMessage | null>()
+  working.forEach((item, index) => {
+    if (item.eventId || item.awaitingReconcile === undefined) return
+    const key = pairedUserKey(working, index)
+    if (!key) return
+    const userIndex = messages.findIndex(
+      (message) => message.role === 'user' && isSameMessage(key, message),
+    )
+    if (userIndex < 0) return
+    expected.set(item, firstReplyAfter(messages, userIndex, knownEventIds))
+  })
+  return expected
+}
+
+/**
+ * 权威 assistant 消息所属的占位气泡（-1 = 没有）。先看位置：配对已知的待对账气泡只认
+ * 它那条回复；再按时间戳：不晚于该消息的最近一个候选（流式气泡，以及配对未知的待对账
+ * 气泡）。
+ */
+function reconcileTargetIndex<T extends MergeEntryShape>(
+  working: T[],
+  entry: T,
+  message: ServerHistoryMessage,
+  expected: Map<T, ServerHistoryMessage | null>,
+): number {
+  if (entry.role !== 'assistant') return -1
+  if (expected.size > 0) {
+    for (let index = working.length - 1; index >= 0; index -= 1) {
+      if (expected.get(working[index]) === message) return index
+    }
+  }
+  const entryTs = tsValue(entry.timestamp)
+  if (Number.isNaN(entryTs)) return -1
+  for (let index = working.length - 1; index >= 0; index -= 1) {
+    const item = working[index]
+    if (!isReconcileTarget(item) || expected.has(item)) continue
+    const itemTs = tsValue(item.timestamp)
+    if (!Number.isNaN(itemTs) && itemTs <= entryTs) return index
+  }
+  return -1
+}
+
+/** 占位气泡上只存在于本地的部分（工具调用卡、知识引用；/history 没有它们）：升级后沿用，
+ *  权威条目自己带了就用它自己的。 */
+function carryLocalParts<T extends MergeEntryShape>(upgraded: T, placeholder: MergeEntryShape): T {
+  const toolCalls = !upgraded.toolCalls?.length && placeholder.toolCalls?.length
+    ? placeholder.toolCalls
+    : undefined
+  const citations = !upgraded.citations?.length && placeholder.citations?.length
+    ? placeholder.citations
+    : undefined
+  return {
+    ...upgraded,
+    ...(toolCalls ? { toolCalls } : {}),
+    ...(citations ? { citations } : {}),
+  }
+}
+
+export interface MergeOptions {
+  /** 这份快照的序号（见 MergeEntryShape.awaitingReconcile）；没给 = 不收口任何气泡。 */
+  snapshotSeq?: number
+  /** 只认领占位气泡：不追加、不插入快照里的其他消息，也不配对乐观条目。给不负责
+   *  整段会话合并的窗口（全局时间线窗）用——会话快照是整段历史，整段合并会把窗口
+   *  之外更早的消息追加到末尾。 */
+  claimOnly?: boolean
+}
+
+export function mergeServerHistory<T extends MergeEntryShape>(
+  transcript: T[],
+  messages: ServerHistoryMessage[],
+  toEntry: (message: ServerHistoryMessage) => T,
+  options: MergeOptions = {},
+): { entries: T[]; changed: boolean; settledStreaming: boolean } {
+  const { snapshotSeq, claimOnly = false } = options
+  let working = transcript.slice()
+  let changed = false
+  let settledStreaming = false
+  const knownEventIds = new Set<string>()
+  for (const entry of working) {
+    if (entry.eventId) knownEventIds.add(entry.eventId)
+  }
+  // 配对已知的待对账气泡 → 它在这份快照里的那条回复（循环开始前一次算定）
+  const expected = expectedReplies(working, messages, knownEventIds)
+
+  for (const message of messages) {
+    const eventId = message.event_id ?? ''
+    if (eventId && knownEventIds.has(eventId)) continue
+    // 乐观条目就地升级：本地幂等键 = 服务端同键事实（PC 自己或重试落定的消息）
+    const clientMessageId = message.client_message_id ?? ''
+    if (clientMessageId && !claimOnly) {
+      const index = working.findIndex(
+        (entry) => !entry.eventId && entry.clientMessageId === clientMessageId,
+      )
+      if (index >= 0) {
+        working[index] = {
+          ...working[index],
+          eventId: eventId || undefined,
+          content: message.content ?? working[index].content,
+        }
+        if (eventId) knownEventIds.add(eventId)
+        changed = true
+        continue
+      }
+    }
+    const entry = toEntry(message)
+    const targetIndex = reconcileTargetIndex(working, entry, message, expected)
+    if (targetIndex < 0 && claimOnly) continue
+    if (entry.eventId) knownEventIds.add(entry.eventId)
+    if (targetIndex >= 0) {
+      // 该轮已收尾（断线期间，或被停止/中断后落账）：权威消息替换残片（不再追加
+      // 第二条气泡）。只有活的流式气泡才意味着「运行态尚未收口」；待对账的气泡
+      // 所属那一轮早已结束，不得借它改写当前运行态。
+      const placeholder = working[targetIndex]
+      if (placeholder.streaming) settledStreaming = true
+      working[targetIndex] = carryLocalParts({ ...entry, streaming: false }, placeholder)
+      // 紧跟在被认领回复之后的失败提示（模型调用失败的那一轮）：就位在它后面。待对账的与流式中
+      // 的占位气泡一样处理：run_state 帧随断线丢失时，失败的那一轮仍标着流式，不带上的话失败提示
+      // 会被追加到末尾，排到之后本地发的消息后面。记入已知 event_id：循环走到它时不再追加到
+      // 末尾（整段合并），已在窗里的也不会重复（failureNoticesAfter 已排除）
+      const notices = failureNoticesAfter(messages, messages.indexOf(message), knownEventIds)
+      for (const notice of notices) {
+        if (notice.event_id) knownEventIds.add(notice.event_id)
+      }
+      working.splice(targetIndex + 1, 0, ...notices.map((notice) => toEntry(notice)))
+    } else {
+      const streamingIndex = working.findIndex((item) => item.streaming && !item.eventId)
+      if (streamingIndex >= 0) working.splice(streamingIndex, 0, entry)
+      else working.push(entry)
+    }
+    changed = true
+  }
+  if (snapshotSeq !== undefined) {
+    // 这份快照发出时停止已经发生，却没有任何消息认领这些气泡：这一轮没有落账回复
+    for (let index = 0; index < working.length; index += 1) {
+      const item = working[index]
+      if (item.eventId || item.awaitingReconcile === undefined) continue
+      if (item.awaitingReconcile >= snapshotSeq) continue
+      working[index] = { ...item, awaitingReconcile: undefined }
+      changed = true
+    }
+  }
+  return { entries: working, changed, settledStreaming }
+}

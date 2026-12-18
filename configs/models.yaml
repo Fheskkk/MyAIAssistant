@@ -1,0 +1,106 @@
+# models.yaml ——出厂默认模型配置（两段式；解析规则见 src/llm/providers.py
+# 模块 docstring）。
+#
+# 本文件 tracked、开箱即用：只需设置对应环境变量（如 OPENAI_API_KEY）即可运行。
+# 本机差异（真实 provider 绑定/自有端点）不要改本文件——在覆盖层根（缺省
+# configs/，ASSISTANT_LOCAL_CONFIG_DIR 可改道）新建 models.local.yaml（gitignored），
+# 使用 `config_version: 1` 部分覆盖层逐层继承本文件：providers 逐条合并
+# （同名整条取代，`{deleted: true}` 墓碑剔除）、roles 逐键覆盖、其余顶层键同名整段取代。
+# 指名文件（ASSISTANT_MODELS_YAML / 显式 path）整体装载、不合成；装载优先级：
+# 显式参数 > ASSISTANT_MODELS_YAML > models.local.yaml > 本文件。
+# 部分覆盖层最小示例（只改对话模型；密钥仍走 .env）：
+#   config_version: 1
+#   roles:
+#     chat: openai/gpt-4o-mini
+# 真实密钥一律引用环境变量 "${ENV_VAR}"，禁止写进任何入库文件（仓库脱敏纪律）。
+
+config_version: 1          # 配置格式版本（src/common/config_version；高于程序支持即拒绝装载）
+providers:            # 第一层：厂商（base_url + api_key 引用环境变量）
+  openai:
+    base_url: https://api.openai.com/v1
+    api_key: ${OPENAI_API_KEY}
+  dashscope:
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    api_key: ${DASHSCOPE_API_KEY}
+# 视觉能力覆盖键（可选）：providers.<name>.vision: auto|always|never——
+# 缺键 = auto（按服务商注册表 configs/provider_registry.yaml 的 caps.vision 判定，；未知模型
+#   保守视为无视觉）；always/never 强制该渠道下全部模型有/无视觉。
+# 本地端点形态预留（声明面，隐私分级路由的落点；只定义不启用）：
+#   local_ollama:
+#     base_url: http://127.0.0.1:11434/v1
+#     api_key: "local-noop"   # 本地端点哨兵密钥（字面量直通，不经环境变量展开）
+
+roles:                # 第二层：角色 → 模型（全局统一，不分渠道）
+  # 绑定规则：值写 "provider键/模型名" 显式绑定（推荐）；
+  # 或裸 "模型名" 绑定 default_provider（未设 default_provider 且 providers
+  # 恰好只有一个时也允许，多 provider 则报错不猜）。
+  chat: openai/gpt-4o            # 对话
+  soul_refine: openai/gpt-4o         # 灵魂提炼（跨 session 模式识别，错误代价高，用强模型）
+  soul_review: openai/gpt-4o         # 灵魂高影响修改内部复核（第二次独立审阅；删掉此行回退 soul_refine）
+  compress: openai/gpt-4o-mini       # 上下文压缩
+  # 轮内注入检测（接口契约）：便宜模型只检测
+  # 不审批——flag = 警告标记 + 日志、不阻断（审批权属于用户确认流）。删掉此行
+  # = 护栏降级放行 + 日志（缺席是声明语义，装配不失败）。
+  injection_guard: openai/gpt-4o-mini
+  # 定时任务执行环（接口契约）：llm 档到点自主判断与产出的便宜
+  # 模型（llm_calls 按 role 分账）。删掉此行 = 回退 chat 角色（缺席是声明
+  # 语义，装配不失败、启动绿）。
+  task_runner: openai/gpt-4o-mini
+  # 图片理解（第七角色）：POST /images 上传图片的 VL 转写
+  # 模型。出厂缺席——取消注释即启用；缺席 = 不回退
+  # chat（chat 未必有视觉）：chat 绑定判定有视觉 → 接受上传占位落账（当轮由
+  # chat 原生视觉处理），否则 /images 503 指路设置页绑定 vision。
+  # vision: openai/gpt-4o-mini
+  # 检索 embedding（第八角色）：OpenAI 兼容 /embeddings 端点。出厂缺席——取消注释
+  # 或在覆盖层绑定；缺席 = 后端启动失败，不回退 chat。更换模型后经
+  # /memory/embedding/spaces 构建新向量空间并切换（不同模型的向量分空间存放、
+  # 不混用）。
+  # embedding: openai/text-embedding-3-small
+  # 检索 LLM 精排：删掉/不写此行 = 回退 task_runner 绑定；两者皆缺 =
+  # 精排缺席（融合序直出）。开关与候选截断在 configs/memory.yaml retrieval.rerank*。
+  # rerank: openai/gpt-4o-mini
+
+budgets: # 调用预算（每次调用必带 budget + timeout；本段可整段缺席 = 程序出厂常量）
+  # 解析：budgets.roles.<role> 逐键 > budgets.defaults > 程序出厂常量
+  # （DEFAULT_MAX_TOKENS 4096 / injection_guard 256；timeout chat 120s / guard 30s）。
+  # 键只认 max_tokens（正整数）/ timeout（正数，秒）；坏值装载即拒。
+  # 角色回退（如 soul_refine 缺席回退 chat）后：模型随回退角色，预算仍以被请求
+  # 角色的条目为准（未声明则沿用回退角色的预算）。
+  defaults:
+    max_tokens: 4096
+  roles:
+    soul_refine:
+      max_tokens: 16384        # 一次评估最多 3 条改写（soul/refine.py）× 每条 2000 字符（soul/operations.py），一次只评一个方面；4096 会截断 JSON
+    injection_guard:
+      max_tokens: 256          # 检测回包为单键 JSON
+    vision:
+      max_tokens: 1024 # 图片转写是一段描述文本
+      timeout: 60              # 与 /images 转写护栏 60s 同口径
+    rerank:
+      max_tokens: 256 # 精排回包只是候选编号数组（克制档）
+      timeout: 8               # 与 memory.yaml retrieval.rerank_timeout 同口径（同步对话路径，克制档）
+    embedding:
+      timeout: 30 # /embeddings 单请求超时（embedding 无 max_tokens 概念，只认 timeout）
+
+# default_provider: openai   # 可选：裸模型名的默认绑定（多 provider 时建议显式声明）
+
+# model_caps:          # 可选第三段：模型能力声明（形态子集；键 = "provider/模型名"）
+#   # 未声明 = 默认支持；显式 false 才裁剪（请求体不带 tools 字段 + app 日志）
+#   openai/gpt-4o:
+# supports_function_calling: true # 工具清单是否进请求体（实测）
+# tool_call_reliability: high # 工具调用可靠性（能力声明键扩域）：值域 {high, medium, low}，非法值装载即拒
+
+# routing: # 路由开关段（声明面，默认关闭；消费者缺席——声明面先行）
+#   enabled: false
+#   # 远期语义（enabled=true 时按 roles 能力声明与任务类型路由；消费者未实现，
+#   # 现在开 = 装载即拒——防误开守卫）；隐私分级（敏感内容走 local_* provider）同段扩展
+
+# model_library: # 模型库段（设置页「模型库」写面；装载器不读取，仅管理/展示与用途改绑校验）
+#   # 由设置页写入覆盖层 models.local.yaml；模型名即调用参数名（不做展示名映射）。
+#   # 用途配置只能改绑到本段已有的 provider/model；手工维护的 roles 绑定不会被自动改写。
+#   # ref = "provider/模型名"；price 单位：元 / 百万 tokens；null = 未定价（显示「—」）。
+#   openai/gpt-4o:
+#     category: 视觉              # 文本 / 视觉 / 语音 / 向量 / 重排 / 其他
+#     input_modalities: [文本, 图片]
+#     output_modalities: [文本]
+#     price: {input: 2, output: 8, cache_write: 2, cache_hit_5m: 0.5, cache_hit_1h: null}

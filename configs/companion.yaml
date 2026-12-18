@@ -1,0 +1,26 @@
+# configs/companion.yaml ——形象模块出厂默认。
+#
+# 出厂关闭：enabled:false = 零情绪落流、零 emotion 帧、/companion/config 503
+# 声明式缺席（/audio 约定同型）。开启 = 在设置页切换到一个形象（会把 enabled 与
+# active_skin 写进本机覆盖层 companion.local.yaml），或手工在覆盖层里改这两个键；
+# tracked 面永不改写（本机差异只进覆盖层）。
+#
+# 形象的唯一注册权威是数据根下的 avatars/<id>/avatar.json 目录（设置页导入 ZIP，
+# 或把完整的形象目录放进去）；本文件不登记形象。active_skin 只保存当前选中的形象 id，
+# 指向没有对应目录的 id 时，按「当前没有选中的形象」处理（/companion/config 503）。
+#
+# 词典口径（红线）：全语义占位/通用功能示意词——零真实人名、品牌、
+# 地名、零个人信息；词表配置化可扩（local 覆盖层按族拼接），多族命中按
+# joy > tender > calm > surprise > sad 序取序前族，无命中/空串 → neutral。
+
+config_version: 1          # 配置格式版本（src/common/config_version；高于程序支持即拒绝装载）
+enabled: false            # 出厂关闭——干净环境零影响（新增配置键带出厂默认值约定）
+active_skin: ""           # 当前选中的形象 id（avatars/<id>/ 的目录名）；空 = 未选形象
+
+# 五族语义占位词表（通用中性功能示意词；分类 = 词典子串匹配，词表可扩）
+lexicon:
+  joy: ["好棒", "太好了", "哈哈"]
+  tender: ["谢谢", "辛苦了", "慢慢来"]
+  calm: ["好的", "平静", "休息"]
+  surprise: ["竟然", "不会吧", "原来如此"]
+  sad: ["难过", "怎么办", "唉"]

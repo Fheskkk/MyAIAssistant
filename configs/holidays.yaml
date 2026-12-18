@@ -1,0 +1,22 @@
+# configs/holidays.yaml ——法定假日 / 调休补班日历表（接口契约）。
+#
+# tracked 出厂默认 = 纯周末语义（holidays/workdays 两表皆空，本文件缺席同语义，
+# 启动绿）。本机差异照配置约定只进覆盖层：新建 configs/holidays.local.yaml
+# （gitignored，git pull 不碰）整体覆盖；装载优先级：环境变量
+# ASSISTANT_HOLIDAYS_YAML > 数据根 configs/holidays.local.yaml > 数据根
+# configs/holidays.yaml > 数据根 holidays.yaml > 本文件。解析规则见
+# src/common/holidays.py（非法日期行警告跳过不崩，合法行照常生效）。
+#
+# 消费面：workday recur 规则的重算与开火日判定（src/common/recurrence.py）——
+# holidays 表命中 = 该日非工作日（定时任务静默跳过并重算到下一 occurrence）；
+# workdays 表命中 = 周末调休补班（计入工作日，正常触发）。
+#
+# 示例（启用时替换下方两行空表；裸日期形态与带引号 ISO 串双通道皆可）：
+# holidays:
+#   - 2026-10-01        # 法定假日（workday 规则跳过日）
+#   - 2026-10-02
+# workdays:
+#   - 2026-10-10        # 调休补班（周末但计入 workday）
+
+holidays: []
+workdays: []

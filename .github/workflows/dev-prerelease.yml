@@ -1,0 +1,287 @@
+name: Dev prerelease
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-prerelease
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Prepare dev version metadata
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.conclusion == 'success')
+      }}
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      pc_version: ${{ steps.meta.outputs.pc_version }}
+      android_version: ${{ steps.meta.outputs.android_version }}
+      server_version: ${{ steps.meta.outputs.server_version }}
+      dev_suffix: ${{ steps.meta.outputs.dev_suffix }}
+      pc_dev_version: ${{ steps.meta.outputs.pc_dev_version }}
+      android_dev_version: ${{ steps.meta.outputs.android_dev_version }}
+      signing_ready: ${{ steps.meta.outputs.signing_ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - id: meta
+        name: Read current versions and compute dev build tag
+        env:
+          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          HAS_TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timedelta, timezone
+
+          info = json.loads(
+              subprocess.check_output(
+                  ["python", "scripts/release_client.py", "--check-versions", "--json"],
+                  text=True,
+              )
+          )
+          cn_now = datetime.now(timezone(timedelta(hours=8)))
+          date_str = cn_now.strftime("%Y%m%d")
+          suffix = f"+dev.{date_str}.{os.environ['RUN_NUMBER']}"
+          pc_v = info["pc_version"]
+          android_v = info["android_version"]
+          server_v = info["server_version"]
+          print(f"sha={os.environ['TARGET_SHA']}")
+          print(f"pc_version={pc_v}")
+          print(f"android_version={android_v}")
+          print(f"server_version={server_v}")
+          print(f"dev_suffix={suffix}")
+          print(f"pc_dev_version={pc_v}{suffix}")
+          print(f"android_dev_version={android_v}{suffix}")
+          PY
+          if [ "$HAS_TAURI_KEY" = "true" ] && [ "$HAS_ANDROID_KEYSTORE" = "true" ]; then
+            echo "signing_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signing_ready=false" >> "$GITHUB_OUTPUT"
+            echo "签名 Secrets 未配置，跳过开发版预发布构建。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  desktop:
+    name: Build dev Windows installer
+    needs: prepare
+    if: needs.prepare.outputs.signing_ready == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.19'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install desktop build dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Require Tauri signing key
+        shell: pwsh
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_KEY)) {
+            throw 'Missing TAURI_SIGNING_PRIVATE_KEY secret'
+          }
+      - name: Build signed NSIS installer with dev build identifier
+        working-directory: frontend
+        shell: pwsh
+        env:
+          PC_DEV_VERSION: ${{ needs.prepare.outputs.pc_dev_version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $configOverride = (@{ version = $env:PC_DEV_VERSION } | ConvertTo-Json -Compress)
+          npm run tauri -- build --config $configOverride -- --locked
+      - name: Collect dev installer
+        shell: pwsh
+        env:
+          PC_DEV_VERSION: ${{ needs.prepare.outputs.pc_dev_version }}
+        run: |
+          $directory = 'frontend/src-tauri/target/release/bundle/nsis'
+          $installers = @(Get-ChildItem -Path $directory -Filter '*_x64-setup.exe')
+          if ($installers.Count -ne 1) {
+            Get-ChildItem $directory | Select-Object -ExpandProperty Name
+            throw "Expected 1 NSIS installer, found $($installers.Count)"
+          }
+          $exe = $installers[0].FullName
+          $sig = "$exe.sig"
+          if (!(Test-Path $sig)) {
+            throw "Expected updater signature is missing: $sig"
+          }
+          New-Item -ItemType Directory -Force -Path 'release-assets' | Out-Null
+          $outName = "Assistant-PC-$($env:PC_DEV_VERSION)-x64-setup.exe"
+          Copy-Item -LiteralPath $exe -Destination (Join-Path 'release-assets' $outName) -Force
+          Copy-Item -LiteralPath $sig -Destination (Join-Path 'release-assets' "$outName.sig") -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-desktop-installer
+          if-no-files-found: error
+          retention-days: 7
+          path: release-assets/Assistant-PC-*
+
+  android:
+    name: Build dev Android APK
+    needs: prepare
+    if: needs.prepare.outputs.signing_ready == 'true'
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android platform
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Build mobile web bundle and sync Capacitor
+        working-directory: mobile
+        run: |
+          npm ci
+          npm run build
+          npx cap sync android
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Decode Android release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_B64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            test -n "${!name}" || { echo "Missing required secret: $name"; exit 1; }
+          done
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Build signed dev APK (versionCode follows current official version)
+        working-directory: mobile/android
+        env:
+          DEV_SUFFIX: ${{ needs.prepare.outputs.dev_suffix }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon "-PversionNameSuffix=${DEV_SUFFIX}"
+      - name: Verify APK signature and collect artifact
+        env:
+          ANDROID_DEV_VERSION: ${{ needs.prepare.outputs.android_dev_version }}
+        run: |
+          set -euo pipefail
+          apk="mobile/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          mkdir -p release-assets
+          cp "$apk" "release-assets/Assistant-Android-${ANDROID_DEV_VERSION}.apk"
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-android-apk
+          if-no-files-found: error
+          retention-days: 7
+          path: release-assets/Assistant-Android-*.apk
+
+  publish-dev:
+    name: Update dev prerelease
+    needs: [prepare, desktop, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_SHA: ${{ needs.prepare.outputs.sha }}
+      PC_DEV_VERSION: ${{ needs.prepare.outputs.pc_dev_version }}
+      ANDROID_DEV_VERSION: ${{ needs.prepare.outputs.android_dev_version }}
+      SERVER_VERSION: ${{ needs.prepare.outputs.server_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Move dev tag and replace prerelease assets
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -f dev "$TARGET_SHA"
+          git push -f origin refs/tags/dev
+
+          notes=$(cat <<EOF
+          主分支最新开发版预发布（每次推送自动覆盖更新，不影响正式版 Latest 与自动更新通道）。
+
+          - PC：\`${PC_DEV_VERSION}\`
+          - 安卓：\`${ANDROID_DEV_VERSION}\`
+          - 后端当前版本：\`${SERVER_VERSION}\`
+          - 提交：\`${TARGET_SHA}\`
+          EOF
+          )
+
+          if gh release view dev >/dev/null 2>&1; then
+            for asset in $(gh release view dev --json assets --jq '.assets[].name'); do
+              gh release delete-asset dev "$asset" --yes
+            done
+            gh release edit dev \
+              --title "开发版（最新构建）" \
+              --notes "$notes" \
+              --prerelease \
+              --latest=false \
+              --target "$TARGET_SHA"
+          else
+            gh release create dev \
+              --title "开发版（最新构建）" \
+              --notes "$notes" \
+              --prerelease \
+              --latest=false \
+              --target "$TARGET_SHA"
+          fi
+
+          gh release upload dev release-assets/* --clobber
+
+          uploaded=$(gh release view dev --json assets --jq '.assets[].name')
+          echo "Uploaded dev assets:"
+          echo "$uploaded"
+          echo "$uploaded" | grep -q '\.exe$'
+          echo "$uploaded" | grep -q '\.exe\.sig$'
+          echo "$uploaded" | grep -q '\.apk$'

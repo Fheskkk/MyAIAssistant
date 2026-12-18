@@ -1,0 +1,111 @@
+name: Publish client update manifests
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag_name:
+        description: Official release tag to process
+        required: true
+        type: string
+      pc_version:
+        description: Expected PC version (X.Y.Z)
+        required: false
+        type: string
+      android_version:
+        description: Expected Android version (X.Y.Z)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: client-update-manifests
+  cancel-in-progress: false
+
+jobs:
+  update-manifests:
+    if: >-
+      ${{
+        (inputs.tag_name != '' || github.event.release.prerelease == false) &&
+        startsWith(inputs.tag_name || github.event.release.tag_name, 'release-')
+      }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG_NAME: ${{ inputs.tag_name || github.event.release.tag_name }}
+      EXPECTED_PC: ${{ inputs.pc_version || '' }}
+      EXPECTED_ANDROID: ${{ inputs.android_version || '' }}
+    steps:
+      - id: eligible
+        name: Accept only neutral official release tags
+        run: |
+          if [[ "$TAG_NAME" =~ ^release-[1-9][0-9]{3}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])(-[2-9][0-9]*)?$ ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Not an official release tag: $TAG_NAME"
+            echo 'current=false' >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.eligible.outputs.current == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - if: steps.eligible.outputs.current == 'true'
+        name: Download and validate PC & Android update manifests
+        run: |
+          mkdir -p "$RUNNER_TEMP/client-updates"
+          gh release download "$TAG_NAME" --pattern latest.json --pattern android-latest.json --dir "$RUNNER_TEMP/client-updates" --clobber
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          semver = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')
+          base = Path(os.environ['RUNNER_TEMP'], 'client-updates')
+
+          pc_manifest = json.loads((base / 'latest.json').read_text(encoding='utf-8'))
+          assert semver.fullmatch(pc_manifest['version']), f"Invalid PC version: {pc_manifest['version']}"
+          if os.environ.get('EXPECTED_PC'):
+              assert pc_manifest['version'] == os.environ['EXPECTED_PC']
+          platform = pc_manifest['platforms']['windows-x86_64']
+          assert platform['signature'] and platform['url']
+
+          android_manifest = json.loads((base / 'android-latest.json').read_text(encoding='utf-8'))
+          assert semver.fullmatch(android_manifest['version']), f"Invalid Android version: {android_manifest['version']}"
+          if os.environ.get('EXPECTED_ANDROID'):
+              assert android_manifest['version'] == os.environ['EXPECTED_ANDROID']
+          assert android_manifest['apk_name'].endswith('.apk') and android_manifest['apk_url']
+          PY
+          mkdir -p updates
+          cp "$RUNNER_TEMP/client-updates/latest.json" updates/latest.json
+          cp "$RUNNER_TEMP/client-updates/android-latest.json" updates/android-latest.json
+      - if: steps.eligible.outputs.current == 'true'
+        id: commit
+        name: Commit published update manifests
+        run: |
+          git add -- updates/latest.json updates/android-latest.json
+          if git diff --cached --quiet -- updates/latest.json updates/android-latest.json; then
+            echo 'Update manifests are already current'
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore: 更新 ${TAG_NAME} 客户端更新清单 [skip ci]"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - name: Push manifests without rebuilding clients
+        if: steps.commit.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1

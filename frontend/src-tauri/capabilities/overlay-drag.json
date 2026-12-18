@@ -1,0 +1,10 @@
+{
+  "identifier": "overlay-drag",
+  "description": "形象窗口拖动与缩放：仅 overlay 窗口可经全局 window API 启动原生窗口拖动/边缘缩放（形象本体与右下角抓手触发）。",
+  "windows": ["overlay"],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:event:default"
+  ]
+}

@@ -1,0 +1,197 @@
+/**
+ * api/client ——移动端后端访问层（Bearer 鉴权 + 错误分级 + 超时护栏）。
+ *
+ * 错误分级（UI 提示分叉依据）：
+ * - auth（401）：令牌无效/缺失 → 引导去设置更新令牌；
+ * - server-config（503 token_not_configured）：服务端未配置 ASSISTANT_API_TOKEN；
+ * - http（其余非 2xx）：展示后端 error 文本；
+ * - network（0）：不可达/超时/未配置地址。
+ * 令牌只进 Authorization 头（HTTP）与 WS 查询参数，不进任何日志/文案。
+ */
+import { settings } from '../stores/settings'
+
+export type ApiErrorKind = 'network' | 'http' | 'auth' | 'server-config'
+
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind
+  readonly status: number
+
+  constructor(kind: ApiErrorKind, status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.kind = kind
+    this.status = status
+  }
+}
+
+const REQUEST_TIMEOUT_MS = 20000
+const ABSOLUTE_URL_RE = /^https?:\/\//i
+
+export function joinUrl(base: string, path: string): string {
+  const normalized = (base ?? '').trim()
+  if (!normalized) throw new ApiError('network', 0, '尚未配置服务器地址')
+  if (!ABSOLUTE_URL_RE.test(normalized)) {
+    throw new ApiError('network', 0, '服务器地址必须以 http:// 或 https:// 开头')
+  }
+  const rooted = normalized.endsWith('/') ? normalized : `${normalized}/`
+  return new URL(path, rooted).href
+}
+
+/** WS 地址派生：http(s)→ws(s)，附 ?token=（后端 WS 认证走查询参数）。 */
+export function wsUrlFor(base: string, token: string, sessionId: string): string {
+  const url = joinUrl(base, `stream/${encodeURIComponent(sessionId)}`).replace(/^http/i, 'ws')
+  if (!token) return url
+  const withToken = new URL(url)
+  withToken.searchParams.set('token', token)
+  return withToken.href
+}
+
+async function readErrorDetail(response: Response): Promise<{ code: string; text: string }> {
+  try {
+    const data = (await response.json()) as { error?: unknown; detail?: unknown; message?: unknown }
+    for (const key of ['error', 'detail', 'message'] as const) {
+      const value = data?.[key]
+      if (typeof value === 'string' && value) return { code: value, text: value }
+    }
+  } catch {
+    /* 非 JSON 错误体 */
+  }
+  return { code: '', text: '' }
+}
+
+export interface RequestOptions {
+  base?: string
+  token?: string
+  timeoutMs?: number
+}
+
+export async function apiRequest<T>(
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  body?: unknown,
+  options?: RequestOptions,
+): Promise<T> {
+  const base = options?.base ?? settings.serverBase
+  const token = (options?.token ?? settings.apiToken).trim()
+  const url = joinUrl(base, path)
+  const headers: Record<string, string> = {}
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options?.timeoutMs ?? REQUEST_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+    })
+  } catch {
+    throw new ApiError('network', 0, `无法连接服务（网络错误/超时）——请确认后端可达：${base}`)
+  } finally {
+    clearTimeout(timer)
+  }
+
+  if (response.status === 401) {
+    throw new ApiError('auth', 401, '访问令牌无效或缺失（401），请在设置中更新令牌')
+  }
+  if (!response.ok) {
+    const detail = await readErrorDetail(response)
+    if (response.status === 503 && detail.code === 'token_not_configured') {
+      throw new ApiError(
+        'server-config',
+        503,
+        '服务端未配置访问令牌（ASSISTANT_API_TOKEN），请先在服务端 .env 配置',
+      )
+    }
+    throw new ApiError(
+      'http',
+      response.status,
+      `请求失败（HTTP ${response.status}）${detail.text ? `：${detail.text}` : ''}`,
+    )
+  }
+  if (response.status === 204) return undefined as T
+  return (await response.json()) as T
+}
+
+// ── 具体端点（对齐后端契约：见 README API 说明）──
+
+export interface ConfigProbe {
+  roles?: { chat?: string }
+  provider?: string
+}
+
+/** 探活/验令牌：GET /config（桌面端同款最轻探针）。 */
+export function probeConfig(base: string, token: string): Promise<ConfigProbe> {
+  return apiRequest<ConfigProbe>('GET', 'config', undefined, { base, token, timeoutMs: 8000 })
+}
+
+/** 服务端持久身份：GET /identity → {server_id}。 */
+export function probeIdentity(base: string, token: string): Promise<{ server_id?: string }> {
+  return apiRequest<{ server_id?: string }>('GET', 'identity', undefined, {
+    base,
+    token,
+    timeoutMs: 8000,
+  })
+}
+
+/** 全局时间线信封：GET /history?limit=&before_ts=&before_id=（新→旧）。 */
+export interface GlobalHistoryPage {
+  messages?: unknown
+  has_more?: boolean
+  oldest_ts?: string | null
+  oldest_id?: string | null
+}
+
+/** 跨会话全局时间线：对话窗唯一历史来源（分页游标 = 本页最旧条目）。 */
+export function getGlobalHistory(
+  limit: number,
+  beforeTs = '',
+  beforeId = '',
+): Promise<GlobalHistoryPage> {
+  let path = `history?limit=${limit}`
+  if (beforeTs) {
+    path += `&before_ts=${encodeURIComponent(beforeTs)}&before_id=${encodeURIComponent(beforeId)}`
+  }
+  return apiRequest<GlobalHistoryPage>('GET', path)
+}
+
+/** 分配会话 id：POST /session（零事件零入队；首条消息前固定 sid）。 */
+export async function createSession(): Promise<string> {
+  const data = await apiRequest<{ session_id?: string }>('POST', 'session')
+  const sid = typeof data?.session_id === 'string' ? data.session_id : ''
+  if (!sid) throw new ApiError('http', 201, '会话分配失败：响应缺 session_id')
+  return sid
+}
+
+/** 单会话历史：GET /history/{sid}（全量升序；event_id 为合并键）。 */
+export function getHistoryRaw(sessionId: string): Promise<unknown> {
+  return apiRequest<unknown>('GET', `history/${encodeURIComponent(sessionId)}`)
+}
+
+export interface ChatSubmitResult {
+  session_id?: string
+  status?: string
+  turn_ref?: string
+  duplicate?: boolean
+  degraded?: boolean
+}
+
+/** 发送消息：POST /chat（先落盘后 202；client_message_id 幂等键）。 */
+export function postChat(payload: {
+  session_id: string
+  text: string
+  client_message_id: string
+}): Promise<ChatSubmitResult> {
+  return apiRequest<ChatSubmitResult>('POST', 'chat', payload)
+}
+
+/** 停止当前轮：POST /chat/stop（终态以 WS run_state 为准）。 */
+export function stopChat(sessionId: string, turnRef?: string): Promise<{ status?: string }> {
+  return apiRequest<{ status?: string }>('POST', 'chat/stop', {
+    session_id: sessionId,
+    ...(turnRef ? { turn_ref: turnRef } : {}),
+  })
+}

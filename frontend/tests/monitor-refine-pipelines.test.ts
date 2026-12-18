@@ -1,0 +1,186 @@
+import { createApp, type App } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { apiRequest } from '../src/api/client'
+import { refineStatus, refineStatusError } from '../src/stores/refineStatus'
+import SettingsMonitorPage from '../src/views/settings/SettingsMonitorPage.vue'
+
+vi.mock('../src/api/client', () => ({ apiRequest: vi.fn() }))
+
+const mockedRequest = vi.mocked(apiRequest)
+
+const quiet = { last_run_ts: null, outputs_total: 0, outputs_24h: 0, outputs_7d: 0 }
+const busy = {
+  last_run_ts: '2026-12-12T21:00:00+08:00', outputs_total: 6, outputs_24h: 2, outputs_7d: 5,
+}
+const idleRuntime = {
+  state: 'idle', processed: 0, total: null, pending: 0,
+  started_at: null, finished_at: null, message: null, error: null,
+}
+
+const cursor = { date: '2026-12-12', line: 5, lag_events: 2 }
+const baseProjections = {
+  head: { date: '2026-12-12', line: 7 },
+  soul_cursor: { events: cursor },
+  snapshot: { present: false, last_applied: null, tail_ts: null, mtime: null },
+  folded_sessions_count: null,
+  intention: {
+    open: 0, done: 0, cancelled: 0, watermark_event_id: null, watermark_ts: null, materialized_at: null,
+  },
+  throttle: { fires_total: 0, last_fire_per_topic: [] },
+}
+
+let responses: Record<string, unknown> = {}
+let mounted: App | null = null
+
+function defaults(path: string): unknown {
+  if (path === 'monitor/eventstream') {
+    return {
+      total: 0, total_bytes: 0, day_count: 0, first_day: null, last_day: null,
+      last_event_ts: null, by_type: {}, days: [],
+    }
+  }
+  if (path === 'monitor/projections') return baseProjections
+  if (path === 'monitor/refine') return { pipelines: {} }
+  if (path === 'monitor/refine/status') {
+    return { updated_at: null, nightly_at: '03:33', pipelines: { soul: idleRuntime } }
+  }
+  if (path.startsWith('monitor/llm')) {
+    return {
+      window: '24h', total: 0, calls: 0, errors: 0, error_rate: 0, avg_latency_ms: null,
+      out_chars: 0, tokens: null, source_present: false, by_role: {}, by_model: {},
+      latency_buckets: [], scan: { files: 0, lines: 0, malformed_lines: 0, truncated: false },
+    }
+  }
+  if (path === 'monitor/proactive') {
+    return {
+      enabled: false, interval_minutes: null, decisions_24h: { total: 0, approved: 0, by_reason: {} },
+      last_allow_ts: null, next_tick_eta: null, timeline: [],
+    }
+  }
+  if (path === 'monitor/storage') {
+    return {
+      authority: { events: 'postgres', vectors: 'postgres', assets: 'filesystem' },
+      postgres: {
+        status: 'ok', version: 'PostgreSQL 16.4', pgvector: { installed: true, version: '0.8.0' },
+      },
+      projection: { status: 'ok', lag_events: 0, applied_seq: 0 },
+      assets: {
+        status: 'ok', files: 0, bytes: 0, by_category: {}, stale_incoming: 0, trash_files: 0,
+        duplicate_asset_ids: [], invalid_names: [],
+      },
+    }
+  }
+  if (path === 'monitor/speech') {
+    const empty = { count: 0, p50_first_ms: null, p90_first_ms: null, degraded_rate: null, by_mode: {} }
+    return { window: 0, tts: empty, asr: empty }
+  }
+  throw new Error(`unexpected path ${path}`)
+}
+
+async function mountPage(next: Record<string, unknown> = {}): Promise<HTMLElement> {
+  responses = next
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  mounted = createApp(SettingsMonitorPage)
+  mounted.mount(host)
+  for (let index = 0; index < 16; index += 1) await Promise.resolve()
+  return host
+}
+
+function textOf(host: HTMLElement, testId: string): string {
+  const node = host.querySelector(`[data-testid="${testId}"]`)
+  if (!node) throw new Error(`missing ${testId}`)
+  return node.textContent ?? ''
+}
+
+beforeEach(() => {
+  refineStatus.value = null
+  refineStatusError.value = ''
+  mockedRequest.mockReset()
+  mockedRequest.mockImplementation(((_method: string, path: string) =>
+    Promise.resolve(path in responses ? responses[path] : defaults(path))) as never)
+})
+
+afterEach(() => {
+  mounted?.unmount()
+  mounted = null
+  document.body.innerHTML = ''
+})
+
+describe('后台监测页', () => {
+  it('事件流统计按当前后端响应显示事件数、统计日数和类型分布', async () => {
+    const host = await mountPage({
+      'monitor/eventstream': {
+        total: 12,
+        total_bytes: 4096,
+        day_count: 45,
+        first_day: '2026-12-11',
+        last_day: '2026-12-12',
+        last_event_ts: '2026-12-12T21:00:00+08:00',
+        by_type: { message: 9, soul_rewritten: 3 },
+        days: [
+          { date: '2026-12-11', count: 5, bytes: 1024, by_type: { message: 5 } },
+          { date: '2026-12-12', count: 7, bytes: 3072, by_type: { message: 4, soul_rewritten: 3 } },
+        ],
+      },
+    })
+
+    expect(textOf(host, 'monitor-es-total')).toBe('12')
+    const block = textOf(host, 'monitor-block-eventstream')
+    // 统计日总数读 day_count（有事件的全部天数），与 days 数组里只返回最近几天是两回事
+    expect(block, '统计日总数应显示后端的 day_count').toContain('45 个统计日')
+    expect(block, '按天分布应显示 days 数组里返回的天数').toContain('最近 2 个统计日')
+    expect(textOf(host, 'monitor-es-types')).toContain('soul_rewritten')
+  })
+
+  it('投影状态显示事件流头、灵魂提炼位点与会话快照', async () => {
+    const host = await mountPage()
+
+    const table = textOf(host, 'monitor-pj-table')
+    expect(table).toContain('事件流头')
+    expect(table).toContain('灵魂提炼位点（事件）')
+    expect(table).toContain('2026-12-12 第 5 行 · 落后 2 条')
+    expect(table).toContain('会话快照')
+  })
+
+  it('提炼健康度列出灵魂提炼、上下文压缩和定时任务', async () => {
+    const host = await mountPage({
+      'monitor/refine': {
+        basis: 'event_stream',
+        pipelines: { soul: busy, compressor: quiet, tasks: quiet },
+      },
+    })
+
+    const table = textOf(host, 'monitor-rf-table')
+    expect(table).toContain('灵魂提炼')
+    expect(table).toContain('上下文压缩')
+    expect(table).toContain('定时任务')
+  })
+
+  it('所有管道零产出时提炼健康度显示空态', async () => {
+    const host = await mountPage({
+      'monitor/refine': { pipelines: { soul: quiet, compressor: quiet, tasks: quiet } },
+    })
+
+    expect(host.querySelector('[data-testid="monitor-rf-empty"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="monitor-rf-table"]')).toBeNull()
+  })
+
+  it('提炼运行状态显示灵魂提炼的运行进度', async () => {
+    const host = await mountPage({
+      'monitor/refine/status': {
+        updated_at: '2026-12-12T21:00:00+08:00',
+        nightly_at: '03:33',
+        pipelines: { soul: { ...idleRuntime, state: 'running', processed: 1, total: 3, pending: 2 } },
+      },
+    })
+
+    const rows = host.querySelectorAll('[data-testid="monitor-refine-runtime"] tbody tr')
+    expect(rows).toHaveLength(1)
+    const table = textOf(host, 'monitor-refine-runtime')
+    expect(table).toContain('灵魂提炼')
+    expect(table).toContain('运行中')
+    expect(table).toContain('1/3')
+  })
+})

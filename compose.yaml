@@ -1,0 +1,59 @@
+name: assistant-storage
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-assistant}
+      POSTGRES_USER: ${POSTGRES_USER:-assistant}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-assistant}
+    ports:
+      - "127.0.0.1:${ASSISTANT_POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - assistant-pg-data:/var/lib/postgresql/data
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASSISTANT_RUNTIME_DIR: /runtime
+      ASSISTANT_PROFILE: ${ASSISTANT_CONTAINER_PROFILE:-dev}
+      ASSISTANT_ENABLE_WEB: "1"
+      ASSISTANT_WEB_HOST: 0.0.0.0
+      ASSISTANT_WEB_PORT: 8800
+      ASSISTANT_API_TOKEN: ${ASSISTANT_API_TOKEN:-}
+      ASSISTANT_EVENT_STORE: ${ASSISTANT_EVENT_STORE:-postgres}
+      ASSISTANT_KNOWLEDGE_STORE: ${ASSISTANT_KNOWLEDGE_STORE:-postgres}
+      ASSISTANT_RETRIEVAL_STORE: ${ASSISTANT_RETRIEVAL_STORE:-postgres}
+      ASSISTANT_POSTGRES_DSN: postgresql://${POSTGRES_USER:-assistant}:${POSTGRES_PASSWORD:-assistant}@postgres:5432/${POSTGRES_DB:-assistant}
+      ASSISTANT_POSTGRES_SCHEMA: ${ASSISTANT_POSTGRES_SCHEMA:-public}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      ARKBJ_API_KEY: ${ARKBJ_API_KEY:-}
+    ports:
+      - "127.0.0.1:${ASSISTANT_WEB_PORT:-8800}:8800"
+    volumes:
+      - ${ASSISTANT_RUNTIME_HOST_DIR:-assistant-runtime}:/runtime
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os,urllib.request; req=urllib.request.Request('http://127.0.0.1:8800/monitor/storage'); token=os.environ.get('ASSISTANT_API_TOKEN',''); req.add_header('Authorization','Bearer '+token) if token else None; urllib.request.urlopen(req, timeout=5)\""]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  assistant-pg-data:
+  assistant-runtime:

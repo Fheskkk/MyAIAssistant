@@ -1,0 +1,16 @@
+# configs/memory.yaml ——共享检索配置出厂默认（精排开关与预算、embedding 批量上限）。
+#
+# 家族名与文件名均为 memory。本机差异只进覆盖层 memory.local.yaml（gitignored；
+# config_version: 1 的部分覆盖层，retrieval: 段逐键继承本文件）。全部键带出厂默认——
+# 文件缺席/键缺席/值非法一律回落代码内同值默认。
+config_version: 1
+retrieval:
+  # ——精排（模型绑定在 models.yaml：roles.rerank 优先，缺席回退 task_runner；
+  #    预算在 models.yaml budgets.roles.rerank）。默认 = 开启但克制：每次检索 +1 次
+  #    小预算 LLM 调用；失败/超时/缺席一律融合序直出（检索永不因精排而炸）。
+  rerank: true             # 精排开关（false = 永不调用精排模型）
+  rerank_candidates: 10    # 送精排的候选上限（融合序截断；正整数）
+  rerank_oversample: 3     # 精排在场时每腿召回 k × 本值（正整数；精排缺席不放大）
+  rerank_timeout: 8        # 精排墙钟护栏（秒，正数；到点放弃 = 融合序直出——同步检索路径，上限按对话轮可感知时长收紧）
+  # ——embedding（模型绑定在 models.yaml roles.embedding，须显式绑定）
+  embedding_batch_size: 64 # 单次 /embeddings 请求的文本条数上限（正整数）

@@ -1,0 +1,19 @@
+# configs/proactive.yaml ——主动性决策层出厂默认。
+#
+# 本机差异只进覆盖层 proactive.local.yaml（gitignored；config_version: 1 的部分
+# 覆盖层，proactive: 段逐键继承本文件）。全部键带出厂默认——文件缺席/键缺席/
+# 值非法一律回落代码内同值默认。默认偏保守（打扰是信任消耗品）；调参走覆盖层。
+config_version: 1
+proactive:
+  enabled: false # 编排开关（消费）：出厂关闭——打扰红线，显式开启
+  timezone: Asia/Shanghai    # 安静时段 / 当日上限的本地时区（get_time 同口径）
+  quiet_hours: []            # 安静时段，出厂默认 = 无限制；例 ["23:00-08:00"]（左闭右开，可跨午夜）
+  half_life_days: 3          # 源级半衰期（天）：同源疲劳衰减 + 意图新鲜度衰减
+  hard_skip_hours: 5         # 同源硬跳过窗口（小时）：窗口内一律 cooldown_active
+  forget_probability: 0.05   # 按源遗忘概率 [0, 1]：确定性抽签命中即清零该源疲劳（不越过硬跳过）
+  min_score: 0.4             # 放行分数下限 [0, 1]：分数 = 新鲜度 ÷ (1 + 同源疲劳)
+  fresh_floor: 0.5           # 意图新鲜度下限 [0, 1]：0.5 = 一个半衰期（3 天），更旧 = no_fresh_intent
+  max_per_day: 3             # 本地日放行上限（非负整数；0 = 永不放行）
+  topic_window_hours: 72     # 话题防重复滚动窗口（小时）
+  topic_similarity: 0.5      # 话题相似度拦截阈值 (0, 1]：BM25 自归一相似度 ≥ 本值即拦截
+  interval_minutes: 10 # 巡检间隔（分钟，≥ 1； 编排节律）——改动需重启服务生效

@@ -1,0 +1,81 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { RouterLink } from 'vue-router'
+
+import { connectionState, type ConnectionState } from '../stores/connection'
+
+export type AppSection = 'chat' | 'memory' | 'diary' | 'accounting' | 'soul' | 'observability' | 'settings' | 'companion'
+
+defineProps<{ active: AppSection }>()
+defineEmits<{ select: [section: AppSection] }>()
+
+const navItems: Array<{ id: AppSection; label: string; icon: string; section: string }> = [
+  { id: 'chat', label: '对话', icon: '💬', section: '日常' },
+  { id: 'memory', label: '记忆', icon: '🧠', section: '日常' },
+  { id: 'diary', label: '日记', icon: '📔', section: '日常' },
+  { id: 'accounting', label: '账本', icon: '💰', section: '日常' },
+  { id: 'soul', label: '灵魂', icon: '🌙', section: '日常' },
+  { id: 'observability', label: '观测看板', icon: '📊', section: '系统' },
+]
+
+/** 后端连接状态文案（悬停提示与读屏共用；状态面见 stores/connection）。 */
+const STATUS_LABELS: Record<ConnectionState, string> = {
+  unconfigured: '未配置 · 请先在设置中添加后端',
+  configured: '待连接 · 尚未检测后端',
+  checking: '检测中 · 正在连接后端',
+  connected: '已连接 · 后端正常',
+  'auth-failed': '认证失败 · 请检查访问令牌',
+  unreachable: '断开 · 待后端连接',
+}
+
+const statusLabel = computed(() => STATUS_LABELS[connectionState.value] ?? '状态未知')
+
+const statusClass = computed(() => {
+  switch (connectionState.value) {
+    case 'connected':
+      return 'online'
+    case 'configured':
+      return 'pending'
+    case 'checking':
+      return 'pending blink'
+    case 'auth-failed':
+      return 'auth'
+    case 'unreachable':
+      return 'offline blink'
+    default:
+      return 'unknown'
+  }
+})
+</script>
+
+<template>
+  <div class="sidebar app-side">
+    <template v-for="section in ['日常', '系统']" :key="section">
+      <div class="nav-section-label nav-group">{{ section }}</div>
+      <div
+        v-for="item in navItems.filter((n) => n.section === section)"
+        :key="item.id"
+        class="nav-item"
+        :class="{ active: active === item.id }"
+        :aria-current="active === item.id ? 'page' : undefined"
+        @click="$emit('select', item.id)"
+      >
+        <span class="nav-icon">{{ item.icon }}</span><span class="nav-label">{{ item.label }}</span>
+      </div>
+    </template>
+
+    <div class="side-status" data-testid="backend-status">
+      <span
+        class="status-dot"
+        :class="statusClass"
+        role="img"
+        tabindex="0"
+        :aria-label="statusLabel"
+      ></span>
+      <span class="side-status-tip" role="tooltip">{{ statusLabel }}</span>
+    </div>
+    <RouterLink to="/settings" class="nav-item settings-gear" :class="{ active: active === 'settings' }" aria-label="系统配置" :aria-current="active === 'settings' ? 'page' : undefined">
+      <span class="nav-icon">⚙</span><span class="nav-label">系统配置</span>
+    </RouterLink>
+  </div>
+</template>

@@ -1,0 +1,4 @@
+# 开发与测试依赖（与 requirements.txt 运行依赖分离）
+# 安装：python -m pip install -r requirements-dev.txt
+pytest>=8,<10
+pip-tools>=7.4,<9

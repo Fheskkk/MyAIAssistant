@@ -1,0 +1,445 @@
+/**
+ * stores/modelAdmin —— 模型设置（渠道管理 / 模型库 / 用途配置）共享数据面。
+ *
+ * 三个面板共用同一份渠道台账、模型库与角色绑定：进页拉取一次，面板切换零
+ * 重复请求；写面（渠道/模型/角色）完成后由本 store 统一重载对应视图。
+ *
+ * 模型库 = 用户主动入库的模型（模型名即调用参数名，不做展示名映射）+ 标签
+ * （分类、输入/输出模态）+ 五档价格（输入/输出/缓存写入/缓存命中 5m/1h）。
+ * 拉取到的模型只是候选，必须经用户勾选后才进入模型库。
+ */
+import { computed, ref } from 'vue'
+import { apiRequest } from '../api/client'
+import { modelProviderCount } from './modelProviderCount'
+
+export interface ModelHealth {
+  status: 'ok' | 'error' | 'paused'
+  model?: string
+  provider?: string
+  error_code?: string | null
+  error_source?: string | null
+  http_status?: number | null
+  provider_code?: string | null
+  message?: string | null
+  request_id?: string | null
+  retryable?: boolean
+  consecutive_failures?: number
+  last_failure_at?: string | null
+  next_probe_at?: string | null
+  last_success_at?: string | null
+}
+
+export interface ProviderHealth {
+  status: 'ok' | 'error' | 'paused'
+  errors: ModelHealth[]
+}
+
+export interface ModelProviderRow {
+  name: string
+  base_url: string
+  api_key_set: boolean
+  api_key_masked?: string
+  env_var?: string
+  source?: string
+  health?: ProviderHealth
+}
+export interface RegistryVendor {
+  id: string
+  display: string
+  base_url_shape?: string | null
+  notes_measured?: string
+}
+
+export const MODEL_CATEGORIES = ['文本', '视觉', '语音', '向量', '重排', '其他'] as const
+export const INPUT_MODALITIES = ['文本', '图片', '音频', '视频'] as const
+export const OUTPUT_MODALITIES = ['文本', '图片', '音频', '视频', '向量'] as const
+
+export type PriceKey = 'input' | 'output' | 'cache_write' | 'cache_hit_5m' | 'cache_hit_1h'
+export const PRICE_FIELDS: Array<{ key: PriceKey; label: string }> = [
+  { key: 'input', label: '输入' },
+  { key: 'output', label: '输出' },
+  { key: 'cache_write', label: '缓存写入' },
+  { key: 'cache_hit_5m', label: '命中 5m' },
+  { key: 'cache_hit_1h', label: '命中 1h' },
+]
+
+export interface ModelPrice {
+  input: number | null
+  output: number | null
+  cache_write: number | null
+  cache_hit_5m: number | null
+  cache_hit_1h: number | null
+}
+
+export interface LibraryModel {
+  ref: string
+  provider: string
+  model: string
+  category: string
+  input_modalities: string[]
+  output_modalities: string[]
+  price: ModelPrice
+  health?: ModelHealth | null
+}
+
+export interface LibrarySavePayload {
+  provider: string
+  model: string
+  category: string
+  input_modalities: string[]
+  output_modalities: string[]
+  price: ModelPrice
+}
+
+export interface BalanceAttempt {
+  endpoint: string
+  status: number
+  note?: string
+}
+export interface BalanceInfo {
+  available: boolean
+  balance?: number
+  used?: number
+  limit?: number
+  granted?: number
+  topped_up?: number
+  currency?: string
+  endpoint?: string
+  source?: string
+  unit?: string
+  note?: string
+  attempts?: BalanceAttempt[]
+}
+
+export const providers = ref<ModelProviderRow[]>([])
+export const registryVendors = ref<RegistryVendor[]>([])
+export const library = ref<LibraryModel[]>([])
+export const roles = ref<Record<string, string>>({})
+
+export const providersLoading = ref(false)
+export const libraryLoading = ref(false)
+export const rolesLoading = ref(false)
+export const providersError = ref('')
+export const libraryError = ref('')
+export const rolesError = ref('')
+
+export const balances = ref<Record<string, BalanceInfo>>({})
+export const balanceBusy = ref('')
+
+function errText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
+}
+
+function asNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  return null
+}
+
+function normalizePrice(raw: unknown): ModelPrice {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  return {
+    input: asNumber(rec.input),
+    output: asNumber(rec.output),
+    cache_write: asNumber(rec.cache_write),
+    cache_hit_5m: asNumber(rec.cache_hit_5m),
+    cache_hit_1h: asNumber(rec.cache_hit_1h),
+  }
+}
+
+function normalizeModelHealth(raw: unknown): ModelHealth | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  const status = rec.status === 'paused' || rec.status === 'error' ? rec.status : 'ok'
+  const text = (value: unknown): string | null =>
+    typeof value === 'string' && value ? value : null
+  const number = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null
+  return {
+    status,
+    model: text(rec.model) ?? undefined,
+    provider: text(rec.provider) ?? undefined,
+    error_code: text(rec.error_code),
+    error_source: text(rec.error_source),
+    http_status: number(rec.http_status),
+    provider_code: text(rec.provider_code),
+    message: text(rec.message),
+    request_id: text(rec.request_id),
+    retryable: typeof rec.retryable === 'boolean' ? rec.retryable : undefined,
+    consecutive_failures: number(rec.consecutive_failures) ?? undefined,
+    last_failure_at: text(rec.last_failure_at),
+    next_probe_at: text(rec.next_probe_at),
+    last_success_at: text(rec.last_success_at),
+  }
+}
+
+function normalizeProviderHealth(raw: unknown): ProviderHealth {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const rawErrors = Array.isArray(rec.errors) ? rec.errors : []
+  const errors = rawErrors
+    .map((item) => normalizeModelHealth(item))
+    .filter((item): item is ModelHealth => item !== null)
+  const status = rec.status === 'paused' || rec.status === 'error' ? rec.status : 'ok'
+  return { status: errors.length ? status : 'ok', errors }
+}
+
+const HEALTH_LABELS: Record<string, string> = {
+  insufficient_quota: '额度不足',
+  authentication_failed: 'API Key 无效或未授权',
+  permission_denied: '渠道权限不足',
+  model_not_found: '模型不存在',
+  endpoint_not_found: '接口地址不存在',
+  rate_limited: '触发上游限流',
+  upstream_unavailable: '上游服务不可用',
+  upstream_server_error: '上游服务异常',
+  upstream_timeout: '上游超时',
+  upstream_http_error: '上游 HTTP 错误',
+  request_invalid: '请求参数无效',
+  context_length_exceeded: '上下文超长',
+  connection_failed: '连接失败',
+  invalid_upstream_response: '上游响应格式异常',
+  internal_error: '内部错误',
+  unknown_error: '未知错误',
+}
+
+export function healthLabel(health?: ModelHealth | null): string {
+  if (!health || health.status === 'ok') return ''
+  const code = health.error_code || 'unknown_error'
+  return HEALTH_LABELS[code] || code
+}
+
+export function formatHealthTime(value?: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+/** 渠道/模型卡片统一提示文案（零技术细节的短句 + 错误码）。 */
+export function healthText(health?: ModelHealth | null): string {
+  if (!health || health.status === 'ok') return ''
+  const label = healthLabel(health)
+  const code = health.error_code ? `（${health.error_code}）` : ''
+  // 已知错误码用中文标签即可；未知码才回显上游短消息，避免英文长句干扰。
+  const known = health.error_code ? Boolean(HEALTH_LABELS[health.error_code]) : false
+  const message = !known && health.message ? `：${health.message}` : ''
+  const retry = health.next_probe_at
+    ? `；预计 ${formatHealthTime(health.next_probe_at)} 恢复探测`
+    : health.status === 'paused' ? '；系统将在下次触发时恢复探测' : ''
+  return `${label}${code}${message}${retry}`
+}
+
+function normalizeLibraryModel(raw: unknown): LibraryModel | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.ref !== 'string' || !rec.ref) return null
+  const slash = rec.ref.indexOf('/')
+  if (slash <= 0 || slash === rec.ref.length - 1) return null
+  const provider = typeof rec.provider === 'string' && rec.provider
+    ? rec.provider
+    : rec.ref.slice(0, slash)
+  const model = typeof rec.model === 'string' && rec.model
+    ? rec.model
+    : rec.ref.slice(slash + 1)
+  return {
+    ref: rec.ref,
+    provider,
+    model,
+    category: typeof rec.category === 'string' && rec.category ? rec.category : '其他',
+    input_modalities: asStringArray(rec.input_modalities),
+    output_modalities: asStringArray(rec.output_modalities),
+    price: normalizePrice(rec.price),
+    health: normalizeModelHealth(rec.health),
+  }
+}
+
+export function emptyPrice(): ModelPrice {
+  return { input: null, output: null, cache_write: null, cache_hit_5m: null, cache_hit_1h: null }
+}
+
+/** 按模型名猜测分类（拉取清单的预填值，用户可改）。 */
+export function guessCategory(name: string): string {
+  const lower = name.toLowerCase()
+  if (/(tts|asr|voice|audio|speech|paraformer|sensevoice|whisper|cosyvoice)/.test(lower)) return '语音'
+  if (/(rerank|reranker|cross-encoder)/.test(lower)) return '重排'
+  if (/(embed|bge|m3|vector)/.test(lower)) return '向量'
+  if (/(vl|vision|image|omni|ocr|visual)/.test(lower)) return '视觉'
+  return '文本'
+}
+
+/** 分类对应的默认输入/输出模态（用户可改）。 */
+export function defaultModalities(category: string): { input: string[]; output: string[] } {
+  if (category === '语音') return { input: ['音频'], output: ['文本'] }
+  if (category === '向量') return { input: ['文本'], output: ['向量'] }
+  if (category === '视觉') return { input: ['文本', '图片'], output: ['文本'] }
+  return { input: ['文本'], output: ['文本'] }
+}
+
+export async function loadProviders(): Promise<void> {
+  providersLoading.value = true
+  providersError.value = ''
+  try {
+    const data = await apiRequest<unknown>('GET', 'config/providers')
+    const rows: ModelProviderRow[] = []
+    const rawProviders = (data as { providers?: unknown } | null)?.providers
+    if (Array.isArray(rawProviders)) {
+      for (const raw of rawProviders) {
+        if (!raw || typeof raw !== 'object') continue
+        const item = raw as Record<string, unknown>
+        if (typeof item.name !== 'string' || !item.name) continue
+        rows.push({
+          name: item.name,
+          base_url: typeof item.base_url === 'string' ? item.base_url : '',
+          api_key_set: item.api_key_set === true,
+          api_key_masked: typeof item.api_key_masked === 'string' ? item.api_key_masked : undefined,
+          env_var: typeof item.env_var === 'string' ? item.env_var : undefined,
+          source: typeof item.source === 'string' ? item.source : undefined,
+          health: normalizeProviderHealth(item.health),
+        })
+      }
+    }
+    providers.value = rows
+    modelProviderCount.value = rows.length
+
+    const vendors: RegistryVendor[] = []
+    const rawVendors = (data as { registry_vendors?: unknown } | null)?.registry_vendors
+    if (Array.isArray(rawVendors)) {
+      for (const raw of rawVendors) {
+        if (!raw || typeof raw !== 'object') continue
+        const item = raw as Record<string, unknown>
+        if (typeof item.id !== 'string' || !item.id) continue
+        vendors.push({
+          id: item.id,
+          display: typeof item.display === 'string' ? item.display : item.id,
+          base_url_shape: typeof item.base_url_shape === 'string' ? item.base_url_shape : null,
+          notes_measured: typeof item.notes_measured === 'string' ? item.notes_measured : undefined,
+        })
+      }
+    }
+    registryVendors.value = vendors
+  } catch (error) {
+    providersError.value = errText(error)
+  } finally {
+    providersLoading.value = false
+  }
+}
+
+export async function loadLibrary(): Promise<void> {
+  libraryLoading.value = true
+  libraryError.value = ''
+  try {
+    const data = await apiRequest<unknown>('GET', 'config/models')
+    const raw = (data as { models?: unknown } | null)?.models
+    const rows: LibraryModel[] = []
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        const model = normalizeLibraryModel(item)
+        if (model) rows.push(model)
+      }
+    }
+    library.value = rows
+  } catch (error) {
+    libraryError.value = errText(error)
+  } finally {
+    libraryLoading.value = false
+  }
+}
+
+export async function loadRoles(): Promise<void> {
+  rolesLoading.value = true
+  rolesError.value = ''
+  try {
+    const data = await apiRequest<unknown>('GET', 'config/roles')
+    const map: Record<string, string> = {}
+    const raw = (data as { roles?: unknown } | null)?.roles
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value === 'string') map[key] = value
+      }
+    }
+    roles.value = map
+  } catch (error) {
+    rolesError.value = errText(error)
+  } finally {
+    rolesLoading.value = false
+  }
+}
+
+export async function saveRole(token: string, refValue: string): Promise<void> {
+  await apiRequest('PUT', `config/roles/${encodeURIComponent(token)}`, { model: refValue })
+  roles.value = { ...roles.value, [token]: refValue }
+}
+
+export async function saveLibraryModel(payload: LibrarySavePayload, ref?: string): Promise<void> {
+  const body: Record<string, unknown> = { ...payload }
+  if (ref) body.ref = ref
+  await apiRequest('PUT', 'config/models', body)
+  await loadLibrary()
+}
+
+/** 批量入库（拉取模型勾选后确认）：逐条 PUT，全部完成后统一重载一次。 */
+export async function saveLibraryModels(payloads: LibrarySavePayload[]): Promise<void> {
+  for (const payload of payloads) {
+    await apiRequest('PUT', 'config/models', payload)
+  }
+  await loadLibrary()
+}
+
+export async function deleteLibraryModel(ref: string): Promise<void> {
+  await apiRequest('DELETE', `config/models?ref=${encodeURIComponent(ref)}`)
+  await loadLibrary()
+}
+
+export async function fetchBalance(name: string): Promise<void> {
+  if (balanceBusy.value) return
+  balanceBusy.value = name
+  try {
+    const data = await apiRequest<BalanceInfo>(
+      'GET',
+      `config/providers/${encodeURIComponent(name)}/balance`,
+    )
+    balances.value = { ...balances.value, [name]: data }
+  } catch (error) {
+    balances.value = {
+      ...balances.value,
+      [name]: { available: false, note: errText(error) },
+    }
+  } finally {
+    balanceBusy.value = ''
+  }
+}
+
+export function providerOf(ref: string): string {
+  return ref.split('/')[0] ?? ''
+}
+
+export function findLibraryModel(ref: string): LibraryModel | null {
+  return library.value.find((model) => model.ref === ref) ?? null
+}
+
+export function libraryCountOf(provider: string): number {
+  return library.value.filter((model) => model.provider === provider).length
+}
+
+/** 模型库按渠道分组（用途配置下拉的候选组）。 */
+export const libraryGroups = computed(() =>
+  Object.entries(
+    library.value.reduce<Record<string, string[]>>((groups, model) => {
+      ;(groups[model.provider] ??= []).push(model.model)
+      return groups
+    }, {}),
+  ).map(([provider, models]) => ({ provider, models })),
+)
+
+export function formatPrice(value: number | null | undefined): string {
+  return value === null || value === undefined ? '—' : String(value)
+}
+
+export function priceSummary(price: ModelPrice): string {
+  return `输入 ${formatPrice(price.input)} · 输出 ${formatPrice(price.output)} · 命中5m ${formatPrice(price.cache_hit_5m)} 元/百万tok`
+}

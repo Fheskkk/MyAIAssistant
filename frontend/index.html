@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <!-- 防 FOUC：首帧前读持久化/系统偏好落 data-theme，
+         优先级与 src/stores/theme.ts 同口径（存储合法值 > matchMedia dark > dawn）；
+         try/catch 全裹，失败静默 = CSS :root 缺省面板兜底。 -->
+    <script>
+      try {
+        var themeKey = 'assistant-theme'
+        var storedTheme = null
+        try {
+          storedTheme = localStorage.getItem(themeKey)
+        } catch (storageError) {
+          storedTheme = null
+        }
+        var themeName = 'dawn'
+        if (storedTheme === 'dawn' || storedTheme === 'dusk') {
+          themeName = storedTheme
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          themeName = 'dusk'
+        }
+        document.documentElement.dataset.theme = themeName
+      } catch (themeError) {
+        /* 解析失败静默：无属性 → :root 缺省面板兜底 */
+      }
+    </script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 静态标题中性；挂载后 document.title 取自 brand.json -->
+    <title>AI助手</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@300;400;500;600&family=Noto+Sans+SC:wght@300;400;500&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

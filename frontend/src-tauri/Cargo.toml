@@ -1,0 +1,38 @@
+[package]
+name = "assistant-shell"
+version = "0.10.0"
+description = "Assistant Desktop shell (Tauri v2): main window + tray, zero Tauri-specific view-layer APIs"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+sha2 = "0.10"
+walkdir = "2"
+tokio = { version = "1", features = ["sync"] }
+
+# 连接令牌按档案存入操作系统凭证库（不落明文文件）。
+# 平台特性各自启用（Linux keyutils / Windows Credential Manager / macOS Keychain）。
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["linux-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+# 截屏链（仅壳目标平台 Windows；其余平台命令面回 capture_failed）。
+# windows 版本对齐 tauri 依赖树（0.62），特性只开 GDI 位块搬运最小集。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+png = "0.18"
+base64 = "0.22"
+log = "0.4"

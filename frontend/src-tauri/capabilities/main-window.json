@@ -1,0 +1,12 @@
+{
+  "identifier": "main-window",
+  "description": "主窗口自定义标题栏所需的拖动与窗口控制权限。",
+  "windows": ["main"],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:event:default"
+  ]
+}

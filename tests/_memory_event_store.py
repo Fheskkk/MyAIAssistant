@@ -1,0 +1,133 @@
+"""测试专用内存事件存储替身（仅用于无 Docker/PostgreSQL 的单元测试）。
+
+生产事件流唯一权威为 PostgreSQL（``src.storage.pg_event_store``）。
+本模块只存在于 ``tests/``，模拟 ``PgEventStore`` 的顺序追加、幂等去重、按位点读取，
+以及 Web 适配器用到的读面（``history``、``session_summaries``、
+``find_user_message_by_client_id``），供不启动 PostgreSQL 的单元测试使用；
+Docker 集成测试不使用本模块。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from src.events import Event, event_from_json, event_to_json
+from src.projections.conversations import message_view
+from src.storage.errors import DuplicateEventError
+
+class _Bucket:
+    def __init__(self) -> None:
+        self.records: list[tuple[date, int, Event]] = []
+        self.seen_ids: set[str] = set()
+        self.seq: int = 0
+
+
+_BUCKETS: dict[Path, _Bucket] = {}
+
+
+def _day_of(ts: str) -> date:
+    return datetime.fromisoformat(ts).date()
+
+
+def lookup_store(root: Path | str | None) -> "MemoryEventStore | None":
+    if root is None:
+        return None
+    try:
+        key = Path(root).resolve()
+    except OSError:
+        return None
+    if key not in _BUCKETS:
+        return None
+    return MemoryEventStore(key)
+
+
+def unregister_all() -> None:
+    _BUCKETS.clear()
+
+
+class MemoryEventStore:
+    """与 PgEventStore 写读接口一致的内存事件存储（测试替身）。
+
+    同一 ``root`` 多次实例化共享同一份底层记录（模拟进程重启后的持久化事件流）。
+    """
+
+    def __init__(self, root: Path | str) -> None:
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        key = self.root.resolve()
+        bucket = _BUCKETS.get(key)
+        if bucket is None:
+            bucket = _Bucket()
+            _BUCKETS[key] = bucket
+        self._bucket = bucket
+
+    def append_sync(self, event: Event) -> int:
+        if event.event_id in self._bucket.seen_ids:
+            raise DuplicateEventError(f"重复事件：{event.event_id}")
+        # 往返 JSON 以校验事件结构与当前契约一致
+        normalized = event_from_json(event_to_json(event))
+        self._bucket.seq += 1
+        self._bucket.seen_ids.add(normalized.event_id)
+        self._bucket.records.append((_day_of(normalized.ts), self._bucket.seq, normalized))
+        return self._bucket.seq
+
+    async def append(self, event: Event) -> int:
+        return self.append_sync(event)
+
+    def iter_event_positions(
+        self,
+        since: tuple[date, int] | None = None,
+    ) -> Iterator[tuple[date, int, Event]]:
+        for day, seq, event in list(self._bucket.records):
+            if since is not None and (day, seq) <= since:
+                continue
+            yield day, seq, event
+
+    def iter_events(self, since: tuple[date, int] | None = None) -> Iterator[Event]:
+        for _day, _seq, event in self.iter_event_positions(since=since):
+            yield event
+
+    def iter_session_events(self, session_id: str) -> Iterator[Event]:
+        for _day, _seq, event in list(self._bucket.records):
+            if event.session_id == session_id:
+                yield event
+
+    def history(self, session_id: str) -> list[dict[str, Any]]:
+        """某会话全部 message 事件的前端视图，按追加顺序（对应 PG 的 conversation_messages 按 seq）。"""
+        return [
+            message_view(event)
+            for _day, _seq, event in list(self._bucket.records)
+            if event.type == "message" and event.session_id == session_id
+        ]
+
+    def find_user_message_by_client_id(
+        self, session_id: str, client_message_id: str
+    ) -> Event | None:
+        """同会话里第一条携带该 client_message_id 的 message 事件，没有则 None（对应 PG 的定向查询）。"""
+        for _day, _seq, event in list(self._bucket.records):
+            if (
+                event.type == "message"
+                and event.session_id == session_id
+                and event.payload.get("client_message_id") == client_message_id
+            ):
+                return event
+        return None
+
+    def session_summaries(self) -> list[dict[str, Any]]:
+        latest: dict[str, str] = {}
+        for _day, _seq, event in list(self._bucket.records):
+            if event.type != "message" or not event.session_id:
+                continue
+            known = latest.get(event.session_id)
+            if known is None or event.ts > known:
+                latest[event.session_id] = event.ts
+        return [
+            {"session_id": sid, "last_ts": ts}
+            for sid, ts in sorted(latest.items(), key=lambda pair: pair[1])
+        ]
+
+    def close(self) -> None:
+        return None

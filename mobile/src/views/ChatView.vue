@@ -1,0 +1,341 @@
+<script setup lang="ts">
+/**
+ * ChatView ——对话页（唯一主功能页）。
+ * 单窗跨会话全局时间线（滑到顶部加载更早）+ 消息流（全局快照 + 待发 + 流式草稿合并渲染）
+ * + 发送/停止/确认卡 + 前台语音通话 + 跟随滚动。
+ */
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { App as CapacitorApp } from '@capacitor/app'
+import type { PluginListenerHandle } from '@capacitor/core'
+
+import { renderMarkdown } from '../core/markdown'
+import type { DisplayEntry } from '../core/merge'
+import { avatars, brand } from '../stores/brand'
+import { call } from '../call'
+import {
+  chat,
+  dismissBanner,
+  discardFailed,
+  loadOlderTimeline,
+  respondConfirmCard,
+  retryFailed,
+  sendMessage,
+  stopCurrentRun,
+  transcript,
+} from '../stores/chat'
+
+const emit = defineEmits<{
+  (event: 'open-settings'): void
+  (event: 'open-accounting'): void
+}>()
+
+const entries = transcript
+const draft = ref('')
+const scroller = ref<HTMLElement | null>(null)
+const following = ref(true)
+const loadingOlder = ref(false)
+const avatarFailed = ref<Record<'user' | 'assistant', boolean>>({ assistant: false, user: false })
+const FOLLOW_THRESHOLD_PX = 80
+const LOAD_OLDER_THRESHOLD_PX = 60
+
+const canStop = computed(() => chat.running || chat.streaming)
+const callActive = computed(() => call.state.value !== 'idle')
+const callStatus = computed(() => {
+  switch (call.state.value) {
+    case 'connecting': return '正在接通…'
+    case 'listening': return '正在聆听，说完后稍等片刻'
+    case 'thinking': return '正在思考…'
+    case 'speaking': return '正在回答…'
+    default: return ''
+  }
+})
+const callHint = computed(() => {
+  if (call.error.value) return call.error.value
+  if (call.state.value === 'speaking') return '需要插话时，点“打断”后直接说话'
+  if (call.state.value === 'listening') return '停顿约 1 秒后自动发送'
+  return ''
+})
+
+async function toggleCall(): Promise<void> {
+  if (callActive.value) call.stop()
+  else await call.start()
+}
+
+function stopCallForLifecycle(): void {
+  if (callActive.value) call.stop()
+}
+
+function onAppVisibility(): void {
+  if (document.visibilityState === 'hidden') stopCallForLifecycle()
+}
+
+let appStateListener: PluginListenerHandle | null = null
+
+const statusText = computed(() => {
+  switch (chat.status) {
+    case 'connecting':
+      return '连接中…'
+    case 'reconnecting':
+      return '重连中…'
+    case 'open':
+      return ''
+    default:
+      return chat.currentSid ? '离线' : ''
+  }
+})
+
+const statusClass = computed(() => ({
+  warn: chat.status === 'reconnecting' || chat.status === 'connecting',
+  offline: chat.status === 'closed' && !!chat.currentSid,
+}))
+
+function formatTime(ts: string): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number): string => String(n).padStart(2, '0')
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
+  const now = new Date()
+  const sameDay =
+    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
+}
+
+function isAtBottom(): boolean {
+  const el = scroller.value
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_THRESHOLD_PX
+}
+
+function onScroll(): void {
+  following.value = isAtBottom()
+  const el = scroller.value
+  if (!el) return
+  if (el.scrollTop > LOAD_OLDER_THRESHOLD_PX) return
+  // 内容未溢出时不自动触发（避免一进页就连续翻旧页）
+  if (el.scrollHeight <= el.clientHeight + LOAD_OLDER_THRESHOLD_PX) return
+  void loadOlder()
+}
+
+async function loadOlder(): Promise<void> {
+  if (loadingOlder.value || !chat.timelineHasMore) return
+  const el = scroller.value
+  const prevHeight = el?.scrollHeight ?? 0
+  const prevTop = el?.scrollTop ?? 0
+  loadingOlder.value = true
+  try {
+    const added = await loadOlderTimeline()
+    if (!added) return
+    // 滚动锚定：prepend 后视口保持在原位置，不跳到顶部
+    await nextTick()
+    const target = scroller.value
+    if (target) target.scrollTop = prevTop + (target.scrollHeight - prevHeight)
+  } finally {
+    loadingOlder.value = false
+  }
+}
+
+async function scrollToBottom(): Promise<void> {
+  await nextTick()
+  const el = scroller.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+watch(
+  () => [entries.value.length, chat.streamingText, chat.confirmCard] as const,
+  () => {
+    if (following.value) void scrollToBottom()
+  },
+)
+
+async function onSend(): Promise<void> {
+  const text = draft.value.trim()
+  if (!text) return
+  draft.value = ''
+  following.value = true
+  await sendMessage(text)
+  await scrollToBottom()
+}
+
+function onBubbleAction(entry: DisplayEntry): void {
+  if (entry.outboxState !== 'failed' || !entry.clientMessageId) return
+  // 长按丢弃由模板 contextmenu 处理；点按 = 重试
+  retryFailed(entry.clientMessageId)
+}
+
+function onBubbleContext(entry: DisplayEntry): void {
+  if (entry.outboxState !== 'failed' || !entry.clientMessageId) return
+  discardFailed(entry.clientMessageId)
+}
+
+function avatarFor(role: 'user' | 'assistant'): string {
+  const url = role === 'user' ? avatars.user : avatars.ai
+  return avatarFailed.value[role] ? '' : url
+}
+
+function avatarLabel(role: 'user' | 'assistant'): string {
+  return role === 'user' ? brand.user_name : brand.ai_name
+}
+
+watch(
+  () => [avatars.ai, avatars.user],
+  () => {
+    avatarFailed.value = { assistant: false, user: false }
+  },
+)
+
+function onAvatarError(role: 'user' | 'assistant'): void {
+  avatarFailed.value[role] = true
+}
+
+function openSettings(): void {
+  emit('open-settings')
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', onAppVisibility)
+  void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+    if (!isActive) stopCallForLifecycle()
+  }).then((handle) => {
+    appStateListener = handle
+  }).catch(() => {
+    /* 浏览器 dev：visibilitychange 已覆盖 */
+  })
+  void scrollToBottom()
+})
+
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onAppVisibility)
+  void appStateListener?.remove()
+  appStateListener = null
+  stopCallForLifecycle()
+})
+</script>
+
+<template>
+  <div class="chat-shell">
+    <header class="chat-header">
+      <button class="icon-btn" aria-label="打开账本" @click="emit('open-accounting')">💰</button>
+      <div class="chat-title">
+        <span class="title-text">MyAIAssistant</span>
+        <span v-if="statusText" class="status" :class="statusClass">{{ statusText }}</span>
+      </div>
+      <button class="icon-btn" aria-label="设置" @click="openSettings">⚙</button>
+    </header>
+
+    <button v-if="chat.banner" class="banner" @click="dismissBanner">
+      {{ chat.banner }}（点按关闭）
+    </button>
+    <button v-if="chat.authError" class="banner auth" @click="openSettings">
+      连接认证失败——点按前往设置更新访问令牌
+    </button>
+
+    <main ref="scroller" class="messages" @scroll="onScroll">
+      <div v-if="loadingOlder" class="older-hint">加载更早消息…</div>
+
+      <div v-if="!entries.length" class="empty-hint">
+        <div class="empty-icon">✳</div>
+        <p>和 TA 说点什么吧</p>
+        <p class="empty-sub">消息经服务器落盘，PC 与手机会保持一致</p>
+      </div>
+
+      <div
+        v-for="entry in entries"
+        :key="entry.key"
+        class="msg"
+        :class="entry.role"
+      >
+        <div class="message-row">
+          <div class="msg-avatar" :class="entry.role" aria-hidden="true">
+            <img
+              v-if="avatarFor(entry.role)"
+              :src="avatarFor(entry.role)"
+              alt=""
+              @error="onAvatarError(entry.role)"
+            />
+            <span v-else class="avatar-fallback">{{ avatarLabel(entry.role).slice(0, 1) }}</span>
+          </div>
+          <div class="message-body">
+            <div
+              class="bubble"
+              :class="{ failed: entry.outboxState === 'failed', streaming: entry.streaming }"
+              @click="onBubbleAction(entry)"
+              @contextmenu.prevent="onBubbleContext(entry)"
+            >
+              <span class="bubble-text" v-html="renderMarkdown(entry.content)"></span>
+              <span v-if="entry.streaming" class="cursor">▍</span>
+            </div>
+            <div class="meta">
+              <span v-if="entry.outboxState === 'pending'">发送中…</span>
+              <span v-else-if="entry.outboxState === 'failed'" class="fail">
+                发送失败 · 点按重试 / 长按移除
+              </span>
+              <span v-else>
+                <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
+                {{ formatTime(entry.ts) }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="chat.confirmCard" class="confirm-card">
+        <div class="confirm-q">{{ chat.confirmCard.question || '需要你确认' }}</div>
+        <div class="confirm-options">
+          <button
+            v-for="option in chat.confirmCard.options"
+            :key="option"
+            class="opt-btn"
+            @click="respondConfirmCard(option)"
+          >
+            {{ option }}
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <section v-if="callActive" class="call-panel" aria-label="语音通话">
+      <div class="call-orb" :class="call.state.value" aria-hidden="true"></div>
+      <div class="call-copy">
+        <strong>{{ callStatus }}</strong>
+        <span v-if="call.userText.value" class="call-user-text">{{ call.userText.value }}</span>
+        <span v-else-if="call.assistantText.value" class="call-assistant-text">{{ call.assistantText.value }}</span>
+        <span v-else-if="callHint" class="call-hint">{{ callHint }}</span>
+      </div>
+      <div class="call-actions">
+        <button
+          v-if="call.state.value === 'speaking' || call.state.value === 'thinking'"
+          class="call-interrupt"
+          type="button"
+          @click="call.interrupt()"
+        >打断</button>
+        <button class="call-hangup" type="button" aria-label="挂断通话" @click="call.stop()">挂断</button>
+      </div>
+    </section>
+
+    <footer class="composer">
+      <button
+        class="call-toggle"
+        :class="{ active: callActive }"
+        type="button"
+        :aria-label="callActive ? '结束通话' : '开始语音通话'"
+        @click="toggleCall"
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M7.2 3.5 4.4 5.1c-.8.5-1.2 1.4-1 2.3.8 4.2 3.1 8 6.5 10.5 2.4 1.8 5.2 2.8 7.8 2.6.9-.1 1.7-.7 2-1.6l.8-2.4-4.2-1.9-1.5 1.8c-2.5-1.2-4.5-3.2-5.7-5.7l1.8-1.5-1.7-4.2Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+        </svg>
+      </button>
+      <button v-if="canStop && !callActive" class="stop-btn" @click="stopCurrentRun">停止</button>
+      <textarea
+        v-model="draft"
+        class="input"
+        rows="1"
+        :disabled="callActive"
+        :placeholder="callActive ? '通话中，可直接语音交流' : '输入消息…'"
+        enterkeyhint="send"
+        @keydown.enter.exact.prevent="onSend"
+      ></textarea>
+      <button class="send-btn" :disabled="!draft.trim() || callActive" @click="onSend">发送</button>
+    </footer>
+  </div>
+</template>

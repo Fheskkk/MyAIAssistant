@@ -1,0 +1,347 @@
+# configs/event_registry.yaml ——事件 schema 注册表（一等工程产物）。
+#
+# 五列契约矩阵：type × payload × producer × side_effects ×
+# idempotency_key。列 schema 本实现冻结（行键集精确 = {payload, producer,
+# side_effects, idempotency_key}，缺列/多列 = 结构违规）；演进规则 = 只追加行
+# 不改列（新事件类型先向 events 追加行）。
+#
+# 本表与代码保持一致：键集 ≡ events.EVENT_TYPES、必填列 ≡ events._REQUIRED_FIELDS、
+# producer ⊇ 代码里实际调用点的归集（⊆ 口径）、幂等键列无缺。本表与 events.py
+# 同仓同提交演进。本表是契约文档，不被代码 import、不参与运行时路由（红线）。
+#
+# 列口径：
+# producer         唯一写者（唯一写者原则）。词汇 = 顶级单元（依赖
+#                    图同一口径：adapters/kernel/soul/tools/...）。复合写者用
+# " | " 分隔（ASCII 优先；"∥" 同义）。声明超集合法（⊆ 口径：预留写者不算漂移，
+#                    行注释注明预留原因）。
+#   payload.optional 观测到的可选键全集（schema 演进只加不改，读者忽略未知
+# 字段）。必填列真值源 = events.py
+# _REQUIRED_FIELDS。
+#   side_effects     触发的派生写（投影更新/检索源/投递动作）；无派生写显式
+#                    写 [none]（空列表 = 虚设 = 违规）。自然语言短词 + 行内
+# 注释，值域不设枚举表（红线）。
+#   idempotency_key  去重键构成：content_hash = 六字段指纹（默认，重复写入
+# 按指纹去重）或事件专用键（行注释注明）。
+#
+# meta.envelope_fields = 事件 envelope 八字段（哈希链契约面）；
+# hash_fields_since 标记哈希字段生效的格式版本。
+#
+# 双护栏职责矩阵（面）：
+#   入口 = adapters：验签（入站验证/格式校验）、信任打标事实源（渠道与来源
+#          标注）、负空间日志（被拒请求只记操作日志不入 T0）；
+#   轮内 = kernel：注入检测（injection_guard 只检测不审批，flag 打标不阻断）、
+#          高危动作确认流（ConfirmFlow 按 proposal_id 配对落账）。
+# 轮内护栏的警告标记只进回传视图层，不产新事件类型（本注册表零新增行；
+# 确认流的执行落账 = 执行器的持久效果，由既有事件语义承载）。
+
+meta:
+  envelope_fields: [event_id, ts, version, type, session_id, payload, content_hash, prev_hash]
+  hash_fields_since: "event-envelope-v1"
+
+events:
+  turn_execution:
+    payload:
+      required: [turn_ref, execution_ref, state, owner_ref, reason, evidence_event_ids, recovery_of]
+      optional: []
+    producer: kernel
+    side_effects: [turn_projection]
+    idempotency_key: [execution_ref, state]
+  message:
+    payload:
+      required: [role, content, channel]
+      # intention_ref：intention 提醒触发的 proactive 消息携带（提醒消费的事实承载）。
+      # review（值域 {weekly}）：review_due 消费（复用主动链路）落账的 proactive 周报
+      # 携带；周报没有 intention_ref（review_due 无条目归属）。
+      # asset_kind（值域 {image}，必携 assets；缺省 = 语音消息）。
+      # decision_ref：主动性编排投递的 proactive 消息携带（→ 放行的 proactive_decision
+      # 事件 event_id；候选 candidate_ref 在该决策行上）。
+      # system_notice（工具上限等系统兜底回复的标记）、execution_failed（渠道/模型
+      # 失败兜底回复的标记）。
+      # incomplete：assistant 回复被停止或流中断、但已展示
+      # 非空文本时按「未完成回复」落账，值恒为 true（缺省 = 完整）。
+      optional: [model, assets, asset_kind, message_id, proactive, intention_ref, review, late, late_note, action_ref, decision_ref, task_ref, task_state, system_notice, execution_failed, incomplete]
+    # 复合写者：adapters=三渠道感官摄取（feishu/web/terminal 用户入站）；
+    # kernel=assistant 回复/错误兜底/proactive（含主动链路认知 ask）；
+    # soul=夜间提炼环内认知 ask（in-memory 视图不落 T0，调用点属实
+    # 故按机械口径登记）。
+    producer: "adapters | kernel | soul"
+    side_effects: [folded_apply, refine_source, delivery_render]  # 折叠态历史窗口；夜间提炼输入；assistant 回复渲染投递
+    idempotency_key: content_hash
+
+  command:
+    payload:
+      required: [name, args, result_summary]
+      optional: [channel, message_id]
+    producer: adapters   # 唯一写者：feishu 斜杠命令入口（terminal/web 无命令面）
+    side_effects: [none]  # 命令面直接执行旁路（不走主循环），不入投影、无派生写
+    idempotency_key: content_hash
+
+  tool_call:
+    payload:
+      required: [call_id, tool_name, args]
+      optional: []
+    producer: kernel # 唯一写者：主循环工具轮（意图先行，半条先落盘）
+    side_effects: [folded_apply, tool_execution]  # 工具往返半条入折叠；触发工具执行（外部副作用面，call_id 幂等重入）
+    idempotency_key: call_id # 事件专用键：配对键（tool_call/tool_result 按 call_id 配对）
+
+  tool_result:
+    payload:
+      required: [call_id, ok, result]
+      optional: [assets] # 工具生成资产引用（ast_ 前缀 list[str]；缺席 = 无资产引用）
+    producer: tools   # 唯一写者：工具执行完成统一出口（tools/registry.execute）
+    side_effects: [folded_apply]  # 按 call_id 补全工具往返条目
+    idempotency_key: call_id   # 事件专用键：配对键（同 tool_call）
+
+  interactive_action:
+    payload:
+      required: [action_id, payload]
+      optional: [channel]
+    producer: adapters # 唯一写者：feishu 卡片按钮回调（事件 → 入队）
+    side_effects: [delivery_render]  # 转用户消息视图进主循环（视图不落 T0）→ 回复渲染投递
+    idempotency_key: action_id   # 事件专用键：按钮重放按动作去重
+
+  delivery:
+    # 双模口径（"feishu ∥ kernel" 的单元词汇形）：
+    # 两写者皆实——adapters/feishu（卡片投递回执留痕，self 模式自回执）+ kernel
+    # （delivery_receipt=kernel 渠道的集中回执，flush 成功后落账）。
+    producer: "adapters | kernel"
+    payload:
+      required: [message_id, channel, card_id]
+      # 双键口径：message_id = 本轮 assistant 事件 event_id（事件锚点）；
+      # platform_message_id = 平台消息 id（发送响应返回，self 模式渠道专有；
+      # kernel 集中回执不携带）。
+      # media_assets = 本轮该渠道实际送达的资产引用列表（交付事实；非认知输入）：
+      #   asset_id / format / 句序号与轮次标识——供刷新后回放读面。
+      optional: [platform_message_id, media_assets]
+    side_effects: [none]  # 投递动作的事后留痕，自身无派生写
+    idempotency_key: content_hash
+
+  reminder:
+    payload:
+      required: [fire_at, text, context, intention_ref]
+      optional: []
+    producer: adapters   # 唯一写者：clock 到点声明（只声明不执行）
+    side_effects: [proactive_message, intention_fired]  # 触发主动消息生命周期；意图投影 fired 置位
+    idempotency_key: content_hash   # 频控在投影/声明侧（fired + _declared），指纹兜底重放去重
+
+  context_compressed:
+    payload:
+      required: [kept_until, summary_ref]
+      optional: []
+    producer: kernel # 唯一写者：kernel/compressor.py ContextCompressor（实装——对话时同步触发，调用点 = kernel.handle_message 压缩钩子）
+    side_effects: [folded_apply]  # 折叠态截断 + 摘要入位（永远位于 history 最前）
+    idempotency_key: content_hash
+
+  soul_rewritten:
+    payload:
+      required: [file, section, change_summary, model]
+      optional: [prompt_version, intent_id, rewrite_index, request_id, before_version,
+        after_version, actor, trigger]
+    producer: soul   # 唯一写者：灵魂提炼/管理写面逐条留痕（session_id=None 系统级）
+    side_effects: [none] # 完成留痕（起：意图落账 → 文件写回 → 本事件销账），事件自身无派生写
+    idempotency_key: content_hash
+
+  session_started:
+    payload:
+      required: [channel]
+      optional: []
+    producer: adapters # 唯一写者：三渠道感官建会话时点声明（terminal=run 入口、feishu=默认会话建立+/new 轮换、web=/chat 缺省新生成；显式透传 ses_ 不重复声明）
+    side_effects: [none] # 生命周期起点的事实声明，自身无派生写；不进折叠态、不参与 recover 完成度判定（折叠规则零改动）
+    idempotency_key: content_hash   # 重复 started（异常重入）append-only 容忍，投影/查询侧取首条为准
+
+  session_ended:
+    payload:
+      required: [reason]
+      optional: []
+    # 现行写者 = web 结束动作面（DELETE /sessions/{sid}，adapters 单元词汇）；
+    # "web" 为渠道词汇预留（web 感官在 单元词汇下属 adapters，⊆ 口径）。
+    # 无自动判死（超时/静默不产 ended， 显式动作零误判）；进程重启不产 ended。
+    producer: "adapters | web"
+    side_effects: [kb_drop] # kernel 消费 → 注入钩子 → KnowledgeBase.drop_session（临时知识失效，唯一消费动作）
+    idempotency_key: content_hash # 空会话结束合法序列；kb_drop 幂等（既有语义）
+
+  # intention 事件族（intention 工具族 = tool-append 模式写者）。
+  # 取消用追加 intention_cancelled 事件表达，条目永不物理删除（守卫）。
+  intention_created:
+    payload:
+      required: [intention_id, title, horizon]   # horizon ∈ {year,month,week,today}（事件侧白名单）
+      #  四可选键（只加不改）：recur=重复规则白名单五形态 /
+      # exec_mode=执行档 direct|llm / instruction=任务原文（llm 档必带，工具层
+      # 校验闸）/ max_rounds=执行环轮次预算（消费侧机械钳 [2,16] 缺省 8）。
+      optional: [due_at, parent_id, due_text, recur, exec_mode, instruction, max_rounds]
+    producer: tools   # 唯一写者：intention_create 工具（today/week 直接落账；year/month 经确认流 dangerous_op 执行器落账——执行器闭包归 kernel，落账通道仍是工具域提案的 tool-append 模式）
+    side_effects: [intention_view]  # IntentionView 投影（待办/日程/目标树三视图渲染源）
+    idempotency_key: content_hash
+
+  intention_updated:
+    payload:
+      required: [intention_id, changes]   # changes = 变更字段集 dict（未知字段读侧容忍，只加不改）
+      optional: []
+    # 复合写者（追加 kernel）：tools=intention_update 工具（低风险直接
+    # 执行；目标存在性校验在工具侧前置）；kernel=定时任务 recur 重算落账
+    # （「唯一合法重算点」——消费终态后 append due_at 下一 occurrence，
+    # 因果单调 ts 保证重放序落在其修订的意图之后）。
+    producer: "tools | kernel"
+    side_effects: [intention_view]
+    idempotency_key: content_hash
+
+  intention_completed:
+    payload:
+      required: [intention_id]
+      optional: []
+    producer: tools   # 唯一写者：intention_complete 工具（低风险直接执行，补偿语义可撤销）
+    side_effects: [intention_view]  # 状态机 open→done；退出提醒集合（clock 扫描跳过终态）
+    idempotency_key: content_hash
+
+  intention_cancelled:
+    payload:
+      required: [intention_id, reason]
+      optional: []
+    producer: tools   # 唯一写者：intention_cancel 工具（高危面——经确认流 dangerous_op 场景，未确认零落账；确认后执行器落账）
+    side_effects: [intention_view]  # 状态机 open→cancelled（条目保留可见，永不物理删除）；退出提醒集合
+    idempotency_key: content_hash
+
+  review_due:
+    payload:
+      required: [period] # period ∈ {week}（消费面扩展时同仓同提交加行）
+      optional: []
+    producer: adapters # 唯一写者：clock 周期评审（每周日 20:00 判定窗内声明，只声明不执行；kernel 消费）
+    side_effects: [review_refine] # 触发周期复盘（kernel 复用主动链路消费，周报落账为 proactive 消息）
+    idempotency_key: content_hash
+
+  #  一行（定时自动化）：llm 档定时任务的执行裁决留痕面
+  # （MESSAGE 本体照常落 message(proactive)，本事件只记元数据——「上周三为什么
+  # 没叫我」的可回溯依据 + 夜间提炼输入）。skip 必带 reason（构造侧条件必填）；
+  # fire_at/summary 可选（触发事实 / MESSAGE·degraded 摘要）。
+  task_decision:
+    payload:
+      required: [intention_ref, verdict, rounds_used]   # verdict ∈ {skip,message,degraded}（事件侧白名单）
+      optional: [reason, fire_at, summary]
+    producer: kernel   # 唯一写者：kernel 受限任务执行环消费终态后落账（handle_proactive 分道 llm 半边）
+    side_effects: [refine_source, intention_view] # 夜间提炼输入段；重算落账的裁决依据（决策即消费凭证——intention_updated 由同环紧随）
+    idempotency_key: intention_ref+fire_at # 事件专用键：同 (intention_ref, fire_at) 至多一条（幂等）
+
+  #  一行：形象模块的情绪信号源——回复落定后由
+  # 规则词典粗分类的留痕事实（label 六族白名单 {joy,tender,calm,surprise,sad,
+  # neutral}；reply_event_id 指回本轮 assistant message 事件 id， 锚点
+  # 主口径同源）。写者 = web 适配器持有的落流钩子闭包（经 kernel 通用后处理
+  # 注册面挂渠道无关的回复落账路径——事件是中心，所有渠道的回复轮同律）；
+  # enabled 门控：装配期装载 companion 配置才接线，出厂关闭零落流。形象是
+  # 增强面：落流失败降级日志、永不连坐对话主干。下游： 帧契约同源
+  # （emotion 帧 label = 本事件 label，不重算）。
+  companion_emotion:
+    payload:
+      required: [label, reply_event_id]   # label ∈ 六族白名单（events.COMPANION_EMOTION_LABELS 单一真值源）；reply_event_id 非空串
+      optional: []
+    producer: adapters   # 唯一写者：web 适配器 companion 落流钩子闭包（src/adapters/web）
+    side_effects: [none] # 情绪事实留痕（下游帧契约/展示消费归 另卡接线），自身无派生写
+    idempotency_key: content_hash
+
+  soul_rewrite_intent:
+    payload:
+      required: [rewrites, base_sha, result_sha, cursor_to, model]   # rewrites 逐条 file ∈ 白名单；*_sha = {文件: sha256}；cursor_to = [日期, 行号]，或 None（操作类意图，须带非空 request_id）
+      # diary_state = 日记位点终点（{file, processed_chars}）；request_id/actor/
+      # trigger 由 SoulOperations._finish 写入：request_id 是这次 SoulOperations
+      # 操作的请求标识，actor ∈ user/refine/system，trigger 由调用方给出（如
+      # admin、nightly）。
+      optional: [diary_state, prompt_version, request_id, actor, trigger]
+    producer: soul # 唯一写者：灵魂演化/管理写面（缺口收口腔——soul/*.md 写回前的 append-only 意图）
+    side_effects: [soul_file_rewrite]  # 启动续做：账本里仍 pending 的操作按记录方案确定性写回 soul/*.md（零 LLM）
+    idempotency_key: content_hash   # 续做幂等由 base_sha/result_sha 判定 + soul_rewritten(intent_id, rewrite_index) 销账
+
+  # 一行：主动性判定留痕——每次判定（放行与拒绝）
+  # 落账机器可读原因码（六枚白名单 events.PROACTIVE_REASON_CODES；approved ⇔
+  # reason_code == approved 构造侧校验）。构造面 = proactive/contracts.new_decision_event，
+  # 写入归 编排（同单元）。decided_at = 判定时刻（注入时钟，节流投影优先取之）。
+  proactive_decision:
+    payload:
+      required: [approved, reason_code]   # approved 布尔；reason_code ∈ 六枚白名单
+      optional: [source, topic_key, topic_text, score, candidate_ref, decided_at, policy_version, cooldown_until, details, throttle_snapshot]
+    producer: proactive # 唯一写者：proactive 单元（构造面 +  编排落账）
+    side_effects: [throttle_view, monitor_source] # approved=true 行重建节流状态（ThrottleView）； 监测面 reason code 时间线
+    idempotency_key: content_hash   # 投影侧按 event_id 去重（重复行不重复计入节流）
+
+  # 个人资料摄取账本四行：路径即接口，权威副本唯一
+  # （不复制原始字节；整篇提取产物进 T0，分块只发生在索引层）。写者 =
+  # knowledge.ingest（Ingestor.run_once 同步管道，调度互斥包裹）。
+  # path = 相对摄取根 POSIX 路径；content_hash = 原始字节 sha256；content_time
+  # = frontmatter date > 文件名 YYYY-MM-DD > mtime；trigger = run_once 入参。
+  # backfill 批次事件另携 batch_id（批内一致、批间不同；普通轮缺席）。
+  ingested:
+    payload:
+      required: [path, content_hash, text, content_time, trigger]
+      optional: [mtime, size, tags, metadata, batch_id, event_id] # event_id = 产出该版本的事件 id（行级血缘）
+    producer: knowledge # 唯一写者：knowledge.ingest（一轮扫描稳定窗后首次摄取）
+    side_effects: [knowledge_ledger_append, ingest_fingerprint_update] # T0 append-only 版本账本；指纹表 last_ingest_event_id 推进
+    idempotency_key: path+content_hash   # 同路径同哈希零重复摄取（事件专用键）
+
+  updated:
+    payload:
+      required: [path, content_hash, text, content_time, trigger]
+      optional: [mtime, size, tags, metadata, moved_from, batch_id, event_id] # moved_from = 移动识别时的旧路径；batch_id = backfill 批次；event_id = 行级血缘
+    producer: knowledge # 唯一写者：knowledge.ingest（内容新版本 / 同哈希换路径）
+    side_effects: [knowledge_ledger_append, ingest_fingerprint_update] # 历史版本不覆盖；移动时指纹行迁到新路径
+    idempotency_key: path+content_hash   # 同路径同哈希零重复落账（事件专用键）
+
+  deleted:
+    payload:
+      required: [path]
+      optional: [content_hash, last_ingest_event_id, trigger, batch_id, event_id] # event_id = 行级血缘
+    producer: knowledge # 唯一写者：knowledge.ingest（未命中移动识别的路径消失）
+    side_effects: [knowledge_ledger_append, ingest_fingerprint_remove] # 历史事件不删；指纹行移除
+    idempotency_key: path   # 已移除指纹的路径不再重复判删
+
+  ingest_failed:
+    payload:
+      required: [path]
+      optional: [content_hash, error, mtime, trigger, batch_id, event_id] # event_id = 行级血缘
+    producer: knowledge # 唯一写者：knowledge.ingest（单文件读取/解析失败，下轮重试）
+    side_effects: [knowledge_ledger_append, ingest_retry_schedule] # 失败位登记；下轮自动重试，不阻塞其它文件
+    idempotency_key: path   # 失败重试按路径跟踪（每轮重试直到成功）
+
+  # 逻辑库事件族四行。
+  # 逻辑库 = 白名单子目录；chunk 只存 library_id 身份键，库名/路径/文件归属
+  # 是 T0 投影（knowledge.libraries.LibraryRegistry），展示与引用解析时 join。
+  # 写者 = knowledge（库事件由用户目录事实 + 显式指令落账）。
+  library_renamed:
+    payload:
+      required: [library_id, new_name]
+      optional: [old_name]
+    producer: knowledge # 唯一写者：库登记表事件落账（knowledge.libraries 投影消费）
+    side_effects: [library_registry_update] # 登记表库名更新；chunk 零改写（引用/展示经 join 即时生效）
+    idempotency_key: content_hash
+
+  library_retired:
+    payload:
+      required: [library_id]
+      optional: [reason, paths]
+    producer: knowledge
+    side_effects: [library_registry_update, ingest_index_prune] # 库退役；该库索引切片按 library_id 摘除
+    idempotency_key: content_hash
+
+  file_reassigned:
+    payload:
+      required: [path, from_library, to_library] # to_library 可为 null（移出库到无库区域，索引按事件清旧 library_id）
+      optional: []
+    producer: knowledge
+    side_effects: [library_registry_update, ingest_index_metadata_update] # 文件归属更新；该文件切片 bulk 改/清 library_id（零重嵌入）
+    idempotency_key: content_hash
+
+  library_policy_applied:
+    payload:
+      required: [library_id, policy]
+      optional: []
+    producer: knowledge
+    side_effects: [library_registry_update, ingest_index_rebuild] # 登记表策略投影；该库整库重建（重放 T0 产物，零提取/零 ASR）
+    idempotency_key: content_hash
+
+  # 后台任务生命周期事实。每次状态推进落一条；接受事实先于 202。
+  # PostgreSQL background_tasks 是可重建投影；主对话层按 message.task_ref
+  # 交付终态一次（message optional 已增 task_ref/task_state）。
+  background_task:
+    payload:
+      required: [task_id, state]   # state ∈ {queued,running,waiting_for_input,succeeded,failed,cancelled}
+      optional: [title, instruction, progress, result_ref, result, delivery_state, idempotency_key, error]
+    producer: kernel # 唯一写者：kernel/background_tasks.BackgroundTaskService
+    side_effects: [task_projection, delivery_render] # PG 读模型更新；终态经主对话统一交付
+    idempotency_key: content_hash
