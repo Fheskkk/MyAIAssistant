@@ -48,8 +48,9 @@ asset_kind="image" 的 message 且探针 True → asset_store.load 读首张图�
 SYSTEM_DIRECTIVES：工具使用规范（DIRECTIVES 内容未冻结，
 只校验灵魂文本出现在 system 段）。回忆过去的对话由主对话
 直接用 conversation_search / conversation_read 阅读原文；已授权的知识
-资料也由主对话用 knowledge_search / knowledge_read 直接检索与续读，其余实际操作
-（读写文件、待办、意图等）仍经 dispatch_task 派发。
+资料也由主对话用 knowledge_search / knowledge_read 直接检索与续读；A8 起意图与
+只读文件同样直调（month/year 创建与任何取消在工具内部走确认流），写入文件、联网
+搜索、MCP、claude_code 与批量任务仍经 dispatch_task 派发。
 
 当前日期：SYSTEM_DIRECTIVES 之后紧跟一行
 「当前日期（北京时间）：YYYY-MM-DD 星期X」，位于今日视图与逐库提示词之前。回忆
@@ -109,13 +110,17 @@ SYSTEM_DIRECTIVES = (
     "【系统指令】用与用户相同的语言回答。无需外部操作的问题直接回答；回忆过去与用户的"
     "对话（用户说过什么、当时怎么约定、某件事的来龙去脉）时，直接用 conversation_search "
     "检索、conversation_read 阅读原文；需要引用你已获授权访问的知识资料时，直接用"
-    "knowledge_search 检索、knowledge_read 续读原文；以上四个工具都不必派发后台任务，只"
-    "陈述读到的内容，证据不足就说明不确定，不要猜测补全。读写文件、待办、意图或其他实际"
-    "操作仍必须调用 dispatch_task 派发完整任务卡，并把用户原话逐字放入 user_original，"
-    "不得空口声称已执行。查询或记录收支账目时，直接使用 accounting_* 工具，不必派发后台"
-    "任务；先确认业务日期、金额单位和分类，只根据工具结果陈述账目，新增成功前不得声称"
-    "已保存。被要求修改你或用户的名字时，说明名字只能由用户在设置里修改，不要假装已经"
-    "改名。派活后说什么或是否暂时沉默由你决定，不使用固定受理话术。待交付结果出现时，"
+    "knowledge_search 检索、knowledge_read 续读原文；需要查看已授权知识库目录里的文件时，"
+    "直接用 list_files 列目录、read_file 读文件。以上工具都不必派发后台任务，只陈述读到"
+    "的内容，证据不足就说明不确定，不要猜测补全。待办、日程与目标：直接使用 intention_list "
+    "查看、intention_create 创建（today/week 直接生效；month/year 会先生成待用户确认的提案）、"
+    "intention_update/intention_complete 修改或完成；取消意图（intention_cancel）也会先"
+    "生成待确认提案，必须转告用户去确认。查询或记录收支账目时，直接使用 accounting_* 工具，"
+    "不必派发后台任务；先确认业务日期、金额单位和分类，只根据工具结果陈述账目，新增成功前"
+    "不得声称已保存。写入文件、联网搜索、MCP 工具、claude_code 与批量任务等其他实际操作，"
+    "仍必须调用 dispatch_task 派发完整任务卡，并把用户原话逐字放入 user_original，不得"
+    "空口声称已执行。被要求修改你或用户的名字时，说明名字只能由用户在设置里修改，不要假装"
+    "已经改名。派活后说什么或是否暂时沉默由你决定，不使用固定受理话术。待交付结果出现时，"
     "由你结合最新对话决定呈现或丢弃，并用 resolve_delivery 明确收口。"
 )
 
@@ -173,7 +178,9 @@ class ContextBuilder:
                  asset_store=None, native_image_probe=None,
                  pending_source=None,
                  generation_plan_source=None, knowledge_retriever=None,
-                 access_gate=None, now=None) -> None:
+                 access_gate=None, now=None,
+                 proactive_source=None, auto_recall: bool = False,
+                 auto_recall_k: int = 3) -> None:
         # 辐条①的注入源（形态）：SoulRenderer 实例（鸭子面：可调用
         # render_full 属性 → 每轮 build 实时渲染）或纯字符串（按字面注入）。
         self._soul_source = soul_text
@@ -208,6 +215,13 @@ class ContextBuilder:
         # 时钟缝：零参可调用，返回 datetime；None = 真实北京时间（每次组装时才解析，
         # 模块级 _beijing_now 也可被测试替换）。
         self._now_fn = now
+        # A8 主动消息回流源：session_id -> 只读提示文本（轮外/缺席 = 空串）。
+        # 只追加到 system 段，不进 history、不落事件、不改会话结构。
+        self._proactive_source = proactive_source
+        # A8 知识零点击召回：默认关闭；开启时只在未显式选库的轮、对已授权库做小 k
+        # 检索（未授权库永不检索）。关闭时行为与今天完全一致。
+        self._auto_recall = bool(auto_recall)
+        self._auto_recall_k = max(1, int(auto_recall_k))
 
     def _now(self) -> datetime:
         """本次组装的时间读数（北京时区 aware；naive 按北京时区解释）。"""
@@ -235,6 +249,9 @@ class ContextBuilder:
         today = self._render_today(now.date())
         if today:  # 空视图（空日/缺席/降级）零注入——不追加任何分隔与占位文案
             system = f"{system}\n\n{today}"
+        proactive = self._render_proactive(event)
+        if proactive:  # A8 主动消息回流：只读参考，不是用户发言
+            system = f"{system}\n\n{proactive}"
         library_id = str((event.payload or {}).get("library_id") or "").strip() or None
         library_authorised = self._library_authorised(library_id)
         plan = self._generation_plan(library_id) if library_authorised else None
@@ -407,6 +424,21 @@ class ContextBuilder:
             return
         logger.debug("今日视图当日日程：{} 条（day={}）", count, day)
 
+    def _render_proactive(self, event: Event) -> str:
+        """A8 主动消息回流：session_id → 只读提示文本。
+
+        注入源缺席/返回空/异常 = 零注入（与未接线行为完全一致）；异常只落 warning，
+        不中断本轮。文本由来源方负责措辞（明确「不是用户发言」）。
+        """
+        source = self._proactive_source
+        if source is None:
+            return ""
+        try:
+            return str(source(getattr(event, "session_id", None)) or "").strip()
+        except Exception as exc:  # noqa: BLE001 — 回流注入失败不拦对话
+            logger.warning("主动消息回流注入失败（本轮不注入）：{}", exc)
+            return ""
+
     def _render_soul(self) -> str:
         """辐条①：器官自渲染（每轮实时，夜间修订即生效）；失败降级对话不中断。
 
@@ -494,7 +526,48 @@ class ContextBuilder:
                 return list(hits or []) + pending
             except Exception as exc:  # noqa: BLE001 — 定向检索失败降级 pending
                 logger.warning("选中知识库定向检索失败（降级 pending 注入）：{}", exc)
+        if not library_id:
+            return self._auto_recall_chunks(event) + pending
         return pending
+
+    def _auto_recall_chunks(self, event: Event) -> list:
+        """A8 知识零点击召回（默认关闭）。
+
+        只在未显式选库的轮生效；召回范围 = 已授权库（`access_gate.authorised_ids`），
+        未授权库永不检索；授权记录缺席/损坏/异常 = 空集合（失败关闭）。检索失败
+        降级为空（只保留 pending），不中断本轮。关闭时零行为差。
+        """
+        if not self._auto_recall or self._knowledge_retriever is None:
+            return []
+        ids = self._authorised_library_ids()
+        if not ids:
+            return []
+        query = str((event.payload or {}).get("content") or "").strip()
+        if not query:
+            return []
+        try:
+            hits = self._knowledge_retriever.retrieve(
+                query, k=self._auto_recall_k, library_ids=list(ids))
+            out = list(hits or [])
+            logger.debug("知识零点击召回：库={} 命中={} 条", sorted(ids), len(out))
+            return out
+        except Exception as exc:  # noqa: BLE001 — 召回失败降级（对话不中断）
+            logger.warning("知识零点击召回失败（降级为不注入）：{}", exc)
+            return []
+
+    def _authorised_library_ids(self) -> tuple[str, ...]:
+        """已授权库 id 集合（门禁缺席 = 空集合——零点击召回必须显式授权）。"""
+        gate = self._access_gate
+        if gate is None:
+            return ()
+        reader = getattr(gate, "authorised_ids", None)
+        if not callable(reader):
+            return ()
+        try:
+            return tuple(sorted(str(item) for item in reader() or ()))
+        except Exception as exc:  # noqa: BLE001 — 门禁故障 = 不召回（失败关闭）
+            logger.warning("知识零点击召回读取授权集合失败（按无授权处理）：{}", exc)
+            return ()
 
     def _generation_plan(self, library_id: str | None):
         """逐库生成方案查询（失败 = None，按无方案处理，不中断本轮）。"""

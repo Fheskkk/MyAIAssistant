@@ -21,10 +21,20 @@ from types import SimpleNamespace
 from loguru import logger
 
 from src.events import Event, new_event
-from src.kernel.agent_runner import MAX_TOOL_CALLS_PER_TURN, AgentRunner, RunHooks
+from src.kernel.agent_runner import (
+    MAX_TOOL_CALLS_PER_TURN,
+    AgentRunner,
+    RunHooks,
+    tool_cap_hint,
+)
 from src.kernel.dialogue_tools import DIRECT_TOOL_NAMES
 from src.projections import folded
 from src.storage.reader import iter_events
+
+# A8：会写 intention_* 事件的直调工具（交付轮写后刷新意图视图；list/文件只读不刷新）
+_INTENTION_WRITE_TOOL_NAMES = frozenset({
+    "intention_create", "intention_update", "intention_complete", "intention_cancel",
+})
 
 
 def without_task_ref(event: Event) -> Event:
@@ -44,7 +54,7 @@ class DeliveryRing:
 
     def __init__(self, storage, builder, dialogue_tools, sink, folded_map, locks,
                  history_view, guard_scan_chunks, guard_scan_tool_result,
-                 llm_getter, service_getter) -> None:
+                 llm_getter, service_getter, intention_refresh=None) -> None:
         self._storage = storage
         self._builder = builder
         self._dialogue_tools = dialogue_tools
@@ -56,6 +66,8 @@ class DeliveryRing:
         self._guard_scan_tool_result = guard_scan_tool_result
         self._llm = llm_getter
         self._service = service_getter
+        # A8：交付轮也能直调意图写工具——写后刷新意图视图（只读工具不刷新）
+        self._intention_refresh = intention_refresh
 
     # --------------------------------------------------------- 领取 / 结算
 
@@ -238,10 +250,16 @@ class DeliveryRing:
         async def on_tool_round(call_event, result_event):
             # 交付轮的工具事件带 task_ref，折叠态不为它建历史条目：影子里 apply 去掉
             # task_ref 的副本（落盘事件不受影响）。注入检测点②同主对话轮：flag 副本只进
-            # 回传视图。交付轮不刷新待办视图。
+            # 回传视图。A8：意图写工具在交付轮也可直调，写后刷新视图；只读不刷新。
             shadow.apply(without_task_ref(call_event))
             shadow.apply(without_task_ref(
                 await self._guard_scan_tool_result(result_event)))
+            if (self._intention_refresh is not None
+                    and call_event.payload.get("tool_name") in _INTENTION_WRITE_TOOL_NAMES):
+                try:
+                    self._intention_refresh()
+                except Exception as exc:  # noqa: BLE001 — 刷新失败不阻断交付
+                    logger.warning("交付轮意图视图刷新失败（降级）：{!r}", exc)
 
         reply_extra = {"task_ref": task_id, "task_state": task.state}
         runner = AgentRunner(
@@ -250,6 +268,10 @@ class DeliveryRing:
             self._builder,
             self._dialogue_tools,
             budget=MAX_TOOL_CALLS_PER_TURN,
+            cap_hint=tool_cap_hint(
+                MAX_TOOL_CALLS_PER_TURN, "request_tool_extension"),
+            extension_tool_name="request_tool_extension",
+            extension_calls=4,
             stop_after_tools=True,
             continue_tool_names=DIRECT_TOOL_NAMES,
             allow_silent=True,

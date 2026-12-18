@@ -511,9 +511,13 @@ def _memory_problems(doc: dict) -> list[str]:
         if key == "rerank": #  精排/embedding 键（装载器同口径）
             if not isinstance(value, bool):
                 out.append("retrieval.rerank 必须是布尔")
-        elif key in ("rerank_candidates", "rerank_oversample", "embedding_batch_size"):
+        elif key in ("rerank_candidates", "rerank_oversample", "embedding_batch_size",
+                     "auto_recall_k"):
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 out.append(f"retrieval.{key} 必须是正整数")
+        elif key == "auto_recall":
+            if not isinstance(value, bool):
+                out.append("retrieval.auto_recall 必须是布尔")
         elif key == "rerank_timeout":
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 out.append("retrieval.rerank_timeout 必须是正数")
@@ -540,6 +544,7 @@ def _knowledge_problems(doc: dict) -> list[str]:
         "summary_max_sections": "必须是正整数",
         "pending_limit": "必须是正整数",
         "file_search_k": "必须是正整数",
+        "summary_model": "必须是布尔",
     }
     out: list[str] = []
     for key, value in section.items():
@@ -553,6 +558,9 @@ def _knowledge_problems(doc: dict) -> list[str]:
             out.extend(_knowledge_generation_problems(value, where="knowledge.generation"))
         elif key not in checks:
             out.append(f"knowledge 含未知键 {key}")
+        elif key == "summary_model":
+            if not isinstance(value, bool):
+                out.append(f"knowledge.{key} {checks[key]}")
         elif isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             out.append(f"knowledge.{key} {checks[key]}")
     return out

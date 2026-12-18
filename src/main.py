@@ -132,6 +132,7 @@ from src.kernel import compressor as compressor_unit # 第六角色（装配根�
 from src.kernel import context as context_unit
 from src.kernel import guardrails as kernel_guardrails_unit
 from src.kernel import kernel as kernel_unit
+from src.kernel import proactive_ring as proactive_ring_unit # A8 主动消息回流源
 from src.kernel import replay as replay_unit
 from src.llm import embedding_status as embedding_status_unit # embedding 状态声明（模型标签）
 from src.llm import health as llm_health
@@ -997,12 +998,13 @@ def _swap_recall_embedder(cells: dict, client) -> None:
 # -------------------------------------------------  对话原文库装配
 
 def _dialogue_tool_whitelist() -> frozenset[str]:
-    """主对话执行器白名单：接力控制动作 + 内置账本工具 + 对话原文回忆工具 + 知识检索工具。
+    """主对话执行器白名单：接力控制动作 + 账本 + 回忆 + 知识 + 意图 + 只读文件 + 预算延期。
 
-    账本、conversation_search/read 与 knowledge_search/knowledge_read 是主对话直调工具：
-    不经 dispatch_task，结果回传同一个模型继续生成（两个知识工具只在已授权库内检索/续读）。
-    其余实际工具（读写文件、待办、意图等）不进主对话，由模型经 dispatch_task 派发给任务
-    执行环。工具名取自各工具模块的常量，装配根不重复书写；抽成函数是为了让「白名单含哪些
+    账本、conversation_search/read、knowledge_search/knowledge_read 是既有直调工具；
+    A8 起意图五件（month/year create 与 cancel 在工具内部仍走确认流）、只读文件
+    两件（授权闸不变）与预算延期（每轮最多一次 +4）也进主对话。其余实际工具
+    （写文件、联网搜索、MCP、claude_code、批量任务）仍由模型经 dispatch_task 派发。
+    工具名取自各工具模块的常量，装配根不重复书写；抽成函数是为了让「白名单含哪些
     工具」可被测试直接断言。
     """
     from src.tools import accounting_tools, recall_tools
@@ -1012,6 +1014,9 @@ def _dialogue_tool_whitelist() -> frozenset[str]:
         *accounting_tools.ACCOUNTING_TOOL_NAMES,
         *recall_tools.RECALL_TOOL_NAMES,
         *tools_builtin.KNOWLEDGE_TOOL_NAMES,
+        *tools_builtin.INTENTION_TOOL_NAMES,
+        *tools_builtin.FILE_READ_TOOL_NAMES,
+        *tools_builtin.BUDGET_TOOL_NAMES,
     })
 
 
@@ -2192,7 +2197,8 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
                                confirm_flow=None, refinement_runtime=None,
                                quality_sources=None, sensitive_governance=None, sensitive_assets=None,
                                accounting_service=None, asset_store=None,
-                               conversation_index_status=None, library_access=None):
+                               conversation_index_status=None, library_access=None,
+                               summary_refiner=None):
     """web + 飞书感官装配（生命周期为工厂形态）。
 
     tts_client/asr_client：语音客户端直通参——装配根（_amain）已把
@@ -2229,6 +2235,8 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
     注入 web 适配器 _library_access，/knowledge/access 与
     GET /knowledge/libraries 的 ai_access 据此工作；缺省 None = 授权面
     unavailable，ai_access 一律 false。
+    summary_refiner：A8 中档资料摘要模型（鸭子面 async refine(title, text)）；
+    缺省 None = 只用规则摘要（默认关闭，上传行为不变）。
     """
     renderer_pairs: list[tuple[str, object]] = [("terminal", sensory)]
     factories: list = []
@@ -2259,6 +2267,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
             ingest_scheduler=ingest_scheduler, # `/ingest-status` 只读快照源
             confirm_flow=confirm_flow, # interactive_action 配对确认消费面
             accounting_service=accounting_service,
+            summary_refiner=summary_refiner, # A8 中档资料摘要模型（None = 规则版）
         )
         if refinement_runtime is not None:
             web_sensory.soul_operations = refinement_runtime.soul_operations
@@ -2594,8 +2603,13 @@ async def _amain() -> None:
     ) # 实际任务工具执行边界（对话控制动作硬隔离）
     dialogue_executor = tools_registry.ToolExecutor(
         writer,
+        # A8：只读文件两件需要与任务执行体一致的物理根与库授权闸；意图五件
+        # 由工具内部自行走确认流。白名单仍是主对话唯一暴露面。
+        allowed_roots=executor_allowed_roots,
+        base=_DATA_ROOT.parent,
         whitelist=_dialogue_tool_whitelist(),
-    ) # 主对话只暴露接力控制动作 + 账本 + 对话原文回忆（conversation_search/read）+ 知识检索（knowledge_search/read，结果回传同一模型）
+        access_policy=read_gate,
+    ) # 主对话只暴露接力控制动作 + 账本 + 回忆 + 知识 + 意图 + 只读文件 + 预算延期
     pa_cells.update(embedding=embedding_client, reranker=reranker,
                     recall_indexer=recall_indexer) # embedding 热载换入槽位（对话原文索引同步换入）
     client = _pa_build_role_client("chat", pa=provider_admin) # models.yaml → OpenAI 兼容（合并兜底装载）
@@ -2658,19 +2672,25 @@ async def _amain() -> None:
 
     vision_marks = capabilities_unit.RuntimeMarkStore()
     capabilities_unit.set_runtime_marks_source(vision_marks.snapshot)
+    # A8 主动消息回流：最近一条 proactive 的只读注入源（每会话每条一次）；
+    # Kernel 的 ProactivePublisher 发布后 note，ContextBuilder 在下一轮 system 段读取。
+    proactive_inbox = proactive_ring_unit.ProactiveInbox(writer)
+    retrieval_defaults = retrieval_config_unit.load_retrieval_config()
     context_builder = context_unit.ContextBuilder(
         soul_renderer, tools=dialogue_executor,  # 主对话控制工具
         today_source=intention_view, # 第四固定注入源（今日视图 ≤500 token，与 history 8K 分账）
         asset_store=asset_store,
         native_image_probe=_chat_vision_probe(pa_cells, provider_admin),  # 读活 chat 绑定 + 运行时标记
-        # pending 上传资料直接注入（不依赖模型是否检索）；没有每轮 query 检索
-        # （对话原文由主对话 conversation_search/conversation_read 按需回忆；已授权的知识库
-        # 由主对话直调 knowledge_search/knowledge_read 按需检索与续读，结果回传同一个模型；
-        # 读写文件等其他实际工具经 dispatch_task 派发，显式选库的轮由知识检索器定向检索）。
+        # pending 上传资料直接注入（不依赖模型是否检索）；已授权的知识库由主对话
+        # 直调 knowledge_search/knowledge_read 按需检索；A8 零点击召回默认关闭，
+        # 开启后只在未选库的轮对已授权库做小 k 检索（未授权库永不检索）。
         pending_source=lambda event: kb.pending_injections(session_id=event.session_id),
         generation_plan_source=_library_plan,
         knowledge_retriever=knowledge_retriever,
         access_gate=library_access, # 选库未授权时不检索、不追加提示词
+        proactive_source=proactive_inbox.active_note, # A8 主动消息只读回流
+        auto_recall=retrieval_defaults.auto_recall,
+        auto_recall_k=retrieval_defaults.auto_recall_k,
     )
     vision_reject_hook = _vision_reject_hook(vision_marks, pa_cells)
     # 轮内护栏：injection_guard 检测器（角色缺席/
@@ -2684,6 +2704,15 @@ async def _amain() -> None:
     # 实例约定）——初始实例与 kernel_factory 重建实例共用同一压缩器。
     compress_client = _pa_build_role_client("compress", pa=provider_admin)
     compressor = compressor_unit.ContextCompressor(compress_client)
+    # A8 中档资料摘要用模型（默认关闭）：仅在 knowledge.summary_model=true 且
+    # compress 角色客户端在场时装配；规则摘要始终先生成，模型摘要后台替换。
+    summary_refiner = None
+    if (getattr(kb, "config", None) is not None
+            and getattr(kb.config, "summary_model", False)
+            and compress_client is not None):
+        from src.knowledge.summary import ModelSummaryRefiner
+
+        summary_refiner = ModelSummaryRefiner(compress_client)
     # MCP 通用桥装配：配置驱动声明（tracked + 覆盖层合并）+
     # executor/confirm_flow 注入（confirm 闸在桥分发层挂接；自主环白名单零触碰
     # ——构造性隔离）。启动发现见 _amain 尾部（失败降级绿，不阻塞常驻任务）。
@@ -2708,6 +2737,7 @@ async def _amain() -> None:
         compressor=compressor, # 上下文压缩器（装配根共享实例）
         vision_reject_hook=vision_reject_hook, #  原生图片 400 自降级标记
         generation_router=_library_generation_client, # 逐库生成角色
+        proactive_inbox=proactive_inbox, # A8 主动消息回流（下一轮用户会话只读可见）
     )
     pa_cells["kernel"] = brain #  热载槽位预填（接线面原型；活实例由 kernel_factory 在创建点回填覆盖）
     # web + 飞书感官（工厂形态）：环境变量显式开启；
@@ -2752,6 +2782,7 @@ async def _amain() -> None:
         asset_store=asset_store,
         conversation_index_status=getattr(recall_service, "status", None), # 对话原文索引状态（None = 降级缺席）
         library_access=library_access, # /knowledge/access 与 ai_access
+        summary_refiner=summary_refiner, # A8 中档资料摘要模型（None = 规则版）
     )
     diary_index_worker = None
     for channel, consumer in renderer_pairs:
@@ -2879,6 +2910,7 @@ async def _amain() -> None:
             compressor=compressor, # 压缩器同素材（共享实例）
             vision_reject_hook=vision_reject_hook, # 自降级标记同素材（标记集进程内共享）
             generation_router=_library_generation_client, # 逐库生成角色同素材
+            proactive_inbox=proactive_inbox, # A8 主动消息回流同素材（注入缝）
         )
         for channel, consumer in renderer_pairs:
             instance.renderer_registry[channel] = consumer

@@ -35,6 +35,10 @@ class RetrievalConfig:
     rerank_oversample: int = 3       # 精排在场时每腿召回 k × 本值
     rerank_timeout: float = 8.0      # 精排墙钟护栏（秒）
     embedding_batch_size: int = 64   # 单次 /embeddings 请求的文本条数上限
+    # A8 知识零点击召回：只在未显式选库的轮、对已授权库做小 k 检索。
+    # 默认关闭——关闭时行为与今天完全一致；未授权库永不检索。
+    auto_recall: bool = False
+    auto_recall_k: int = 3           # 零点击召回条数（正数；小 k 防噪声与成本）
 
 
 def _read_yaml(path: Path | None) -> dict:
@@ -67,6 +71,8 @@ _CHECKS = {
     "rerank_oversample": _positive_int,
     "rerank_timeout": lambda v: not isinstance(v, bool) and isinstance(v, (int, float)) and v > 0,
     "embedding_batch_size": _positive_int,
+    "auto_recall": lambda v: isinstance(v, bool),
+    "auto_recall_k": _positive_int,
 }
 
 

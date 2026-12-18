@@ -290,7 +290,25 @@ class KnowledgeBase:
             )
         return out
 
-    # ------------------------------------------------------------- 检索
+    def refine_pending_summary(self, title: str, text: str) -> bool:
+        """A8：用模型摘要替换最近一条同标题的待注入摘要（成功 = True）。
+
+        只改待注入态（进程内），不动已入库 collection、不落事件、不改数据库；
+        找不到对应条目/文本空白 → False（调用方保留规则摘要）。文本按
+        `summary_max_chars` 截断（injected 预算保护，与规则摘要同口径）。
+        """
+        body = str(text or "").strip()
+        if not body:
+            return False
+        target = None
+        for item in reversed(self._pending):
+            if item.get("kind") == "summary" and str(item.get("title") or "") == str(title):
+                target = item
+                break
+        if target is None:
+            return False
+        target["text"] = body[: self._config.summary_max_chars]
+        return True
 
     def search(self, query, k: int = 5, session_id=None,
                filters=None) -> list[Chunk]:

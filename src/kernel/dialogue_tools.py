@@ -4,6 +4,12 @@
 （main._dialogue_tool_whitelist 去掉两个控制动作 = DIRECT_TOOL_NAMES，有测试守护）。
 漏掉一个工具，该工具一执行本轮就收尾，结果无人读取，用户得不到回答。
 
+A8 起直调集合分两层：
+- 只读直调：对话原文、知识检索/续读、意图列表、只读文件、预算延期——执行后
+  不刷新待办视图；
+- 写直调：账本写入与意图 create/update/complete/cancel——写事件后刷新意图视图。
+  其中 month/year create 与任何 cancel 的工具内部仍走确认流，未确认零落账。
+
 本模块只做常量聚合（导入工具包即读其工具名），零业务逻辑、零状态。
 """
 
@@ -11,19 +17,26 @@ from __future__ import annotations
 
 from src.tools import accounting_tools, builtin as tools_builtin, recall_tools
 
-# 主对话直调工具（不经 dispatch_task）：账本、对话原文回忆与知识库检索/续读。它们的
-# 结果必须回传给同一个模型继续生成，所以对话轮与接力交付轮的 runner 都把它们列为
-# 「继续」工具。
+# 主对话直调工具（不经 dispatch_task）：账本、对话原文回忆、知识库检索/续读、
+# 意图五件、只读文件两件与预算延期。它们的结果必须回传给同一个模型继续生成，
+# 所以对话轮与接力交付轮的 runner 都把它们列为「继续」工具。
 DIRECT_TOOL_NAMES = (
     accounting_tools.ACCOUNTING_TOOL_NAMES
     | recall_tools.RECALL_TOOL_NAMES
     | tools_builtin.KNOWLEDGE_TOOL_NAMES
+    | tools_builtin.INTENTION_TOOL_NAMES
+    | tools_builtin.FILE_READ_TOOL_NAMES
+    | tools_builtin.BUDGET_TOOL_NAMES
 )
 
-# 直调工具里只读、不产生任何会进待办/意图视图的事件的那部分（账本工具会写账，不在此列）：
-# 工具轮后不必刷新待办视图。
+# 直调工具里只读、不产生任何会进待办/意图视图的事件的那部分（账本工具会写账，
+# 意图写四件会写事件，都不在此列）：工具轮后不必刷新待办视图。
 READ_ONLY_DIRECT_TOOL_NAMES = (
-    recall_tools.RECALL_TOOL_NAMES | tools_builtin.KNOWLEDGE_TOOL_NAMES
+    recall_tools.RECALL_TOOL_NAMES
+    | tools_builtin.KNOWLEDGE_TOOL_NAMES
+    | tools_builtin.FILE_READ_TOOL_NAMES
+    | tools_builtin.BUDGET_TOOL_NAMES
+    | frozenset({"intention_list"})
 )
 
 __all__ = ["DIRECT_TOOL_NAMES", "READ_ONLY_DIRECT_TOOL_NAMES"]

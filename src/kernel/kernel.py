@@ -163,6 +163,7 @@ from src.kernel.agent_runner import (
     RunHooks,
     MAX_TOOL_CALLS_PER_TURN,
     normalize_args,
+    tool_cap_hint,
 )
 from src.kernel.task_supervisor import RELAY_TASK_BLOCKED_TOOL_NAMES
 from src.projections import folded
@@ -234,7 +235,8 @@ class Kernel:
                  tools=None, kb_drop=None,
                  guard=None, confirm_flow=None, intention_view=None,
                  task_llm=None, compressor=None, vision_reject_hook=None,
-                 run_store=None, generation_router=None, dialogue_tools=None) -> None:
+                 run_store=None, generation_router=None, dialogue_tools=None,
+                 proactive_inbox=None) -> None:
         self._storage = storage
         self._queue = queue
         self._llm = llm
@@ -377,7 +379,10 @@ class Kernel:
         # 工具执行器、渠道交付面与意图视图取数缝——没有全局、没有运行时自装。
         # 主动开口唯一出口 = ProactivePublisher：直通提醒、任务执行环、主动性
         # 编排三个生产者都只经它落账与广播。
-        self._proactive_publisher = proactive_ring.ProactivePublisher(storage, self._sink)
+        self._proactive_publisher = proactive_ring.ProactivePublisher(
+            storage, self._sink, inbox=proactive_inbox)
+        # A8 主动消息回流：下一轮用户会话只读注入最近一条 proactive（每会话每条一次）
+        self._proactive_inbox = proactive_inbox
         self.task_ring = task_ring_unit.TaskRing(
             storage, context_builder, self._tools,
             self._proactive_publisher,
@@ -399,6 +404,7 @@ class Kernel:
             self._guard_scan_chunks, self._guard_scan_tool_result,
             lambda: self._llm,
             lambda: self.task_service,
+            self._refresh_intention_view,
         )
 
     # ------------------------------------------------------------- 注入缝投影
@@ -742,27 +748,39 @@ class Kernel:
             lock = asyncio.Lock()
             self._session_locks[sid] = lock
         async with lock: # ：同 session 串行；不同 session 各持各锁
-            channel = str(event.payload.get("channel") or "terminal")
-            consumer = self.renderer_registry.get(channel)
-            async for chunk in self.handle_message(event):
-                self._sink.annotate(chunk, channel, event.session_id)
-                await self._sink.render_via(consumer, chunk)  # 感官交付：逐 chunk 推送
-            # 生成完成冲刷+ 集中回执：flush 成功后对
-            # delivery_receipt=kernel 的已注册渠道 append delivery。投递失败
-            # （如 web 零连接，flush 抛错）不落回执（未送达不是事实）
-            # 且不阻塞主循环（assistant 已在 handle_message 内落账，轮已完整）。
-            delivered = True
-            media_assets = None
+            # A8 主动消息回流：本轮 system 段只读注入最近一条 proactive（每会话每条
+            # 一次）；轮结束清理，工具回传轮在同一轮内保持稳定。
+            if self._proactive_inbox is not None and not self._turn_is_terminal(
+                    event.event_id):
+                try:
+                    self._proactive_inbox.begin_turn(event.session_id)
+                except Exception as exc:  # noqa: BLE001 — 回流源失败不拦对话
+                    logger.warning("主动消息回流准备失败（本轮不注入）：{!r}", exc)
             try:
-                media_assets = await self._sink.flush_via(consumer, event.session_id)
-            except Exception as exc:  # noqa: BLE001 — 投递失败面不设限（不落回执）
-                delivered = False
-                logger.bind(session_id=event.session_id).warning(
-                    "渠道投递冲刷失败（不落回执，不阻塞主循环，channel={}）：{!r}",
-                    channel, exc,
-                )
-            await self._sink.emit_kernel_receipt(
-                channel, event.session_id, delivered, media_assets)
+                channel = str(event.payload.get("channel") or "terminal")
+                consumer = self.renderer_registry.get(channel)
+                async for chunk in self.handle_message(event):
+                    self._sink.annotate(chunk, channel, event.session_id)
+                    await self._sink.render_via(consumer, chunk)  # 感官交付：逐 chunk 推送
+                # 生成完成冲刷+ 集中回执：flush 成功后对
+                # delivery_receipt=kernel 的已注册渠道 append delivery。投递失败
+                # （如 web 零连接，flush 抛错）不落回执（未送达不是事实）
+                # 且不阻塞主循环（assistant 已在 handle_message 内落账，轮已完整）。
+                delivered = True
+                media_assets = None
+                try:
+                    media_assets = await self._sink.flush_via(consumer, event.session_id)
+                except Exception as exc:  # noqa: BLE001 — 投递失败面不设限（不落回执）
+                    delivered = False
+                    logger.bind(session_id=event.session_id).warning(
+                        "渠道投递冲刷失败（不落回执，不阻塞主循环，channel={}）：{!r}",
+                        channel, exc,
+                    )
+                await self._sink.emit_kernel_receipt(
+                    channel, event.session_id, delivered, media_assets)
+            finally:
+                if self._proactive_inbox is not None:
+                    self._proactive_inbox.end_turn(event.session_id)
 
     @staticmethod
     def _action_as_message(event: Event) -> Event:
@@ -1079,6 +1097,10 @@ class Kernel:
             self._builder,
             self._dialogue_tools,
             budget=_MAX_TOOL_CALLS_PER_TURN,
+            cap_hint=tool_cap_hint(
+                _MAX_TOOL_CALLS_PER_TURN, "request_tool_extension"),
+            extension_tool_name="request_tool_extension",
+            extension_calls=4,
             stop_after_tools=True,
             continue_tool_names=_DIRECT_TOOL_NAMES,
             allow_silent=True,

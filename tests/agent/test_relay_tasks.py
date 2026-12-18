@@ -906,4 +906,8 @@ def test_main_dialogue_whitelist_is_exactly_the_pinned_literal_set():
         "accounting_get_stats", "accounting_add_transaction",
         "conversation_search", "conversation_read",
         "knowledge_search", "knowledge_read",
+        # A8：意图五件 + 只读文件两件 + 预算延期一件（写与高危边界不变）
+        "intention_create", "intention_update", "intention_complete",
+        "intention_cancel", "intention_list",
+        "read_file", "list_files", "request_tool_extension",
     })

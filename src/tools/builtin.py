@@ -801,6 +801,18 @@ _extension.set_file_search_activator(activate_file_search)
 # src/tools/families.py；file_search 兼容别名见该模块 KNOWLEDGE_COMPAT_ALIAS_NAMES）。
 KNOWLEDGE_TOOL_NAMES = families.KNOWLEDGE_TOOL_NAMES
 
+# A8 主对话直调工具族（白名单与 CONTINUE 集合共用同一常量，避免两处手写漂移）：
+# - 意图五件：today/week create 与 update/complete 直接落账；month/year create 与
+#   任何 cancel 在工具内部经确认流（ConfirmFlow dangerous_op），未确认零落账；
+# - 只读文件两件：物理白名单根 + 库授权 allow-list，失败关闭；
+# - 预算延期：无副作用，只由 AgentRunner 识别并批准一次 +4。
+INTENTION_TOOL_NAMES = frozenset({
+    "intention_create", "intention_update", "intention_complete",
+    "intention_cancel", "intention_list",
+})
+FILE_READ_TOOL_NAMES = frozenset({"read_file", "list_files"})
+BUDGET_TOOL_NAMES = frozenset({"request_tool_extension"})
+
 # knowledge_search 的检索域（schema enum 与判定的单一来源）
 KNOWLEDGE_SEARCH_SCOPES = ("libraries", "files")
 
@@ -934,6 +946,28 @@ def _knowledge_status() -> str:
 def knowledge_status() -> str:
     """只读阅读进度：后端缺席/失败 = 可解释降级文案。"""
     return _knowledge_status()
+
+
+# ======================================================== request_tool_extension
+
+
+@tool(
+    "request_tool_extension",
+    "本轮工具调用次数快用完、但仍缺关键信息才能回答时，调用一次申请延期。"
+    "每轮最多批准一次（本轮工具预算 +4）；没有充分理由不要调用，不要用它替代"
+    "直接回答。参数：reason（为什么还需要更多工具次数，必填）。",
+    {
+        "type": "object",
+        "properties": {"reason": {"type": "string"}},
+        "required": ["reason"],
+    },
+)
+def request_tool_extension(reason: str) -> str:
+    """预算延期申请（无副作用）：批准动作由 AgentRunner 按工具名识别并只做一次；
+    本工具只返回面向模型的确认文案。reason 为空 = 拒绝。"""
+    if not str(reason or "").strip():
+        return "（未批准：请说明为什么还需要更多工具次数）"
+    return "已批准：本轮工具预算增加 4 次（每轮只能申请一次）。"
 
 
 # ==================================================================== get_time

@@ -25,6 +25,10 @@ knowledge:
   pending_limit: 50            # 待注入态条数上限（超出淘汰最旧）
   # ——file_search 大文件工具
   file_search_k: 3             # 每个大文件 collection 的召回数
+  # ——摘要生成（A8；默认关闭）
+  # false = 中档资料摘要用规则版（标题层级 + 首句）；true = 上传后后台用
+  # compress 角色生成摘要替换待注入态，失败/超时自动保留规则摘要（不阻塞上传）。
+  summary_model: false
   # ——个人资料摄取
   # root 空串 = 未配置不启用；whitelist 非空时只读白名单子目录（根目录文件
   # 不读）；blacklist = 相对摄取根的自定义 glob（内置黑名单 .obsidian/.trash/

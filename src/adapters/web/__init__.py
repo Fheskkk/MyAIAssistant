@@ -1001,7 +1001,7 @@ class WebAdapter:
                  task_service=None, task_supervisor=None,
                  avatars_root=None, companion_configs_dir=None,
                  diary_service=None, accounting_service=None,
-                 library_access=None) -> None:
+                 library_access=None, summary_refiner=None) -> None:
         self._storage = storage
         self._queue = queue
         self._kernel_ref = kernel_ref if kernel_ref is not None else kernel
@@ -1066,6 +1066,11 @@ class WebAdapter:
         # （装配根按 llm/capabilities 三层判定实现——本包不 import llm），
         # None = 判定非视觉。两者共同决定 /images 503 双缺面与半面。
         self._vision_client = vision_client
+        # A8 中档资料摘要模型（鸭子面 async refine(title, text) -> str | None）：
+        # 装配根按 knowledge.summary_model 开关注入；None = 只走规则摘要（默认）。
+        # 上传接口先按规则摘要返回，模型摘要作为后台任务替换待注入态，不阻塞上传。
+        self.summary_refiner = summary_refiner
+        self._summary_tasks: set = set()
         # /recall/status（旧 /memory/status 兼容面）conversation_index 键的
         # 零参数据源（装配根注入 RecallService.status；None = 不出该键，对话原文库）
         self.conversation_index_source = None
@@ -2223,6 +2228,43 @@ class WebAdapter:
             "（警告行标记后入库，只标记不阻断）"
         )
         return True
+
+    # --------------------------------------------------- A8 中档资料摘要（模型）
+
+    def schedule_summary_refinement(self, title: str, text: str) -> None:
+        """后台用模型改写中档资料的待注入摘要（A8；默认关闭）。
+
+        上传接口已按规则摘要返回；本方法只在装配根注入了 `summary_refiner` 时
+        起后台任务，成功则替换待注入态的规则摘要，失败/超时/空结果保留规则摘要。
+        一律不抛异常、不阻塞上传。
+        """
+        refiner = self.summary_refiner
+        if refiner is None or self._kb is None:
+            return
+        try:
+            task = asyncio.create_task(
+                self._run_summary_refinement(title, text), name="kb-summary-refine")
+        except RuntimeError as exc:  # 无运行中的事件循环（测试/脚本直调）→ 跳过
+            logger.debug("模型摘要跳过（无事件循环）：{!r}", exc)
+            return
+        self._summary_tasks.add(task)
+        task.add_done_callback(self._summary_tasks.discard)
+
+    async def _run_summary_refinement(self, title: str, text: str) -> None:
+        try:
+            refined = await self.summary_refiner.refine(title, text)
+        except Exception as exc:  # noqa: BLE001 — 失败自动降级规则摘要
+            logger.warning("模型摘要生成失败（保留规则摘要）：{!r}", exc)
+            return
+        if not refined:
+            return
+        try:
+            replaced = self._kb.refine_pending_summary(title, refined)
+        except Exception as exc:  # noqa: BLE001 — 替换失败不影响已入库资料
+            logger.warning("模型摘要替换待注入态失败（保留规则摘要）：{!r}", exc)
+            return
+        if replaced:
+            logger.info("模型摘要已替换待注入态：{}", title)
 
     async def _ingest_kb_image(self, content: bytes, sniffed: str | None,
                                filename: str, scope: str, session_id: str

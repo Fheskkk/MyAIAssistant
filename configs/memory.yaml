@@ -18,3 +18,8 @@ retrieval:
   rerank_timeout: 8        # 精排墙钟护栏（秒，正数；到点放弃 = 融合序直出——同步检索路径，上限按对话轮可感知时长收紧）
   # ——embedding（模型绑定在 models.yaml roles.embedding，须显式绑定）
   embedding_batch_size: 64 # 单次 /embeddings 请求的文本条数上限（正整数）
+  # ——知识零点击召回（A8；默认关闭）
+  # 开启后，用户没有显式选库的轮也会用当前消息对「已授权库」做小 k 检索；
+  # 未授权库永不检索；关闭时行为与今天完全一致。
+  auto_recall: false       # 零点击召回总开关（布尔）
+  auto_recall_k: 3         # 每轮召回条数（正整数；小 k 防噪声与成本）

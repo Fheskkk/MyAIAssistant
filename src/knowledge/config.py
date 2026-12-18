@@ -97,6 +97,8 @@ class KnowledgeConfig:
     summary_max_sections: int = SUMMARY_MAX_SECTIONS
     pending_limit: int = PENDING_LIMIT
     file_search_k: int = FILE_SEARCH_K
+    # A8：中档资料摘要改用模型（默认关闭；关闭 = 纯规则摘要，行为不变）。
+    summary_model: bool = False
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,7 @@ CHECKS = {
     "summary_max_sections": _positive_int,
     "pending_limit": _positive_int,
     "file_search_k": _positive_int,
+    "summary_model": lambda v: isinstance(v, bool),
 }
 
 

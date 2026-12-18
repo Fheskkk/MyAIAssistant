@@ -32,12 +32,22 @@ ERROR_REPLY_TEXT = "【系统提示】模型调用失败（已重试 1 次），
 TOOL_CAP_FALLBACK_NOTICE = "tool_cap_fallback"
 
 
-def tool_cap_hint(budget: int) -> str:
-    """工具上限提示（注入收尾轮 system 段尾）：次数取实际 budget，不写死。"""
-    return (
-        f"【系统指令】本轮对话的工具调用已达上限（{budget} 次），不再执行任何工具；"
-        "请基于已获得的信息直接给出收尾回答。"
+def tool_cap_hint(budget: int, extension_tool: str | None = None) -> str:
+    """工具上限提示（注入收尾轮 system 段尾）：次数取实际 budget，不写死。
+
+    extension_tool 在场时追加一句延期入口（A8）：模型只有在理由充分时才能申请，
+    是否批准归 AgentRunner（每轮一次）；缺席 = 任务环等无延期面，文案与旧版一致。
+    """
+    hint = (
+        f"【系统指令】本轮对话的工具调用已达上限（{budget} 次）；除申请延期外，"
+        "不再执行其他工具，请基于已获得的信息直接给出收尾回答。"
     )
+    if extension_tool:
+        hint += (
+            f"如果确实还缺关键信息、不补齐就无法回答，可以调用一次 {extension_tool}"
+            "（说明理由）申请增加 4 次工具预算；没有充分理由不要申请。"
+        )
+    return hint
 
 
 def tool_cap_fallback_text(budget: int) -> str:
@@ -192,6 +202,8 @@ class AgentRunner:
         budget_unit: str = "tool_calls",
         cap_hint: str = TOOL_CAP_HINT,
         cap_fallback_text: str | None = TOOL_CAP_FALLBACK_TEXT,
+        extension_tool_name: str | None = None,
+        extension_calls: int = 4,
         persist_reply: bool = True,
         handle: RunHandle | None = None,
         context_factory=None,
@@ -228,6 +240,11 @@ class AgentRunner:
             if cap_fallback_text == TOOL_CAP_FALLBACK_TEXT else cap_fallback_text
         )
         self._persist_reply = persist_reply
+        # A8 预算延期：extension_tool_name 在场时，本 runner 识别该工具名并只批准
+        # 一次「本轮 +extension_calls 次」；None = 不提供延期（任务环缺省，行为不变）。
+        self._extension_tool_name = str(extension_tool_name or "") or None
+        self._extension_calls = max(0, int(extension_calls))
+        self._extended = False
         self._accumulate_rounds = bool(accumulate_rounds)
         self._hooks = hooks or RunHooks(
             prepare_context=prepare_context,
@@ -494,23 +511,30 @@ class AgentRunner:
                     return
                 if not calls:
                     break
-                if final_round:
+                extension_requested = bool(self._extension_tool_name) and any(
+                    self._call_name(call) == self._extension_tool_name for call in calls)
+                if final_round and not (extension_requested and not self._extended):
                     # 预算已耗尽：不再执行任何工具（终态轮仍要工具 = 无合法终态，
                     # 交调用方按任务降级口径裁决；对话轮沿用强制收尾兜底）。
+                    # A8 例外：延期工具尚未用过且本轮明确申请 → 放行这一次执行。
                     forced_wrapup = True
                     break
 
                 newly_executed = 0
                 all_calls_can_continue = bool(calls)
                 for call in calls:
+                    tool_name = self._call_name(call)
                     if self._budget_unit == "tool_calls" and executed >= self._budget:
-                        logger.bind(
-                            event_id=event.event_id, session_id=event.session_id
-                        ).warning(
-                            "同轮工具调用超过上限 {}，拒绝执行（不落 tool_call 半条）",
-                            self._budget,
-                        )
-                        continue
+                        if not (self._extension_tool_name
+                                and tool_name == self._extension_tool_name
+                                and not self._extended):
+                            logger.bind(
+                                event_id=event.event_id, session_id=event.session_id
+                            ).warning(
+                                "同轮工具调用超过上限 {}，拒绝执行（不落 tool_call 半条）",
+                                self._budget,
+                            )
+                            continue
                     if self.handle.cancel_requested:
                         # 同上：本轮 chat 文本已折入 shown，工具尚未执行——直接用 shown。
                         await self._finish_cancelled("".join(shown))
@@ -518,14 +542,24 @@ class AgentRunner:
                     if self._budget_unit == "tool_calls":
                         executed += 1
                     newly_executed += 1
-                    tool_name = str(getattr(call, "tool_name", None)
-                                    or getattr(call, "name", "") or "")
                     if tool_name not in self._continue_tool_names:
                         all_calls_can_continue = False
                     self._check_action_fingerprint(call)
                     call_event, result_event = await self._run_tool_call(call, event)
                     tool_events.append(call_event)
                     tool_events.append(result_event)
+                    if (self._extension_tool_name
+                            and tool_name == self._extension_tool_name
+                            and not self._extended
+                            and self._extension_granted(result_event)):
+                        self._extended = True
+                        self._budget += self._extension_calls
+                        logger.bind(
+                            event_id=event.event_id, session_id=event.session_id
+                        ).info(
+                            "本轮工具预算延期获批：+{} 次（新上限 {}）",
+                            self._extension_calls, self._budget,
+                        )
                     hook = self._hooks.on_tool_round
                     if hook is not None:
                         result = hook(call_event, result_event)
@@ -604,6 +638,18 @@ class AgentRunner:
         if self._context_factory is not None:
             return self._context_factory(tool_events)
         return self._builder.build(tool_events, self._event)
+
+    @staticmethod
+    def _call_name(call) -> str:
+        """工具调用请求的工具名（鸭子面：tool_name 优先，其次 name）。"""
+        return str(getattr(call, "tool_name", None)
+                   or getattr(call, "name", "") or "")
+
+    @staticmethod
+    def _extension_granted(result_event: Event) -> bool:
+        """延期是否真正获批：看延期工具返回文本的前缀（拒绝分支不带该标记）。"""
+        text = str((result_event.payload or {}).get("result") or "")
+        return "已批准" in text
 
     async def _with_step_timeout(self, awaitable):
         if self._step_timeout_s is None:

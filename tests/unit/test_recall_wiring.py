@@ -76,7 +76,9 @@ def test_dialogue_executor_renders_recall_schemas_but_not_other_actual_tools(
     assert recall_tools.RECALL_TOOL_NAMES <= names
     assert builtin.KNOWLEDGE_TOOL_NAMES <= names
     assert names <= main_module._dialogue_tool_whitelist()
-    assert "web_search" not in names and "intention_create" not in names
+    # A8：意图与只读文件进入主对话直调；联网搜索/写入类仍只走 dispatch_task
+    assert "web_search" not in names
+    assert {"intention_list", "read_file", "list_files"} <= names
 
 
 def test_every_direct_dialogue_tool_is_a_continue_tool_of_the_kernel_runners(main_module):

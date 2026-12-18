@@ -57,12 +57,92 @@ _LATE_MARK = "迟到的提醒"
 _LATE_REVIEW_NOTE = "（注意：这是一条迟到的提醒——已错过 fire_at，属于崩溃/停机后的补发场景。）"
 
 
+class ProactiveInbox:
+    """最近一条主动消息的只读回流源（A8）。
+
+    主动消息仍落 `session_id=None` 的系统级会话（不新增会话结构、不复制消息）；
+    本类只让「下一条用户消息」在 system 段看到最近一条主动消息，便于接上刚才的话。
+
+    - 进程内：`ProactivePublisher.publish` 成功后立即 `note(event)`；
+    - 重启后：首次取用时懒扫描一次事件流（与 /continue 的最近摘要同款罕见读旁路）；
+    - 每个会话对同一条主动消息只注入一次（进程内记忆）；注入失败/无事件 = 空串，
+      与未接线行为完全一致。
+    """
+
+    def __init__(self, storage, *, max_chars: int = 1_000) -> None:
+        self._storage = storage
+        self._max_chars = max(1, int(max_chars))
+        self._latest = None
+        self._scanned = False
+        self._active: dict[str, str] = {}
+        self._injected: set[tuple[str, str]] = set()
+
+    def note(self, event: Event) -> None:
+        """记录刚发布的主动消息（进程内来源，零扫描）。"""
+        self._latest = event
+        self._scanned = True
+
+    def _load_latest(self):
+        """懒加载最近一条主动消息（只在进程内没有记录时扫描一次）。"""
+        if self._scanned:
+            return self._latest
+        self._scanned = True
+        root = getattr(self._storage, "root", None)
+        if root is None:
+            return None
+        try:
+            from pathlib import Path
+
+            from src.storage.reader import iter_events
+
+            latest = None
+            for event in iter_events(Path(root)):
+                payload = event.payload or {}
+                if (event.type == "message"
+                        and payload.get("role") == "assistant"
+                        and payload.get("proactive")):
+                    latest = event
+            self._latest = latest
+        except Exception as exc:  # noqa: BLE001 — 回流源失败 = 空注入（不炸对话）
+            logger.warning("主动消息回流源扫描失败（按无主动消息处理）：{!r}", exc)
+            self._latest = None
+        return self._latest
+
+    def begin_turn(self, session_id) -> None:
+        """用户轮开始：为会话取一次回流提示（同一会话同一条只注入一次）。"""
+        if not session_id:
+            return
+        event = self._load_latest()
+        if event is None:
+            return
+        key = (str(session_id), event.event_id)
+        if key in self._injected:
+            return
+        self._injected.add(key)
+        content = str((event.payload or {}).get("content") or "").strip()
+        if not content:
+            return
+        self._active[str(session_id)] = (
+            "【你最近主动发给用户的话（只读参考，不是用户发言；用户可能正在回应它）】\n"
+            + content[: self._max_chars]
+        )
+
+    def active_note(self, session_id) -> str:
+        """本轮 system 段追加文本（轮外/未开始 = 空串）。"""
+        return self._active.get(str(session_id or ""), "")
+
+    def end_turn(self, session_id) -> None:
+        """用户轮结束：清理本轮注入（不影响已记录的「已注入」事实）。"""
+        self._active.pop(str(session_id or ""), None)
+
+
 class ProactivePublisher:
     """主动消息唯一出口：落账 → 置锚 → 折入系统级会话 → 全渠广播 + 回执。"""
 
-    def __init__(self, storage, sink) -> None:
+    def __init__(self, storage, sink, inbox: ProactiveInbox | None = None) -> None:
         self._storage = storage
         self._sink = sink
+        self._inbox = inbox
         # 主动行为会话的折叠态（proactive 消息 session_id=None
         # 系统级会话；跨提醒连续——后续审查看得到此前发过什么）
         self.fold = folded.FoldedSession(session_id=None)
@@ -81,6 +161,8 @@ class ProactivePublisher:
             payload.update(extra)
         event = new_event("message", None, **payload)
         await self._storage.append(event)  # 先落盘（事件流事实）
+        if self._inbox is not None:
+            self._inbox.note(event)  # A8 回流：下一轮用户会话只读可见
         # proactive 回执锚点先于渲染置位：None = 系统级会话键，
         # 广播各渠道回执同锚本轮 proactive assistant 事件（广播语义下
         # 锚点对账全渠同语义）；渲染前在位 = self 模式适配器终结 chunk
@@ -347,4 +429,4 @@ class ProactiveConsumer:
             logger.warning("视图 fired 消费侧置位失败（降级）：{}", exc)
 
 
-__all__ = ["ProactivePublisher", "ProactiveConsumer"]
+__all__ = ["ProactiveInbox", "ProactivePublisher", "ProactiveConsumer"]

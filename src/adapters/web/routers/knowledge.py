@@ -93,6 +93,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return JSONResponse(
                 {"error": f"资料入库失败：{exc}"}, status_code=400
             )
+        # A8 中档资料摘要用模型（默认关闭）：上传仍按规则摘要立即返回，模型摘要
+        # 作为后台任务替换待注入态；失败/超时保留规则摘要。mode 字面值与
+        # knowledge.names.MODE_INDEXED 契约同源（adapters 不 import 知识单元）。
+        if mode == "indexed":
+            web.schedule_summary_refinement(str(doc.title), str(doc.text))
         # A2 身份增量：kb_id 即 doc_id（集合路径以 doc_id=kb_id 落库），聊天
         # 资料落在 default 库；旧键 kb_id/mode 不变（薄适配层）。
         return JSONResponse({

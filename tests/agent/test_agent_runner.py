@@ -429,6 +429,71 @@ def test_runner_budget_cap_forces_wrapup():
     assert runner.result.state == "completed"
 
 
+def test_budget_extension_grants_at_most_once_per_turn():
+    """A8：延期工具只在预算耗尽那一轮被放行一次，之后预算 +4；重复申请不再增加。"""
+
+    class ExtTools(FakeTools):
+        async def execute(self, **kwargs):
+            if kwargs.get("tool_name") == "request_tool_extension":
+                self.result_text = "已批准：本轮工具预算增加 4 次（每轮只能申请一次）。"
+            return await super().execute(**kwargs)
+
+    async def scenario():
+        storage = MemoryStorage()
+        tools = ExtTools(storage)
+        llm = ScriptLLM([
+            [_call(name="request_tool_extension", call_id="call_ext1",
+                   args={"reason": "还差一条资料"})],
+            [_call(name="fake_tool", call_id="call_a")],
+            [_call(name="request_tool_extension", call_id="call_ext2",
+                   args={"reason": "再要一次"})],
+            [_delta("好")],
+        ])
+        runner = AgentRunner(
+            storage, llm, CountingBuilder(), tools,
+            budget=1, extension_tool_name="request_tool_extension",
+            extension_calls=4, stop_after_tools=True, allow_silent=True,
+            accumulate_rounds=True, context_factory=_ctx_factory(),
+            continue_tool_names={"request_tool_extension", "fake_tool"},
+        )
+        user = new_event("message", "ses_ext", role="user", content="查", channel="web")
+        chunks = await _drain(runner, user)
+        return storage, runner, chunks
+
+    storage, runner, chunks = asyncio.run(scenario())
+
+    # 首次申请获批 +4；第二次申请仍执行但不加预算
+    assert runner._budget == 5
+    names = [event.payload["tool_name"] for event in storage.events
+             if event.type == "tool_call"]
+    assert names == ["request_tool_extension", "fake_tool", "request_tool_extension"]
+    assert "".join(chunk.delta for chunk in chunks if chunk.delta) == "好"
+
+
+def test_budget_extension_is_absent_by_default():
+    """任务环等不传 extension_tool_name：预算耗尽照旧强制收尾，行为不变。"""
+    assert tool_cap_hint(2) == tool_cap_hint(2, None)
+    assert "request_tool_extension" not in tool_cap_hint(2)
+
+    async def scenario():
+        storage = MemoryStorage()
+        llm = ScriptLLM([[_call(name="request_tool_extension")], [_delta("收尾")]])
+        runner = AgentRunner(
+            storage, llm, CountingBuilder(), FakeTools(storage),
+            budget=1, context_factory=_ctx_factory(), allow_silent=True,
+            accumulate_rounds=True, continue_tool_names={"request_tool_extension"},
+        )
+        user = new_event("message", "ses_ext_off", role="user", content="查", channel="web")
+        await _drain(runner, user)
+        return storage, runner
+
+    storage, runner = asyncio.run(scenario())
+
+    assert runner._budget == 1
+    calls = [event for event in storage.events if event.type == "tool_call"]
+    assert len(calls) == 1  # 工具照常执行，但没有延期面（预算不变）
+
+
 def test_default_tool_cap_is_eight_and_cap_texts_follow_the_budget():
     assert MAX_TOOL_CALLS_PER_TURN == 8
     assert TOOL_CAP_HINT == tool_cap_hint(8) and "8 次" in TOOL_CAP_HINT
