@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AppLockPlugin.class);
         registerPlugin(ShareFilePlugin.class);
         registerPlugin(LedgerWidgetPlugin.class);
+        registerPlugin(GallerySharePlugin.class);
         super.onCreate(savedInstanceState);
 
         getLifecycle().addObserver((LifecycleEventObserver) (source, event) -> {

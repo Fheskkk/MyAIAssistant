@@ -13,6 +13,12 @@ import type { DisplayEntry } from '../core/merge'
 import { avatars, brand } from '../stores/brand'
 import { call } from '../call'
 import MessageAttachments from '../components/MessageAttachments.vue'
+import { isMediaFile, UNSUPPORTED_MEDIA_TEXT } from '../gallery/format'
+import {
+  markOnlyThisTurnTipSeen,
+  ONLY_THIS_TURN_TIP,
+  shouldShowOnlyThisTurnTip,
+} from '../gallery/tip'
 import {
   chat,
   dismissBanner,
@@ -30,6 +36,7 @@ import {
 const emit = defineEmits<{
   (event: 'open-settings'): void
   (event: 'open-accounting'): void
+  (event: 'open-gallery'): void
 }>()
 
 const entries = transcript
@@ -178,6 +185,16 @@ async function onImagePicked(event: Event): Promise<void> {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  // 音视频不静默失败：与服务端 415 同一句文案
+  if (isMediaFile(file)) {
+    chat.banner = UNSUPPORTED_MEDIA_TEXT
+    return
+  }
+  // 首次发图讲清「仅本轮」与图库的差别（每台设备只提示一次）
+  if (await shouldShowOnlyThisTurnTip()) {
+    chat.banner = ONLY_THIS_TURN_TIP
+    void markOnlyThisTurnTipSeen()
+  }
   following.value = true
   await sendImage(file)
   await scrollToBottom()
@@ -246,6 +263,13 @@ onUnmounted(() => {
         <span class="title-text">MyAIAssistant</span>
         <span v-if="statusText" class="status" :class="statusClass">{{ statusText }}</span>
       </div>
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label="打开图库"
+        data-testid="chat-gallery-entry"
+        @click="emit('open-gallery')"
+      >🖼</button>
       <button class="icon-btn" aria-label="设置" @click="openSettings">⚙</button>
     </header>
 

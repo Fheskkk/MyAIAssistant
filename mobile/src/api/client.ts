@@ -15,12 +15,24 @@ export type ApiErrorKind = 'network' | 'http' | 'auth' | 'server-config'
 export class ApiError extends Error {
   readonly kind: ApiErrorKind
   readonly status: number
+  /** 服务端稳定错误码（`{error}`），缺失为空串；界面按码分支时用。 */
+  readonly code: string
+  /** 服务端人类可读说明（`{detail}`），缺失为空串。 */
+  readonly detail: string
 
-  constructor(kind: ApiErrorKind, status: number, message: string) {
+  constructor(
+    kind: ApiErrorKind,
+    status: number,
+    message: string,
+    code = '',
+    detail = '',
+  ) {
     super(message)
     this.name = 'ApiError'
     this.kind = kind
     this.status = status
+    this.code = code
+    this.detail = detail
   }
 }
 
@@ -87,6 +99,8 @@ async function assertOk(response: Response): Promise<void> {
       'http',
       response.status,
       `请求失败（HTTP ${response.status}）${detail.text ? `：${detail.text}` : ''}`,
+      detail.code,
+      detail.text,
     )
   }
 }
@@ -98,7 +112,7 @@ export interface RequestOptions {
 }
 
 export async function apiRequest<T>(
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
   options?: RequestOptions,
@@ -128,6 +142,37 @@ export async function apiRequest<T>(
 
   await assertOk(response)
   if (response.status === 204) return undefined as T
+  return (await response.json()) as T
+}
+
+/**
+ * multipart 上传：Content-Type 交给 fetch 自动带 boundary；超时与错误分级同 apiRequest。
+ * 图库导入（`POST .../images`）与资料上传共用。
+ */
+export async function apiUpload<T>(path: string, form: FormData): Promise<T> {
+  const base = settings.serverBase
+  const token = settings.apiToken.trim()
+  const url = joinUrl(base, path)
+  const headers = clientHeaders()
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: form,
+      signal: controller.signal,
+    })
+  } catch {
+    throw new ApiError(
+      'network', 0, `上传失败：无法连接服务（网络错误/超时）——请确认后端可达：${base}`)
+  } finally {
+    clearTimeout(timer)
+  }
+  await assertOk(response)
   return (await response.json()) as T
 }
 

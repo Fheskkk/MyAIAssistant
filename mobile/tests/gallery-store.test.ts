@@ -1,0 +1,204 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+/**
+ * 图库 store 的关键口径：
+ * - 导入逐张失败可见、可单独重试；
+ * - 「全部失败 / 部分失败 / 重复」不能混成一句“成功”；
+ * - 批量删除只移除真正成功的条目，失败的留在列表里。
+ */
+
+const api = vi.hoisted(() => ({
+  listGalleryItems: vi.fn(),
+  listGalleryAlbums: vi.fn(),
+  listGalleryTags: vi.fn(),
+  getGalleryStorage: vi.fn(),
+  getGalleryLibrary: vi.fn(),
+  uploadGalleryImage: vi.fn(),
+  batchGalleryItems: vi.fn(),
+  trashGalleryItem: vi.fn(),
+  updateGalleryItem: vi.fn(),
+  listGalleryTrash: vi.fn(),
+  restoreGalleryItem: vi.fn(),
+  purgeGalleryTrash: vi.fn(),
+  createGalleryAlbum: vi.fn(),
+  deleteGalleryAlbum: vi.fn(),
+  createGalleryTag: vi.fn(),
+  deleteGalleryTag: vi.fn(),
+}))
+
+vi.mock('../src/api/gallery', () => ({ GALLERY_LIBRARY: 'gallery', ...api }))
+vi.mock('@capacitor/preferences', () => ({
+  Preferences: {
+    get: vi.fn(async () => ({ value: null })),
+    set: vi.fn(async () => {}),
+  },
+}))
+
+import { ApiError } from '../src/api/client'
+import {
+  deleteItem,
+  enqueueFiles,
+  gallery,
+  retryImport,
+  runBatch,
+} from '../src/stores/gallery'
+
+async function settle(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+}
+
+function imageFile(name = 'a.png', size = 2048): File {
+  const file = new File(['x'], name, { type: 'image/png' })
+  // jsdom 的 File.size 由内容决定；store 只读 name/type/size，这里覆盖成可控值
+  Object.defineProperty(file, 'size', { value: size })
+  return file
+}
+
+function videoFile(name = 'a.mp4'): File {
+  return new File(['x'], name, { type: 'video/mp4' })
+}
+
+function resetGallery(): void {
+  Object.assign(gallery, {
+    open: false,
+    items: [],
+    cursor: null,
+    loading: false,
+    loadingMore: false,
+    error: '',
+    albums: [],
+    tags: [],
+    albumFilter: '',
+    tagFilter: '',
+    keyword: '',
+    storage: null,
+    aiAccess: null,
+    indexState: '',
+    selectionMode: false,
+    selected: [],
+    batchBusy: false,
+    notice: '',
+    failures: [],
+    trashItems: [],
+    trashCursor: null,
+    trashLoading: false,
+    imports: [],
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  resetGallery()
+  api.listGalleryItems.mockResolvedValue({ items: [], next_cursor: null, count: 0 })
+  api.listGalleryAlbums.mockResolvedValue({ albums: [], count: 0 })
+  api.listGalleryTags.mockResolvedValue({ tags: [], count: 0 })
+  api.getGalleryStorage.mockResolvedValue({
+    items: 0, bytes: 0, trash_items: 0, trash_bytes: 0, albums: [],
+    unfiled: { items: 0, bytes: 0 },
+  })
+  api.getGalleryLibrary.mockResolvedValue({
+    library_id: 'gallery', ai_access: false, index: { state: 'ready' },
+  })
+  api.batchGalleryItems.mockResolvedValue({
+    action: 'delete', requested: 1, succeeded: 1, failed: [],
+  })
+  api.listGalleryTrash.mockResolvedValue({
+    items: [], next_cursor: null, count: 0, retention_days: 30, purged_expired: 0,
+  })
+})
+
+describe('导入队列', () => {
+  it('音视频不入队上传；图片成功时逐张给出结果', async () => {
+    api.uploadGalleryImage.mockResolvedValue({ doc_id: 'd1', asset_id: 'a1' })
+    enqueueFiles([videoFile(), imageFile()])
+    await settle()
+
+    expect(api.uploadGalleryImage).toHaveBeenCalledTimes(1)
+    const video = gallery.imports.find((task) => task.name === 'a.mp4')
+    expect(video?.state).toBe('failed')
+    expect(video?.error).toBe('暂不支持音视频，请先转成文字或图片')
+    const image = gallery.imports.find((task) => task.name === 'a.png')
+    expect(image?.state).toBe('done')
+    expect(gallery.notice).toBe('已存入 1 张，1 张失败（可逐张重试）')
+    expect(gallery.failures[0]).toContain('a.mp4')
+  })
+
+  it('服务端 415 时显示同一句音视频文案，并明确“没有一张成功”', async () => {
+    api.uploadGalleryImage.mockRejectedValue(
+      new ApiError('http', 415, '请求失败（HTTP 415）', 'unsupported_media', '暂不支持音视频'),
+    )
+    enqueueFiles([imageFile()])
+    await settle()
+
+    expect(gallery.imports[0].state).toBe('failed')
+    expect(gallery.imports[0].error).toBe('暂不支持音视频，请先转成文字或图片')
+    expect(gallery.notice).toBe('这次没有图片入库成功，原因见下')
+  })
+
+  it('重复图片算“已在图库”，不算失败', async () => {
+    api.uploadGalleryImage.mockRejectedValue(
+      new ApiError('http', 409, '请求失败（HTTP 409）', 'item_exists', '这张图已在图库里'),
+    )
+    enqueueFiles([imageFile()])
+    await settle()
+
+    expect(gallery.imports[0].state).toBe('duplicate')
+    expect(gallery.notice).toBe('已存入 1 张')
+    expect(gallery.failures).toEqual([])
+  })
+
+  it('失败的图片可以单独重试，成功后会更新同一条', async () => {
+    api.uploadGalleryImage
+      .mockRejectedValueOnce(new ApiError('network', 0, '断网'))
+      .mockResolvedValueOnce({ doc_id: 'd1', asset_id: 'a1' })
+    enqueueFiles([imageFile()])
+    await settle()
+
+    expect(gallery.imports[0].state).toBe('failed')
+    expect(api.uploadGalleryImage).toHaveBeenCalledTimes(1)
+
+    retryImport(gallery.imports[0].id)
+    await settle()
+
+    expect(api.uploadGalleryImage).toHaveBeenCalledTimes(2)
+    expect(gallery.imports[0].state).toBe('done')
+    expect(gallery.imports[0].attempts).toBe(2)
+  })
+})
+
+describe('批量与删除', () => {
+  it('部分失败时保留失败条目，并把成功/失败数量说清楚', async () => {
+    gallery.items = [
+      { doc_id: 'd1', asset_id: 'a1', filename: 'one.png' },
+      { doc_id: 'd2', asset_id: 'a2', filename: 'two.png' },
+    ]
+    gallery.selectionMode = true
+    gallery.selected = ['d1', 'd2']
+    api.batchGalleryItems.mockResolvedValue({
+      action: 'delete',
+      requested: 2,
+      succeeded: 1,
+      failed: [{ doc_id: 'd2', error: 'item_not_found' }],
+    })
+
+    const outcome = await runBatch({ action: 'delete', docIds: ['d1', 'd2'] })
+
+    expect(outcome?.kind).toBe('partial')
+    expect(gallery.items.map((item) => item.doc_id)).toEqual(['d2'])
+    expect(gallery.selectionMode).toBe(false)
+    expect(gallery.failures[0]).toContain('two.png')
+  })
+
+  it('单张删除进最近删除，并把条目从列表移除', async () => {
+    gallery.items = [{ doc_id: 'd1', asset_id: 'a1' }]
+    api.trashGalleryItem.mockResolvedValue({ action: 'delete', requested: 1, succeeded: 1, failed: [] })
+
+    const result = await deleteItem('d1')
+
+    expect(result.ok).toBe(true)
+    expect(gallery.items).toEqual([])
+    expect(gallery.notice).toContain('30 天内可以恢复')
+  })
+})
