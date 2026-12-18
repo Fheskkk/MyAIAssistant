@@ -1,7 +1,9 @@
 <script setup lang="ts">
 /**
- * 用途配置面板：为 Agent 的每项职责指定模型（候选 = 模型库），
+ * 用途配置面板：为 Agent 的每项职责指定模型（候选 = 渠道里已添加的模型），
  * 选中后展示其模态与价格；语音配置（渠道 / tts-asr / 参数 / 试听）并入本面板。
+ *
+ * A10b：八项用途统一为「先渠道、再模型」的两级下拉；不再有独立模型库页。
  */
 import { computed, onUnmounted, ref } from 'vue'
 import RoleModelSelect from '../../components/RoleModelSelect.vue'
@@ -21,7 +23,7 @@ import {
   type LibraryModel,
 } from '../../stores/modelAdmin'
 
-const emit = defineEmits<{ 'open-library': [] }>()
+const emit = defineEmits<{ 'open-channels': [] }>()
 
 interface PurposeDef {
   token: string
@@ -116,7 +118,7 @@ onUnmounted(() => {
     <div class="mm-head">
       <div>
         <h2 class="mm-title">用途配置</h2>
-        <p class="mm-sub">为 Agent 的每项职责指定模型；选中后展示其输入 / 输出模态与价格。</p>
+        <p class="mm-sub">为 Agent 的每项职责指定模型：先选渠道，再选该渠道的模型；选中后展示模态与价格。</p>
       </div>
       <div class="mm-head-actions">
         <button type="button" class="mm-btn mm-btn--ghost" :disabled="rolesLoading" @click="loadRoles">
@@ -130,8 +132,8 @@ onUnmounted(() => {
       <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="loadRoles">重试</button>
     </div>
     <div v-if="!library.length" class="mm-banner mm-banner--info">
-      模型库为空，暂时无法绑定用途。请先添加模型并补齐标签与价格，再回到这里选择。
-      <button type="button" class="mm-link" @click="emit('open-library')">去模型库添加 →</button>
+      还没有可绑定的模型，暂时无法绑定用途。请先到渠道管理拉取或添加模型，再回到这里选择。
+      <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理添加 →</button>
     </div>
 
     <div class="mm-subhead">Agent 模型用途</div>
@@ -159,7 +161,7 @@ onUnmounted(() => {
               :groups="libraryGroups"
               :disabled="busy === row.token"
               @choose="bind(row.token, $event)"
-              @add="emit('open-library')"
+              @add="emit('open-channels')"
             />
           </div>
         </div>
@@ -175,11 +177,11 @@ onUnmounted(() => {
           <span class="mm-summary-src">{{ modelProvider(row) }}</span>
         </div>
         <div v-else-if="row.binding" class="mm-summary-empty">
-          当前绑定 <span class="mm-mono">{{ row.binding }}</span> 不在模型库。请先到模型库添加该模型后重新选择，或直接改选其他库内模型；重新保存前保留原绑定。
-          <button type="button" class="mm-link" @click="emit('open-library')">去模型库</button>
+          当前绑定 <span class="mm-mono">{{ row.binding }}</span> 不在渠道模型列表。请先到渠道管理添加该模型后重新选择，或直接改选其他已有模型；重新保存前保留原绑定。
+          <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理</button>
         </div>
         <div v-else class="mm-summary-empty">
-          尚未选择模型——点右侧下拉选择；只能选择已加入「模型库」的模型。
+          尚未选择模型——点右侧下拉，先选渠道再选模型；候选来自渠道管理里已添加的模型。
         </div>
 
         <div

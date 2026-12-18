@@ -5,7 +5,7 @@
  * - 新增渠道：步骤 1 保存渠道（POST /config/providers），随后拉取模型；
  *   拉取失败不影响渠道保存，可继续手动补模型。
  * - 已有渠道：直接从步骤 2 开始（GET /config/providers/{name}/models）。
- * - 拉取到的模型只是候选；只有被勾选的模型（步骤 3 确认）才写入模型库。
+ * - 拉取到的模型只是候选；只有被勾选的模型（步骤 3 确认）才加入该渠道。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { apiRequest } from '../../api/client'
@@ -401,7 +401,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           </div>
         </div>
         <div v-else-if="fetchState === 'ok'" class="mm-banner mm-banner--ok">
-          连接成功，拉取到 {{ pulled.length }} 个模型。请勾选要加入模型库的模型。
+          连接成功，拉取到 {{ pulled.length }} 个模型。请勾选要加入该渠道的模型。
         </div>
 
         <div class="mm-pick-head">
@@ -454,7 +454,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         </div>
 
         <div class="mm-hint" style="margin-top: 8px">
-          仅勾选的模型会进入模型库；未勾选的保持离线，下次可再次拉取。
+          仅勾选的模型会加入该渠道；未勾选的保持离线，下次可再次拉取。
         </div>
         <div class="mm-modal-foot">
           <button type="button" class="mm-btn mm-btn--ghost" @click="close">取消</button>
@@ -467,7 +467,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
       <!-- 步骤 3 · 确认信息 -->
       <div v-else>
         <div class="mm-banner mm-banner--info">
-          补全类型、模态与价格（元 / 百万 tokens）。留空的字段在模型库中显示为「—」，不会被视为 0。
+          补全类型、模态与价格（元 / 百万 tokens）。留空的字段在渠道模型里显示为「—」，不会被视为 0。
         </div>
         <div class="mm-batch-row">
           <span class="mm-hint">批量设置类型：</span>

@@ -1,4 +1,11 @@
 <script setup lang="ts">
+/**
+ * RoleModelSelect —— 用途绑定的两级下拉（A10b）。
+ *
+ * 左列渠道、右列该渠道的模型：打开按当前绑定回显（左列定位渠道、右列勾选模型），
+ * 换渠道只重算右列、不提交；两侧共用一个搜索框（渠道名 / 模型名 / 全名），
+ * 显示命中数，空态说明原因。样式沿用既有 .dd-* 下拉面板，不使用原生 select。
+ */
 import { computed, nextTick, onUnmounted, ref } from 'vue'
 
 export interface RoleCandidateGroup {
@@ -23,29 +30,64 @@ const searchEl = ref<HTMLInputElement | null>(null)
 const open = ref(false)
 const query = ref('')
 const activeIndex = ref(0)
+/** 左列当前选中的渠道（换渠道只重算右列）。 */
+const selectedProvider = ref('')
 
+function providerOf(value: string): string {
+  return value.split('/')[0] ?? ''
+}
+
+const totalModels = computed(() => props.groups.reduce((sum, group) => sum + group.models.length, 0))
+
+/** 搜索命中后的渠道（渠道名命中 → 全量模型；否则只留命中的模型）。 */
 const filteredGroups = computed<RoleCandidateGroup[]>(() => {
   const q = query.value.trim().toLowerCase()
+  if (!q) return props.groups
   return props.groups
-    .map((group) => ({
-      provider: group.provider,
-      models: group.models.filter((model) => {
-        const full = `${group.provider}/${model}`.toLowerCase()
-        return !q || full.includes(q)
-      }),
-    }))
+    .map((group) => {
+      if (group.provider.toLowerCase().includes(q)) return group
+      return {
+        provider: group.provider,
+        models: group.models.filter((model) => model.toLowerCase().includes(q)),
+      }
+    })
     .filter((group) => group.models.length > 0)
 })
 
-const flatOptions = computed(() =>
-  filteredGroups.value.flatMap((group) => group.models.map((model) => `${group.provider}/${model}`)),
+const resultCount = computed(() =>
+  filteredGroups.value.reduce((sum, group) => sum + group.models.length, 0),
 )
-const resultCount = computed(() => flatOptions.value.length)
+
+/** 右列 = 选中渠道的命中模型。 */
+const currentGroup = computed(() =>
+  filteredGroups.value.find((group) => group.provider === selectedProvider.value)
+  ?? filteredGroups.value[0]
+  ?? null,
+)
+
+const rightModels = computed(() => currentGroup.value?.models ?? [])
+
+function groupCount(provider: string): number {
+  return props.groups.find((group) => group.provider === provider)?.models.length ?? 0
+}
+
+function rightLabel(provider: string, model: string): string {
+  return `${provider}/${model}`
+}
 
 async function openDropdown(): Promise<void> {
   if (props.disabled) return
   open.value = true
-  activeIndex.value = Math.max(0, flatOptions.value.indexOf(props.modelValue))
+  query.value = ''
+  const boundProvider = providerOf(props.modelValue)
+  const hasBinding = filteredGroups.value.some((group) =>
+    group.models.some((model) => rightLabel(group.provider, model) === props.modelValue))
+  selectedProvider.value = hasBinding && boundProvider
+    ? boundProvider
+    : filteredGroups.value[0]?.provider ?? ''
+  activeIndex.value = Math.max(0, rightModels.value.findIndex(
+    (model) => rightLabel(currentGroup.value?.provider ?? '', model) === props.modelValue,
+  ))
   await nextTick()
   searchEl.value?.focus()
 }
@@ -62,9 +104,14 @@ function toggleDropdown(): void {
   else void openDropdown()
 }
 
-function choose(value: string): void {
-  if (props.disabled) return
-  emit('choose', value)
+function pickProvider(provider: string): void {
+  selectedProvider.value = provider
+  activeIndex.value = 0
+}
+
+function choose(model: string): void {
+  if (props.disabled || !currentGroup.value) return
+  emit('choose', rightLabel(currentGroup.value.provider, model))
   closeDropdown(true)
 }
 
@@ -76,7 +123,7 @@ function onSearchKeydown(event: KeyboardEvent): void {
   }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
-    const count = flatOptions.value.length
+    const count = rightModels.value.length
     if (!count) return
     const delta = event.key === 'ArrowDown' ? 1 : -1
     activeIndex.value = (activeIndex.value + delta + count) % count
@@ -84,8 +131,8 @@ function onSearchKeydown(event: KeyboardEvent): void {
   }
   if (event.key === 'Enter') {
     event.preventDefault()
-    const value = flatOptions.value[activeIndex.value]
-    if (value) choose(value)
+    const model = rightModels.value[activeIndex.value]
+    if (model) choose(model)
   }
 }
 
@@ -100,7 +147,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="rootEl" class="dd" :class="{ open }">
+  <div ref="rootEl" class="dd dd--roles" :class="{ open }">
     <button
       type="button"
       class="dd-btn"
@@ -113,11 +160,11 @@ onUnmounted(() => {
       @keydown.down.prevent="openDropdown"
     >
       <span class="model-color-dot" aria-hidden="true"></span>
-      <span class="v">{{ modelValue || '选择 provider/model' }}</span>
+      <span class="v">{{ modelValue || '选择渠道与模型' }}</span>
       <span class="c">▾</span>
     </button>
 
-    <div v-if="open" class="dd-pop" role="listbox" :aria-label="`${token} 模型候选`">
+    <div v-if="open" class="dd-pop dd-pop--two">
       <div class="dd-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
@@ -126,41 +173,69 @@ onUnmounted(() => {
           ref="searchEl"
           v-model="query"
           :data-testid="`role-search-${token}`"
-          placeholder="模糊搜索 · 如 vl、4o、embed…"
+          placeholder="搜索渠道或模型 · 如 dashscope、vl、embed…"
           autocomplete="off"
           @keydown="onSearchKeydown"
         />
-        <span class="cnt">{{ query ? `${resultCount} 命中` : `${resultCount} 项` }}</span>
+        <span class="cnt">{{ resultCount }} / {{ totalModels }}</span>
       </div>
 
-      <div class="dd-options">
-        <template v-for="group in filteredGroups" :key="group.provider">
-          <div class="dd-grp">
+      <div class="dd-cols">
+        <div class="dd-col dd-col--channels" role="group" aria-label="渠道">
+          <button
+            v-for="group in filteredGroups"
+            :key="group.provider"
+            type="button"
+            class="dd-channel"
+            :class="{ cur: group.provider === (currentGroup?.provider ?? '') }"
+            :data-provider="group.provider"
+            @click="pickProvider(group.provider)"
+          >
+            <span class="dd-channel-name">{{ group.provider }}</span>
+            <span class="dd-channel-count">{{ groupCount(group.provider) }}</span>
+          </button>
+          <div v-if="!filteredGroups.length" class="dd-zero">
+            {{ query ? '没有匹配的渠道' : '还没有可用模型，先去渠道管理添加' }}
+          </div>
+        </div>
+
+        <div
+          class="dd-col dd-col--models"
+          role="listbox"
+          :aria-label="`${token} 模型候选`"
+        >
+          <div v-if="currentGroup" class="dd-grp">
             <span class="d ok" aria-hidden="true"></span>
-            <span>{{ group.provider }}</span>
+            <span>{{ currentGroup.provider }}</span>
+            <span class="dd-grp-count">{{ rightModels.length }} 个模型</span>
           </div>
           <button
-            v-for="model in group.models"
-            :key="`${group.provider}/${model}`"
+            v-for="(model, index) in rightModels"
+            :key="`${currentGroup?.provider}/${model}`"
             type="button"
             class="dd-opt"
-            :class="{ cur: `${group.provider}/${model}` === modelValue, active: flatOptions[activeIndex] === `${group.provider}/${model}` }"
+            :class="{
+              cur: rightLabel(currentGroup?.provider ?? '', model) === modelValue,
+              active: index === activeIndex,
+            }"
             role="option"
-            :aria-selected="`${group.provider}/${model}` === modelValue ? 'true' : 'false'"
-            @click="choose(`${group.provider}/${model}`)"
+            :aria-selected="rightLabel(currentGroup?.provider ?? '', model) === modelValue ? 'true' : 'false'"
+            @click="choose(model)"
           >
             <span class="dd-model-name">{{ model }}</span>
-            <span v-if="`${group.provider}/${model}` === modelValue" class="ck">✓</span>
+            <span v-if="rightLabel(currentGroup?.provider ?? '', model) === modelValue" class="ck">✓</span>
           </button>
-        </template>
-        <div v-if="!resultCount" class="dd-zero">
-          无「{{ query }}」匹配——可换关键词，或先到模型库添加该模型
+          <div v-if="!rightModels.length" class="dd-zero">
+            {{ query
+              ? `这个渠道没有匹配「${query}」的模型`
+              : '这个渠道还没有模型——到渠道管理拉取或添加' }}
+          </div>
         </div>
       </div>
 
       <button type="button" class="dd-add" data-testid="role-add-to-library" @click="emit('add'); closeDropdown(true)">
-        ＋ 去模型库添加自定义模型
-        <span>在模型库选择已有渠道并填写模型名，入库后即可在此选择</span>
+        ＋ 去渠道管理添加模型
+        <span>在渠道详情里拉取或手动添加模型，加入后即可在此选择</span>
       </button>
     </div>
   </div>

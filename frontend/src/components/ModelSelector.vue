@@ -2,22 +2,27 @@
 /**
  * ModelSelector ——对话模型选择器（顶栏）。
  *
- * 候选 = 模型库（GET /config/models）里的渠道/模型条目；当前绑定 = 角色
- * chat（GET /config/roles）。选中后走 PUT /config/roles/chat 持久化
- * 改绑（与设置页同一入口），成功后才更新显示；失败在面板内给出提示，
- * 不静默改坏模型。
+ * A10b：候选只取「对话类」模型（输出含文本、非语音/向量/重排），按渠道分组；
+ * 渠道不可用（密钥未设或健康异常）整组置灰。当前绑定 = 角色 chat
+ * （GET /config/roles）；选中后走 PUT /config/roles/chat 持久化，与
+ * 「设置 → 用途配置 → 主对话」同一份数据，成功后才更新显示；失败给中文提示。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
+  channelUnavailable,
+  isChatCapable,
   library,
   libraryError,
-  libraryGroups,
   loadLibrary,
+  loadProviders,
   loadRoles,
+  modelsOfProvider,
+  providers,
   roles,
   rolesError,
   saveRole,
+  type LibraryModel,
 } from '../stores/modelAdmin'
 
 const props = defineProps<{ editable?: boolean }>()
@@ -33,9 +38,39 @@ const currentLabel = computed(() => current.value || '未选择')
 /** 设置页内行内已回显当前绑定——顶栏按钮在设置族路由上不重复回显。 */
 const showCurrentInButton = computed(() => !String(route.name ?? '').startsWith('settings'))
 
+interface ChatGroup {
+  provider: string
+  models: LibraryModel[]
+  unavailable: boolean
+  reason: string
+}
+
+/** 按渠道分组的对话类模型；没有渠道台账时退回模型自带 provider，避免整块空掉。 */
+const chatGroups = computed<ChatGroup[]>(() => {
+  const rows = new Map(providers.value.map((row) => [row.name, row]))
+  const names = [...new Set(library.value.map((model) => model.provider))]
+  return names
+    .map((provider) => {
+      const row = rows.get(provider)
+      const unavailable = row ? channelUnavailable(row) : false
+      const reason = unavailable
+        ? (!row?.api_key_set ? '密钥未设' : '渠道异常')
+        : ''
+      return {
+        provider,
+        models: modelsOfProvider(provider).filter(isChatCapable),
+        unavailable,
+        reason,
+      }
+    })
+    .filter((group) => group.models.length > 0)
+})
+
+const hasChatModel = computed(() => chatGroups.value.some((group) => !group.unavailable))
+
 async function load(): Promise<void> {
   error.value = ''
-  await Promise.all([loadLibrary(), loadRoles()])
+  await Promise.all([loadLibrary(), loadRoles(), loadProviders()])
 }
 
 async function choose(refValue: string): Promise<void> {
@@ -81,24 +116,31 @@ defineExpose({ load })
     </button>
     <div v-if="open" class="ms-panel" @click.stop>
       <div v-if="error" class="ms-error" role="alert">{{ error }}</div>
-      <template v-for="group in libraryGroups" :key="group.provider">
-        <div class="ms-group-label">{{ group.provider }}</div>
+      <template v-for="group in chatGroups" :key="group.provider">
+        <div class="ms-group-label" :class="{ 'is-off': group.unavailable }">
+          <span>{{ group.provider }}</span>
+          <span v-if="group.unavailable" class="ms-group-off">{{ group.reason }} · 不可用</span>
+        </div>
         <button
           v-for="model in group.models"
-          :key="`${group.provider}/${model}`"
+          :key="model.ref"
           type="button"
           class="ms-item"
-          :class="{ active: `${group.provider}/${model}` === current }"
-          :disabled="!!saving"
-          @click="choose(`${group.provider}/${model}`)"
+          :class="{ active: model.ref === current, 'is-off': group.unavailable }"
+          :disabled="!!saving || group.unavailable"
+          :title="group.unavailable ? `${group.provider} ${group.reason}，先到设置里修复渠道` : model.ref"
+          @click="choose(model.ref)"
         >
-          <span class="font-mono">{{ model }}</span>
-          <span v-if="`${group.provider}/${model}` === current" class="text-accent">✓</span>
-          <span v-else-if="saving === `${group.provider}/${model}`" class="text-xs">切换中…</span>
+          <span class="font-mono">{{ model.model }}</span>
+          <span v-if="model.ref === current" class="text-accent">✓</span>
+          <span v-else-if="saving === model.ref" class="text-xs">切换中…</span>
         </button>
       </template>
-      <div v-if="!library.length" class="ms-item placeholder-hint">
-        {{ libraryError || rolesError || '还没有可用的模型，请到「设置 · 模型」添加' }}
+      <div v-if="!chatGroups.length" class="ms-item placeholder-hint">
+        {{ libraryError || rolesError || '还没有对话类模型。请到「设置 · 模型 → 渠道管理」拉取或添加，并确认输出模态含「文本」。' }}
+      </div>
+      <div v-else-if="!hasChatModel" class="ms-hint">
+        对话类模型都在不可用的渠道里。先到「设置 · 模型 → 渠道管理」检查密钥或渠道异常。
       </div>
       <div v-else-if="!current" class="ms-hint">当前还没有绑定对话模型，选一个即可生效。</div>
     </div>
@@ -131,7 +173,7 @@ defineExpose({ load })
   border: 1px solid var(--card-border);
   border-radius: 8px;
   padding: 6px;
-  min-width: 260px;
+  min-width: 280px;
   box-shadow: var(--popover-shadow);
   backdrop-filter: blur(18px) saturate(1.10);
   -webkit-backdrop-filter: blur(18px) saturate(1.10);
@@ -140,10 +182,16 @@ defineExpose({ load })
   overflow-y: auto;
 }
 .ms-group-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 11px;
   color: var(--text-dim);
   padding: 6px 8px 2px;
 }
+.ms-group-label.is-off { opacity: .72; }
+.ms-group-off { font-size: 10px; color: var(--warn); }
 .ms-error {
   margin: 4px 6px 6px;
   padding: 6px 8px;
@@ -177,5 +225,7 @@ defineExpose({ load })
 }
 .ms-item:hover { background: var(--hover-wash); color: var(--text-bright); }
 .ms-item.active { color: var(--accent); }
-.ms-item:disabled { cursor: progress; opacity: .7; }
+.ms-item.is-off { opacity: .45; }
+.ms-item:disabled { cursor: not-allowed; }
+.ms-item:disabled:hover { background: none; color: var(--text-soft); }
 </style>

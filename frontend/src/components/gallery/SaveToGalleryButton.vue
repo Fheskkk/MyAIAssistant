@@ -89,8 +89,8 @@ function label(): string {
   cursor: pointer;
 }
 .chat-gallery-save-btn:hover:not(:disabled) {
-  color: var(--accent-warm);
-  border-color: var(--accent-warm);
+  color: var(--accent-warm-ink);
+  border-color: var(--accent-warm-ink);
 }
 .chat-gallery-save-btn:disabled {
   cursor: default;

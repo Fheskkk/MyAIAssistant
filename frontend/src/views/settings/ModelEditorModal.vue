@@ -82,7 +82,7 @@ async function save(): Promise<void> {
   }
   const refValue = `${provider.value}/${name}`
   if (!editing && library.value.some((item) => item.ref === refValue)) {
-    error.value = `模型库中已存在 ${refValue}，直接编辑它即可。`
+    error.value = `该渠道里已存在 ${refValue}，直接编辑它即可。`
     return
   }
   saving.value = true

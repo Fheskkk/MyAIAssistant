@@ -44,7 +44,7 @@
 | 7 | 观测与 `/memory/*` 收口 | 已完成 | P2 | 4 | 1、3、5、6、8 |
 | 8 | AI 自主性改进 | 已完成 | P1 | 3、5、6 | 9、7 |
 | 9 | 知识库/图库产品化 | 已完成（A9a 服务端 + A9b 电脑端 + A9c 安卓端；A9c 只做图库，遗留项见状态说明） | P2 | 2、8 | 10 |
-| 10 | 四页签/形象页/模型管理 | 未开始 | P2 | 9、7 | 9（部分） |
+| 10 | 四页签/形象页/模型管理 | 已完成（A10a 安卓 + A10b 桌面；Gradle/真机未跑） | P2 | 9、7 | 9（部分） |
 
 依赖主干：`0 → {1,3} → 2 → 4 → 5 → 6 → 8 → 9 → 10`，`7` 与 `4` 同步收尾。
 
@@ -434,7 +434,7 @@
 
 - **编号**：A10
 - **名称**：安卓四页签 + 形象页；模型管理去掉独立模型库，渠道展示模型，用途配置两级下拉
-- **当前状态**：进行中——A10a（安卓四页签与形象页）已完成：底部四页签（对话/记账/形象/我的，56dp + 安全区，KeepAlive 保活，键盘隐藏页签）、形象页（六状态从通话/对话派生，素材在降级链第二级「圆形头像」，无立绘）、我的页（图库/知识库说明/设置/关于）、入口去重（删对话页 💰 与 ⚙、账本内的设置与返回对话）、通话跨页签（前台保持、退后台挂断，待产品确认）；界面契约与覆盖表见 `docs/design/android-tabs-avatar.md`。A10a 未含左右滑切页签与冷启动首页；A10b（电脑端模型管理与聊天消息操作行）待做。现状补充：桌面设置三面板为“渠道 / 模型库 / 用途配置”；服务端已有形象资产存储与导入能力
+- **当前状态**：已完成（A10a + A10b）。A10a（安卓四页签与形象页）：底部四页签（对话/记账/形象/我的，56dp + 安全区，KeepAlive 保活，键盘隐藏页签）、形象页（六状态从通话/对话派生，素材在降级链第二级「圆形头像」，无立绘）、我的页（图库/知识库说明/设置/关于）、入口去重、通话跨页签（前台保持、退后台挂断，待产品确认）；契约与覆盖表见 `docs/design/android-tabs-avatar.md`。A10b（电脑端）：设置 → 模型只剩「渠道管理 / 用途配置」，独立模型库页退场，模型在渠道详情列出（名 + 用途标签），被用途绑定的模型禁止直接删除并提示先改绑；八项用途改「先渠道、再模型」两级下拉；顶栏切换按渠道分组、只列对话类、不可用渠道整组置灰；消息操作行常显「HH:MM + 复制」，悬停给完整日期；桌面全局换 A 配色（浅色 `#FAF4F6` / `#7A3F63`、夜间 `#2A1F28` / `#E3A6C0`）并去掉顶栏重复设置入口；契约与覆盖表见 `docs/design/pc-model-messages-theme.md`。未跑：安卓 Gradle 编译与真机验收；A10a 未含左右滑切页签与冷启动首页；服务端无渠道/模型启停字段，启停只做展示层推导并记录为接口缺口。
 - **优先级**：P2
 - **开始前依赖**：
   - A9（图库入口位置与“我的”页信息架构）
@@ -446,7 +446,7 @@
 - **涉及文件与模块**：
   - `mobile/src/views/*`、`mobile/src/App.vue`、`mobile/src/router`、`mobile/android/`（返回键、滑动冲突）
   - `src/companion/avatar_store.py`、`avatar_import.py`、`src/adapters/web/__init__.py`（形象资产端点）
-  - `frontend/src/views/settings/SettingsModelPage.vue`、`ModelChannelsPanel.vue`、`ModelLibraryPanel.vue`、`ModelPurposesPanel.vue`、`ModelEditorModal.vue`、`stores/modelAdmin`
+  - `frontend/src/views/settings/SettingsModelPage.vue`、`ModelChannelsPanel.vue`、`ModelPurposesPanel.vue`、`ModelEditorModal.vue`、`components/RoleModelSelect.vue`、`components/ModelSelector.vue`、`stores/modelAdmin`
 - **完成后对后续任务的影响**：
   - 形象页确定后，第二版 Live2D（运行库与模型由后端提供）才有落点，且不增加 APK 体积的前提成立。
   - 模型管理合并后，A7 的“模型/渠道观测”口径要随之调整（模型不再是独立实体页）。

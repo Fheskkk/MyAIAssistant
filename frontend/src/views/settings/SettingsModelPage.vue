@@ -1,34 +1,31 @@
 <script setup lang="ts">
 /**
- * 设置 · 模型设置（/settings/model）——三面板二级侧栏壳：
- * 渠道管理 / 模型库 / 用途配置。三面板共享 stores/modelAdmin 的渠道台账、
- * 模型库与角色绑定（进页拉取一次，面板切换零重复请求）。
+ * 设置 · 模型设置（/settings/model）——两分区二级侧栏壳：
+ * 渠道管理 / 用途配置。模型归属渠道，渠道详情直接列出该渠道的模型；
+ * 独立「模型库」页在 A10b 退场。两分区共享 stores/modelAdmin 的渠道台账、
+ * 模型与角色绑定（进页拉取一次，分区切换零重复请求）。
  */
 import { onMounted, ref } from 'vue'
 import ModelChannelsPanel from './ModelChannelsPanel.vue'
-import ModelLibraryPanel from './ModelLibraryPanel.vue'
 import ModelPurposesPanel from './ModelPurposesPanel.vue'
 import { loadLibrary, loadProviders, loadRoles } from '../../stores/modelAdmin'
 
-type PanelKey = 'channels' | 'library' | 'purposes'
+type PanelKey = 'channels' | 'purposes'
 
 const PANELS: Array<{ key: PanelKey; label: string; icon: string; hint: string }> = [
-  { key: 'channels', label: '渠道管理', icon: '⛁', hint: '接入点与拉取' },
-  { key: 'library', label: '模型库', icon: '▤', hint: '标签 · 价格' },
+  { key: 'channels', label: '渠道管理', icon: '⛁', hint: '渠道 · 模型' },
   { key: 'purposes', label: '用途配置', icon: '✦', hint: '用途 · 语音' },
 ]
 
 const panel = ref<PanelKey>('channels')
-const libraryProviderFilter = ref('')
 
 function selectPanel(next: PanelKey): void {
   panel.value = next
-  if (next === 'library') libraryProviderFilter.value = ''
 }
 
-function openLibrary(provider = ''): void {
-  libraryProviderFilter.value = provider
-  panel.value = 'library'
+/** 渠道里删除被绑定的模型时跳到这里改绑。 */
+function openPurposes(): void {
+  panel.value = 'purposes'
 }
 
 onMounted(() => {
@@ -62,13 +59,8 @@ onMounted(() => {
       </nav>
 
       <div class="mm-main">
-        <ModelChannelsPanel v-if="panel === 'channels'" @open-library="openLibrary" />
-        <ModelLibraryPanel
-          v-else-if="panel === 'library'"
-          :provider-filter="libraryProviderFilter"
-          @clear-provider-filter="libraryProviderFilter = ''"
-        />
-        <ModelPurposesPanel v-else @open-library="openLibrary('')" />
+        <ModelChannelsPanel v-if="panel === 'channels'" @open-purposes="openPurposes" />
+        <ModelPurposesPanel v-else @open-channels="selectPanel('channels')" />
       </div>
     </div>
   </div>

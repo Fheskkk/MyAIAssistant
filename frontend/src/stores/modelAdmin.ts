@@ -1,12 +1,12 @@
 /**
- * stores/modelAdmin —— 模型设置（渠道管理 / 模型库 / 用途配置）共享数据面。
+ * stores/modelAdmin —— 模型设置（渠道管理 / 用途配置）共享数据面。
  *
- * 三个面板共用同一份渠道台账、模型库与角色绑定：进页拉取一次，面板切换零
+ * 两个分区共用同一份渠道台账、渠道模型与角色绑定：进页拉取一次，分区切换零
  * 重复请求；写面（渠道/模型/角色）完成后由本 store 统一重载对应视图。
  *
- * 模型库 = 用户主动入库的模型（模型名即调用参数名，不做展示名映射）+ 标签
- * （分类、输入/输出模态）+ 五档价格（输入/输出/缓存写入/缓存命中 5m/1h）。
- * 拉取到的模型只是候选，必须经用户勾选后才进入模型库。
+ * 模型归属渠道（A10b）：模型名即调用参数名，不做展示名映射；标签（分类、输入/
+ * 输出模态）+ 五档价格（输入/输出/缓存写入/缓存命中 5m/1h）随模型保存。
+ * 拉取到的模型只是候选，必须经用户勾选后才加入渠道。
  */
 import { computed, ref } from 'vue'
 import { apiRequest } from '../api/client'
@@ -426,7 +426,65 @@ export function libraryCountOf(provider: string): number {
   return library.value.filter((model) => model.provider === provider).length
 }
 
-/** 模型库按渠道分组（用途配置下拉的候选组）。 */
+/** 用途中文名（渠道详情标签、删除保护、下拉共用一份，避免各处漂移）。 */
+export const ROLE_LABELS: Record<string, string> = {
+  chat: '主对话',
+  soul_refine: '灵魂提炼',
+  compress: '压缩',
+  injection_guard: '守卫',
+  task_runner: '任务执行',
+  vision: '识图',
+  embedding: 'embedding',
+  rerank: 'rerank',
+}
+
+export function roleLabel(token: string): string {
+  return ROLE_LABELS[token] ?? token
+}
+
+/** 绑定到该模型的用途 token（删除保护用；顺序按 ROLE_LABELS 声明序）。 */
+export function rolesBoundTo(ref: string): string[] {
+  if (!ref) return []
+  const bound = Object.entries(roles.value)
+    .filter(([, value]) => value === ref)
+    .map(([token]) => token)
+  const order = Object.keys(ROLE_LABELS)
+  return bound.sort((a, b) => {
+    const ai = order.indexOf(a)
+    const bi = order.indexOf(b)
+    return (ai < 0 ? order.length : ai) - (bi < 0 ? order.length : bi)
+  })
+}
+
+/** 某个渠道下已入库的模型。 */
+export function modelsOfProvider(provider: string): LibraryModel[] {
+  return library.value.filter((model) => model.provider === provider)
+}
+
+/**
+ * 对话类模型：输出含文本，且不是语音/向量/重排专用模型。
+ * 顶栏切换只列这一类，避免把 embedding、TTS 之类绑到主对话。
+ */
+export function isChatCapable(model: LibraryModel): boolean {
+  if (model.output_modalities && model.output_modalities.length) {
+    if (!model.output_modalities.includes('文本')) return false
+  }
+  if (model.category === '语音' || model.category === '向量' || model.category === '重排') return false
+  return true
+}
+
+/**
+ * 渠道不可用（顶栏整组置灰）：密钥未设，或运行期健康为 error/paused。
+ * 服务端没有显式启停字段，这里只做展示层推导，不写回配置。
+ */
+export function channelUnavailable(row: ModelProviderRow | undefined): boolean {
+  if (!row) return false
+  if (!row.api_key_set) return true
+  const status = row.health?.status
+  return status === 'error' || status === 'paused'
+}
+
+/** 渠道模型按渠道分组（用途配置两级下拉的候选组）。 */
 export const libraryGroups = computed(() =>
   Object.entries(
     library.value.reduce<Record<string, string[]>>((groups, model) => {

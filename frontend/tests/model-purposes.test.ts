@@ -72,8 +72,8 @@ describe('ModelPurposesPanel', () => {
     await flush()
 
     const chat = host.querySelector('[data-role="chat"]') as HTMLElement
-    expect(chat.textContent).toContain('不在模型库')
-    expect(chat.textContent).toContain('请先到模型库添加该模型后重新选择')
+    expect(chat.textContent).toContain('不在渠道模型列表')
+    expect(chat.textContent).toContain('请先到渠道管理添加该模型后重新选择')
     expect(chat.querySelector('input[aria-label="chat 手动绑定"]')).toBeNull()
     expect(chat.textContent).not.toContain('手动')
 
@@ -97,8 +97,8 @@ describe('ModelPurposesPanel', () => {
     const { host, app } = mountPanel()
     await flush()
 
-    expect(host.textContent).toContain('模型库为空')
-    expect(host.textContent).toContain('请先添加模型')
+    expect(host.textContent).toContain('还没有可绑定的模型')
+    expect(host.textContent).toContain('请先到渠道管理')
     expect(host.querySelector('input[aria-label$="手动绑定"]')).toBeNull()
     expect(host.textContent).not.toContain('手动输入 provider/model')
 
@@ -144,6 +144,45 @@ describe('ModelPurposesPanel', () => {
       'config/roles/chat',
       { model: 'custom/listed-model' },
     )
+    app.unmount()
+  })
+
+  it('两级下拉：左列渠道带计数，换渠道只重算右列，搜索显示命中数', async () => {
+    library.value = [
+      textModel('alpha/model-a'),
+      textModel('alpha/model-b'),
+      textModel('beta/model-c'),
+    ]
+    roles.value = { chat: 'beta/model-c' }
+    const { host, app } = mountPanel()
+    await flush()
+
+    const trigger = host.querySelector('[data-testid="role-select-chat"]') as HTMLButtonElement
+    trigger.click()
+    await flush()
+
+    const channels = [...host.querySelectorAll<HTMLButtonElement>('.dd-channel')]
+    expect(channels.map((item) => item.textContent?.replace(/\s+/g, ''))).toEqual(['alpha2', 'beta1'])
+    expect(channels[1].classList.contains('cur'), '打开时定位到当前绑定所在渠道').toBe(true)
+
+    const models = (): string => host.querySelector('.dd-col--models')?.textContent ?? ''
+    expect(models()).toContain('model-c')
+    expect(models()).not.toContain('model-a')
+
+    channels[0].click()
+    await flush()
+    expect(models()).toContain('model-a')
+    expect(models()).toContain('model-b')
+    expect(models()).not.toContain('model-c')
+
+    const search = host.querySelector('[data-testid="role-search-chat"]') as HTMLInputElement
+    search.value = 'model-b'
+    search.dispatchEvent(new Event('input'))
+    await flush()
+    expect(host.querySelector('.dd-search .cnt')?.textContent).toBe('1 / 3')
+    expect(models()).toContain('model-b')
+    expect(models()).not.toContain('model-a')
+
     app.unmount()
   })
 })

@@ -792,4 +792,29 @@ describe('ChatView 无会话首发先建会话', () => {
     expect(host.querySelectorAll('[data-testid="chat-message"].msg-user'), '用户发的消息仍留在窗里').toHaveLength(1)
     expect(host.querySelector('.thinking-dots'), '发送失败后不应一直显示思考中').toBeNull()
   })
+
+  it('A10b 消息操作行：常显 HH:MM + 复制，悬停时间给完整日期，消息头不再重复时间', async () => {
+    installHistoryServer()
+    server.persisted.push({
+      event_id: 'evt_u',
+      ts: '2026-12-18T09:05:00+08:00',
+      role: 'user',
+      content: '早',
+      session_id: 'sess_1',
+    })
+    routeState.query = { session: 'sess_1' }
+    const host = mount()
+    await settle()
+
+    const row = host.querySelector('.msg-user .msg-actions') as HTMLElement
+    expect(row, '每条消息下方应有固定操作行').not.toBeNull()
+    expect(row.textContent).toContain('09:05')
+    expect(row.textContent).toContain('复制')
+
+    const time = row.querySelector('.msg-time') as HTMLElement
+    expect(time.getAttribute('title')).toBe('2026-12-18 09:05')
+
+    const name = host.querySelector('.msg-user .msg-name') as HTMLElement
+    expect(name.textContent, '时间只出现在操作行，不在消息头重复').not.toContain('09:05')
+  })
 })

@@ -1,32 +1,47 @@
 <script setup lang="ts">
 /**
- * 渠道管理面板：渠道台账（地址/密钥状态/已入库模型数/余额），
+ * 渠道管理面板：渠道台账（地址/密钥状态/模型数/余额），
  * 支持添加渠道（走拉取向导）、编辑、删除、拉取模型与余额探测。
+ *
+ * A10b：模型归属渠道——展开渠道即看到该渠道的模型（名 + 用途标签），
+ * 独立「模型库」页退场。被用途绑定的模型不允许直接删除，先提示改绑。
  */
 import { computed, ref } from 'vue'
 import { apiRequest } from '../../api/client'
 import ChannelPullDialog from './ChannelPullDialog.vue'
+import ModelEditorModal from './ModelEditorModal.vue'
 import {
   balanceBusy,
   balances,
+  deleteLibraryModel,
   fetchBalance,
   healthText,
   library,
   libraryCountOf,
   loadLibrary,
   loadProviders,
+  modelsOfProvider,
+  priceSummary,
   providers,
   providersError,
   providersLoading,
+  roleLabel,
+  rolesBoundTo,
+  type LibraryModel,
   type ModelHealth,
   type ModelProviderRow,
 } from '../../stores/modelAdmin'
 
-const emit = defineEmits<{ 'open-library': [provider: string] }>()
+const emit = defineEmits<{ 'open-purposes': [] }>()
 
 const pullOpen = ref(false)
 const pullProvider = ref<ModelProviderRow | null>(null)
 const copied = ref('')
+/** 展开的渠道（渠道名 → 是否展开）；默认收起，点「N 个模型」或箭头展开。 */
+const expanded = ref<Record<string, boolean>>({})
+const editorOpen = ref(false)
+const editing = ref<LibraryModel | null>(null)
+const editorProvider = ref('')
 
 const editOpen = ref(false)
 const editName = ref('')
@@ -52,6 +67,14 @@ function channelErrors(row: ModelProviderRow): ModelHealth[] {
 
 function errorModelName(err: ModelHealth): string {
   return err.model && err.model !== '*' ? err.model : '渠道'
+}
+
+function categoryClass(value: string): string {
+  if (value === '视觉') return 'is-vision'
+  if (value === '语音') return 'is-voice'
+  if (value === '向量') return 'is-vector'
+  if (value === '文本') return 'is-text'
+  return 'is-other'
 }
 
 function balanceText(name: string): string {
@@ -172,6 +195,69 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
     if (copied.value === row.name) copied.value = ''
   }, 1200)
 }
+
+// ── 渠道内模型（A10b：模型库并入渠道详情） ──
+
+function toggleExpand(name: string): void {
+  expanded.value = { ...expanded.value, [name]: !expanded.value[name] }
+}
+
+function openAddModel(provider: string): void {
+  editing.value = null
+  editorProvider.value = provider
+  editorOpen.value = true
+}
+
+function openEditModel(model: LibraryModel): void {
+  editing.value = model
+  editorProvider.value = model.provider
+  editorOpen.value = true
+}
+
+function onModelSaved(): void {
+  editorOpen.value = false
+  editing.value = null
+}
+
+const modelDeleteTarget = ref<LibraryModel | null>(null)
+const modelDeleteBusy = ref(false)
+const modelDeleteError = ref('')
+
+/** 被用途绑定的用途中文名（非空 = 禁止删除，先改绑）。 */
+const modelDeleteBoundRoles = computed(() =>
+  modelDeleteTarget.value ? rolesBoundTo(modelDeleteTarget.value.ref) : [],
+)
+
+function askDeleteModel(model: LibraryModel): void {
+  modelDeleteTarget.value = model
+  modelDeleteError.value = ''
+}
+
+function cancelDeleteModel(): void {
+  if (!modelDeleteBusy.value) modelDeleteTarget.value = null
+  modelDeleteError.value = ''
+}
+
+/** 有绑定 → 不删，跳到用途配置改绑；无绑定 → 确认后删除。 */
+async function confirmDeleteModel(): Promise<void> {
+  const target = modelDeleteTarget.value
+  if (!target || modelDeleteBusy.value) return
+  if (modelDeleteBoundRoles.value.length) {
+    modelDeleteTarget.value = null
+    emit('open-purposes')
+    return
+  }
+  modelDeleteBusy.value = true
+  modelDeleteError.value = ''
+  try {
+    await deleteLibraryModel(target.ref)
+    modelDeleteTarget.value = null
+  } catch (error) {
+    modelDeleteError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    modelDeleteBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -179,7 +265,7 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
     <div class="mm-head">
       <div>
         <h2 class="mm-title">渠道管理</h2>
-        <p class="mm-sub">接入 OpenAI 兼容渠道，统一管理地址、密钥与已入库模型。</p>
+        <p class="mm-sub">接入 OpenAI 兼容渠道，统一管理地址、密钥与模型。展开渠道即可增删模型、查看用途绑定。</p>
       </div>
       <div class="mm-head-actions">
         <button type="button" class="mm-btn mm-btn--ghost" :disabled="providersLoading" @click="refresh">
@@ -202,11 +288,11 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
     <div v-else-if="!providers.length" class="mm-card mm-empty">
       <div class="mm-empty-icon" aria-hidden="true">⛁</div>
       <div class="mm-empty-title">从接入第一个渠道开始</div>
-      <div class="mm-empty-sub">添加渠道 → 拉取模型 → 勾选入库并补全标签/价格 → 在用途配置里绑定。</div>
+      <div class="mm-empty-sub">添加渠道 → 拉取模型 → 勾选并补全标签/价格 → 在用途配置里绑定。</div>
       <div class="mm-empty-flow">
         <span class="mm-flow-step"><b>1</b>添加渠道</span>
         <span class="mm-flow-arrow">→</span>
-        <span class="mm-flow-step"><b>2</b>勾选模型入库</span>
+        <span class="mm-flow-step"><b>2</b>勾选模型</span>
         <span class="mm-flow-arrow">→</span>
         <span class="mm-flow-step"><b>3</b>绑定用途</span>
       </div>
@@ -216,8 +302,8 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
 
     <div v-else class="mm-ch-list" data-testid="model-channel-list">
       <div class="mm-list-caption">
-        <span>{{ providers.length }} 个渠道 · 模型库 {{ totalModels }} 个模型</span>
-        <span class="mm-hint">拉取只得到候选，勾选后才写入模型库</span>
+        <span>{{ providers.length }} 个渠道 · {{ totalModels }} 个模型</span>
+        <span class="mm-hint">拉取只得到候选，勾选后才加入渠道</span>
       </div>
       <article v-for="row in providers" :key="row.name" class="mm-ch-row" data-testid="model-channel-row">
         <div class="mm-ch-name">
@@ -234,10 +320,16 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
         </div>
 
         <div class="mm-ch-models">
-          <button type="button" class="mm-link" @click="emit('open-library', row.name)">
-            {{ libraryCount(row.name) }} 个模型
+          <button
+            type="button"
+            class="mm-link"
+            :aria-expanded="expanded[row.name] ? 'true' : 'false'"
+            :data-testid="`channel-models-toggle-${row.name}`"
+            @click="toggleExpand(row.name)"
+          >
+            {{ libraryCount(row.name) }} 个模型 {{ expanded[row.name] ? '▴' : '▾' }}
           </button>
-          <span class="mm-dim">已入库</span>
+          <span class="mm-dim">{{ expanded[row.name] ? '收起详情' : '展开详情' }}</span>
         </div>
 
         <div class="mm-ch-status">
@@ -277,6 +369,55 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
             </div>
           </div>
         </div>
+
+        <!-- 渠道详情：该渠道的模型（模型名 + 用途标签）；独立模型库页已并入这里 -->
+        <section
+          v-if="expanded[row.name]"
+          class="mm-ch-models-list"
+          :data-testid="`channel-models-${row.name}`"
+        >
+          <div class="mm-ch-models-head">
+            <span class="mm-ch-models-title">该渠道的模型</span>
+            <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="openAddModel(row.name)">
+              ＋ 添加模型
+            </button>
+          </div>
+          <div v-if="!modelsOfProvider(row.name).length" class="mm-ch-models-empty">
+            这个渠道还没有模型。可以「拉取模型」勾选，也可以手动添加。
+          </div>
+          <div v-else class="mm-ch-model-list">
+            <div
+              v-for="model in modelsOfProvider(row.name)"
+              :key="model.ref"
+              class="mm-ch-model"
+              :data-model-ref="model.ref"
+            >
+              <div class="mm-ch-model-main">
+                <span class="mm-model-name" :title="model.ref">{{ model.model }}</span>
+                <span class="mm-tag" :class="categoryClass(model.category)">{{ model.category }}</span>
+                <span
+                  v-for="token in rolesBoundTo(model.ref)"
+                  :key="token"
+                  class="mm-tag is-role"
+                  :title="`用途：${roleLabel(token)}`"
+                >{{ roleLabel(token) }}</span>
+                <span v-if="!rolesBoundTo(model.ref).length" class="mm-dim mm-ch-model-free">未被用途使用</span>
+              </div>
+              <div class="mm-ch-model-meta">
+                <span class="mm-modality">
+                  <span class="mm-mod">{{ model.input_modalities.join(' + ') || '—' }}</span>
+                  <span class="mm-arrow" aria-hidden="true">→</span>
+                  <span class="mm-mod">{{ model.output_modalities.join(' + ') || '—' }}</span>
+                </span>
+                <span class="mm-ch-model-price">{{ priceSummary(model.price) }}</span>
+              </div>
+              <div class="mm-row-actions">
+                <button type="button" class="mm-icon-btn" title="编辑模型" aria-label="编辑模型" @click="openEditModel(model)">✎</button>
+                <button type="button" class="mm-icon-btn is-danger" title="删除模型" aria-label="删除模型" @click="askDeleteModel(model)">🗑</button>
+              </div>
+            </div>
+          </div>
+        </section>
       </article>
     </div>
 
@@ -285,6 +426,16 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
       :provider="pullProvider"
       @close="closePull"
       @saved="onPullSaved"
+    />
+
+    <!-- 添加 / 编辑模型（默认带上所属渠道） -->
+    <ModelEditorModal
+      v-if="editorOpen"
+      :key="editing?.ref ?? `new-${editorProvider}`"
+      :model="editing"
+      :default-provider="editorProvider"
+      @close="editorOpen = false"
+      @saved="onModelSaved"
     />
 
     <!-- 编辑渠道 -->
@@ -336,7 +487,7 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
           <button type="button" class="mm-icon-btn mm-modal-x" aria-label="关闭" @click="cancelDelete">✕</button>
         </div>
         <p class="mm-modal-text">
-          确定删除渠道 <span class="mm-mono">{{ deleteTarget }}</span>？该渠道下的 {{ libraryCount(deleteTarget) }} 个模型库条目会一并移除。
+          确定删除渠道 <span class="mm-mono">{{ deleteTarget }}</span>？该渠道下的 {{ libraryCount(deleteTarget) }} 个模型条目会一并移除。
         </p>
         <div class="mm-hint">仍被用途配置引用的渠道会被后端拒绝删除——请先改绑引用角色。</div>
         <div v-if="deleteError" class="mm-banner mm-banner--err" role="alert">{{ deleteError }}</div>
@@ -345,6 +496,57 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
           <button type="button" class="mm-btn mm-btn--danger" :disabled="deleteBusy" @click="confirmDelete">
             {{ deleteBusy ? '删除中…' : '确认删除' }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 删除模型：被用途绑定时禁止删除，先改绑 -->
+    <div v-if="modelDeleteTarget" class="mm-modal-layer">
+      <div class="mm-scrim" @click="cancelDeleteModel"></div>
+      <div class="mm-modal mm-modal--sm" role="dialog" aria-modal="true" aria-label="删除模型">
+        <div class="mm-modal-head">
+          <span class="mm-modal-glyph is-danger" aria-hidden="true">!</span>
+          <span class="mm-modal-title">删除模型</span>
+          <button type="button" class="mm-icon-btn mm-modal-x" aria-label="关闭" @click="cancelDeleteModel">✕</button>
+        </div>
+        <template v-if="modelDeleteBoundRoles.length">
+          <p class="mm-modal-text">
+            <span class="mm-mono">{{ modelDeleteTarget.ref }}</span> 仍被这些用途使用：
+          </p>
+          <div class="mm-banner mm-banner--warn" data-testid="model-delete-bound">
+            先到「用途配置」改成别的模型，再回来删除。这里不会自动解绑，避免把正在用的用途改坏。
+          </div>
+          <ul class="mm-bound-list">
+            <li v-for="token in modelDeleteBoundRoles" :key="token">
+              <span class="mm-tag is-role">{{ roleLabel(token) }}</span>
+              <span class="mm-mono mm-dim">{{ token }}</span>
+            </li>
+          </ul>
+        </template>
+        <template v-else>
+          <p class="mm-modal-text">
+            确定删除模型 <span class="mm-mono">{{ modelDeleteTarget.ref }}</span>？只移除标签与价格元数据，不会删除渠道或模型本身。
+          </p>
+        </template>
+        <div v-if="modelDeleteError" class="mm-banner mm-banner--err" role="alert">{{ modelDeleteError }}</div>
+        <div class="mm-modal-foot">
+          <button type="button" class="mm-btn mm-btn--ghost" :disabled="modelDeleteBusy" @click="cancelDeleteModel">
+            {{ modelDeleteBoundRoles.length ? '知道了' : '取消' }}
+          </button>
+          <button
+            v-if="modelDeleteBoundRoles.length"
+            type="button"
+            class="mm-btn mm-btn--primary"
+            data-testid="model-delete-rebind"
+            @click="confirmDeleteModel"
+          >去用途配置改绑</button>
+          <button
+            v-else
+            type="button"
+            class="mm-btn mm-btn--danger"
+            :disabled="modelDeleteBusy"
+            @click="confirmDeleteModel"
+          >{{ modelDeleteBusy ? '删除中…' : '确认删除' }}</button>
         </div>
       </div>
     </div>

@@ -260,6 +260,50 @@
 .dd-zero { padding: 16px 12px; color: var(--text-dim); font-size: 11px; text-align: center; }
 .dd-add { width: 100%; padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 5px; border: 0; border-top: 1px solid var(--border-dim); background: var(--bg-2); color: var(--accent); font-size: 10px; text-align: left; cursor: pointer; }
 .dd-add span { color: var(--text-dim); }
+/* A10b：两级下拉（左渠道、右该渠道模型）；沿用同一套 .dd-* 面板样式 */
+.dd--roles { flex: 1; }
+.dd--roles .dd-pop--two { width: min(480px, 88vw); max-height: 380px; }
+.dd-cols { display: grid; grid-template-columns: 150px minmax(0, 1fr); min-height: 0; flex: 1; }
+.dd-col { min-height: 0; overflow-y: auto; }
+.dd-col--channels { border-right: 1px solid var(--border-dim); padding-bottom: 4px; }
+.dd-channel {
+  width: 100%; padding: 7px 10px; display: flex; align-items: center; gap: 7px;
+  border: 0; border-left: 2px solid transparent; background: transparent;
+  color: var(--text); font-family: var(--font-mono); font-size: 10px; text-align: left; cursor: pointer;
+}
+.dd-channel:hover { background: var(--hover-wash); }
+.dd-channel.cur {
+  border-left-color: var(--accent); background: var(--hover-wash-strong); color: var(--accent);
+}
+.dd-channel-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dd-channel-count {
+  flex: none; min-width: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--tag-bg); color: var(--text-dim); font-size: 9px; text-align: center;
+}
+.dd-grp-count { margin-left: auto; color: var(--text-dim); font-size: 9px; }
+/* 渠道详情里的模型清单（独立模型库页并入渠道） */
+.mm-ch-models-list {
+  grid-column: 1 / -1; margin-top: 2px; padding: 11px 12px 12px;
+  border: 1px solid var(--border-dim); border-radius: var(--radius-md); background: var(--bg-2);
+}
+.mm-ch-models-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.mm-ch-models-title { color: var(--text-dim); font-size: 10.5px; letter-spacing: .08em; }
+.mm-ch-models-empty { padding: 14px 6px; color: var(--text-dim); font-size: 11.5px; text-align: center; }
+.mm-ch-model-list { display: flex; flex-direction: column; gap: 1px; }
+.mm-ch-model {
+  display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.1fr) auto;
+  gap: 10px; align-items: center; padding: 8px 9px; border-radius: var(--radius-sm);
+}
+.mm-ch-model + .mm-ch-model { border-top: 1px solid var(--border-dim); }
+.mm-ch-model:hover { background: var(--hover-wash); }
+.mm-ch-model-main { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.mm-ch-model-main .mm-model-name { max-width: 100%; }
+.mm-ch-model-free { font-size: 10px; }
+.mm-ch-model-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.mm-ch-model-price { color: var(--text-dim); font-family: var(--font-mono); font-size: 10px; }
+.mm-tag.is-role { background: var(--chip-accent-bg); color: var(--chip-accent-text); border-color: var(--chip-accent-border); }
+.mm-bound-list { margin: 2px 0 4px; padding: 0 0 0 4px; display: flex; flex-wrap: wrap; gap: 8px; list-style: none; }
+.mm-bound-list li { display: flex; align-items: center; gap: 6px; }
 .rc-back { padding: 0; border: 0; background: none; color: var(--text-dim); font-size: 10px; text-decoration: underline dotted; cursor: pointer; white-space: nowrap; }
 .rc-back:hover { color: var(--accent); }
 .rc-manual { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
@@ -331,18 +375,18 @@
 .tc-prev .b2 { top: 22px; width: 55%; }
 .tc-prev .b3 { top: 36px; width: 72%; height: 14px; }
 .tc-prev .dot { position: absolute; top: 10px; right: 9px; width: 7px; height: 7px; border-radius: 50%; }
-.theme-card--dawn .tc-prev { background: #f5f2ff; }
-.theme-card--dawn .bar, .theme-card--dawn .dot { background: #d9d0f4; }
-.theme-card--dawn .b1, .theme-card--dawn .dot { background: #7e5be6; }
-.theme-card--dawn .b3 { background: #f0eafe; }
-.theme-card--dusk .tc-prev { background: #15112a; }
-.theme-card--dusk .bar, .theme-card--dusk .dot { background: #3c3163; }
-.theme-card--dusk .b1, .theme-card--dusk .dot { background: #b79cff; }
-.theme-card--dusk .b3 { background: #241d41; }
-.theme-card--system .tc-prev { background: linear-gradient(90deg,#f5f2ff 50%,#15112a 50%); }
-.theme-card--system .bar { background: linear-gradient(90deg,#d9d0f4 50%,#3c3163 50%); }
-.theme-card--system .b1 { background: linear-gradient(90deg,#7e5be6 50%,#b79cff 50%); }
-.theme-card--system .b3 { background: linear-gradient(90deg,#f0eafe 50%,#241d41 50%); }
+.theme-card--dawn .tc-prev { background: #faf4f6; }
+.theme-card--dawn .bar, .theme-card--dawn .dot { background: #e8d5dd; }
+.theme-card--dawn .b1, .theme-card--dawn .dot { background: #7a3f63; }
+.theme-card--dawn .b3 { background: #f3e7ec; }
+.theme-card--dusk .tc-prev { background: #2a1f28; }
+.theme-card--dusk .bar, .theme-card--dusk .dot { background: #4a3541; }
+.theme-card--dusk .b1, .theme-card--dusk .dot { background: #e3a6c0; }
+.theme-card--dusk .b3 { background: #3c2b37; }
+.theme-card--system .tc-prev { background: linear-gradient(90deg,#faf4f6 50%,#2a1f28 50%); }
+.theme-card--system .bar { background: linear-gradient(90deg,#e8d5dd 50%,#4a3541 50%); }
+.theme-card--system .b1 { background: linear-gradient(90deg,#7a3f63 50%,#e3a6c0 50%); }
+.theme-card--system .b3 { background: linear-gradient(90deg,#f3e7ec 50%,#3c2b37 50%); }
 .tc-name { margin-top: 8px; display: flex; align-items: center; gap: 6px; color: var(--text-hi); font-size: 12px; font-weight: 600; }
 .tc-name .mono { color: var(--text-dim); font-size: 10px; font-weight: 400; }
 .tc-name .rd { width: 8px; height: 8px; border: 2px solid var(--accent-dim); border-radius: 50%; }
@@ -385,7 +429,7 @@
 .update-banner[data-phase='failed'] { border-color: var(--danger); }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   模型设置 · 二级侧栏 + 渠道管理 / 模型库 / 用途配置
+   模型设置 · 二级侧栏 + 渠道管理 / 用途配置（A10b：模型并入渠道详情）
    设计基线 = V2 Agent 模型管理原型（薰衣草 + 粉紫二次元梦幻风）。
    色值全走语义 token（零色值字面量）；样式继续收拢本文件（组件零 scoped）。
    ═══════════════════════════════════════════════════════════════════════ */
@@ -635,7 +679,7 @@
 .mm-ch-health .mm-banner { margin-bottom: 0; }
 .mm-vendor-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 
-/* ── 表格（模型库） ── */
+/* ── 表格（渠道详情与向量空间共用） ── */
 .mm-table-wrap {
   overflow-x: auto; border: 1px solid var(--border-dim); border-radius: var(--radius-lg);
   background: var(--card-bg); box-shadow: var(--card-shadow);

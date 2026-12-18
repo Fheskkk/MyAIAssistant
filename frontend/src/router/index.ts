@@ -56,7 +56,7 @@ export function createAppRouter() {
           { path: '', redirect: '/settings/general' },
           { path: 'general', name: 'settings-general', component: SettingsGeneralPage },
           { path: 'appearance', name: 'settings-appearance', component: SettingsAppearancePage },
-          // 模型页 = 渠道管理 + 模型库 + 用途配置三面板（二级侧栏）；语音配置在用途配置里
+          // 模型页 = 渠道管理 + 用途配置两分区（A10b：模型并入渠道详情，独立模型库页退场）
           { path: 'model', name: 'settings-model', component: SettingsModelPage },
           { path: 'mcp', name: 'settings-mcp', component: SettingsMcpPage },
           // 第六页：后台监测（monitor/* 只读族消费面——子路由加法）

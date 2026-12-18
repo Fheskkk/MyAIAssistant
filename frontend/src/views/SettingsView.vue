@@ -31,7 +31,7 @@ onMounted(async () => {
     <div class="page-header settings-page-head">
       <div>
         <div class="page-title">系统配置</div>
-        <div class="page-desc">渠道管理 · 模型库 · 用途配置 · 外观与连接 · 子路由深链接直达</div>
+        <div class="page-desc">渠道管理 · 用途配置 · 外观与连接 · 子路由深链接直达</div>
       </div>
     </div>
 

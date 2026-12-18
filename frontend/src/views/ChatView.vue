@@ -491,6 +491,24 @@ function formatTime(ts?: string | null): string {
   return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
 }
 
+/** 完整日期（消息操作行时间的悬停提示；含年月日与时分） */
+function formatFullDate(ts?: string | null): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (isNaN(d.getTime())) return ''
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** 操作行时间：始终只显示 HH:MM（完整日期放在 title/aria-label） */
+function formatClock(ts?: string | null): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (isNaN(d.getTime())) return ''
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 /** 生成本地 ISO 时间串（与后端一致；不用 toISOString——它是 UTC 会差一个时区） */
 function nowISO(): string {
   const d = new Date()
@@ -1779,7 +1797,6 @@ onUnmounted(() => {
                     {{ msg.role === 'user' ? brand.user_name : msg.role === 'system' ? '系统' : brand.ai_name }}
                     <span v-if="msg.channel === 'feishu'" class="channel-badge feishu">📱飞书</span>
                     <span v-else class="channel-badge web">🌐Web</span>
-                    <template v-if="formatTime(msg.timestamp)"> · {{ formatTime(msg.timestamp) }}</template>
                     <span v-if="msg.incomplete" class="incomplete-badge" data-testid="incomplete-badge">未完成</span>
                   </div>
                   <!-- eslint-disable-next-line vue/no-v-html ——内容经 renderMarkdown 转义 -->
@@ -1947,14 +1964,16 @@ onUnmounted(() => {
                   </button>
                   </template>
 
-                  <!-- 消息动作条（user/assistant 行均含，DOM 恒在、键盘 Tab
-                       可达；hover/focus-within 视觉显隐 opacity 0→1（--dur-fast，样式在
-                       style.css）；复制既有零新增动作项，成功对勾「已复制」1.2s 还原） -->
+                  <!-- 消息操作行（A10b：常显固定一行，时间 HH:MM + 复制；时间悬停
+                       显示完整日期；行高固定不推动布局；只放已实现的按钮） -->
                   <div class="msg-actions">
+                    <span class="msg-time" :title="formatFullDate(msg.timestamp)" :aria-label="`发送时间 ${formatFullDate(msg.timestamp)}`">
+                      {{ formatClock(msg.timestamp) }}
+                    </span>
                     <button
                       v-if="msg.content"
                       type="button"
-                      class="text-xs text-slate-700 hover:text-accent"
+                      class="msg-action-btn"
                       :class="{ 'is-copied': copiedId === msg.id }"
                       @click="copyContent(msg)"
                     >
@@ -1982,7 +2001,6 @@ onUnmounted(() => {
                 {{ msg.role === 'user' ? brand.user_name : msg.role === 'system' ? '系统' : brand.ai_name }}
                 <span v-if="msg.channel === 'feishu'" class="channel-badge feishu">📱飞书</span>
                 <span v-else class="channel-badge web">🌐Web</span>
-                <template v-if="formatTime(msg.timestamp)"> · {{ formatTime(msg.timestamp) }}</template>
                 <span v-if="msg.incomplete" class="incomplete-badge" data-testid="incomplete-badge">未完成</span>
               </div>
               <!-- eslint-disable-next-line vue/no-v-html ——内容经 renderMarkdown 转义 -->
@@ -2149,14 +2167,16 @@ onUnmounted(() => {
               </button>
               </template>
 
-              <!-- 消息动作条（user/assistant 行均含，DOM 恒在、键盘 Tab
-                   可达；hover/focus-within 视觉显隐 opacity 0→1（--dur-fast，样式在
-                   style.css）；复制既有零新增动作项，成功对勾「已复制」1.2s 还原） -->
+              <!-- 消息操作行（A10b：常显固定一行，时间 HH:MM + 复制；时间悬停
+                   显示完整日期；行高固定不推动布局；只放已实现的按钮） -->
               <div class="msg-actions">
+                <span class="msg-time" :title="formatFullDate(msg.timestamp)" :aria-label="`发送时间 ${formatFullDate(msg.timestamp)}`">
+                  {{ formatClock(msg.timestamp) }}
+                </span>
                 <button
                   v-if="msg.content"
                   type="button"
-                  class="text-xs text-slate-700 hover:text-accent"
+                  class="msg-action-btn"
                   :class="{ 'is-copied': copiedId === msg.id }"
                   @click="copyContent(msg)"
                 >

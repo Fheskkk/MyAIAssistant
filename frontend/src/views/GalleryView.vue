@@ -1134,8 +1134,8 @@ onMounted(() => {
   color: var(--text-dim);
 }
 .gallery-ai-chip.on {
-  border-color: var(--accent-warm);
-  color: var(--accent-warm);
+  border-color: var(--accent-warm-ink);
+  color: var(--accent-warm-ink);
   background: color-mix(in srgb, var(--accent-warm) 12%, transparent);
 }
 .gallery-upload {
@@ -1236,7 +1236,7 @@ onMounted(() => {
 .gallery-mini:hover,
 .gallery-mini.active {
   color: var(--text-hi);
-  border-color: var(--accent-warm);
+  border-color: var(--accent-warm-ink);
 }
 .gallery-mini.danger:hover {
   color: var(--danger);
@@ -1275,8 +1275,8 @@ onMounted(() => {
   cursor: pointer;
 }
 .gallery-tag.active {
-  border-color: var(--accent-warm);
-  color: var(--accent-warm);
+  border-color: var(--accent-warm-ink);
+  color: var(--accent-warm-ink);
 }
 .gallery-tag-count {
   color: var(--text-dim);
@@ -1373,7 +1373,7 @@ onMounted(() => {
 }
 .gallery-tab.active {
   color: var(--text-hi);
-  border-color: var(--accent-warm);
+  border-color: var(--accent-warm-ink);
   background: color-mix(in srgb, var(--accent-warm) 14%, transparent);
 }
 .gallery-search {
@@ -1409,7 +1409,7 @@ onMounted(() => {
   font-size: 12px;
 }
 .gallery-batch-count {
-  color: var(--accent-warm);
+  color: var(--accent-warm-ink);
   font-weight: 600;
 }
 .gallery-notice {
@@ -1447,7 +1447,7 @@ onMounted(() => {
   flex-direction: column;
 }
 .gallery-card.selected {
-  border-color: var(--accent-warm);
+  border-color: var(--accent-warm-ink);
   box-shadow: 0 0 0 1px var(--accent-warm) inset;
 }
 .gallery-thumb {

@@ -339,7 +339,7 @@ onUnmounted(() => {
       </ul>
 
       <div v-if="!vectorModels.length && !channelOptions.length" class="hint">
-        模型库里还没有「向量」类型的模型——先到「模型库」添加，并把 embedding 模型的类型标为「向量」。
+        渠道里还没有「向量」类型的模型——先到「渠道管理」展开渠道添加模型，并把 embedding 模型的类型标为「向量」。
       </div>
       <div class="build-row">
         <select
