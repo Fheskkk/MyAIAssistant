@@ -2,7 +2,7 @@
  * api/normalize ——当前后端契约响应归一。
  *
  * GET /history/{sid} 返回裸数组，全局 GET /history 返回 {messages:[...]}；
- * GET /sessions 返回裸数组；GET /history/voice 返回 {messages:{...}}；
+ * GET /history/voice 返回 {messages:{...}}；
  * GET /config 返回 {roles:{chat}, providers:string[]} 等当前字段。
  */
 
@@ -43,12 +43,6 @@ export interface VoiceAssetRef {
   format: string
   speechId?: string
   seq?: number
-}
-
-export interface SessionSummary {
-  session_id: string
-  last_ts: string
-  preview?: string
 }
 
 export interface ConfigView {
@@ -129,33 +123,6 @@ export function normalizeVoiceAssetMap(data: unknown): Record<string, VoiceAsset
     if (assets.length) out[messageId] = assets.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
   }
   return out
-}
-
-/** GET /sessions：当前裸数组；last_ts 降序是前端职责。 */
-export function normalizeSessionList(data: unknown): SessionSummary[] {
-  const list: unknown[] = Array.isArray(data) ? data : []
-  const items: SessionSummary[] = []
-  for (const raw of list) {
-    if (!isRecord(raw)) continue
-    const sid = typeof raw.session_id === 'string' ? raw.session_id : ''
-    if (!sid) continue
-    items.push({
-      session_id: sid,
-      last_ts: typeof raw.last_ts === 'string' ? raw.last_ts : '',
-      preview: typeof raw.preview === 'string' ? raw.preview : undefined,
-    })
-  }
-  return items.sort((a, b) => compareTsDesc(a.last_ts, b.last_ts))
-}
-
-function tsValue(ts: string): number {
-  const parsed = Date.parse(ts)
-  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
-}
-
-function compareTsDesc(a: string, b: string): number {
-  const diff = tsValue(b) - tsValue(a)
-  return diff !== 0 ? diff : b.localeCompare(a)
 }
 
 /** GET /config：读取当前 roles.chat 与 providers 字符串清单。 */

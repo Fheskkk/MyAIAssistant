@@ -1,54 +1,61 @@
 <script setup lang="ts">
 /**
- * ModelSelector ——chat 模型选择器（顶栏进 ModelSelector，
- * 设置页 .model-row 复用）。一比一移植 v8 组件骨架（ms-btn/ms-panel/ms-item），
- * 数据面从缺席的 getModels/switchModel 换到既有 GET/PUT /config：
- * - 顶栏形态（默认）：拉取当前绑定，下拉选中即 PUT 全局切换；
- * - 设置页形态（editable）：选中只回填（emit change），提交由调用方统一 PUT
- *   （当前没有调用方使用该形态，顶栏快捷切换面是本组件唯一消费面）。
- * providers 为空 → 面板内占位提示，不炸不请求他端。
+ * ModelSelector ——对话模型选择器（顶栏）。
+ *
+ * 候选 = 模型库（GET /config/models）里的渠道/模型条目；当前绑定 = 角色
+ * chat（GET /config/roles）。选中后走 PUT /config/roles/chat 持久化
+ * 改绑（与设置页同一入口），成功后才更新显示；失败在面板内给出提示，
+ * 不静默改坏模型。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { apiRequest } from '../api/client'
-import { normalizeConfig } from '../api/normalize'
+import {
+  library,
+  libraryError,
+  libraryGroups,
+  loadLibrary,
+  loadRoles,
+  roles,
+  rolesError,
+  saveRole,
+} from '../stores/modelAdmin'
 
 const props = defineProps<{ editable?: boolean }>()
 const emit = defineEmits<{ change: [model: string] }>()
 
 const route = useRoute()
-const providers = ref<string[]>([])
-const current = ref('')
 const open = ref(false)
+const saving = ref('')
+const error = ref('')
 
-const currentLabel = computed(() => current.value || '-')
-/** 设置页内行内已回显当前绑定——顶栏按钮在设置族路由上不重复回显（去重；同时绑定文本
- *  的首现位置唯一化到设置页行内，避免挂载期时序误读）。设置族路由名都以 settings 开头
- *  （settings-general 等），所以用前缀判定。 */
+const current = computed(() => roles.value.chat ?? '')
+const currentLabel = computed(() => current.value || '未选择')
+/** 设置页内行内已回显当前绑定——顶栏按钮在设置族路由上不重复回显。 */
 const showCurrentInButton = computed(() => !String(route.name ?? '').startsWith('settings'))
 
 async function load(): Promise<void> {
-  try {
-    const view = normalizeConfig(await apiRequest<unknown>('GET', 'config'))
-    providers.value = view.providers
-    if (view.chat) current.value = view.chat
-  } catch {
-    /* 拉取失败保持现状（顶栏非关键面，不铺错误横幅） */
-  }
+  error.value = ''
+  await Promise.all([loadLibrary(), loadRoles()])
 }
 
-async function choose(model: string): Promise<void> {
+async function choose(refValue: string): Promise<void> {
+  if (saving.value) return
   open.value = false
   if (props.editable) {
-    emit('change', model)
+    emit('change', refValue)
     return
   }
+  if (refValue === current.value) return
+  saving.value = refValue
+  error.value = ''
   try {
-    await apiRequest('PUT', 'config', { roles: { chat: model } })
-    current.value = model
-    emit('change', model)
-  } catch {
-    /* 切换失败保持原值（顶栏静默降级） */
+    await saveRole('chat', refValue)
+    emit('change', refValue)
+  } catch (e) {
+    error.value = `模型没有切换成功：${e instanceof Error ? e.message : String(e)}`
+    open.value = true
+  } finally {
+    saving.value = ''
   }
 }
 
@@ -73,17 +80,27 @@ defineExpose({ load })
       <span class="text-slate-600">▾</span>
     </button>
     <div v-if="open" class="ms-panel" @click.stop>
-      <div
-        v-for="p in providers"
-        :key="p"
-        class="ms-item"
-        :class="{ active: p === current }"
-        @click="choose(p)"
-      >
-        <span class="font-mono">{{ p }}</span>
-        <span v-if="p === current" class="text-accent">✓</span>
+      <div v-if="error" class="ms-error" role="alert">{{ error }}</div>
+      <template v-for="group in libraryGroups" :key="group.provider">
+        <div class="ms-group-label">{{ group.provider }}</div>
+        <button
+          v-for="model in group.models"
+          :key="`${group.provider}/${model}`"
+          type="button"
+          class="ms-item"
+          :class="{ active: `${group.provider}/${model}` === current }"
+          :disabled="!!saving"
+          @click="choose(`${group.provider}/${model}`)"
+        >
+          <span class="font-mono">{{ model }}</span>
+          <span v-if="`${group.provider}/${model}` === current" class="text-accent">✓</span>
+          <span v-else-if="saving === `${group.provider}/${model}`" class="text-xs">切换中…</span>
+        </button>
+      </template>
+      <div v-if="!library.length" class="ms-item placeholder-hint">
+        {{ libraryError || rolesError || '还没有可用的模型，请到「设置 · 模型」添加' }}
       </div>
-      <div v-if="!providers.length" class="ms-item placeholder-hint">providers 待后端 /config 返回</div>
+      <div v-else-if="!current" class="ms-hint">当前还没有绑定对话模型，选一个即可生效。</div>
     </div>
   </div>
 </template>
@@ -114,7 +131,7 @@ defineExpose({ load })
   border: 1px solid var(--card-border);
   border-radius: 8px;
   padding: 6px;
-  min-width: 220px;
+  min-width: 260px;
   box-shadow: var(--popover-shadow);
   backdrop-filter: blur(18px) saturate(1.10);
   -webkit-backdrop-filter: blur(18px) saturate(1.10);
@@ -126,17 +143,39 @@ defineExpose({ load })
   font-size: 11px;
   color: var(--text-dim);
   padding: 6px 8px 2px;
-  text-transform: uppercase;
+}
+.ms-error {
+  margin: 4px 6px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  color: var(--text-bright);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+}
+.ms-hint {
+  padding: 6px 8px;
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: normal;
 }
 .ms-item {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
   padding: 6px 8px;
+  border: 0;
   border-radius: 6px;
+  background: none;
   cursor: pointer;
   font-size: 13px;
   color: var(--text-soft);
+  text-align: left;
 }
 .ms-item:hover { background: var(--hover-wash); color: var(--text-bright); }
 .ms-item.active { color: var(--accent); }
+.ms-item:disabled { cursor: progress; opacity: .7; }
 </style>

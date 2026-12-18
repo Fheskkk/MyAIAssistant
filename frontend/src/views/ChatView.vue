@@ -7,7 +7,8 @@
  *   上滚触顶以 oldest_ts/oldest_id 游标取更旧一页 prepend + 滚动锚定：
  *   prevTop + (scrollHeight - prevHeight)，视口不跳；锚定后仍处顶阈（短页/顶钳制）
  *   则继续取更旧页，直至离开顶阈或 has_more=false（顶端态复用 history-edge）；
- * - ?session={sid} = 单会话窗（支持 ?before 分页）；
+ * - ?session={sid} = 单会话窗：开场回看整段会话历史；上滚时再次请求该会话
+ *   历史并在本地按 event_id 去重补齐（后端该端点当前不分页）；
  * - 发送：无会话时先 POST /session 取 id → 切 WS 订阅 → 带 session_id 发 POST /chat →
  *   增量照常追加窗底（不重拉全局历史）；建会话失败 = 发送失败提示。
  *
@@ -15,11 +16,11 @@
  * - POST /chat 发送（body {session_id, text}）；无会话时先 POST /session 取 id 并首连 WS；
  * - WS /stream/{sid}：chunk 增量渲染、tool_call/confirm_request
  *   请求帧渲染内联卡、断线重连沿用既有机制；
- * - GET /history/{sid}：开场回看一次 + 向上滚动翻页（?before=<最早已加载 ts> 拼前序）。
+ * - GET /history/{sid}：开场回看整段会话历史；上滚重取并在本地去重。
  *
  * UI：双向气泡 + 头像珠（青玉珠/墨玉盘）、飞书/Web 渠道徽章、
  * tool-call 内联卡、统一确认卡、斜杠命令弹出（过滤 + 选中回填）、空态建议、
- * 思考中态、复制；token 条渲染但计量数据占位（placeholder-hint）。
+ * 思考中态、复制；不使用未上线的计量数据。
  * 品牌脱敏：人名一律走 stores/brand 通道，不写死。
  *
  * 交互人体工学——数据面/协议面/端点零改动：
@@ -59,9 +60,11 @@ import { IMAGE_ACCEPT, useImageUpload } from '../composables/useImageUpload'
 import { audioWorkletSupported } from '../composables/useAudioCapture'
 import { useVoiceSession } from '../composables/useVoiceSession'
 import ErrorBanner from '../components/ErrorBanner.vue'
+import AuthedImage from '../components/AuthedImage.vue'
 import RunStopButton from '../components/RunStopButton.vue'
 import BackgroundTaskPanel from '../components/BackgroundTaskPanel.vue'
 import { useRunControl } from '../composables/useRunControl'
+import { assetPreviewUrl, closeAssetPreview, openAssetPreview } from '../composables/useAuthenticatedAssets'
 import { avatars, brand } from '../stores/brand'
 // 连接档案代次 + 按 profile_id:server_id 隔离的草稿
 import { connectionEpoch } from '../stores/connection'
@@ -129,12 +132,16 @@ interface ToolCallEntry {
 
 interface InteractiveEntry {
   confirm_id: string
+  /** 服务端提案 id（确认流配对键）；缺省回退 confirm_id */
+  proposalId?: string
   title: string
   body: string
   options: string[]
-  /** '' = 待确认；'done' = 已响应（本地回显，选择经 POST /chat 回传） */
+  /** '' = 待确认；'done' = 已响应（选择经 POST /chat interactive_action 回传） */
   status: '' | 'done'
   resultText: string
+  /** 提交中（防重复点击） */
+  busy?: boolean
 }
 
 interface ChatEntry {
@@ -154,7 +161,7 @@ interface ChatEntry {
   audioAutoplay?: boolean
   /**历史语音消息的资产引用（assets 非空 → 「🎤 语音」占位条回听） */
   assets?: string[]
-  /**资产种类（"image" → assets 逐条 <img> 气泡图；缺省 = 语音占位条） */
+  /**资产种类（"image" → assets 逐条认证图片气泡；缺省 = 语音占位条） */
   assetKind?: string
   /**历史条目的会话归属（全局窗分组消费面；活流条目（乐观 user/WS assistant）
    * 与斜杠回显零归属 → 「未知会话」兜底组——，POST 落定后零回填标注） */
@@ -235,7 +242,7 @@ let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 const SEND_REFocus_DELAY_MS = 32
 let sendRefocusTimer: ReturnType<typeof setTimeout> | null = null
 
-// 向上翻页（/history 向上滚动拼前序；before 游标 = 最早已加载消息 ts）
+// 向上补齐更早消息（单会话历史接口当前不分页：重取整段后在本地去重）
 const HISTORY_PAGE_SIZE = 50
 const loadingMore = ref(false)
 const noMore = ref(false)
@@ -402,8 +409,8 @@ function openSessionBlock(sid: string): void {
 // ── 斜杠命令（执行面按数据面原则收缩——缺席端点只提示不调用）──
 const slashCommands = [
   { cmd: '/new', desc: '结束当前 session，开始新对话', example: '/new' },
-  { cmd: '/continue', desc: '切到最近一个 session', example: '/continue' },
-  { cmd: '/remember', desc: '添加用户指令到 overrides', example: '/remember 安全 > 效率' },
+  { cmd: '/continue', desc: '回到当前对话时间线', example: '/continue' },
+  { cmd: '/remember', desc: '添加长期偏好（暂未开放）', example: '/remember 安全 > 效率' },
   { cmd: '/ingest-status', desc: '查看摄取状态与最近一轮报告', example: '/ingest-status' },
   { cmd: '/model', desc: '切换 Chat 模型（全局生效）', example: '/model p/unit-model' },
   { cmd: '/soul', desc: '查看灵魂层', example: '/soul' },
@@ -420,8 +427,6 @@ const suggestions = [
   '用 Python 实现一个快速排序算法',
   '给我推荐几本科幻小说',
 ]
-
-const tokenHint = 'token 计量待后端支持（usage 面板点亮前为占位）'
 
 // ── 渲染辅助 ──
 
@@ -652,6 +657,7 @@ function handleAudioDone(event: AudioDoneEvent): void {
 function handleConfirmRequest(event: ConfirmRequestEvent): void {
   hasAssistantReplied.value = true
   awaitingReply.value = false
+  const confirmId = event.id || `confirm_${transcript.value.length}`
   transcript.value.push({
     id: nextEntryId(),
     role: 'assistant',
@@ -659,8 +665,9 @@ function handleConfirmRequest(event: ConfirmRequestEvent): void {
     timestamp: nowISO(),
     channel: 'web',
     interactive: {
-      confirm_id: event.id || `confirm_${transcript.value.length}`,
-      title: '统一确认',
+      confirm_id: confirmId,
+      proposalId: event.proposalId || confirmId,
+      title: event.title || '请确认',
       body: event.question,
       options: event.options,
       status: '',
@@ -1136,12 +1143,9 @@ async function loadOlder(): Promise<void> {
   const prevHeight = el?.scrollHeight ?? 0
   const prevTop = el?.scrollTop ?? 0
   try {
-    const data = await apiRequest<unknown>(
-      'GET',
-      `history/${encodeURIComponent(sid)}?before=${encodeURIComponent(oldestTs.value)}`,
-    )
-    // 后端单会话历史无分页（before 参数被忽略，返回全量）——按 event_id
-    // 滤掉已在窗内的条目，避免上拉触发整段历史重复 prepend（跨端合并同键）
+    const data = await apiRequest<unknown>('GET', `history/${encodeURIComponent(sid)}`)
+    // 后端单会话历史接口当前不分页（返回整段会话）——按 event_id 滤掉已在窗内的
+    // 条目，避免上拉触发整段历史重复 prepend（跨端合并同键）
     const known = new Set(
       transcript.value
         .map((entry) => entry.eventId)
@@ -1338,13 +1342,36 @@ function scheduleSendRefocus(): void {
   }, SEND_REFocus_DELAY_MS)
 }
 
+/** 确认卡：点击确认/拒绝 → POST /chat 的 interactive_action（action_id = 卡片 id，
+ *  value 携提案 id 与 accepted）。失败只提示，不把卡片标成已响应。 */
 async function respondCard(entry: ChatEntry, action: string): Promise<void> {
   const interactive = entry.interactive
-  if (!interactive || interactive.status) return
-  interactive.status = 'done'
-  interactive.resultText = action === '取消' ? '已取消' : `已选择：${action}`
-  // 选择经既有对话通道回传（POST /chat——确认卡按钮点击发出选择）
-  await sendText(action)
+  if (!interactive || interactive.status || interactive.busy) return
+  interactive.busy = true
+  error.value = ''
+  const accepted = !/取消|拒绝|否|no|cancel|reject/i.test(action)
+  try {
+    const sid = await ensureSession()
+    const proposalId = interactive.proposalId || interactive.confirm_id
+    // 有提案 id 时按确认流结构化载荷发送；否则回落为普通交互按钮值。
+    const value = proposalId
+      ? { proposal_id: proposalId, accepted }
+      : action
+    await apiRequest('POST', 'chat', {
+      session_id: sid,
+      interactive_action: {
+        action_id: interactive.confirm_id,
+        payload: { value },
+      },
+    })
+    interactive.status = 'done'
+    interactive.resultText = accepted ? '已确认' : '已拒绝'
+  } catch (e) {
+    interactive.busy = false
+    error.value = `操作没有送达：${e instanceof Error ? e.message : String(e)}`
+    return
+  }
+  interactive.busy = false
 }
 
 async function handleSend(e?: Event): Promise<void> {
@@ -1431,14 +1458,14 @@ async function handleSlashCommand(text: string): Promise<void> {
   } else if (cmd === '/session') {
     echo(`当前 session：${sessionId.value || '（新会话）'}\n消息数：${transcript.value.length}`)
   } else if (cmd === '/model') {
-    echo(arg ? '请于顶栏模型选择器或系统配置页切换（数据面待 /config 全量矩阵点亮）。' : '用法：/model <模型 id>（当前请经顶栏选择器切换）')
+    echo(arg ? '请用顶栏的模型选择器切换（与「设置 · 模型」同一处生效）。' : '请用顶栏的模型选择器切换对话模型。')
   } else if (cmd === '/continue') {
-    echo('续接最近会话：请在对话时间线中点击对应会话。')
+    echo('当前对话就在这条时间线里——向上滚动即可回看更早的内容。')
   } else if (cmd === '/ingest-status') {
     await sendCommand(cmd)
     return
   } else if (cmd === '/remember') {
-    echo(`斜杠命令 ${cmd} 待后端指令端点点亮，暂未生效。`)
+    echo('这个功能暂未开放，敬请期待。')
   } else {
     echo(`未知命令：${cmd}`)
   }
@@ -1694,7 +1721,7 @@ onUnmounted(() => {
             <template v-for="msg in block.entries" :key="msg.id">
               <div class="msg" :class="msg.role === 'user' ? 'msg-user' : 'msg-ai'" data-testid="chat-message">
                 <div class="msg-avatar" :class="msg.role === 'user' ? 'user' : 'ai'">
-                  <img v-if="avatarFor(msg.role)" :src="avatarFor(msg.role)" alt="" />
+                  <AuthedImage v-if="avatarFor(msg.role)" :src="avatarFor(msg.role)" alt="" />
                   <span v-else-if="msg.role === 'assistant'">{{ brand.ai_name }}</span>
                   <span v-else-if="msg.role === 'system'">系统</span>
                   <span v-else>{{ brand.user_name }}</span>
@@ -1747,17 +1774,16 @@ onUnmounted(() => {
                       </div>
                       <!-- ：生成资产缩略图（点击新窗口看原图；不随参数区收起） -->
                       <div v-if="tc.assets && tc.assets.length" class="tool-assets" data-testid="tool-assets">
-                        <a
+                        <button
                           v-for="assetId in tc.assets"
                           :key="assetId"
+                          type="button"
                           class="tool-asset-link"
-                          :href="`/assets/${assetId}`"
-                          target="_blank"
-                          rel="noopener"
-                          @click.stop
+                          :aria-label="`查看生成的图片（${assetId}）`"
+                          @click.stop="openAssetPreview(assetSrc(assetId))"
                         >
-                          <img class="tool-asset-thumb" :src="`/assets/${assetId}`" alt="生成的图片" loading="lazy" />
-                        </a>
+                          <AuthedImage class="tool-asset-thumb" :src="assetSrc(assetId)" alt="生成的图片" loading="lazy" />
+                        </button>
                       </div>
                       <div v-if="tc.open" class="tool-call-body">
                         <div class="tool-section-label">参数</div>
@@ -1782,6 +1808,7 @@ onUnmounted(() => {
                         type="button"
                         class="cc-btn"
                         :class="opt === '确认' ? 'primary' : ''"
+                        :disabled="msg.interactive.busy"
                         @click="respondCard(msg, opt)"
                       >
                         {{ opt }}
@@ -1790,6 +1817,7 @@ onUnmounted(() => {
                         v-if="!msg.interactive.options.includes('取消')"
                         type="button"
                         class="cc-btn ghost"
+                        :disabled="msg.interactive.busy"
                         @click="respondCard(msg, '取消')"
                       >
                         取消
@@ -1837,18 +1865,18 @@ onUnmounted(() => {
                   <!-- 图片气泡（assetKind=image → assets 逐条缩略图；
                        缺省走下方语音占位条） -->
                   <div v-if="msg.assetKind === 'image'" class="tool-assets chat-image-assets">
-                    <a
+                    <button
                       v-for="astId in msg.assets || []"
                       :key="astId"
+                      type="button"
                       class="tool-asset-link"
                       data-testid="chat-image-asset"
                       :data-asset-id="astId"
-                      :href="`/assets/${astId}`"
-                      target="_blank"
-                      rel="noopener"
+                      :aria-label="`查看图片（${astId}）`"
+                      @click="openAssetPreview(assetSrc(astId))"
                     >
-                      <img class="tool-asset-thumb" :src="`/assets/${astId}`" alt="发送的图片" loading="lazy" />
-                    </a>
+                      <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
+                    </button>
                   </div>
                   <template v-else>
                   <button
@@ -1890,7 +1918,7 @@ onUnmounted(() => {
         <template v-for="msg in visibleEntries" :key="msg.id">
           <div class="msg" :class="msg.role === 'user' ? 'msg-user' : 'msg-ai'" data-testid="chat-message">
             <div class="msg-avatar" :class="msg.role === 'user' ? 'user' : 'ai'">
-              <img v-if="avatarFor(msg.role)" :src="avatarFor(msg.role)" alt="" />
+              <AuthedImage v-if="avatarFor(msg.role)" :src="avatarFor(msg.role)" alt="" />
               <span v-else-if="msg.role === 'assistant'">{{ brand.ai_name }}</span>
               <span v-else-if="msg.role === 'system'">系统</span>
               <span v-else>{{ brand.user_name }}</span>
@@ -1943,17 +1971,16 @@ onUnmounted(() => {
                   </div>
                   <!-- ：生成资产缩略图（点击新窗口看原图；不随参数区收起） -->
                   <div v-if="tc.assets && tc.assets.length" class="tool-assets" data-testid="tool-assets">
-                    <a
+                    <button
                       v-for="assetId in tc.assets"
                       :key="assetId"
+                      type="button"
                       class="tool-asset-link"
-                      :href="`/assets/${assetId}`"
-                      target="_blank"
-                      rel="noopener"
-                      @click.stop
+                      :aria-label="`查看生成的图片（${assetId}）`"
+                      @click.stop="openAssetPreview(assetSrc(assetId))"
                     >
-                      <img class="tool-asset-thumb" :src="`/assets/${assetId}`" alt="生成的图片" loading="lazy" />
-                    </a>
+                      <AuthedImage class="tool-asset-thumb" :src="assetSrc(assetId)" alt="生成的图片" loading="lazy" />
+                    </button>
                   </div>
                   <div v-if="tc.open" class="tool-call-body">
                     <div class="tool-section-label">参数</div>
@@ -1978,6 +2005,7 @@ onUnmounted(() => {
                     type="button"
                     class="cc-btn"
                     :class="opt === '确认' ? 'primary' : ''"
+                    :disabled="msg.interactive.busy"
                     @click="respondCard(msg, opt)"
                   >
                     {{ opt }}
@@ -1986,6 +2014,7 @@ onUnmounted(() => {
                     v-if="!msg.interactive.options.includes('取消')"
                     type="button"
                     class="cc-btn ghost"
+                    :disabled="msg.interactive.busy"
                     @click="respondCard(msg, '取消')"
                   >
                     取消
@@ -2033,18 +2062,18 @@ onUnmounted(() => {
               <!-- 图片气泡（assetKind=image → assets 逐条缩略图；
                    缺省走下方语音占位条） -->
               <div v-if="msg.assetKind === 'image'" class="tool-assets chat-image-assets">
-                <a
+                <button
                   v-for="astId in msg.assets || []"
                   :key="astId"
+                  type="button"
                   class="tool-asset-link"
                   data-testid="chat-image-asset"
                   :data-asset-id="astId"
-                  :href="`/assets/${astId}`"
-                  target="_blank"
-                  rel="noopener"
+                  :aria-label="`查看图片（${astId}）`"
+                  @click="openAssetPreview(assetSrc(astId))"
                 >
-                  <img class="tool-asset-thumb" :src="`/assets/${astId}`" alt="发送的图片" loading="lazy" />
-                </a>
+                  <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
+                </button>
               </div>
               <template v-else>
               <button
@@ -2085,7 +2114,7 @@ onUnmounted(() => {
              首个 delta 到达即随 thinking 消失） -->
         <div v-if="thinking" class="msg msg-ai" role="status" aria-live="polite">
           <div class="msg-avatar ai">
-            <img v-if="avatarFor('assistant')" :src="avatarFor('assistant')" alt="" />
+            <AuthedImage v-if="avatarFor('assistant')" :src="avatarFor('assistant')" alt="" />
             <span v-else>{{ brand.ai_name }}</span>
           </div>
           <div class="msg-content">
@@ -2104,7 +2133,7 @@ onUnmounted(() => {
       <!-- 空状态（统一 .empty-state 三态容器——温情化收编，结构零漂移） -->
       <div v-else class="chat-empty empty-state">
         <div class="msg-avatar ai" style="width: 56px; height: 56px; font-size: 22px; margin-bottom: 16px">
-          <img v-if="avatarFor('assistant')" :src="avatarFor('assistant')" alt="" />
+          <AuthedImage v-if="avatarFor('assistant')" :src="avatarFor('assistant')" alt="" />
           <span v-else>{{ brand.ai_name }}</span>
         </div>
         <h1 style="font-size: 20px; font-weight: 600; color: var(--text-body); margin-bottom: 12px">有什么可以帮助你的？</h1>
@@ -2345,16 +2374,30 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- token 指示条（计量数据待后端——占位提示，不伪造数据） -->
+      <!-- 会话信息条（仅真实存在的本地计数） -->
       <div class="chat-token-bar">
         <span class="text-xs text-slate-600">Session</span>
-        <span class="placeholder-hint">{{ tokenHint }}</span>
         <span class="text-xs text-slate-700 mx-2">·</span>
         <span class="text-xs text-slate-600">{{ messageCount }} 条消息</span>
         <span class="text-xs text-slate-700 mx-2">·</span>
         <span class="text-xs text-slate-600">{{ totalChars }} 字</span>
       </div>
     </div>
+
+    <!-- 原图预览（Blob 地址，与缩略图走同一条认证取图路径） -->
+    <Teleport to="body">
+      <div
+        v-if="assetPreviewUrl"
+        class="asset-preview-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="查看原图"
+        @click="closeAssetPreview"
+      >
+        <img :src="assetPreviewUrl" alt="原图" @click.stop />
+        <button type="button" class="asset-preview-close" aria-label="关闭原图" @click="closeAssetPreview">×</button>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -2578,7 +2621,44 @@ onUnmounted(() => {
 
 .tool-asset-link {
   display: block;
+  padding: 0;
+  border: 0;
+  background: none;
   line-height: 0;
+  cursor: zoom-in;
+}
+
+.asset-preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: rgba(6, 4, 12, 0.82);
+  cursor: zoom-out;
+}
+.asset-preview-backdrop img {
+  max-width: 92vw;
+  max-height: 88vh;
+  border-radius: 8px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.45);
+  object-fit: contain;
+  cursor: default;
+}
+.asset-preview-close {
+  position: fixed;
+  top: 18px;
+  right: 22px;
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 50%;
+  background: rgba(18, 14, 28, 0.72);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
 }
 
 .tool-asset-thumb {

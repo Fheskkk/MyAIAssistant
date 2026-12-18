@@ -4,8 +4,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import {
   type AccountingCategory, type AccountingStats, type AccountingTransaction,
   type AccountingType,
-  deleteTransaction, downloadAccountingCsv, getStats, importAccountingCsv,
-  listCategories, listTransactions,
+  deleteTransaction, downloadAccountingCsv, downloadAccountingTemplate, getStats,
+  importAccountingCsv, listCategories, listTransactions,
 } from '../api/accounting'
 import {
   currentMonth, formatMinor, monthLabel, monthRange, shiftMonth, signedMinor,
@@ -36,6 +36,7 @@ const showCategories = ref(false)
 const editing = ref<AccountingTransaction | null>(null)
 const importing = ref(false)
 const exporting = ref(false)
+const templateBusy = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 let requestSerial = 0
 
@@ -181,8 +182,27 @@ async function onImport(event: Event): Promise<void> {
   }
 }
 
-async function exportCsv(): Promise<void> {
-  exporting.value = true
+/** 下载导入模板（.xlsx，可直接用 Excel 填写后导入）。 */
+async function downloadTemplate(): Promise<void> {
+  templateBusy.value = true
+  errorText.value = ''
+  try {
+    const blob = await downloadAccountingTemplate('xlsx')
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = 'accounting-template.xlsx'
+    anchor.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    notice.value = '导入模板已下载'
+  } catch (e) {
+    errorText.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    templateBusy.value = false
+  }
+}
+
+async function exportCsv(): Promise<void> {  exporting.value = true
   errorText.value = ''
   try {
     const blob = await downloadAccountingCsv(range.value.start, range.value.end)
@@ -240,10 +260,11 @@ watch(typeFilter, () => { void reload() })
             <button type="submit" class="btn-sm">搜索</button>
           </form>
           <button type="button" class="btn-sm" @click="showCategories = true">分类</button>
-          <button type="button" class="btn-sm" :disabled="importing" @click="fileInput?.click()">{{ importing ? '导入中…' : '导入 CSV' }}</button>
+          <button type="button" class="btn-sm" :disabled="templateBusy" @click="downloadTemplate">{{ templateBusy ? '下载中…' : '下载导入模板' }}</button>
+          <button type="button" class="btn-sm" :disabled="importing" @click="fileInput?.click()">{{ importing ? '导入中…' : '导入 CSV/Excel' }}</button>
           <button type="button" class="btn-sm" :disabled="exporting" @click="exportCsv">{{ exporting ? '导出中…' : '导出' }}</button>
           <button type="button" class="btn-sm btn-primary" @click="openCreate">＋ 记一笔</button>
-          <input ref="fileInput" type="file" accept=".csv,text/csv" class="hidden-input" aria-label="导入简记 CSV" @change="onImport" />
+          <input ref="fileInput" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden-input" aria-label="导入账目 CSV 或 Excel" @change="onImport" />
         </div>
       </section>
 
@@ -255,7 +276,7 @@ watch(typeFilter, () => { void reload() })
 
       <div v-if="loading" class="state">加载中…</div>
       <div v-else-if="!transactions.length && view === 'transactions'" class="state empty">
-        这个月还没有账目。点击“记一笔”开始，或导入简记 CSV。
+        这个月还没有账目。点击“记一笔”开始，或导入 CSV / Excel。
       </div>
 
       <section v-else-if="view === 'transactions'" class="ledger card-surface" aria-label="账目明细">

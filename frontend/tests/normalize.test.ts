@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   normalizeConfig,
   normalizeMessageList,
-  normalizeSessionList,
   normalizeVoiceAssetMap,
 } from '../src/api/normalize'
 
@@ -61,19 +60,6 @@ describe('normalizeMessageList', () => {
     expect(list[0].incomplete).toBe(true)
     expect(list[1].incomplete).toBeUndefined()
     expect(list[2].incomplete).toBeUndefined()
-  })
-})
-
-describe('normalizeSessionList', () => {
-  it('读取当前裸数组并按 last_ts 降序，丢弃无 session_id 项', () => {
-    const sessions = normalizeSessionList([
-      { session_id: 'ses_old', last_ts: '2026-01-01T00:00:00+08:00' },
-      { session_id: 'ses_new', last_ts: '2026-01-03T00:00:00+08:00', preview: '新' },
-      { session_id: '', last_ts: '2026-01-04T00:00:00+08:00' },
-    ])
-
-    expect(sessions.map((s) => s.session_id)).toEqual(['ses_new', 'ses_old'])
-    expect(sessions[0].preview).toBe('新')
   })
 })
 

@@ -2,9 +2,10 @@
 /**
  * ObservabilityView（observability）——观测看板。
  *
- * 定时任务运行区接后端 GET /monitor/tasks（只读）：展示触发时间、意图引用、
- * state/verdict、轮次/预算、model 与结果引用；不展示 prompt/instruction/
- * context/summary 等私有上下文。其余请求/工具指标仍为占位（后端无对应端点）。
+ * 只展示后端真实提供的数据：定时任务最近运行（GET /monitor/tasks，只读）——
+ * 触发时间、意图引用、state/verdict、轮次/预算、model 与结果引用；
+ * 不展示 prompt/instruction/context/summary 等私有上下文。
+ * 尚未提供的指标不伪造占位行，只给一句用户能看懂的说明。
  */
 import { onMounted, ref, watch } from 'vue'
 import { apiRequest } from '../api/client'
@@ -101,7 +102,7 @@ defineExpose({ reload })
   <div>
     <div class="page-header">
       <div class="page-title">观测看板</div>
-      <div class="page-desc">请求指标 · 工具稳定性与成本 — 基于 tool_calls 表（duration/success/caller）</div>
+      <div class="page-desc">定时任务的最近运行记录（只读）；更多观测项暂未开放。</div>
     </div>
 
     <!-- 定时任务最近运行（真实读面 /monitor/tasks） -->
@@ -147,61 +148,6 @@ defineExpose({ reload })
       </template>
       <div v-else class="empty-state" data-testid="tasks-empty">
         暂无定时任务运行记录——任务到点执行后，这里会显示触发时间、状态、模型/预算与结果引用。
-      </div>
-    </div>
-
-    <!-- 概览卡片（占位） -->
-    <div class="data-health-grid">
-      <div class="health-card">
-        <div class="label">HTTP 请求</div>
-        <div class="placeholder-hint">请求指标待后端 /observability/* 端点点亮</div>
-      </div>
-      <div class="health-card">
-        <div class="label">平均耗时</div>
-        <div class="placeholder-hint">耗时指标待后端 /observability/* 端点点亮</div>
-      </div>
-      <div class="health-card">
-        <div class="label">近期错误</div>
-        <div class="placeholder-hint">错误计数待后端 /observability/* 端点点亮</div>
-      </div>
-      <div class="health-card">
-        <div class="label">工具调用</div>
-        <div class="placeholder-hint">调用统计待后端 /tool_stats 端点点亮</div>
-      </div>
-    </div>
-
-    <!-- 工具稳定性表（表头结构保留，数据占位） -->
-    <div class="px-6 mt-4">
-      <div class="text-xs text-slate-500 mb-2">工具稳定性（按调用次数排序）</div>
-      <div class="session-row header" style="grid-template-columns: 2fr 70px 80px 90px 90px 1.6fr 1.2fr">
-        <div>工具</div>
-        <div>调用</div>
-        <div>成功率</div>
-        <div>平均耗时</div>
-        <div>最大耗时</div>
-        <div>caller 分布</div>
-        <div>稳定性</div>
-      </div>
-      <div class="placeholder-hint">工具统计待后端 /tool_stats 端点点亮</div>
-    </div>
-
-    <!-- 最近请求（占位） -->
-    <div class="px-6 mt-4 mb-6">
-      <div class="text-xs text-slate-500 mb-2">最近请求</div>
-      <div class="session-row header" style="grid-template-columns: 150px 60px 2.6fr 70px 90px">
-        <div>时间</div>
-        <div>方法</div>
-        <div>路径</div>
-        <div>状态</div>
-        <div>耗时</div>
-      </div>
-      <div class="placeholder-hint">请求记录待后端 /observability/metrics 端点点亮（指标随请求产生，重启后清空）</div>
-    </div>
-
-    <!-- 三态容器统一——空态温情化收编（占位话术口径不动，只换皮肤） -->
-    <div class="px-6 mb-6">
-      <div class="empty-state">
-        观测台夜色安静——请求发生之后，指标会在这里一盏盏亮起。
       </div>
     </div>
   </div>
