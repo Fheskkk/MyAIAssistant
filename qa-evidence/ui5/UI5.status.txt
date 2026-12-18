@@ -10,14 +10,21 @@ UI4 完成态（增量补丁基准）：97f89c6
    - 后端 src/adapters/web/routers/model_config.py 只有渠道台账/健康/余额、模型增删改查、
      语音试听，没有单模型测试端点；
    - 结论：文档写错，已在 docs/design/settings-coverage.md 改成实际能力，未为凑表新增功能。
-2. 覆盖表第 16 项 MCP「重载」改为「刷新时自动重载（POST /mcp/reload）」，
-   与 SettingsMcpPage.vue 的刷新先 POST mcp/reload 再拉列表一致。
+2. 覆盖表第 16 项 MCP「重载」改为「写操作后自动重载（POST /mcp/reload）」：
+   MCP 页没有独立刷新控件，添加 / 启停 / 删除成功后由 afterMutation() 调
+   POST /mcp/reload 再拉列表（SettingsMcpPage.vue:59-71）。
 3. 连接测试增加上游不可达识别：
-   - ProbeReport 新增 upstreamUnreachable；5xx 文案命中代理/网络错误特征
-     （Error occurred while trying to proxy、ECONNREFUSED 等），或 502/504 且无服务端说明时置位；
-   - 设置页显示「后端不可达：代理未能连到后端（HTTP 500）：<原因>」，
-     不再显示成「后端返回错误（HTTP 500）」；后端自身带 detail 的 5xx 仍按原说明展示；
-   - 单测：connection-probe-report +2 例，settings-connection-page +1 例。
+   - ProbeReport 新增 upstreamUnreachable；5xx 且响应体为空、或非 JSON 且无 detail，
+     判为代理/网关上游不可达（Vite 代理停后端实测返回 HTTP 500 + 空 text/plain）；
+   - 命中代理/网络错误文案（Error occurred while trying to proxy、ECONNREFUSED 等）
+     或无说明的 502/504 同样置位；
+   - 带 detail/error 的 5xx 与 JSON 空对象仍按「后端返回错误」展示，不误判；
+   - 设置页显示「后端不可达：代理未能连到后端（HTTP 500）：<原因>」；
+   - 单测按真实空响应体改写：connection-probe-report 覆盖空体 / 非 JSON 文案 /
+     JSON 无 detail 三例，settings-connection-page 改用空体 500；
+   - 端到端复测：QA Vite 代理 4176 → 后端 8898（已停），curl /config 得到
+     500 + 空 text/plain；真实界面点「测试连接」显示
+     「后端不可达：代理未能连到后端（HTTP 500）」，截图 pc-proxy-unreachable.png。
 4. QA 包 scripts/pc/vite.config.ts 代理列表补 /brand.json（改名/换头像不再被 SPA 回退误判）；
    已回灌共享 qa/ 目录与 .handoff/qa 副本。
 
@@ -36,6 +43,10 @@ UI4 完成态（增量补丁基准）：97f89c6
 5. 账本二级底栏：48dp、独立表面、顶部细线 + 选中短线，选中用梅紫主色，
    与主四页签（暖珊瑚选中）区分；实测 subTop 535 / mainTop 584，零重叠；
    「记一笔」按钮上移避免被底栏压住。
+   对比度修复：删掉 .ledger-root button { color: inherit }（它盖过了 .l-primary-btn /
+   .l-fab / .l-text-btn 的语义前景色）。空态「记一笔」实测前景 rgb(51,20,31)、
+   背景 rgb(227,166,192)，对比度 8.31:1（要求 ≥4.5:1）；360/320 截图
+   mobile-<width>-accounting-empty.png，量测 accounting-empty-contrast.json。
 6. 新增「我的 → 记忆与知识」覆盖层（z-index 73，低于图库 75）：
    - 数字卡：对话原文（条/切块/向量/待处理）、知识文档（已入库件数，排除日记图库）、
      片段/向量、待补/失败、知识资料存储占用；
@@ -45,14 +56,20 @@ UI4 完成态（增量补丁基准）：97f89c6
    - 加载/空/失败可重试/部分失败四态，字段缺失显示「状态不可用」，不用 0 冒充。
 
 三、测试与证据
-- 电脑端：typecheck 通过；vitest 60 文件 / 404 用例全部通过；build 通过。
+- 电脑端：typecheck 通过；vitest 60 文件 / 406 用例全部通过；build 通过。
 - 安卓端：typecheck 通过；vitest 35 文件 / 222 用例全部通过；build 通过；
   npx cap sync android 通过（3 个插件，资源已同步）。
+- 累计补丁实机验证（不是只 apply --check）：把 A0-UI5.patch 打到干净 e297934
+  副本 /tmp/a0-verify（npm ci 安装依赖）与 /tmp/a0-verify2（复用同一依赖）后，
+  在副本里实际执行：typecheck 通过 → vitest 35 文件 / 222 用例通过 → build 通过 →
+  cap sync android 通过（@capacitor/app、filesystem、preferences）。
+  新增文件 mobile/src/views/MemoryView.vue 与 mobile/tests/memory-view.test.ts
+  已包含在累计补丁中（此前漏掉未跟踪文件的问题已修）。
 - Gradle 编译：本沙箱无 JDK（java: command not found）与 Android SDK
   （ANDROID_HOME/ANDROID_SDK_ROOT 为空），未能运行；真机/模拟器也未运行。
 - 浏览器（假后端 8899 + mobile/dist 4174 + headless Chrome CDP，360×640 / 320×640）：
   - 各页截图：qa-evidence/ui5/shots/mobile-<width>-<page>.png
-    （chat/accounting/accounting-secondary/avatar/mine/memory/settings-launch）；
+    （chat/accounting/accounting-secondary/accounting-empty/avatar/mine/memory/settings-launch）；
   - 量测：qa-evidence/ui5/mobile-measure.json
     · 两档宽度 document.scrollWidth = innerWidth（无横向溢出）；
     · 消息操作行高 26px，actionBottom 170 < tabbarTop 584（未被页签遮挡）；
@@ -60,17 +77,21 @@ UI4 完成态（增量补丁基准）：97f89c6
     · 账本二级底栏与主四页签零重叠（subTop 535 / mainTop 584）；
     · 冷启动首页卡存在，四个选项齐全；
     · 真实触摸事件左右滑：chat → accounting → chat，两档宽度均通过。
-  - 复跑工具：qa-evidence/ui5/tools/（server.py、mobile-shot.mjs；支持 /history 假消息与
-    /accounting 假数据，便于看操作行与账本二级底栏）。
+  - 账本空态对比度：accounting-empty-contrast.json，两档均为 8.31:1。
+  - 连接测试真实代理：pc-proxy-unreachable.png（4176 → 已停的 8898）。
+  - 复跑工具：qa-evidence/ui5/tools/（server.py、mobile-shot.mjs、
+    contrast-shot.mjs、proxy-probe-shot.mjs）。
 - 记录：qa-evidence 与 .handoff 不进补丁。
 
 四、补丁（未提交、未推送）
 - UI5.patch　97f89c6（UI4 完成态）→ 当前
-  sha256 62fe18ea0c64a975a56e4b14d2f6cbadaa4bc2a493c0797cf3b62b3677aba34c
-  2509 行 / 21 个文件；已在干净 HEAD 副本 git apply --check 通过。
+  sha256 1a8accbc52667f964bb56de3c15fb4d1f564e4a9d7278972a1e420a2456b3cd4
+  2579 行 / 21 个文件；含新增 MemoryView.vue 与 memory-view.test.ts；
+  已在干净 97f89c6 副本 git apply --check 通过。
 - A0-UI5.patch　e297934 → 当前（累计）
-  sha256 28c1241a998f4381a9b1a0f835e755fb6849e5e5b30529411a4e24104c454da8
-  50223 行；已在干净 e297934 副本 git apply --check 通过。
+  sha256 3dc9a67d6bd1f628739b66c49768369d81a907f92409add2dc46abfe14b0a0f2
+  51208 行 / 254 个文件；已在两份干净 e297934 副本实际执行移动端
+  typecheck / test / build / cap sync 全部通过（见第三节）。
 - 两份补丁都不含 .handoff/ 与 qa-evidence/；共享 qa/ 与 fix-merge/ 各放一份。
 
 五、仍未做 / 待确认

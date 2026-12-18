@@ -37,10 +37,10 @@ index 9f7b4e7..e649465 100644
 +  auto_recall: false       # 零点击召回总开关（布尔）
 +  auto_recall_k: 3         # 每轮召回条数（正整数；小 k 防噪声与成本）
 diff --git a/docs/changelogs/android.md b/docs/changelogs/android.md
-index 80680ff..67d24ad 100644
+index 80680ff..98262e5 100644
 --- a/docs/changelogs/android.md
 +++ b/docs/changelogs/android.md
-@@ -1,5 +1,52 @@
+@@ -1,5 +1,53 @@
  # 安卓端发布说明
  
 +## 未发布（0.10.0 之后）
@@ -50,6 +50,7 @@ index 80680ff..67d24ad 100644
 +* 变更内容（UI5）：设置新增「启动与导航 → 冷启动首页」（对话/记账/形象/我的，仅存本机）。只有冷启动且没有账本 Alias/小部件显式意图时按该设置进入；从后台切回不重跑启动逻辑，当前页、滚动位置与未发送草稿保持原样。
 +* 变更内容（UI5）：消息操作行重做——每条消息下方固定一行（高度常驻 26px，不推动布局）：复制图标 + 时间，失败消息给按钮式「重试 / 移除」，不再靠点气泡或长按；发送中显示「发送中…」。默认低对比度，点按/聚焦变清晰；操作行位于消息流内、输入框之上，不会被底部页签遮挡。当前手机端未实现「引用」与「重新生成」，因此没有放这两个图标。
 +* 变更内容（UI5）：账本二级底栏与主四页签区分——更矮（48dp）、更暗的表面、顶部细线与选中短线，选中色用梅紫主色（主四页签用暖珊瑚）；「记一笔」悬浮按钮位置随底栏高度上移，内容不被遮挡。
++* 变更内容（UI5 跟随修复）：账本按钮前景色不再被全局 `.ledger-root button { color: inherit }` 覆盖。空态「记一笔」恢复深色前景（`#33141F` on `#E3A6C0`），实测对比度 8.31:1（≥4.5:1）；悬浮「＋ 记一笔」与文字按钮的语义色同时恢复。
 +* 变更内容（UI5）：新增「记忆与知识」页（我的 → 记忆与知识，覆盖层，不占页签）：数字卡（对话原文条数/切块/向量、知识文档已入库件数、片段/向量、待补/失败、知识资料存储占用）、按库筛选与资料列表（文件名、所属库、大小、更新时间、索引状态；一次显示 20 条，可「显示更多」）、图库入口与日记入口。接口失败或字段缺失显示「状态不可用」并可重试，不用 0 冒充；日记与图库不混进资料列表。手机端只读：建库、改设置、上传与按库重建仍在电脑端。
 +* 是否不兼容：否。不改任何 HTTP 契约；接口沿用 `GET /recall/status`、`GET /knowledge/libraries?include=index`、`GET /knowledge/files`。既有图库、记账业务、应用锁、小部件、分享导入、通话跨页签与设置项零删除。
 +* 用户操作：无需操作。想让冷启动直接进某个页签，在「我的 → 设置 → 启动与导航」里选择；消息下方的复制/重试改为固定操作行。
@@ -94,7 +95,7 @@ index 80680ff..67d24ad 100644
  
  * 变更内容：首次发布。安卓客户端提供对话、语音通话、账本与基础设置，支持应用锁、桌面小部件与应用内更新。
 diff --git a/docs/changelogs/pc.md b/docs/changelogs/pc.md
-index 1afa316..02806f4 100644
+index 1afa316..369f825 100644
 --- a/docs/changelogs/pc.md
 +++ b/docs/changelogs/pc.md
 @@ -1,5 +1,68 @@
@@ -102,8 +103,8 @@ index 1afa316..02806f4 100644
  
 +## 未发布（0.10.0 之后）
 +
-+* 变更内容（UI5 跟随修复）：连接测试新增「上游不可达」识别——档案地址指向前端 dev 代理时，后端停机后代理常回 HTTP 500；现在会按代理/网关错误文案（`Error occurred while trying to proxy`、`ECONNREFUSED` 等）或空说明的 502/504 判为「后端不可达：代理未能连到后端（HTTP 500）」，不再显示成「后端返回错误（HTTP 500）」。后端自身的 5xx（带 detail/error）仍按原样说明，不会被误判。
-+* 变更内容（UI5 跟随修复）：设置覆盖表口径修正——第 10 项删去与实现不符的「单模型测试」。核对结果：旧设置页与现界面都没有该入口，后端也没有单模型测试端点（只有渠道台账/健康/余额、模型增删改查与语音试听），本批**没有为凑表新增功能**；第 16 项 MCP「重载」改为与实现一致的「刷新时自动重载（POST /mcp/reload）」。
++* 变更内容（UI5 跟随修复）：连接测试新增「上游不可达」识别——档案地址指向前端 dev 代理时，后端停机后 Vite 代理实测返回 HTTP 500 + 空响应体（text/plain）。现在 5xx 且响应体为空、或非 JSON 且无 detail 时判为「后端不可达：代理未能连到后端（HTTP 500）」；带代理/网络错误文案（`Error occurred while trying to proxy`、`ECONNREFUSED` 等）以及无说明的 502/504 同样按上游不可达处理。后端自身的 5xx（JSON 带 detail/error，或 JSON 空对象）仍显示「后端返回错误」，不会被误判。
++* 变更内容（UI5 跟随修复）：设置覆盖表口径修正——第 10 项删去与实现不符的「单模型测试」。核对结果：旧设置页与现界面都没有该入口，后端也没有单模型测试端点（只有渠道台账/健康/余额、模型增删改查与语音试听），本批**没有为凑表新增功能**；第 16 项 MCP「重载」改为与实现一致的「写操作后自动重载（POST /mcp/reload）」——MCP 页无独立刷新控件，添加/启停/删除成功后触发。
 +* 是否不兼容：否。不改 HTTP 契约、不新增端点；只改失败文案分类与文档口径。
 +* 用户操作：无需操作。
 +
@@ -3788,7 +3789,7 @@ index 0000000..6f8916a
 +  扩大，已在 `docs/changelogs/server.md` 写明；没有新增写权限，也没有新增确认流。
 diff --git a/docs/design/settings-coverage.md b/docs/design/settings-coverage.md
 new file mode 100644
-index 0000000..41c47f7
+index 0000000..9920e81
 --- /dev/null
 +++ b/docs/design/settings-coverage.md
 @@ -0,0 +1,93 @@
@@ -3830,7 +3831,7 @@ index 0000000..41c47f7
 +| 13 | 语音渠道：TTS / ASR provider、参数、试听 | 模型设置 | 模型设置 → 用途配置 → 「语音服务」卡 | 无 |
 +| 14 | 向量空间（embedding 空间管理） | 模型设置 | 模型设置 → 用途配置 → 「向量空间」卡 | 无 |
 +| 15 | 重排（rerank）配置 | 模型设置 | 模型设置 → 用途配置 → 「重排」卡 | 无 |
-+| 16 | MCP 服务列表、添加、启停、删除、刷新时自动重载（POST /mcp/reload） | MCP | MCP 页签 → 「MCP 服务」卡（横跨两列） | 布局变化，操作不变 |
++| 16 | MCP 服务列表、添加、启停、删除、写操作后自动重载（POST /mcp/reload） | MCP | MCP 页签 → 「MCP 服务」卡（横跨两列） | 布局变化，操作不变 |
 +| 17 | MCP 工具列表与「调用前确认」标记 | MCP | MCP 页签 → 服务行展开 | 无 |
 +| 18 | 存储服务健康（PostgreSQL / 投影 / 本地资产目录） | 监测 | 监测 → 「存储服务」 | 布局变化（两列），数据不变 |
 +| 19 | 事件记录（按天分布、类型、体积） | 监测 | 监测 → 「事件记录」 | 布局变化 |
@@ -3856,8 +3857,8 @@ index 0000000..41c47f7
 +  渠道健康 / 余额、模型增删改查、语音试听）。本批删掉该措辞，**未为凑表新增功能**；
 +  模型是否可用仍以渠道健康 / 余额、用途绑定和实际对话为准。
 +  旧版实际有的是**渠道级**「测试连接并拉取模型」，对应第 9 项的拉取模型向导，已在第 9 项写明。
-+- 第 16 项「重载」按实现改为「刷新时自动重载（POST /mcp/reload）」——界面上的刷新
-+  动作会先重载 MCP 配置再拉列表。
++- 第 16 项「重载」按实现改为「写操作后自动重载（POST /mcp/reload）」——MCP 页没有
++  单独的刷新控件；添加、启停、删除成功后由 `afterMutation()` 调 `/mcp/reload` 再拉列表。
 +
 +### 不迁入设置、保持原处的能力
 +
@@ -6560,10 +6561,10 @@ index 7f1975a..3780706 100644
      if (response.ok && isImageResponse(response)) return url
    } catch {
 diff --git a/frontend/src/stores/connection.ts b/frontend/src/stores/connection.ts
-index 2369361..4059e6d 100644
+index 2369361..b695351 100644
 --- a/frontend/src/stores/connection.ts
 +++ b/frontend/src/stores/connection.ts
-@@ -412,11 +412,58 @@ export async function refreshActiveProfileIdentity(): Promise<string> {
+@@ -412,11 +412,75 @@ export async function refreshActiveProfileIdentity(): Promise<string> {
  
  export type ProbeResult = 'connected' | 'auth-failed' | 'unreachable'
  
@@ -6584,34 +6585,51 @@ index 2369361..4059e6d 100644
 +const UPSTREAM_ERROR_RE =
 +  /error occurred while trying to proxy|proxy error|econnrefused|econnreset|ehostunreach|enotfound|etimedout|socket hang up/i
 +
++interface ProbeBody {
++  /** 服务端 detail/error 文案；非 JSON 时为截断后的原文；空体为空串。 */
++  reason: string
++  /** 响应体是 JSON（含空对象）。 */
++  json: boolean
++  /** 响应体为空。 */
++  empty: boolean
++  /** JSON 里带非空 detail/error 文案。 */
++  hasDetail: boolean
++}
++
 +/**
 + * 上游不可达判定：HTTP 响应来自代理/网关，而不是后端本身。
 + * - 5xx 且文案命中代理/网络错误特征；
++ * - 5xx 且响应体为空或非 JSON、没有后端 detail（Vite 代理失败实测就是
++ *   HTTP 500 + 空 text/plain，旧分支按 502/504 判断会漏）；
 + * - 502/504 且没有服务端说明（网关没拿到上游响应）。
-+ * 后端自己的 5xx（带 detail/error）仍按「后端返回错误」展示，避免误判。
++ * 后端自己的 5xx（JSON 带 detail/error，或 JSON 空对象）仍按「后端返回错误」
++ * 展示，避免误判。
 + */
-+function looksLikeUpstreamFailure(status: number, reason: string): boolean {
++function looksLikeUpstreamFailure(status: number, body: ProbeBody): boolean {
 +  if (status < 500) return false
-+  if (UPSTREAM_ERROR_RE.test(reason)) return true
-+  return (status === 502 || status === 504) && !reason
++  if (UPSTREAM_ERROR_RE.test(body.reason)) return true
++  if (body.empty || !body.json) return !body.hasDetail
++  return (status === 502 || status === 504) && !body.hasDetail
 +}
 +
-+
-+async function readProbeReason(response: Response): Promise<string> {
++async function readProbeBody(response: Response): Promise<ProbeBody> {
 +  try {
 +    const text = (await response.text()).slice(0, 300)
-+    if (!text) return ''
++    if (!text) return { reason: '', json: false, empty: true, hasDetail: false }
 +    try {
 +      const body = JSON.parse(text) as { detail?: unknown; error?: unknown }
 +      for (const value of [body?.detail, body?.error]) {
-+        if (typeof value === 'string' && value.trim()) return value.trim()
++        if (typeof value === 'string' && value.trim()) {
++          return { reason: value.trim(), json: true, empty: false, hasDetail: true }
++        }
 +      }
++      return { reason: '', json: true, empty: false, hasDetail: false }
 +    } catch {
 +      /* 非 JSON 体：原样截断返回，便于用户判断（如网关 HTML） */
++      return { reason: text.trim(), json: false, empty: false, hasDetail: false }
 +    }
-+    return text.trim()
 +  } catch {
-+    return ''
++    return { reason: '', json: false, empty: true, hasDetail: false }
 +  }
 +}
 +
@@ -6625,7 +6643,7 @@ index 2369361..4059e6d 100644
    const token = await tokenForProfile(profileId)
    const headers: Record<string, string> = {}
    if (token) headers.Authorization = `Bearer ${token}`
-@@ -424,11 +471,28 @@ export async function probeProfile(profileId: string): Promise<ProbeResult> {
+@@ -424,11 +488,28 @@ export async function probeProfile(profileId: string): Promise<ProbeResult> {
      const response = await fetch(joinUrl(profile.base_url, 'config'), {
        headers: Object.keys(headers).length ? headers : undefined,
      })
@@ -6635,19 +6653,19 @@ index 2369361..4059e6d 100644
 -  } catch {
 -    return 'unreachable'
 +    if (response.ok) return { result: 'connected', status: response.status }
-+    const reason = await readProbeReason(response)
-+    if (looksLikeUpstreamFailure(response.status, reason)) {
++    const body = await readProbeBody(response)
++    if (looksLikeUpstreamFailure(response.status, body)) {
 +      return {
 +        result: 'unreachable',
 +        status: response.status,
-+        reason: reason || undefined,
++        reason: body.reason || undefined,
 +        upstreamUnreachable: true,
 +      }
 +    }
 +    return {
 +      result: response.status === 401 ? 'auth-failed' : 'unreachable',
 +      status: response.status,
-+      reason: reason || undefined,
++      reason: body.reason || undefined,
 +    }
 +  } catch (error) {
 +    return {
@@ -15410,10 +15428,10 @@ index 0000000..0b6d76e
 +})
 diff --git a/frontend/tests/connection-probe-report.test.ts b/frontend/tests/connection-probe-report.test.ts
 new file mode 100644
-index 0000000..3369ee9
+index 0000000..e4ab898
 --- /dev/null
 +++ b/frontend/tests/connection-probe-report.test.ts
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,143 @@
 +/**
 + * 设置页「测试连接」的报告：成功要说明依据，失败要带原因（HTTP 状态 / 服务端说明）。
 + * 只用 jsdom localStorage + mock fetch，不访问真实网络。
@@ -15490,7 +15508,18 @@ index 0000000..3369ee9
 +    expect(report.upstreamUnreachable).toBeFalsy()
 +  })
 +
-+  it('代理返回 500 时识别为上游不可达', async () => {
++  it('代理返回 500 且响应体为空时识别为上游不可达（Vite 实测行为）', async () => {
++    vi.stubGlobal('fetch', vi.fn(async () => response(500, '')))
++
++    const report = await probeProfile(PROFILE.id)
++
++    expect(report.result).toBe('unreachable')
++    expect(report.status).toBe(500)
++    expect(report.upstreamUnreachable).toBe(true)
++    expect(report.reason).toBeUndefined()
++  })
++
++  it('代理返回 500 且响应体是非 JSON 文本时识别为上游不可达', async () => {
 +    vi.stubGlobal('fetch', vi.fn(async () => response(
 +      500,
 +      'Error occurred while trying to proxy: assistant.test/config',
@@ -15502,6 +15531,16 @@ index 0000000..3369ee9
 +    expect(report.status).toBe(500)
 +    expect(report.upstreamUnreachable).toBe(true)
 +    expect(report.reason).toContain('proxy')
++  })
++
++  it('后端 500 返回 JSON 但没有 detail 时仍按后端错误处理', async () => {
++    vi.stubGlobal('fetch', vi.fn(async () => response(500, '{}')))
++
++    const report = await probeProfile(PROFILE.id)
++
++    expect(report.result).toBe('unreachable')
++    expect(report.status).toBe(500)
++    expect(report.upstreamUnreachable).toBeFalsy()
 +  })
 +
 +  it('网关 502 且无服务端说明时识别为上游不可达', async () => {
@@ -18069,10 +18108,10 @@ index 14ff7db..0000000
 -  })
 -})
 diff --git a/frontend/tests/settings-connection-page.test.ts b/frontend/tests/settings-connection-page.test.ts
-index 96e225f..7cd38d7 100644
+index 96e225f..cba8e70 100644
 --- a/frontend/tests/settings-connection-page.test.ts
 +++ b/frontend/tests/settings-connection-page.test.ts
-@@ -168,6 +168,29 @@ describe('SettingsConnectionPage 连接档案', () => {
+@@ -168,6 +168,30 @@ describe('SettingsConnectionPage 连接档案', () => {
      expect(host.textContent).not.toContain('token-a')
    })
  
@@ -18081,10 +18120,11 @@ index 96e225f..7cd38d7 100644
 +      const url = String(input)
 +      if (url.includes('/identity')) return Promise.resolve(jsonResponse({ server_id: 'srv-shared' }))
 +      if (url.endsWith('/config')) {
-+        return Promise.resolve(new Response(
-+          'Error occurred while trying to proxy: a.test/config',
-+          { status: 500 },
-+        ))
++        // Vite 代理连不上后端时的真实响应：HTTP 500 + 空体（text/plain）
++        return Promise.resolve(new Response('', {
++          status: 500,
++          headers: { 'Content-Type': 'text/plain' },
++        }))
 +      }
 +      return Promise.resolve(jsonResponse({}))
 +    })
@@ -18862,7 +18902,7 @@ index db8f379..92afc2b 100644
        <p v-if="canDelete && count" class="l-muted" style="font-size:11px;line-height:1.6">
          删除后，该分类<template v-if="isParent">及其二级分类</template>下 {{ count }} 条记录将归入「其它」。
 diff --git a/mobile/src/accounting/ledger.css b/mobile/src/accounting/ledger.css
-index eec9906..c91fa18 100644
+index eec9906..3edaec6 100644
 --- a/mobile/src/accounting/ledger.css
 +++ b/mobile/src/accounting/ledger.css
 @@ -1,29 +1,30 @@
@@ -18921,7 +18961,7 @@ index eec9906..c91fa18 100644
    --l-radius: 16px;
    position: relative;
    height: 100%;
-@@ -36,33 +37,6 @@
+@@ -36,34 +37,8 @@
    padding-top: var(--safe-top);
  }
  
@@ -18952,10 +18992,13 @@ index eec9906..c91fa18 100644
 -  }
 -}
 -
- .ledger-root button { color: inherit; }
+-.ledger-root button { color: inherit; }
++/* 按钮颜色交给各自语义类（.l-primary-btn/.l-fab/.l-text-btn）与全局
++   `button { color: inherit }`；这里不再覆盖，否则会盖掉主按钮的深色前景。 */
  .ledger-root input,
  .ledger-root select {
-@@ -117,10 +91,7 @@
+   background: var(--l-surface-variant);
+@@ -117,10 +92,7 @@
  .l-empty .emoji { font-size: 44px; }
  .l-primary-btn {
    min-height: 42px; padding: 0 20px; border-radius: 12px;
@@ -18967,7 +19010,7 @@ index eec9906..c91fa18 100644
  }
  .l-text-btn { min-height: 40px; padding: 0 10px; color: var(--l-primary); font-weight: 600; }
  .l-text-btn.danger { color: var(--l-danger); }
-@@ -137,10 +108,7 @@
+@@ -137,10 +109,7 @@
  .l-seg button.active {
    background: var(--l-surface); color: var(--l-ink); font-weight: 700;
  }
@@ -18979,7 +19022,7 @@ index eec9906..c91fa18 100644
  
  /* 月份条 */
  .l-month-bar { display: flex; align-items: center; padding: 2px 6px 2px 2px; }
-@@ -157,22 +125,28 @@
+@@ -157,22 +126,28 @@
    overflow: hidden;
  }
  
@@ -25600,6 +25643,807 @@ index 0000000..31f36cd
 +    >导入中</button>
 +  </div>
 +</template>
+diff --git a/mobile/src/views/MemoryView.vue b/mobile/src/views/MemoryView.vue
+new file mode 100644
+index 0000000..7d66f29
+--- /dev/null
++++ b/mobile/src/views/MemoryView.vue
+@@ -0,0 +1,795 @@
++<script setup lang="ts">
++/**
++ * 安卓记忆页（覆盖层，从「我的 → 记忆与知识」进入）。
++ *
++ * 与电脑端第三批同口径：数字卡 + 资料列表 + 日记/图库入口。
++ * - GET /recall/status → 对话原文索引（条数 / 切块 / 向量）；
++ * - GET /knowledge/libraries?include=index → 逐库索引计数；
++ * - GET /knowledge/files → 知识资料列表（服务端已排除日记与图库）。
++ *
++ * 任一来源失败或字段缺席 = 对应数字显示「状态不可用」，不用 0 冒充。
++ * 手机端只读：建库、改设置、按库重建仍在电脑端；日记编辑也未在手机端提供。
++ */
++import { computed, onMounted, ref } from 'vue'
++
++import { apiRequest } from '../api/client'
++
++const emit = defineEmits<{
++  (event: 'close'): void
++  (event: 'open-gallery'): void
++}>()
++
++type SourceState = 'loading' | 'ready' | 'unavailable'
++
++interface ConversationIndexStatus {
++  messages?: number
++  chunks?: number
++  vectors?: number
++  pending_messages?: boolean
++}
++
++interface LibraryIndexStatus {
++  documents?: number
++  failed_documents?: number
++  chunks?: number
++  vectors?: number
++  missing_vectors?: number
++}
++
++interface LibraryRow {
++  library_id: string
++  name: string
++  index?: LibraryIndexStatus
++}
++
++interface DocumentRow {
++  doc_id: string
++  filename?: string
++  library_id?: string | null
++  ext?: string | null
++  content_type?: string | null
++  size?: number | null
++  status?: string
++  updated_at?: string | null
++}
++
++const EXCLUDED_LIBRARIES = ['diary', 'gallery']
++const UNAVAILABLE = '状态不可用'
++const PAGE_SIZE = 20
++
++const sources = ref<Record<'recall' | 'libraries' | 'files', SourceState>>({
++  recall: 'loading',
++  libraries: 'loading',
++  files: 'loading',
++})
++const conversationIndex = ref<ConversationIndexStatus | null>(null)
++const libraries = ref<LibraryRow[]>([])
++const documents = ref<DocumentRow[]>([])
++const libraryFilter = ref('')
++const visibleCount = ref(PAGE_SIZE)
++const refreshing = ref(false)
++const loadedOnce = ref(false)
++
++function numeric(value: unknown): number | null {
++  return typeof value === 'number' && Number.isFinite(value) ? value : null
++}
++
++function formatNumber(value: number | null): string {
++  return value === null ? UNAVAILABLE : value.toLocaleString('zh-CN')
++}
++
++function formatBytes(value: number | null): string {
++  if (value === null) return UNAVAILABLE
++  if (value < 1024) return `${value} B`
++  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
++  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`
++  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
++}
++
++function formatDate(value: string | null | undefined): string {
++  if (!value) return '—'
++  const date = new Date(value)
++  if (Number.isNaN(date.getTime())) return '—'
++  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
++}
++
++function statusLabel(status: string | undefined): string {
++  if (status === 'ready') return '已就绪'
++  if (status === 'failed') return '处理失败'
++  if (status === 'deleted') return '已删除'
++  return status || '未知'
++}
++
++function statusClass(status: string | undefined): string {
++  if (status === 'ready') return 'ok'
++  if (status === 'failed') return 'bad'
++  return 'muted'
++}
++
++async function loadRecall(): Promise<void> {
++  try {
++    const body = await apiRequest<{ conversation_index?: ConversationIndexStatus }>(
++      'GET', 'recall/status')
++    const index = body?.conversation_index
++    conversationIndex.value = index && typeof index === 'object' ? index : null
++    sources.value.recall = conversationIndex.value ? 'ready' : 'unavailable'
++  } catch {
++    conversationIndex.value = null
++    sources.value.recall = 'unavailable'
++  }
++}
++
++async function loadLibraries(): Promise<void> {
++  try {
++    const body = await apiRequest<{ libraries?: LibraryRow[] }>(
++      'GET', 'knowledge/libraries?include=index')
++    libraries.value = Array.isArray(body?.libraries) ? body.libraries : []
++    sources.value.libraries = 'ready'
++  } catch {
++    libraries.value = []
++    sources.value.libraries = 'unavailable'
++  }
++}
++
++async function loadFiles(): Promise<void> {
++  try {
++    const body = await apiRequest<{ documents?: DocumentRow[] }>('GET', 'knowledge/files')
++    documents.value = Array.isArray(body?.documents) ? body.documents : []
++    sources.value.files = 'ready'
++  } catch {
++    documents.value = []
++    sources.value.files = 'unavailable'
++  }
++}
++
++async function refresh(): Promise<void> {
++  if (refreshing.value) return
++  refreshing.value = true
++  sources.value = { recall: 'loading', libraries: 'loading', files: 'loading' }
++  await Promise.all([loadRecall(), loadLibraries(), loadFiles()])
++  refreshing.value = false
++  loadedOnce.value = true
++}
++
++const initialLoading = computed(() => refreshing.value && !loadedOnce.value)
++
++const failedSources = computed(() => {
++  const names: string[] = []
++  if (sources.value.recall === 'unavailable') names.push('对话原文索引')
++  if (sources.value.libraries === 'unavailable') names.push('知识库统计')
++  if (sources.value.files === 'unavailable') names.push('知识资料列表')
++  return names
++})
++const allFailed = computed(() => failedSources.value.length === 3)
++const partialFailed = computed(() =>
++  failedSources.value.length > 0 && failedSources.value.length < 3)
++
++const conversationMessages = computed(() =>
++  sources.value.recall === 'ready' ? numeric(conversationIndex.value?.messages) : null)
++const conversationChunks = computed(() =>
++  sources.value.recall === 'ready' ? numeric(conversationIndex.value?.chunks) : null)
++const conversationVectors = computed(() =>
++  sources.value.recall === 'ready' ? numeric(conversationIndex.value?.vectors) : null)
++const conversationPending = computed(() => Boolean(conversationIndex.value?.pending_messages))
++
++/** 可筛选/可统计的库（排除日记与图库）。 */
++const tableLibraries = computed(() =>
++  libraries.value.filter((lib) => !EXCLUDED_LIBRARIES.includes(String(lib.library_id))))
++
++const libraryNames = computed<Record<string, string>>(() => {
++  const map: Record<string, string> = {}
++  for (const lib of tableLibraries.value) map[lib.library_id] = lib.name
++  return map
++})
++
++const aggregate = computed<{
++  documents: number
++  failed: number
++  chunks: number
++  vectors: number
++  missing: number
++} | null>(() => {
++  if (sources.value.libraries !== 'ready') return null
++  const total = { documents: 0, failed: 0, chunks: 0, vectors: 0, missing: 0 }
++  let seen = false
++  for (const lib of tableLibraries.value) {
++    const index = lib.index
++    if (!index) continue
++    const docs = numeric(index.documents)
++    if (docs === null) continue
++    seen = true
++    total.documents += docs
++    total.failed += numeric(index.failed_documents) ?? 0
++    total.chunks += numeric(index.chunks) ?? 0
++    total.vectors += numeric(index.vectors) ?? 0
++    total.missing += numeric(index.missing_vectors) ?? 0
++  }
++  return seen ? total : null
++})
++
++const knowledgeBytes = computed<number | null>(() => {
++  if (sources.value.files !== 'ready') return null
++  const docs = documents.value.filter(
++    (doc) => !EXCLUDED_LIBRARIES.includes(String(doc.library_id || 'default')))
++  if (!docs.length) return 0
++  let total = 0
++  let known = 0
++  for (const doc of docs) {
++    const size = numeric(doc.size)
++    if (size === null) continue
++    total += size
++    known += 1
++  }
++  return known ? total : null
++})
++
++/** 防御性过滤：日记与图库永不进普通资料列表（服务端已过滤，这里双保险）。 */
++const visibleDocuments = computed(() => {
++  const filtered = documents.value.filter((doc) => {
++    const key = String(doc.library_id || 'default')
++    if (EXCLUDED_LIBRARIES.includes(key)) return false
++    if (libraryFilter.value && key !== libraryFilter.value) return false
++    return true
++  })
++  return filtered
++})
++const shownDocuments = computed(() => visibleDocuments.value.slice(0, visibleCount.value))
++const hasMore = computed(() => visibleDocuments.value.length > shownDocuments.value.length)
++const failedCount = computed(() =>
++  visibleDocuments.value.filter((doc) => doc.status === 'failed').length)
++
++function setLibraryFilter(libraryId: string): void {
++  libraryFilter.value = libraryId
++  visibleCount.value = PAGE_SIZE
++}
++
++function showMore(): void {
++  visibleCount.value += PAGE_SIZE
++}
++
++function openGallery(): void {
++  emit('open-gallery')
++}
++
++onMounted(() => {
++  void refresh()
++})
++</script>
++
++<template>
++  <div class="memory-shell" role="dialog" aria-label="记忆与知识" data-testid="memory-page">
++    <header class="memory-header">
++      <button class="icon-btn" type="button" aria-label="返回" @click="emit('close')">←</button>
++      <span class="memory-title">记忆与知识</span>
++      <button
++        class="memory-refresh"
++        type="button"
++        data-testid="memory-refresh"
++        :disabled="refreshing"
++        @click="refresh"
++      >{{ refreshing ? '刷新中…' : '刷新' }}</button>
++    </header>
++
++    <main class="memory-body">
++      <p class="memory-desc">
++        对话原文与知识资料的真实状态；数字来自服务器，接口不可用时显示「状态不可用」。
++      </p>
++
++      <div v-if="initialLoading" class="memory-loading" data-testid="memory-loading">
++        正在读取记忆状态…
++      </div>
++      <section v-else class="memory-stats" aria-label="记忆概览">
++        <article class="memory-stat" data-testid="memory-stat-messages">
++          <span class="stat-label">对话原文</span>
++          <span
++            v-if="conversationMessages === null"
++            class="stat-unavailable"
++            data-testid="memory-conversation-unavailable"
++          >{{ UNAVAILABLE }}</span>
++          <span v-else class="stat-value">
++            {{ formatNumber(conversationMessages) }}<small>条</small>
++          </span>
++          <span class="stat-sub">
++            <template v-if="conversationMessages !== null">
++              切块 {{ formatNumber(conversationChunks) }} 段 · 向量
++              {{ formatNumber(conversationVectors) }} 个
++            </template>
++            <template v-else>GET /recall/status 未返回 conversation_index</template>
++          </span>
++          <span v-if="conversationPending" class="stat-flag">有新消息待处理</span>
++        </article>
++
++        <article class="memory-stat" data-testid="memory-stat-documents">
++          <span class="stat-label">知识文档（已入库）</span>
++          <span v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</span>
++          <span v-else class="stat-value">{{ formatNumber(aggregate.documents) }}<small>件</small></span>
++          <span class="stat-sub">只统计已就绪的资料；不含日记与图库</span>
++        </article>
++
++        <article class="memory-stat" data-testid="memory-stat-chunks">
++          <span class="stat-label">片段 / 向量</span>
++          <span v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</span>
++          <span v-else class="stat-pairs">
++            <span><strong>{{ formatNumber(aggregate.chunks) }}</strong><small>段</small></span>
++            <span><strong>{{ formatNumber(aggregate.vectors) }}</strong><small>个向量</small></span>
++          </span>
++          <span class="stat-sub">已切块 / 已生成向量</span>
++        </article>
++
++        <article class="memory-stat" data-testid="memory-stat-pending">
++          <span class="stat-label">待补 / 失败</span>
++          <span v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</span>
++          <span v-else class="stat-pairs">
++            <span><strong :class="{ warn: aggregate.missing > 0 }">{{ formatNumber(aggregate.missing) }}</strong><small>待补</small></span>
++            <span><strong :class="{ warn: aggregate.failed > 0 }">{{ formatNumber(aggregate.failed) }}</strong><small>失败</small></span>
++          </span>
++          <span class="stat-sub">缺向量的片段 / 处理失败的资料</span>
++        </article>
++
++        <article class="memory-stat wide" data-testid="memory-stat-storage">
++          <span class="stat-label">存储占用</span>
++          <span v-if="knowledgeBytes === null" class="stat-unavailable">{{ UNAVAILABLE }}</span>
++          <span v-else class="stat-value">{{ formatBytes(knowledgeBytes) }}</span>
++          <span class="stat-sub">知识资料原件（不含日记与图库；图库占用在图库页查看）</span>
++        </article>
++      </section>
++
++      <div
++        v-if="partialFailed"
++        class="memory-banner"
++        data-testid="memory-partial-failure"
++      >
++        <span>部分数据暂时不可用：{{ failedSources.join('、') }}，对应数字已显示「状态不可用」。</span>
++        <button type="button" :disabled="refreshing" @click="refresh">重试</button>
++      </div>
++      <div
++        v-else-if="allFailed"
++        class="memory-banner"
++        data-testid="memory-load-failure"
++      >
++        <span>记忆状态读取失败：请确认后端可达后重试（不会用 0 冒充数据）。</span>
++        <button type="button" :disabled="refreshing" @click="refresh">重试</button>
++      </div>
++
++      <section class="memory-entries" aria-label="相关入口">
++        <button class="memory-entry" type="button" data-testid="memory-gallery-entry" @click="openGallery">
++          <strong>图库</strong>
++          <small>收藏与导入的图片单独管理，不混进资料列表</small>
++          <span>进入图库 →</span>
++        </button>
++        <div class="memory-entry static" data-testid="memory-diary-entry">
++          <strong>日记</strong>
++          <small>每天写下的内容单独成库；手机端暂不提供日记编辑</small>
++          <span class="muted">请在电脑端打开日记 →</span>
++        </div>
++      </section>
++
++      <section class="memory-files" aria-label="知识资料">
++        <div class="files-head">
++          <h2>知识资料</h2>
++          <span v-if="sources.files === 'ready'" class="files-count">
++            共 {{ visibleDocuments.length }} 条<template v-if="hasMore">，显示前 {{ shownDocuments.length }} 条</template>
++          </span>
++        </div>
++
++        <div v-if="tableLibraries.length" class="library-chips" data-no-swipe>
++          <button
++            type="button"
++            class="chip"
++            :class="{ active: libraryFilter === '' }"
++            @click="setLibraryFilter('')"
++          >全部</button>
++          <button
++            v-for="lib in tableLibraries"
++            :key="lib.library_id"
++            type="button"
++            class="chip"
++            :class="{ active: libraryFilter === lib.library_id }"
++            :data-testid="`memory-filter-${lib.library_id}`"
++            @click="setLibraryFilter(lib.library_id)"
++          >{{ lib.name }}</button>
++        </div>
++
++        <p v-if="sources.files === 'loading'" class="files-hint">正在读取知识资料…</p>
++        <div v-else-if="sources.files === 'unavailable'" class="files-hint" data-testid="memory-files-unavailable">
++          知识资料读取失败：请确认后端可达后重试。
++          <button type="button" :disabled="refreshing" @click="refresh">重试</button>
++        </div>
++        <p v-else-if="!visibleDocuments.length" class="files-hint" data-testid="memory-files-empty">
++          {{ libraryFilter ? '这个知识库里还没有资料。' : '还没有知识资料；上传入口在电脑端。' }}
++        </p>
++        <template v-else>
++          <p v-if="failedCount" class="files-warn" data-testid="memory-files-failed">
++            有 {{ failedCount }} 件资料处理失败，已在状态列标出。
++          </p>
++          <ul class="file-list">
++            <li
++              v-for="doc in shownDocuments"
++              :key="doc.doc_id"
++              class="file-row"
++              data-testid="memory-file-item"
++            >
++              <div class="file-main">
++                <span class="file-name" :title="doc.filename || doc.doc_id">
++                  {{ doc.filename || doc.doc_id }}
++                </span>
++                <span class="file-meta">
++                  {{ libraryNames[String(doc.library_id || 'default')] || '默认知识库' }}
++                  · {{ formatBytes(numeric(doc.size)) }}
++                  · {{ formatDate(doc.updated_at) }}
++                </span>
++              </div>
++              <span class="file-status" :class="statusClass(doc.status)">
++                {{ statusLabel(doc.status) }}
++              </span>
++            </li>
++          </ul>
++          <button v-if="hasMore" class="files-more" type="button" @click="showMore">
++            显示更多（剩余 {{ visibleDocuments.length - shownDocuments.length }} 条）
++          </button>
++        </template>
++      </section>
++
++      <p class="memory-note">
++        手机端只读：建库、修改库设置、上传资料与按库重建仍在电脑端。
++      </p>
++    </main>
++  </div>
++</template>
++
++<style scoped>
++.memory-shell {
++  position: fixed;
++  inset: 0;
++  /* 低于图库覆盖层（75），从记忆页进入图库时图库在上；关闭后回到记忆页 */
++  z-index: 73;
++  display: flex;
++  flex-direction: column;
++  padding-top: var(--safe-top);
++  background:
++    radial-gradient(110% 46% at 100% 0%, rgba(236, 127, 107, 0.10), transparent 62%),
++    linear-gradient(180deg, var(--plum-deep), var(--bg));
++}
++
++.memory-header {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 8px 10px;
++  border-bottom: 1px solid var(--border);
++}
++
++.memory-title {
++  flex: 1;
++  font-size: 17px;
++  font-weight: 600;
++}
++
++.memory-refresh {
++  padding: 6px 12px;
++  border-radius: 9px;
++  border: 1px solid var(--border);
++  color: var(--text-dim);
++  font-size: 12.5px;
++}
++
++.memory-refresh:disabled {
++  opacity: 0.5;
++}
++
++.memory-body {
++  flex: 1;
++  min-height: 0;
++  overflow-y: auto;
++  padding: 12px 12px calc(20px + var(--safe-bottom));
++  display: flex;
++  flex-direction: column;
++  gap: 10px;
++}
++
++.memory-desc {
++  margin: 0;
++  font-size: 12px;
++  line-height: 1.6;
++  color: var(--text-dim);
++}
++
++.memory-loading {
++  padding: 22px 12px;
++  text-align: center;
++  font-size: 12.5px;
++  color: var(--text-dim);
++  border: 1px dashed var(--border);
++  border-radius: 12px;
++}
++
++.memory-stats {
++  display: grid;
++  grid-template-columns: repeat(2, minmax(0, 1fr));
++  gap: 8px;
++}
++
++.memory-stat {
++  display: flex;
++  flex-direction: column;
++  gap: 3px;
++  min-width: 0;
++  padding: 10px 12px;
++  border-radius: 12px;
++  border: 1px solid var(--border);
++  background: var(--panel);
++}
++
++.memory-stat.wide {
++  grid-column: 1 / -1;
++}
++
++.memory-stat::before {
++  content: '';
++  width: 20px;
++  height: 2px;
++  border-radius: 2px;
++  background: var(--accent-warm);
++  margin-bottom: 2px;
++}
++
++.stat-label {
++  font-size: 11.5px;
++  color: var(--text-dim);
++}
++
++.stat-value {
++  font-size: 22px;
++  font-weight: 700;
++  line-height: 1.2;
++  font-variant-numeric: tabular-nums;
++}
++
++.stat-value small,
++.stat-pairs small {
++  margin-left: 3px;
++  font-size: 11px;
++  font-weight: 400;
++  color: var(--text-dim);
++}
++
++.stat-pairs {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 12px;
++  font-size: 18px;
++  font-variant-numeric: tabular-nums;
++}
++
++.stat-pairs strong {
++  font-size: 19px;
++}
++
++.stat-pairs .warn,
++.stat-sub .warn {
++  color: var(--warn);
++}
++
++.stat-sub {
++  font-size: 11px;
++  line-height: 1.45;
++  color: var(--text-dim);
++}
++
++.stat-unavailable {
++  font-size: 14px;
++  font-weight: 600;
++  color: var(--warn);
++}
++
++.stat-flag {
++  align-self: flex-start;
++  font-size: 11px;
++  color: var(--accent-warm);
++}
++
++.memory-banner {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 8px 10px;
++  border-radius: 10px;
++  border: 1px solid rgba(232, 189, 133, 0.32);
++  background: rgba(232, 189, 133, 0.10);
++  color: var(--warn);
++  font-size: 12px;
++}
++
++.memory-banner button,
++.files-hint button {
++  flex: none;
++  padding: 3px 10px;
++  border-radius: 8px;
++  border: 1px solid var(--border);
++  color: var(--text);
++  font-size: 11.5px;
++}
++
++.memory-entries {
++  display: grid;
++  grid-template-columns: repeat(2, minmax(0, 1fr));
++  gap: 8px;
++}
++
++.memory-entry {
++  display: flex;
++  flex-direction: column;
++  align-items: flex-start;
++  gap: 2px;
++  padding: 10px 12px;
++  text-align: left;
++  border-radius: 12px;
++  border: 1px solid var(--border);
++  background: var(--panel);
++  color: var(--text);
++}
++
++.memory-entry strong {
++  font-size: 13.5px;
++}
++
++.memory-entry small {
++  font-size: 11px;
++  line-height: 1.45;
++  color: var(--text-dim);
++}
++
++.memory-entry span {
++  margin-top: 2px;
++  font-size: 11.5px;
++  color: var(--accent-warm);
++}
++
++.memory-entry.static span.muted {
++  color: var(--text-faint);
++}
++
++.memory-entry:active {
++  background: var(--panel-2);
++}
++
++.memory-files {
++  display: flex;
++  flex-direction: column;
++  gap: 8px;
++  padding: 10px 12px 12px;
++  border-radius: 12px;
++  border: 1px solid var(--border);
++  background: var(--panel);
++}
++
++.files-head {
++  display: flex;
++  align-items: baseline;
++  justify-content: space-between;
++  gap: 8px;
++}
++
++.files-head h2 {
++  margin: 0;
++  font-size: 14px;
++  font-weight: 600;
++}
++
++.files-count {
++  font-size: 11px;
++  color: var(--text-faint);
++}
++
++.library-chips {
++  display: flex;
++  gap: 6px;
++  overflow-x: auto;
++  padding-bottom: 2px;
++}
++
++.chip {
++  flex: none;
++  padding: 4px 10px;
++  border-radius: 99px;
++  border: 1px solid var(--border);
++  color: var(--text-dim);
++  font-size: 12px;
++}
++
++.chip.active {
++  border-color: var(--accent-warm);
++  color: var(--accent-warm);
++  background: rgba(236, 127, 107, 0.10);
++}
++
++.files-hint,
++.files-warn {
++  margin: 0;
++  font-size: 12px;
++  line-height: 1.6;
++  color: var(--text-dim);
++}
++
++.files-warn {
++  color: var(--warn);
++}
++
++.file-list {
++  list-style: none;
++  margin: 0;
++  padding: 0;
++  display: flex;
++  flex-direction: column;
++}
++
++.file-row {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  padding: 8px 0;
++  border-bottom: 1px dashed var(--border-soft);
++}
++
++.file-row:last-child {
++  border-bottom: none;
++}
++
++.file-main {
++  flex: 1;
++  min-width: 0;
++  display: flex;
++  flex-direction: column;
++  gap: 1px;
++}
++
++.file-name {
++  font-size: 13px;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.file-meta {
++  font-size: 10.5px;
++  color: var(--text-faint);
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.file-status {
++  flex: none;
++  padding: 1px 7px;
++  border-radius: 99px;
++  font-size: 10.5px;
++  border: 1px solid var(--border);
++  color: var(--text-dim);
++}
++
++.file-status.ok {
++  border-color: rgba(127, 206, 159, 0.4);
++  color: var(--ok);
++}
++
++.file-status.bad {
++  border-color: rgba(240, 129, 150, 0.42);
++  color: var(--danger);
++}
++
++.files-more {
++  align-self: center;
++  padding: 6px 14px;
++  border-radius: 99px;
++  border: 1px solid var(--border);
++  color: var(--text-dim);
++  font-size: 12px;
++}
++
++.memory-note {
++  margin: 0;
++  font-size: 11.5px;
++  line-height: 1.6;
++  color: var(--text-faint);
++}
++</style>
 diff --git a/mobile/src/views/MineView.vue b/mobile/src/views/MineView.vue
 new file mode 100644
 index 0000000..46f0fde
@@ -27988,6 +28832,147 @@ index 0000000..46e83a1
 +  it('is false for unusable measurements', () => {
 +    expect(isKeyboardOpen(0, 0)).toBe(false)
 +    expect(isKeyboardOpen(Number.NaN, 500)).toBe(false)
++  })
++})
+diff --git a/mobile/tests/memory-view.test.ts b/mobile/tests/memory-view.test.ts
+new file mode 100644
+index 0000000..8b54678
+--- /dev/null
++++ b/mobile/tests/memory-view.test.ts
+@@ -0,0 +1,135 @@
++// @vitest-environment jsdom
++
++import { createApp, nextTick } from 'vue'
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++
++/**
++ * 安卓记忆页：数字卡来自真实接口形状；接口失败/字段缺失 = 状态不可用；
++ * 日记与图库不混进资料列表；图库入口可用，日记明确手机端不提供编辑。
++ */
++
++const api = vi.hoisted(() => ({ apiRequest: vi.fn() }))
++
++vi.mock('../src/api/client', () => ({
++  apiRequest: api.apiRequest,
++  ApiError: class ApiError extends Error {},
++}))
++
++import MemoryView from '../src/views/MemoryView.vue'
++
++const RECALL = {
++  conversation_index: { messages: 128, chunks: 300, vectors: 296, pending_messages: true },
++}
++const LIBRARIES = {
++  libraries: [
++    { library_id: 'default', name: '默认知识库', index: { documents: 2, failed_documents: 1, chunks: 20, vectors: 18, missing_vectors: 2 } },
++    { library_id: 'proj', name: '项目资料', index: { documents: 1, failed_documents: 0, chunks: 8, vectors: 8, missing_vectors: 0 } },
++    { library_id: 'diary', name: '日记', index: { documents: 9, chunks: 9, vectors: 9 } },
++    { library_id: 'gallery', name: '图库', index: { documents: 7, chunks: 7, vectors: 7 } },
++  ],
++}
++const FILES = {
++  documents: [
++    { doc_id: 'd1', filename: '手册.pdf', library_id: 'default', size: 2048, status: 'ready', updated_at: '2026-12-01T10:00:00+08:00' },
++    { doc_id: 'd2', filename: '坏文件.md', library_id: 'default', size: 1024, status: 'failed', updated_at: '2026-12-02T10:00:00+08:00' },
++    { doc_id: 'd3', filename: '周报.md', library_id: 'proj', size: 512, status: 'ready', updated_at: '2026-12-03T10:00:00+08:00' },
++    { doc_id: 'd4', filename: '日记条目', library_id: 'diary', size: 99999, status: 'ready' },
++    { doc_id: 'd5', filename: '相册图', library_id: 'gallery', size: 88888, status: 'ready' },
++  ],
++}
++
++async function flush(): Promise<void> {
++  for (let index = 0; index < 10; index += 1) await Promise.resolve()
++  await nextTick()
++}
++
++function mount(): HTMLElement {
++  const host = document.createElement('div')
++  document.body.appendChild(host)
++  createApp(MemoryView).mount(host)
++  return host
++}
++
++beforeEach(() => {
++  document.body.innerHTML = ''
++  api.apiRequest.mockReset()
++  api.apiRequest.mockImplementation(async (_method: string, path: string) => {
++    if (path.startsWith('recall/status')) return RECALL
++    if (path.startsWith('knowledge/libraries')) return LIBRARIES
++    if (path.startsWith('knowledge/files')) return FILES
++    throw new Error(`unexpected path ${path}`)
++  })
++})
++
++describe('MemoryView 数字卡与资料列表', () => {
++  it('按真实数据汇总，排除日记与图库，并给出可解释口径', async () => {
++    const host = mount()
++    await flush()
++
++    expect(host.querySelector('[data-testid="memory-stat-messages"]')?.textContent).toContain('128')
++    // 只算 default + proj 的已入库文档（2 + 1）
++    const docs = host.querySelector('[data-testid="memory-stat-documents"]')?.textContent ?? ''
++    expect(docs).toContain('3')
++    expect(docs).toContain('已入库')
++    expect(host.querySelector('[data-testid="memory-stat-pending"]')?.textContent).toContain('2')
++    // 存储只算知识资料原件（2048 + 1024 + 512 = 3.5 KB），不含日记/图库
++    expect(host.querySelector('[data-testid="memory-stat-storage"]')?.textContent).toContain('3.5 KB')
++
++    const files = [...host.querySelectorAll('[data-testid="memory-file-item"]')]
++      .map((item) => item.textContent ?? '')
++    expect(files).toHaveLength(3)
++    expect(files.join(' ')).not.toContain('日记条目')
++    expect(files.join(' ')).not.toContain('相册图')
++    expect(files.join(' ')).toContain('坏文件.md')
++  })
++
++  it('按库筛选只显示该库资料；空库给出空状态', async () => {
++    const host = mount()
++    await flush()
++
++    ;(host.querySelector('[data-testid="memory-filter-proj"]') as HTMLElement).click()
++    await flush()
++    const names = [...host.querySelectorAll('[data-testid="memory-file-item"] .file-name')]
++      .map((item) => item.textContent?.trim())
++    expect(names).toEqual(['周报.md'])
++  })
++
++  it('图库入口可点，日记入口说明手机端暂不提供编辑', async () => {
++    const host = mount()
++    await flush()
++    const diary = host.querySelector('[data-testid="memory-diary-entry"]')?.textContent ?? ''
++    expect(diary).toContain('手机端暂不提供日记编辑')
++    expect(host.querySelector('[data-testid="memory-diary-entry"]')?.tagName).toBe('DIV')
++    expect(host.querySelector('[data-testid="memory-gallery-entry"]')?.tagName).toBe('BUTTON')
++  })
++
++  it('接口失败显示状态不可用与可重试提示，不用 0 冒充', async () => {
++    api.apiRequest.mockImplementation(async (_method: string, path: string) => {
++      if (path.startsWith('recall/status')) throw new Error('network')
++      if (path.startsWith('knowledge/libraries')) return LIBRARIES
++      if (path.startsWith('knowledge/files')) throw new Error('network')
++      return {}
++    })
++    const host = mount()
++    await flush()
++
++    expect(host.querySelector('[data-testid="memory-partial-failure"]')?.textContent)
++      .toContain('对话原文索引')
++    expect(host.querySelector('[data-testid="memory-stat-messages"]')?.textContent)
++      .toContain('状态不可用')
++    expect(host.querySelector('[data-testid="memory-files-unavailable"]')).not.toBeNull()
++    // 成功的知识库统计仍显示，不因部分失败整页清空
++    expect(host.querySelector('[data-testid="memory-stat-documents"]')?.textContent).toContain('3')
++  })
++
++  it('全部失败时给整页失败态，不显示假数字', async () => {
++    api.apiRequest.mockRejectedValue(new Error('down'))
++    const host = mount()
++    await flush()
++
++    expect(host.querySelector('[data-testid="memory-load-failure"]')).not.toBeNull()
++    const text = host.textContent ?? ''
++    expect(text).toContain('状态不可用')
++    expect(host.querySelector('[data-testid="memory-file-item"]')).toBeNull()
 +  })
 +})
 diff --git a/mobile/tests/mine-view.test.ts b/mobile/tests/mine-view.test.ts

@@ -173,10 +173,11 @@ describe('SettingsConnectionPage 连接档案', () => {
       const url = String(input)
       if (url.includes('/identity')) return Promise.resolve(jsonResponse({ server_id: 'srv-shared' }))
       if (url.endsWith('/config')) {
-        return Promise.resolve(new Response(
-          'Error occurred while trying to proxy: a.test/config',
-          { status: 500 },
-        ))
+        // Vite 代理连不上后端时的真实响应：HTTP 500 + 空体（text/plain）
+        return Promise.resolve(new Response('', {
+          status: 500,
+          headers: { 'Content-Type': 'text/plain' },
+        }))
       }
       return Promise.resolve(jsonResponse({}))
     })

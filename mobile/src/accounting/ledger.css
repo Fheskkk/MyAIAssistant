@@ -37,7 +37,8 @@
   padding-top: var(--safe-top);
 }
 
-.ledger-root button { color: inherit; }
+/* 按钮颜色交给各自语义类（.l-primary-btn/.l-fab/.l-text-btn）与全局
+   `button { color: inherit }`；这里不再覆盖，否则会盖掉主按钮的深色前景。 */
 .ledger-root input,
 .ledger-root select {
   background: var(--l-surface-variant);

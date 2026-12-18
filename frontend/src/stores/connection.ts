@@ -427,34 +427,51 @@ export interface ProbeReport {
 const UPSTREAM_ERROR_RE =
   /error occurred while trying to proxy|proxy error|econnrefused|econnreset|ehostunreach|enotfound|etimedout|socket hang up/i
 
+interface ProbeBody {
+  /** 服务端 detail/error 文案；非 JSON 时为截断后的原文；空体为空串。 */
+  reason: string
+  /** 响应体是 JSON（含空对象）。 */
+  json: boolean
+  /** 响应体为空。 */
+  empty: boolean
+  /** JSON 里带非空 detail/error 文案。 */
+  hasDetail: boolean
+}
+
 /**
  * 上游不可达判定：HTTP 响应来自代理/网关，而不是后端本身。
  * - 5xx 且文案命中代理/网络错误特征；
+ * - 5xx 且响应体为空或非 JSON、没有后端 detail（Vite 代理失败实测就是
+ *   HTTP 500 + 空 text/plain，旧分支按 502/504 判断会漏）；
  * - 502/504 且没有服务端说明（网关没拿到上游响应）。
- * 后端自己的 5xx（带 detail/error）仍按「后端返回错误」展示，避免误判。
+ * 后端自己的 5xx（JSON 带 detail/error，或 JSON 空对象）仍按「后端返回错误」
+ * 展示，避免误判。
  */
-function looksLikeUpstreamFailure(status: number, reason: string): boolean {
+function looksLikeUpstreamFailure(status: number, body: ProbeBody): boolean {
   if (status < 500) return false
-  if (UPSTREAM_ERROR_RE.test(reason)) return true
-  return (status === 502 || status === 504) && !reason
+  if (UPSTREAM_ERROR_RE.test(body.reason)) return true
+  if (body.empty || !body.json) return !body.hasDetail
+  return (status === 502 || status === 504) && !body.hasDetail
 }
 
-
-async function readProbeReason(response: Response): Promise<string> {
+async function readProbeBody(response: Response): Promise<ProbeBody> {
   try {
     const text = (await response.text()).slice(0, 300)
-    if (!text) return ''
+    if (!text) return { reason: '', json: false, empty: true, hasDetail: false }
     try {
       const body = JSON.parse(text) as { detail?: unknown; error?: unknown }
       for (const value of [body?.detail, body?.error]) {
-        if (typeof value === 'string' && value.trim()) return value.trim()
+        if (typeof value === 'string' && value.trim()) {
+          return { reason: value.trim(), json: true, empty: false, hasDetail: true }
+        }
       }
+      return { reason: '', json: true, empty: false, hasDetail: false }
     } catch {
       /* 非 JSON 体：原样截断返回，便于用户判断（如网关 HTML） */
+      return { reason: text.trim(), json: false, empty: false, hasDetail: false }
     }
-    return text.trim()
   } catch {
-    return ''
+    return { reason: '', json: false, empty: true, hasDetail: false }
   }
 }
 
@@ -472,19 +489,19 @@ export async function probeProfile(profileId: string): Promise<ProbeReport> {
       headers: Object.keys(headers).length ? headers : undefined,
     })
     if (response.ok) return { result: 'connected', status: response.status }
-    const reason = await readProbeReason(response)
-    if (looksLikeUpstreamFailure(response.status, reason)) {
+    const body = await readProbeBody(response)
+    if (looksLikeUpstreamFailure(response.status, body)) {
       return {
         result: 'unreachable',
         status: response.status,
-        reason: reason || undefined,
+        reason: body.reason || undefined,
         upstreamUnreachable: true,
       }
     }
     return {
       result: response.status === 401 ? 'auth-failed' : 'unreachable',
       status: response.status,
-      reason: reason || undefined,
+      reason: body.reason || undefined,
     }
   } catch (error) {
     return {

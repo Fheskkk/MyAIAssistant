@@ -1,0 +1,22 @@
+{
+  "320": {
+    "found": true,
+    "label": "记一笔",
+    "color": "rgb(51, 20, 31)",
+    "background": "rgb(227, 166, 192)",
+    "contrast": 8.31,
+    "width": 82,
+    "fullyVisible": true,
+    "pageScrollWidth": 320
+  },
+  "360": {
+    "found": true,
+    "label": "记一笔",
+    "color": "rgb(51, 20, 31)",
+    "background": "rgb(227, 166, 192)",
+    "contrast": 8.31,
+    "width": 82,
+    "fullyVisible": true,
+    "pageScrollWidth": 360
+  }
+}

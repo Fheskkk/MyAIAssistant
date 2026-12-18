@@ -74,7 +74,18 @@ describe('probeProfile 报告', () => {
     expect(report.upstreamUnreachable).toBeFalsy()
   })
 
-  it('代理返回 500 时识别为上游不可达', async () => {
+  it('代理返回 500 且响应体为空时识别为上游不可达（Vite 实测行为）', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response(500, '')))
+
+    const report = await probeProfile(PROFILE.id)
+
+    expect(report.result).toBe('unreachable')
+    expect(report.status).toBe(500)
+    expect(report.upstreamUnreachable).toBe(true)
+    expect(report.reason).toBeUndefined()
+  })
+
+  it('代理返回 500 且响应体是非 JSON 文本时识别为上游不可达', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => response(
       500,
       'Error occurred while trying to proxy: assistant.test/config',
@@ -86,6 +97,16 @@ describe('probeProfile 报告', () => {
     expect(report.status).toBe(500)
     expect(report.upstreamUnreachable).toBe(true)
     expect(report.reason).toContain('proxy')
+  })
+
+  it('后端 500 返回 JSON 但没有 detail 时仍按后端错误处理', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response(500, '{}')))
+
+    const report = await probeProfile(PROFILE.id)
+
+    expect(report.result).toBe('unreachable')
+    expect(report.status).toBe(500)
+    expect(report.upstreamUnreachable).toBeFalsy()
   })
 
   it('网关 502 且无服务端说明时识别为上游不可达', async () => {
