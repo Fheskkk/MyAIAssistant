@@ -68,6 +68,15 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         # 图片）走 caption-then-embed 支路（_ingest_kb_image）；其余类型
         # 走 file_parser 三档路由。
         filename = str(file.filename or "")
+        # 音视频闸（A9a）：解析前拦下，返回 415 + 明确文案，不给 file_parser
+        # 把容器降级成乱码资料入库的机会（此前是静默错误数据）。
+        from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
+
+        if is_media_upload(filename, content):
+            return JSONResponse(
+                {"error": "unsupported_media", "detail": UNSUPPORTED_MEDIA_MESSAGE},
+                status_code=415,
+            )
         _stem, _dot, _ext = filename.rpartition(".")
         from src.storage.assets import sniff_image_ext # 魔数表单点（纯函数）
         sniffed = sniff_image_ext(content)
@@ -217,11 +226,38 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     # ------------------------------------------------- /knowledge/libraries 逻辑库
     @app.get("/knowledge/libraries")
-    async def knowledge_libraries() -> JSONResponse:
-        """逻辑知识库清单与逐库生效方案（配置装载，不触库）。"""
+    async def knowledge_libraries(include: str | None = None,
+                                  include_archived: int = 0) -> JSONResponse:
+        """逻辑知识库清单与逐库生效方案。
+
+        A9a 起：注入了库实体面时改读 `LibraryService`（响应**只增键**：
+        `name/description/type/type_label/builtin/source_kind/status/created_at/
+        updated_at/revision`，`retrieval`/`generation`/`ai_access` 与
+        `default_library_id`/`count` 逐字不变；`?include=index` 才附带 `index`
+        ——避免每次列表都做逐库聚合查询）。库实体面缺席时沿用配置装载（旧行为）。
+        """
         from dataclasses import asdict
 
         from src.knowledge.config import load_library_plans
+
+        service = getattr(web, "_library_service", None)
+        if service is not None:
+            wanted = {
+                part.strip() for part in str(include or "").split(",") if part.strip()
+            }
+            try:
+                body = await asyncio.to_thread(
+                    service.list_libraries,
+                    include_index="index" in wanted,
+                    include_archived=bool(include_archived),
+                )
+            except Exception as exc:  # noqa: BLE001 — 库实体面失败明确降级
+                logger.warning("知识库清单读取失败：{}", exc.__class__.__name__)
+                return JSONResponse(
+                    {"error": "catalog_unavailable", "detail": "知识库清单读取失败"},
+                    status_code=503,
+                )
+            return JSONResponse(body)
 
         try:
             plans = await asyncio.to_thread(load_library_plans)
@@ -264,12 +300,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         def _knowledge_failure_status(kind: str | None) -> int:
             return {
                 "unsupported": 415,
+                "unsupported_media": 415,
                 "empty_text": 422,
                 "parse_failed": 422,
                 "asset_store_missing": 503,
                 "storage_failed": 503,
                 "pg_failed": 503,
                 "invalid_library": 400,
+                "library_type_mismatch": 400,
                 "library_readonly": 403,
             }.get(str(kind or ""), 400)
 

@@ -55,12 +55,19 @@ _TABLES = (
     "projection_offsets",
     "conversations",
     "conversation_messages",
-    # FK 顺序：向量空间必须先于向量/任务表；文档必须先于版本/chunk。
+    # FK 顺序：向量空间必须先于向量/任务表；库实体先于逐库作业与图库表；
+    # 文档必须先于版本/chunk 与图库条目（条目引用文档）。
     "vector_spaces",
+    "knowledge_libraries",
     "knowledge_documents",
     "knowledge_document_versions",
     "knowledge_chunks",
     "knowledge_chunk_vectors",
+    "knowledge_index_jobs",
+    "knowledge_gallery_albums",
+    "knowledge_gallery_tags",
+    "knowledge_gallery_items",
+    "knowledge_gallery_item_tags",
     "vector_space_jobs",
     "retrieval_settings",
     "agent_runs",

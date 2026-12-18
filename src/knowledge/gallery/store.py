@@ -1,0 +1,560 @@
+"""knowledge/gallery/store.py ——图库条目/相册/标签/最近删除的 PostgreSQL 读写面。
+
+我是：``knowledge_gallery_items`` / ``_albums`` / ``_tags`` / ``_item_tags`` 四张表
+与图库相关 ``knowledge_documents`` 状态位的唯一 SQL 落点。
+我不是：caption 生成（adapters 的 vision 面）、切块与向量（``knowledge.writes``）、
+库类型判决（``catalog.service``）。
+
+图库条目 = ``knowledge_documents`` 行（``modality='image'``，正文是 caption）
++ 本模块的 1:1 侧表；原件只存 ``asset_id`` 引用，不复制字节。
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+
+from src.common.library import DEFAULT_LIBRARY_ID, GALLERY_LIBRARY_ID
+
+_SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def new_id(prefix: str) -> str:
+    """图库条目/相册/标签的业务 ID（``alb_``/``tag_``/``kjob_`` 同风格）。"""
+    return f"{prefix}_{secrets.token_hex(6)}"
+
+
+def normalize_names(values) -> list[str]:
+    """标签名归一：字符串（逗号/顿号分隔）或列表 → 去空白、去重、保序。"""
+    if values is None:
+        return []
+    if isinstance(values, str):
+        parts = re.split(r"[,，、;；]", values)
+    else:
+        try:
+            parts = [str(item) for item in values]
+        except TypeError:
+            return []
+    out: list[str] = []
+    for part in parts:
+        text = str(part or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+_ITEM_SELECT = """
+    SELECT i.doc_id, i.library_id, i.asset_id, i.album_id, a.name AS album_name,
+           i.title, i.note, i.width, i.height, i.source, i.deleted_at,
+           i.created_at, i.updated_at,
+           d.filename, d.size, d.sha256, d.status,
+           COALESCE((
+               SELECT v.text FROM knowledge_document_versions v
+               WHERE v.doc_id = i.doc_id ORDER BY v.version DESC LIMIT 1
+           ), '') AS caption
+    FROM knowledge_gallery_items i
+    JOIN knowledge_documents d ON d.doc_id = i.doc_id
+    LEFT JOIN knowledge_gallery_albums a ON a.album_id = i.album_id
+"""
+
+_ITEM_KEYS = (
+    "doc_id", "library_id", "asset_id", "album_id", "album_name", "title", "note",
+    "width", "height", "source", "deleted_at", "created_at", "updated_at",
+    "filename", "size", "sha256", "status", "caption",
+)
+
+
+def _iso(value):
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def _item(row, tags=None) -> dict:
+    item = dict(zip(_ITEM_KEYS, row))
+    for key in ("deleted_at", "created_at", "updated_at"):
+        item[key] = _iso(item.get(key))
+    caption = str(item.pop("caption") or "")
+    item["caption_preview"] = caption[:200]
+    item["modality"] = "image"
+    item["url"] = f"/assets/{item['asset_id']}" if item.get("asset_id") else None
+    item["tags"] = list(tags or [])
+    item["size"] = int(item.get("size") or 0)
+    return item
+
+
+def _album(row) -> dict:
+    return {
+        "album_id": str(row[0]),
+        "library_id": str(row[1] or GALLERY_LIBRARY_ID),
+        "name": str(row[2]),
+        "sort_order": int(row[3] or 0),
+        "item_count": int(row[4] or 0),
+        "created_at": _iso(row[5]),
+        "updated_at": _iso(row[6]),
+    }
+
+
+def _tag(row) -> dict:
+    return {
+        "tag_id": str(row[0]),
+        "library_id": str(row[1] or GALLERY_LIBRARY_ID),
+        "name": str(row[2]),
+        "item_count": int(row[3] or 0),
+        "created_at": _iso(row[4]),
+    }
+
+
+class GalleryStore:
+    """图库四表的 PG 读写（无业务判决、无 caption）。"""
+
+    def __init__(self, dsn: str, *, schema: str = "public") -> None:
+        if not _SCHEMA_RE.fullmatch(schema):
+            raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
+        self.dsn = dsn
+        self.schema = schema
+
+    def _connect(self):
+        import psycopg
+
+        conn = psycopg.connect(self.dsn)
+        conn.execute(f'SET search_path TO "{self.schema}"')
+        return conn
+
+    # ------------------------------------------------------------- 相册
+
+    def list_albums(self, library_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.album_id, a.library_id, a.name, a.sort_order,
+                       (SELECT count(*) FROM knowledge_gallery_items i
+                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL),
+                       a.created_at, a.updated_at
+                FROM knowledge_gallery_albums a
+                WHERE a.library_id = %s
+                ORDER BY a.sort_order, a.name
+                """,
+                (str(library_id),),
+            ).fetchall()
+        return [_album(row) for row in rows]
+
+    def get_album(self, library_id: str, album_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT a.album_id, a.library_id, a.name, a.sort_order,
+                       (SELECT count(*) FROM knowledge_gallery_items i
+                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL),
+                       a.created_at, a.updated_at
+                FROM knowledge_gallery_albums a
+                WHERE a.library_id = %s AND a.album_id = %s
+                """,
+                (str(library_id), str(album_id)),
+            ).fetchone()
+        return _album(row) if row is not None else None
+
+    def create_album(self, library_id: str, album_id: str, name: str,
+                     sort_order: int = 0) -> dict:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO knowledge_gallery_albums(
+                    album_id, library_id, name, sort_order
+                ) VALUES (%s, %s, %s, %s)
+                """,
+                (album_id, str(library_id), name, int(sort_order)),
+            )
+        return self.get_album(library_id, album_id) or {}
+
+    def update_album(self, library_id: str, album_id: str, fields: dict) -> dict | None:
+        assignments = [f"{key} = %s" for key in fields]
+        params = list(fields.values()) + [str(library_id), str(album_id)]
+        assignments.append("updated_at = now()")
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE knowledge_gallery_albums SET {', '.join(assignments)} "
+                "WHERE library_id = %s AND album_id = %s",
+                tuple(params),
+            )
+        return self.get_album(library_id, album_id)
+
+    def delete_album(self, library_id: str, album_id: str) -> int:
+        """删相册：条目回到「未整理」（``album_id = NULL``），不删图。"""
+        with self._connect() as conn:
+            with conn.transaction():
+                row = conn.execute(
+                    "SELECT album_id FROM knowledge_gallery_albums "
+                    "WHERE library_id = %s AND album_id = %s",
+                    (str(library_id), str(album_id)),
+                ).fetchone()
+                if row is None:
+                    return -1
+                unfiled = conn.execute(
+                    "UPDATE knowledge_gallery_items SET album_id = NULL, updated_at = now() "
+                    "WHERE library_id = %s AND album_id = %s RETURNING doc_id",
+                    (str(library_id), str(album_id)),
+                ).fetchall()
+                conn.execute(
+                    "DELETE FROM knowledge_gallery_albums "
+                    "WHERE library_id = %s AND album_id = %s",
+                    (str(library_id), str(album_id)),
+                )
+        return len(unfiled)
+
+    # ------------------------------------------------------------- 标签
+
+    def list_tags(self, library_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.tag_id, t.library_id, t.name,
+                       (SELECT count(*) FROM knowledge_gallery_item_tags it
+                        JOIN knowledge_gallery_items i ON i.doc_id = it.doc_id
+                        WHERE it.tag_id = t.tag_id AND i.deleted_at IS NULL),
+                       t.created_at
+                FROM knowledge_gallery_tags t
+                WHERE t.library_id = %s
+                ORDER BY t.name
+                """,
+                (str(library_id),),
+            ).fetchall()
+        return [_tag(row) for row in rows]
+
+    def get_tag(self, library_id: str, tag_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT t.tag_id, t.library_id, t.name,
+                       (SELECT count(*) FROM knowledge_gallery_item_tags it
+                        JOIN knowledge_gallery_items i ON i.doc_id = it.doc_id
+                        WHERE it.tag_id = t.tag_id AND i.deleted_at IS NULL),
+                       t.created_at
+                FROM knowledge_gallery_tags t
+                WHERE t.library_id = %s AND t.tag_id = %s
+                """,
+                (str(library_id), str(tag_id)),
+            ).fetchone()
+        return _tag(row) if row is not None else None
+
+    def create_tag(self, library_id: str, tag_id: str, name: str) -> dict:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO knowledge_gallery_tags(tag_id, library_id, name) "
+                "VALUES (%s, %s, %s)",
+                (tag_id, str(library_id), name),
+            )
+        return self.get_tag(library_id, tag_id) or {}
+
+    def rename_tag(self, library_id: str, tag_id: str, name: str) -> dict | None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE knowledge_gallery_tags SET name = %s "
+                "WHERE library_id = %s AND tag_id = %s",
+                (name, str(library_id), str(tag_id)),
+            )
+        return self.get_tag(library_id, tag_id)
+
+    def delete_tag(self, library_id: str, tag_id: str) -> int:
+        with self._connect() as conn:
+            with conn.transaction():
+                row = conn.execute(
+                    "SELECT tag_id FROM knowledge_gallery_tags "
+                    "WHERE library_id = %s AND tag_id = %s",
+                    (str(library_id), str(tag_id)),
+                ).fetchone()
+                if row is None:
+                    return -1
+                unbound = conn.execute(
+                    "SELECT doc_id FROM knowledge_gallery_item_tags WHERE tag_id = %s",
+                    (str(tag_id),),
+                ).fetchall()
+                conn.execute(
+                    "DELETE FROM knowledge_gallery_tags "
+                    "WHERE library_id = %s AND tag_id = %s",
+                    (str(library_id), str(tag_id)),
+                )
+        return len(unbound)
+
+    def resolve_tags(self, library_id: str, names: list[str]) -> list[dict]:
+        """按名称取标签；不存在的就地创建（图库条目的标签是自由文本）。"""
+        wanted = normalize_names(names)
+        if not wanted:
+            return []
+        existing = {row["name"]: row for row in self.list_tags(library_id)}
+        out = []
+        for name in wanted:
+            found = existing.get(name)
+            if found is None:
+                found = self.create_tag(library_id, new_id("tag"), name)
+            out.append(found)
+        return out
+
+    # ------------------------------------------------------------- 条目
+
+    def insert_item(self, conn, *, doc_id: str, library_id: str, asset_id: str,
+                    title: str, note: str, width: int | None, height: int | None,
+                    source: str, album_id: str | None) -> None:
+        conn.execute(
+            """
+            INSERT INTO knowledge_gallery_items(
+                doc_id, library_id, asset_id, album_id, title, note,
+                width, height, source
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (doc_id, str(library_id), asset_id, album_id, title, note,
+             width, height, source),
+        )
+
+    def set_item_tags(self, conn, doc_id: str, tag_ids: list[str]) -> None:
+        conn.execute(
+            "DELETE FROM knowledge_gallery_item_tags WHERE doc_id = %s", (doc_id,))
+        for tag_id in dict.fromkeys(str(item) for item in tag_ids):
+            conn.execute(
+                "INSERT INTO knowledge_gallery_item_tags(doc_id, tag_id) "
+                "VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (doc_id, tag_id),
+            )
+
+    def get_item(self, library_id: str, doc_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                _ITEM_SELECT + " WHERE i.library_id = %s AND i.doc_id = %s",
+                (str(library_id), str(doc_id)),
+            ).fetchone()
+            if row is None:
+                return None
+            tags = self._tags_for(conn, [str(doc_id)]).get(str(doc_id), [])
+        return _item(row, tags)
+
+    def item_by_doc(self, doc_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                _ITEM_SELECT + " WHERE i.doc_id = %s", (str(doc_id),)
+            ).fetchone()
+        return _item(row) if row is not None else None
+
+    def list_items(self, library_id: str, *, album_id: str | None = None,
+                   tag: str | None = None, query: str | None = None,
+                   limit: int = 50, before=None, deleted: bool = False
+                   ) -> list[dict]:
+        """条目列表（``deleted=True`` = 最近删除；否则只在架上的图）。"""
+        clauses = ["i.library_id = %(lib)s"]
+        params: dict = {"lib": str(library_id)}
+        clauses.append(
+            "i.deleted_at IS NOT NULL" if deleted else "i.deleted_at IS NULL")
+        if album_id:
+            clauses.append("i.album_id = %(album)s")
+            params["album"] = str(album_id)
+        if tag:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it "
+                "JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id "
+                "WHERE it.doc_id = i.doc_id AND t.name = %(tag)s)")
+            params["tag"] = str(tag)
+        text = str(query or "").strip()
+        if text:
+            clauses.append(
+                "(i.note ILIKE %(like)s OR i.title ILIKE %(like)s "
+                "OR d.filename ILIKE %(like)s "
+                "OR EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it "
+                "           JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id "
+                "           WHERE it.doc_id = i.doc_id AND t.name ILIKE %(like)s) "
+                "OR COALESCE((SELECT v.text FROM knowledge_document_versions v "
+                "             WHERE v.doc_id = i.doc_id "
+                "             ORDER BY v.version DESC LIMIT 1), '') ILIKE %(like)s)")
+            params["like"] = f"%{text}%"
+        if before:
+            clauses.append("(i.created_at, i.doc_id) < (%(bts)s, %(bid)s)")
+            params["bts"], params["bid"] = before
+        order = (
+            "ORDER BY i.deleted_at DESC, i.doc_id DESC" if deleted
+            else "ORDER BY i.created_at DESC, i.doc_id DESC"
+        )
+        params["limit"] = max(1, min(int(limit), 200))
+        with self._connect() as conn:
+            rows = conn.execute(
+                _ITEM_SELECT + " WHERE " + " AND ".join(clauses)
+                + f" {order} LIMIT %(limit)s",
+                params,
+            ).fetchall()
+            tag_map = self._tags_for(conn, [str(row[0]) for row in rows])
+        return [_item(row, tag_map.get(str(row[0]), [])) for row in rows]
+
+    def _tags_for(self, conn, doc_ids: list[str]) -> dict[str, list[dict]]:
+        if not doc_ids:
+            return {}
+        rows = conn.execute(
+            """
+            SELECT it.doc_id, t.tag_id, t.name
+            FROM knowledge_gallery_item_tags it
+            JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id
+            WHERE it.doc_id = ANY(%s)
+            ORDER BY t.name
+            """,
+            (list(doc_ids),),
+        ).fetchall()
+        out: dict[str, list[dict]] = {}
+        for doc_id, tag_id, name in rows:
+            out.setdefault(str(doc_id), []).append(
+                {"tag_id": str(tag_id), "name": str(name)})
+        return out
+
+    def update_item(self, library_id: str, doc_id: str, fields: dict) -> None:
+        if not fields:
+            return
+        assignments = [f"{key} = %s" for key in fields]
+        assignments.append("updated_at = now()")
+        params = list(fields.values()) + [str(library_id), str(doc_id)]
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE knowledge_gallery_items SET {', '.join(assignments)} "
+                "WHERE library_id = %s AND doc_id = %s",
+                tuple(params),
+            )
+            if "title" in fields:
+                conn.execute(
+                    "UPDATE knowledge_documents SET filename = %s WHERE doc_id = %s",
+                    (fields["title"] or "未命名图片", str(doc_id)),
+                )
+
+    def soft_delete(self, conn, library_id: str, doc_id: str) -> bool:
+        """进「最近删除」：条目打 ``deleted_at``，文档行标 ``status='deleted'``。
+
+        文档状态位是检索可见性的开关（``iter_chunks`` 只取 ``status='ready'``）；
+        向量由调用方在同一事务里摘除。
+        """
+        row = conn.execute(
+            """
+            UPDATE knowledge_gallery_items
+            SET deleted_at = now(), updated_at = now()
+            WHERE library_id = %s AND doc_id = %s AND deleted_at IS NULL
+            RETURNING doc_id
+            """,
+            (str(library_id), str(doc_id)),
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute(
+            "UPDATE knowledge_documents SET status = 'deleted' WHERE doc_id = %s",
+            (str(doc_id),),
+        )
+        return True
+
+    def restore_item(self, conn, library_id: str, doc_id: str) -> bool:
+        row = conn.execute(
+            """
+            UPDATE knowledge_gallery_items
+            SET deleted_at = NULL, updated_at = now()
+            WHERE library_id = %s AND doc_id = %s AND deleted_at IS NOT NULL
+            RETURNING doc_id
+            """,
+            (str(library_id), str(doc_id)),
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute(
+            "UPDATE knowledge_documents SET status = 'ready' WHERE doc_id = %s",
+            (str(doc_id),),
+        )
+        return True
+
+    def trash_rows(self, library_id: str) -> list[dict]:
+        """最近删除里的全部条目（含已过期，供惰性清理判定）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT doc_id, asset_id, deleted_at
+                FROM knowledge_gallery_items
+                WHERE library_id = %s AND deleted_at IS NOT NULL
+                ORDER BY deleted_at DESC
+                """,
+                (str(library_id),),
+            ).fetchall()
+        return [
+            {"doc_id": str(r[0]), "asset_id": str(r[1] or ""),
+             "deleted_at": _iso(r[2])}
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------- 统计
+
+    def storage(self, library_id: str) -> dict:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE((
+                        SELECT count(*) FROM knowledge_gallery_items i
+                        WHERE i.library_id = %(lib)s AND i.deleted_at IS NULL
+                    ), 0),
+                    COALESCE((
+                        SELECT sum(d.size) FROM knowledge_gallery_items i
+                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                        WHERE i.library_id = %(lib)s AND i.deleted_at IS NULL
+                    ), 0),
+                    COALESCE((
+                        SELECT count(*) FROM knowledge_gallery_items i
+                        WHERE i.library_id = %(lib)s AND i.deleted_at IS NOT NULL
+                    ), 0),
+                    COALESCE((
+                        SELECT sum(d.size) FROM knowledge_gallery_items i
+                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                        WHERE i.library_id = %(lib)s AND i.deleted_at IS NOT NULL
+                    ), 0)
+                """,
+                {"lib": str(library_id)},
+            ).fetchone()
+            albums = conn.execute(
+                """
+                SELECT a.album_id, a.name,
+                       (SELECT count(*) FROM knowledge_gallery_items i
+                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL),
+                       COALESCE((SELECT sum(d.size) FROM knowledge_gallery_items i
+                                 JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                                 WHERE i.album_id = a.album_id
+                                   AND i.deleted_at IS NULL), 0)
+                FROM knowledge_gallery_albums a
+                WHERE a.library_id = %s
+                ORDER BY a.sort_order, a.name
+                """,
+                (str(library_id),),
+            ).fetchall()
+            unfiled = conn.execute(
+                """
+                SELECT count(*), COALESCE(sum(d.size), 0)
+                FROM knowledge_gallery_items i
+                JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                WHERE i.library_id = %s AND i.album_id IS NULL
+                  AND i.deleted_at IS NULL
+                """,
+                (str(library_id),),
+            ).fetchone()
+        return {
+            "items": int(row[0] or 0),
+            "bytes": int(row[1] or 0),
+            "trash_items": int(row[2] or 0),
+            "trash_bytes": int(row[3] or 0),
+            "albums": [
+                {"album_id": str(a[0]), "name": str(a[1]),
+                 "items": int(a[2] or 0), "bytes": int(a[3] or 0)}
+                for a in albums
+            ],
+            "unfiled": {
+                "items": int(unfiled[0] or 0) if unfiled else 0,
+                "bytes": int(unfiled[1] or 0) if unfiled else 0,
+            },
+        }
+
+    def count_live(self, library_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT count(*) FROM knowledge_gallery_items "
+                "WHERE library_id = %s AND deleted_at IS NULL",
+                (str(library_id),),
+            ).fetchone()
+        return int(row[0] or 0) if row is not None else 0
+
+
+def library_of(row: dict | None) -> str:
+    return str((row or {}).get("library_id") or DEFAULT_LIBRARY_ID)
+
+
+__all__ = ["GalleryStore", "library_of"]

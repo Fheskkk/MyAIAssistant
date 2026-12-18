@@ -1001,7 +1001,8 @@ class WebAdapter:
                  task_service=None, task_supervisor=None,
                  avatars_root=None, companion_configs_dir=None,
                  diary_service=None, accounting_service=None,
-                 library_access=None, summary_refiner=None) -> None:
+                 library_access=None, summary_refiner=None,
+                 library_service=None, gallery_service=None) -> None:
         self._storage = storage
         self._queue = queue
         self._kernel_ref = kernel_ref if kernel_ref is not None else kernel
@@ -1078,6 +1079,10 @@ class WebAdapter:
         # 鸭子面注入；None = /knowledge/access 返回 unavailable 视图，
         # GET /knowledge/libraries 的 ai_access 一律 false。
         self._library_access = library_access
+        # 知识库实体面（A9a）：库 CRUD/索引状态与重建、图库条目与最近删除。
+        # 鸭子面注入（装配根 main 接线）；None = 新端点族声明式 503。
+        self._library_service = library_service
+        self._gallery_service = gallery_service
         # 能力声明管理注入缝（装配根注入；None = 端点 503 声明式缺席）
         self.capability_status_source = None    # () -> 声明能力/embedding 绑定视图
         self.capability_probe_source = None     # (role) -> 显式合成自检分类
@@ -1682,6 +1687,7 @@ class WebAdapter:
             diary,
             history,
             knowledge,
+            knowledge_libraries,
             mcp,
             media,
             middleware,
@@ -1695,6 +1701,8 @@ class WebAdapter:
         history.register(app, self)
         config.register(app, self)
         knowledge.register(app, self)
+        # A9a：库级与图库端点，注册在资料面之后（旧路由逐条不动）。
+        knowledge_libraries.register(app, self)
         diary.register(app, self)
         accounting.register(app, self)
         media.register(app, self)
@@ -2265,6 +2273,53 @@ class WebAdapter:
             return
         if replaced:
             logger.info("模型摘要已替换待注入态：{}", title)
+
+    async def caption_for_gallery(self, content: bytes, sniffed: str | None):
+        """图库条目入库用的 caption（复用 `/files` 图片支路的同一套护栏）。
+
+        返回 ``(caption, error_response)``：成功 = (文本, None)，失败 = (None, 响应)。
+        与 `_ingest_kb_image` 同一口径：vision 缺席 = 503 声明式缺席；转写失败/空白
+        = 4xx 拒绝入库（知识库口径 ≠ 对话摄取「转写失败≠摄取失败」，重传即可）；
+        护栏命中只在 caption 头部加既有警告行，不阻断。差异只有一处：失败码用
+        A9a 契约里的 `vision_unavailable` / `caption_empty`（图库端点族统一错误码）。
+        """
+        if sniffed is None:
+            return None, JSONResponse(
+                {"error": "unsupported_media_type",
+                 "detail": "文件内容不是可识别的图片（png/jpeg/webp/gif）"},
+                status_code=415,
+            )
+        if self._vision_client is None:
+            return None, JSONResponse(
+                {"error": "vision_unavailable",
+                 "detail": "图库图片入库未装配 vision 角色（图片检索依赖画面描述）"},
+                status_code=503,
+            )
+        try:
+            caption = await asyncio.wait_for(
+                asyncio.to_thread(self._vision_client.transcribe, content,
+                                  mime=_IMAGE_CONTENT_TYPES[sniffed],
+                                  prompt=_KB_IMAGE_CAPTION_PROMPT),
+                timeout=_IMAGE_TRANSCRIBE_TIMEOUT_S,
+            )
+        except Exception as exc:  # noqa: BLE001 — caption 失败 = 拒绝入库（零残留）
+            logger.warning("图库 caption 转写失败，拒绝入库：{!r}", exc)
+            return None, JSONResponse(
+                {"error": "caption_empty",
+                 "detail": f"画面描述转写失败（{exc.__class__.__name__}），请重试"},
+                status_code=422,
+            )
+        if not _effective_text(caption):
+            logger.warning("图库 caption 空白/纯标点，拒绝入库")
+            return None, JSONResponse(
+                {"error": "caption_empty", "detail": "画面描述为空，无法检索"},
+                status_code=422,
+            )
+        text = str(caption).strip()
+        if await self._caption_guard_flag(text):
+            from src.common.guardmark import _GUARD_WARNING_MARK
+            text = _GUARD_WARNING_MARK + "\n" + text
+        return text, None
 
     async def _ingest_kb_image(self, content: bytes, sniffed: str | None,
                                filename: str, scope: str, session_id: str

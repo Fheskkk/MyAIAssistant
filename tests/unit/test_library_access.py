@@ -57,6 +57,7 @@ def test_catalog_unions_plans_registry_diary_and_pg_ids():
         "work": "工作",
         "notes": "笔记",
         "diary": "日记",
+        "gallery": "图库",
         "uploaded_lib": "uploaded_lib",
     }
 
@@ -106,11 +107,18 @@ def test_ensure_creates_record_authorising_every_catalog_library(tmp_path):
     status = access.ensure()
 
     assert status["status"] == "created"
+    # A9a：内置图库是隐私面，首次初始化也不授权（产品默认「图库 AI 访问关闭」）。
     assert access.authorised_ids() == {"default", "diary", "notes"}
+    assert access.is_authorised("gallery") is False
     on_disk = json.loads((tmp_path / "state" / "library_access.json").read_text(encoding="utf-8"))
     assert on_disk["updated_by"] == "init"
     assert on_disk["revision"] == 1
-    assert all(row["ai_access"] is True for row in on_disk["libraries"].values())
+    assert on_disk["libraries"]["gallery"] == {"ai_access": False}
+    assert all(
+        row["ai_access"] is True
+        for library_id, row in on_disk["libraries"].items()
+        if library_id != "gallery"
+    )
 
 
 def test_ensure_is_a_noop_when_record_already_exists(tmp_path):
@@ -373,7 +381,8 @@ def test_view_sorts_default_first_diary_second_then_by_name(tmp_path):
 
     ids = [row["library_id"] for row in access.view()["libraries"]]
 
-    assert ids == ["default", "diary", "aaa", "zzz"]
+    # A9a：内置图库排在 diary 之后、普通库之前（与库清单同一排序口径）。
+    assert ids == ["default", "diary", "gallery", "aaa", "zzz"]
 
 
 def test_view_shows_exactly_what_authorised_ids_enforces(tmp_path):
@@ -399,7 +408,7 @@ def test_view_shows_exactly_what_authorised_ids_enforces(tmp_path):
     assert view["state"] == "ready"
     assert authorised == {"notes"}
     assert {row["library_id"] for row in view["libraries"]} == {
-        "default", "diary", "notes", "work", "spare"}
+        "default", "diary", "gallery", "notes", "work", "spare"}
     for row in view["libraries"]:
         assert row["ai_access"] is (row["library_id"] in authorised), row
 

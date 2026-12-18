@@ -168,6 +168,17 @@ class KnowledgeWrites:
              header.size, header.sha256, header.library_id),
         )
 
+    def set_modality(self, conn, doc_id: str, modality: str) -> None:
+        """条目模态（``text``/``image``）：上传写文档行后补标，默认 ``text``。
+
+        独立成一条更新语句（而不是塞进 ``insert_upload_document``）是为了让既有
+        INSERT 的列与参数顺序保持不变——四表写入的语义漂移面越小越好。
+        """
+        conn.execute(
+            "UPDATE knowledge_documents SET modality = %s WHERE doc_id = %s",
+            (str(modality), doc_id),
+        )
+
     # ------------------------------------------------------------- 版本
 
     def append_version(self, conn, doc_id: str, text: str, chunk_count: int) -> int:

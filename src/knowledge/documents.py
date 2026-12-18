@@ -24,13 +24,16 @@ from pathlib import PurePosixPath
 
 from loguru import logger
 
+from src.common.cursor import decode_cursor, encode_cursor
 from src.common.library import (
     DEFAULT_LIBRARY_ID,
     DIARY_LIBRARY_ID,
+    IMAGE_ONLY_LIBRARY_IDS,
     READONLY_LIBRARY_IDS,
     normalize_library_id,
     valid_library_id,
 )
+from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
 from src.knowledge.chunking import chunk_doc, structured_summary
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
 from src.storage.file_parser import ParsedDoc, parse
@@ -40,16 +43,30 @@ _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SUPPORTED_EXTS = frozenset({"txt", "md", "markdown", "pdf"})
 
 
+def document_id(digest: str, library_id: str = DEFAULT_LIBRARY_ID) -> str:
+    """文档 ID：默认库只由内容摘要派生，其他库再带库命名空间。
+
+    图库条目（``knowledge.gallery``）与资料上传共用同一派生规则——同库同内容
+    得到同一个 ``doc_id``，两个入口不会给同一份内容造出两个身份。
+    """
+    if library_id == DEFAULT_LIBRARY_ID:
+        return f"kdoc_{digest[:32]}"
+    namespace = hashlib.sha256(
+        f"{library_id}|{digest}".encode("utf-8")
+    ).hexdigest()
+    return f"kdoc_{namespace[:32]}"
+
+
 class ReadOnlyLibraryError(RuntimeError):
     """内置只读库（日记）的文档不能经资料面上传或删除；路由层映射 403。"""
 
 _DOC_COLUMNS = (
     "doc_id, filename, content_type, ext, size, sha256, asset_id, status, error, "
-    "created_at, library_id"
+    "created_at, library_id, modality"
 )
 _DOC_KEYS = (
     "doc_id", "filename", "content_type", "ext", "size", "sha256", "asset_id",
-    "status", "error", "created_at", "library_id",
+    "status", "error", "created_at", "library_id", "modality",
 )
 
 
@@ -146,6 +163,21 @@ class PGKnowledgeStore:
                 name, digest,
                 f"内置库 {library} 在资料面只读（日记条目由日记页管理）",
                 kind="library_readonly", library_id=library,
+            )
+        # 库类型闸：图库只收图片条目（POST /knowledge/libraries/gallery/images
+        # 或 .../items），文本资料不能落进去；与「图库条目不能当普通资料上传」
+        # 互为反面，两侧都由库类型决定（见 docs/design/knowledge-gallery.md）。
+        if library in IMAGE_ONLY_LIBRARY_IDS:
+            return self._invalid(
+                name, digest,
+                f"内置库 {library} 只接受图片条目（请用图库条目接口上传图片）",
+                kind="library_type_mismatch", library_id=library,
+            )
+        # 音视频闸：解析前判定，绝不给 file_parser 把容器降级成乱码入库的机会。
+        if is_media_upload(name, raw):
+            return self._fail(
+                name, raw, digest, ext, content_type, "unsupported_media",
+                UNSUPPORTED_MEDIA_MESSAGE, library_id=library,
             )
 
         existing = self._existing_for_ingest(digest, library)
@@ -353,13 +385,8 @@ class PGKnowledgeStore:
         }
 
     def _doc_id(self, digest: str, library_id: str = DEFAULT_LIBRARY_ID) -> str:
-        """文档 ID：默认库只由内容摘要派生，其他库再带库命名空间。"""
-        if library_id == DEFAULT_LIBRARY_ID:
-            return f"kdoc_{digest[:32]}"
-        namespace = hashlib.sha256(
-            f"{library_id}|{digest}".encode("utf-8")
-        ).hexdigest()
-        return f"kdoc_{namespace[:32]}"
+        """文档 ID（与图库条目共用 ``document_id`` 同一派生规则）。"""
+        return document_id(digest, library_id)
 
     def _delete_row(self, doc_id: str) -> None:
         with self._connect() as conn:
@@ -403,9 +430,37 @@ class PGKnowledgeStore:
         ``library_id`` 在场 = 精确过滤该库；缺省 = 全部可展示库。
         内置日记库默认**不列出**（日记只在日记页操作，见
         docs/design/knowledge-api.md）；``include_diary=True`` 只服务恢复对账
-        （计数口径与 A1 前一致）。
+        （计数口径与 A1 前一致）。软删除（``status='deleted'``）的图库条目不出现。
         """
-        clauses = ["d.mode = 'document'"]
+        return self._list_rows(
+            library_id=library_id, include_diary=include_diary)
+
+    def page_documents(self, library_id: str, *, status: str | None = None,
+                       query: str | None = None, limit: int = 50,
+                       cursor: str | None = None) -> dict:
+        """按库分页列表：``{items, next_cursor}``（A9a 的库级资料端点）。
+
+        排序与 ``list_documents`` 一致（``created_at DESC, doc_id``），游标是
+        ``(created_at, doc_id)`` 的不透明编码；``limit`` 上限 200。
+        """
+        size = max(1, min(int(limit or 50), 200))
+        before = decode_cursor(cursor)
+        rows = self._list_rows(
+            library_id=library_id, include_diary=True, status=status,
+            query=query, limit=size + 1, before=before,
+        )
+        items = rows[:size]
+        next_cursor = None
+        if len(rows) > size and items:
+            last = items[-1]
+            next_cursor = encode_cursor(last["created_at"], last["doc_id"])
+        return {"items": items, "next_cursor": next_cursor}
+
+    def _list_rows(self, *, library_id: str | None, include_diary: bool,
+                   status: str | None = None, query: str | None = None,
+                   limit: int | None = None, before=None) -> list[dict]:
+        """列表查询的唯一 SQL 形状（列表与分页共用，避免两套过滤）。"""
+        clauses = ["d.mode = 'document'", "d.status <> 'deleted'"]
         params: list = []
         if not include_diary:
             clauses.append("d.library_id <> %s")
@@ -413,20 +468,39 @@ class PGKnowledgeStore:
         if library_id:
             clauses.append("d.library_id = %s")
             params.append(str(library_id))
+        else:
+            # 图库条目（modality='image'）不进普通资料列表：图库有自己的条目端点，
+            # 与日记「只在日记页操作」同一规则（显式 ?library_id=gallery 才能列出）。
+            clauses.append("d.library_id <> 'gallery'")
+        if status:
+            clauses.append("d.status = %s")
+            params.append(str(status))
+        text = str(query or "").strip()
+        if text:
+            clauses.append("(d.filename ILIKE %s OR d.error ILIKE %s)")
+            like = f"%{text}%"
+            params.extend([like, like])
+        if before is not None and limit:
+            clauses.append("(d.created_at, d.doc_id) < (%s, %s)")
+            params.extend([before[0], before[1]])
         where = " AND ".join(clauses)
+        tail = " ORDER BY d.created_at DESC, d.doc_id"
+        if limit:
+            tail += " LIMIT %s"
+            params.append(int(limit))
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
                 SELECT d.doc_id, d.filename, d.content_type, d.ext, d.size, d.sha256,
                        d.asset_id, d.status, d.error, d.created_at, d.library_id,
+                       d.modality,
                        COALESCE(v.version, 0), COALESCE(v.chunk_count, 0)
                 FROM knowledge_documents d
                 LEFT JOIN LATERAL (
                     SELECT version, chunk_count FROM knowledge_document_versions
                     WHERE doc_id = d.doc_id ORDER BY version DESC LIMIT 1
                 ) v ON true
-                WHERE {where}
-                ORDER BY d.created_at DESC, d.doc_id
+                WHERE {where}{tail}
                 """,
                 tuple(params),
             ).fetchall()
@@ -444,6 +518,7 @@ class PGKnowledgeStore:
                 f"""
                 SELECT d.doc_id, d.filename, d.content_type, d.ext, d.size, d.sha256,
                        d.asset_id, d.status, d.error, d.created_at, d.library_id,
+                       d.modality,
                        v.version, v.text, v.chunk_count
                 FROM knowledge_documents d
                 LEFT JOIN LATERAL (
@@ -645,6 +720,10 @@ class PGKnowledgeStore:
             except Exception as exc:  # noqa: BLE001 — DB 已失效语料，原件清理留日志
                 logger.warning("知识原件删除失败（{}）：{}", exc.__class__.__name__, asset_id)
         return True
+
+    def asset_referenced(self, asset_id: str) -> bool:
+        """原件是否仍被知识文档或对话事件引用（图库清空/回收前判定）。"""
+        return self._asset_referenced(asset_id)
 
     def _asset_referenced(self, asset_id: str) -> bool:
         with self._connect() as conn:

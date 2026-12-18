@@ -2198,7 +2198,8 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
                                quality_sources=None, sensitive_governance=None, sensitive_assets=None,
                                accounting_service=None, asset_store=None,
                                conversation_index_status=None, library_access=None,
-                               summary_refiner=None):
+                               summary_refiner=None,
+                               library_service=None, gallery_service=None):
     """web + 飞书感官装配（生命周期为工厂形态）。
 
     tts_client/asr_client：语音客户端直通参——装配根（_amain）已把
@@ -2268,6 +2269,8 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
             confirm_flow=confirm_flow, # interactive_action 配对确认消费面
             accounting_service=accounting_service,
             summary_refiner=summary_refiner, # A8 中档资料摘要模型（None = 规则版）
+            library_service=library_service, # A9a 库实体面（None = 端点 503）
+            gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
         )
         if refinement_runtime is not None:
             web_sensory.soul_operations = refinement_runtime.soul_operations
@@ -2764,6 +2767,51 @@ async def _amain() -> None:
     # 敏感来源治理控制面（只定位与登记，不执行任何破坏性动作；写面只经认证 HTTP 入口）。
     sensitive_service, sensitive_assets = _sensitive_sources(
         storage_settings, refinement_runtime)
+    # A9a 知识库实体面与图库面：库表（PG）+ 只读并集（配置方案 / 摄取登记表 /
+    # PG 里出现过的库）+ 逐库索引状态与重建（复用检索器 reindex，只重建指定库）。
+    # 装配失败 = 新端点族 503 声明式缺席，既有资料面与对话零影响（降级绿）。
+    def _embedding_view():
+        info = knowledge_retriever.space_info()
+        if not info:
+            return None
+        return {
+            "space_id": info.get("space_id"),
+            "provider": info.get("provider"),
+            "model": info.get("model"),
+            "dimensions": info.get("dimensions"),
+            "status": info.get("status"),
+        }
+
+    library_service = None
+    gallery_service = None
+    try:
+        from src.knowledge.catalog import LibraryService, LibraryStore
+        from src.knowledge.gallery import GalleryService, GalleryStore
+
+        knowledge_store = knowledge_retriever.knowledge_store
+        library_store = LibraryStore(knowledge_store.dsn, schema=knowledge_store.schema)
+        library_service = LibraryService(
+            library_store,
+            library_access=library_access,  # ai_access 仍由授权面唯一裁定
+            plans_provider=knowledge_unit.load_library_plans,
+            registry_provider=library_registry.libraries,
+            pg_library_ids=knowledge_store.permanent_library_ids,
+            embedding_view=_embedding_view,  # 逐库 embedding 恒「跟随全局」
+            reindex=knowledge_retriever.reindex,
+        )
+        logger.info("知识库实体初始化：{}", library_service.ensure_ready())
+        gallery_service = GalleryService(
+            GalleryStore(knowledge_store.dsn, schema=knowledge_store.schema),
+            library_service,
+            asset_store=asset_store,  # 原件只存 asset_id 引用，不复制字节
+            reindex=lambda library_id: knowledge_retriever.reindex(
+                library_ids=[library_id]),
+            asset_referenced=knowledge_store.asset_referenced,
+        )
+    except Exception as exc:  # noqa: BLE001 — 实体面缺席不拦启动
+        logger.warning("知识库实体面装配失败（A9a 端点按 503 缺席）：{!r}", exc)
+        library_service = None
+        gallery_service = None
     renderer_pairs, multichannel_factories = _wire_multichannel_sensory(
         writer, queue, brain, sensory, kb=kb, mcp_bridge=mcp_bridge,
         tts_client=tts_client, asr_client=asr_client, #  直通（避免 web 分支二次装载）
@@ -2783,6 +2831,8 @@ async def _amain() -> None:
         conversation_index_status=getattr(recall_service, "status", None), # 对话原文索引状态（None = 降级缺席）
         library_access=library_access, # /knowledge/access 与 ai_access
         summary_refiner=summary_refiner, # A8 中档资料摘要模型（None = 规则版）
+        library_service=library_service, # A9a 库实体面（None = 端点 503）
+        gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
     )
     diary_index_worker = None
     for channel, consumer in renderer_pairs:

@@ -19,6 +19,18 @@ DEFAULT_LIBRARY_NAME = "默认知识库"
 DIARY_LIBRARY_ID = "diary"
 READONLY_LIBRARY_IDS = frozenset({DIARY_LIBRARY_ID})
 
+# 内置图库（A9）：类型 image，只收图片条目（条目 = knowledge_documents 的
+# modality='image' 行 + knowledge_gallery_items 侧表）。文本资料不能落到图库，
+# 图库条目也不能当普通资料上传——两侧都由「库类型」闸拦截
+# （见 docs/design/knowledge-gallery.md）。
+GALLERY_LIBRARY_ID = "gallery"
+GALLERY_LIBRARY_NAME = "图库"
+IMAGE_ONLY_LIBRARY_IDS = frozenset({GALLERY_LIBRARY_ID})
+
+# 内置库（不可删除、类型不可改；名称/说明可改）。
+BUILTIN_LIBRARY_IDS = frozenset({DEFAULT_LIBRARY_ID, DIARY_LIBRARY_ID, GALLERY_LIBRARY_ID})
+
+
 
 def normalize_library_id(value) -> str:
     """库标识归一：None/空白 → 默认库；其余去首尾空白原样返回。"""

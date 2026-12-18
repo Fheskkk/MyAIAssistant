@@ -127,3 +127,79 @@ sha256, asset_id, status, error, created_at, version, chunk_count`。A2 不新�
 4. `knowledge_search(scope="files")` 与 `file_search` 行为等价，`knowledge_search` 默认
    作用域与 A1 行为逐字一致。
 5. 桌面资料列表可按库过滤，展示字段（名称、库、状态、chunk 数）不变。
+
+---
+
+## 9. A9a 附录：库实体与图库端点（服务端已落地）
+
+> 本节是 A9 服务端阶段（A9a）的增量契约摘录，**完整契约以
+> [knowledge-gallery.md](knowledge-gallery.md) 为准**（含 DDL、端点全表、错误码、
+> 兼容矩阵、待确认点）。本节只回答「A2 的未覆盖清单现在落地了什么」。
+> 文档缺口：A9 卡引用的 `gallery-knowledge-design.md` 与 `knowledge-multimodal-assessment.md`
+> 在仓库中不存在，A9a 按 `knowledge-libraries-architecture.md` §3.4/§3.5/§4.4/§4.9
+> 与已确认的产品默认落地。
+
+### 9.1 §7「未覆盖」清单的落地状态
+
+| A2 §7 项 | A9a 状态 |
+|---|---|
+| `GET/POST /knowledge/libraries/{id}/files` 与库 CRUD | **已落地**：`POST/GET/PATCH/DELETE /knowledge/libraries[/{id}]`、`.../restore`、`.../files`（分页 `limit/cursor`、`status`/`q` 过滤） |
+| 图库条目与 `gallery` 内置库 | **已落地**：`.../items`、`.../images`、`.../items/batch`、`.../items/{doc_id}`、`.../thumbnail`、相册/标签 CRUD、`.../trash*`、`.../search`、`.../storage` |
+| 逐库索引状态/重建 | **已落地**：`GET .../index`、`POST .../index/rebuild`、`GET .../index/jobs/{job_id}`（只重建该库） |
+| 逐库 embedding 模型覆盖 | **未开启**（产品决定先「跟随全局」）：响应里 `embedding.inherited=true`、`display="跟随全局"`，`embedding_space_id` 恒 `NULL` |
+| 资料分页游标 | **已落地**（库级）：`limit` 默认 50 / 上限 200，游标不透明；`GET /knowledge/files` 旧端点仍保持全量 |
+
+### 9.2 身份与归属（不变）
+
+- 身份仍是 `doc_id` + `library_id`；图库条目同样走 `doc_id`（`document_id(sha256, library_id)` 派生），
+  文档行 `modality='image'`，正文 = 画面描述（caption），额外元信息在
+  `knowledge_gallery_items` 侧表（`asset_id`/宽高/备注/相册/来源/`deleted_at`）。
+- 旧入口继续有效：`/knowledge/files`、`/files` 族一个不删；`kb_id === doc_id` 不变。
+
+### 9.3 A2 §3「列表过滤规则」的扩展
+
+1. 永久排除日记（不变）。
+2. **新增**：排除图库条目（`library_id='gallery'`）——只在 `?library_id=gallery` 显式过滤时返回。
+3. 新端点 `GET /knowledge/libraries/{id}/files` 是**库作用域**列表：只看该库，`library_id=diary` 返回 403。
+
+### 9.4 A2 §4「删除一致性」的扩展
+
+| 场景 | A9a 契约 |
+|---|---|
+| 删除文本资料（`/knowledge/libraries/{id}/files/{doc_id}`） | 硬删除（与 `/knowledge/files` 一致）：文档行 + 切片 + 全空间向量 + 原件引用计数 |
+| 删除图库条目（`DELETE .../items/{doc_id}`） | **软删除**：进「最近删除」30 天，文档标 `status='deleted'` 且**向量即时摘除**（检索立刻不可见），`deleted_at` 记录时刻 |
+| 恢复图库条目 | `status='ready'`、`deleted_at=NULL`，随后对该库补嵌（`index.state` 可能短暂为 `partial`） |
+| 到期/清空最近删除 | 真删文档行（级联切片/侧表）+ 向量；原件按引用计数移交资产 trash（不物理删除） |
+| 删库 | 软删除（`status='archived'`），文档/切片/向量/原件全保留；尽力关闭 `ai_access`；可 `POST .../restore` |
+
+### 9.5 错误码增量（与既有风格一致，`error` 为稳定码）
+
+| HTTP | `error` | 场景 |
+|---|---|---|
+| 400 | `library_type_mismatch` | 图库拒收文本资料 / 文本库拒收图片条目 |
+| 400 | `confirm_required` | 删库、清空最近删除缺显式确认 |
+| 400 | `invalid_name` / `invalid_type` / `invalid_description` / `invalid_action` / `invalid_doc_ids` / `invalid_album` / `invalid_tags` / `invalid_query` / `invalid_note` | 入参校验 |
+| 403 | `library_builtin_protected` | 删除内置库、改内置库类型 |
+| 403 | `library_readonly` | `diary` 库的写面与库级列表（沿用 A2 的码） |
+| 404 | `library_not_found` / `document_not_found` / `item_not_found` / `album_not_found` / `tag_not_found` / `job_not_found` / `asset_not_found` | 不存在 |
+| 409 | `library_revision_conflict`（带 `current_revision`） / `library_type_change_requires_rebuild` / `library_already_archived` / `library_not_archived` / `library_archived` / `library_exists` / `item_exists` / `album_exists` / `tag_exists` / `index_job_running` / `document_indexing` | 状态冲突 |
+| 415 | `unsupported_media`（「暂不支持音视频，请先转成文字或图片」） / `unsupported_media_type` | 音视频 / 非图片 |
+| 422 | `caption_empty` | 画面描述为空或转写失败（图库入库的唯一前置） |
+| 503 | `catalog_unavailable` / `embedding_unavailable` / `vision_unavailable` / `asset_store_missing` / `storage_failed` / `pg_failed` / `library_access_unavailable` | 依赖缺席（声明式） |
+
+### 9.6 兼容矩阵（一句话版）
+
+`/knowledge/libraries` 只增键；`/knowledge/files*` 与 `/files*` 一个不删，只新增
+「音视频 415」与「图库拒收文本 400」两条修正型拒绝；`/knowledge/access*` 目录多出内置
+`gallery`（`ai_access=false`）。破坏性变化：无。
+
+### 9.7 客户端可开工的端点（A9b 起）
+
+1. 库管理页：`GET /knowledge/libraries`（含 `type`/`builtin`/`status`/`embedding`）、
+   `POST/PATCH/DELETE`、`.../restore`、`GET .../index`、`POST .../index/rebuild`。
+2. 图库页（安卓从对话右上角进）：`GET .../items`（相册/标签/关键词过滤 + 游标）、
+   `POST .../images`、`POST .../items`（收藏）、`PATCH/DELETE .../items/{doc_id}`、
+   `POST .../items/batch`、相册/标签 CRUD、`GET .../trash*`、`GET .../search`、
+   `GET .../storage`、`GET .../items/{doc_id}/thumbnail`（302，客户端可直接
+   `<img src>`，需带 `?token=` 或走已登录的 fetch）。
+3. 文本库资料页：`GET .../files`（游标分页）、`POST .../files`、`DELETE .../files/{doc_id}`。

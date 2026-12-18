@@ -77,6 +77,48 @@
 | GET | `/knowledge/files/{doc_id}` | `knowledge_file_detail` |
 | DELETE | `/knowledge/files/{doc_id}` | `knowledge_file_delete` |
 
+## `routers/knowledge_libraries.py` —— 库实体与图库（A9a）
+
+依赖注入面：`library_service`（库 CRUD/保护位/软删除/索引状态与重建）、
+`gallery_service`（图库条目/相册/标签/最近删除）、`knowledge_store`（按库文件）、
+`asset_store` + `vision_client`（图片入库的 caption）。未注入 = 端点族声明式 503。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| POST | `/knowledge/libraries` | `library_create` |
+| GET | `/knowledge/libraries/{library_id}` | `library_detail` |
+| PATCH | `/knowledge/libraries/{library_id}` | `library_update` |
+| DELETE | `/knowledge/libraries/{library_id}` | `library_delete` |
+| POST | `/knowledge/libraries/{library_id}/restore` | `library_restore` |
+| GET | `/knowledge/libraries/{library_id}/index` | `library_index_status` |
+| POST | `/knowledge/libraries/{library_id}/index/rebuild` | `library_index_rebuild` |
+| GET | `/knowledge/libraries/{library_id}/index/jobs/{job_id}` | `library_index_job` |
+| GET | `/knowledge/libraries/{library_id}/files` | `library_files_list` |
+| POST | `/knowledge/libraries/{library_id}/files` | `library_files_upload` |
+| GET | `/knowledge/libraries/{library_id}/files/{doc_id}` | `library_file_detail` |
+| DELETE | `/knowledge/libraries/{library_id}/files/{doc_id}` | `library_file_delete` |
+| GET | `/knowledge/libraries/{library_id}/items` | `library_items_list` |
+| POST | `/knowledge/libraries/{library_id}/items/batch` | `library_items_batch` |
+| POST | `/knowledge/libraries/{library_id}/items` | `library_item_reference` |
+| POST | `/knowledge/libraries/{library_id}/images` | `library_image_upload` |
+| GET | `/knowledge/libraries/{library_id}/items/{doc_id}` | `library_item_detail` |
+| PATCH | `/knowledge/libraries/{library_id}/items/{doc_id}` | `library_item_update` |
+| DELETE | `/knowledge/libraries/{library_id}/items/{doc_id}` | `library_item_delete` |
+| GET | `/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail` | `library_item_thumbnail` |
+| GET | `/knowledge/libraries/{library_id}/search` | `library_search` |
+| GET | `/knowledge/libraries/{library_id}/storage` | `library_storage` |
+| GET | `/knowledge/libraries/{library_id}/albums` | `library_albums_list` |
+| POST | `/knowledge/libraries/{library_id}/albums` | `library_album_create` |
+| PATCH | `/knowledge/libraries/{library_id}/albums/{album_id}` | `library_album_update` |
+| DELETE | `/knowledge/libraries/{library_id}/albums/{album_id}` | `library_album_delete` |
+| GET | `/knowledge/libraries/{library_id}/tags` | `library_tags_list` |
+| POST | `/knowledge/libraries/{library_id}/tags` | `library_tag_create` |
+| PATCH | `/knowledge/libraries/{library_id}/tags/{tag_id}` | `library_tag_update` |
+| DELETE | `/knowledge/libraries/{library_id}/tags/{tag_id}` | `library_tag_delete` |
+| GET | `/knowledge/libraries/{library_id}/trash` | `library_trash_list` |
+| POST | `/knowledge/libraries/{library_id}/trash/{doc_id}/restore` | `library_trash_restore` |
+| DELETE | `/knowledge/libraries/{library_id}/trash` | `library_trash_purge` |
+
 ## `routers/diary.py` —— 日记
 
 依赖注入面：`diary_service`（内置日记知识库）。

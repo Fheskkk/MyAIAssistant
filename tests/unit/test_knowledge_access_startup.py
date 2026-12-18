@@ -121,8 +121,10 @@ def test_build_library_access_assembles_a_working_catalog(main_module, monkeypat
 
     assert isinstance(access._catalog, LibraryCatalog)
     libraries = access._catalog.libraries()
+    # A9a：内置图库恒在目录里（未授权，不因出现在目录里而可读）。
     assert libraries == {
-        "default": "默认知识库", "notes": "笔记", "diary": "日记", "uploaded_lib": "uploaded_lib",
+        "default": "默认知识库", "notes": "笔记", "diary": "日记",
+        "gallery": "图库", "uploaded_lib": "uploaded_lib",
     }
 
 
@@ -206,9 +208,11 @@ def test_a_pruned_whitelist_library_with_a_plan_is_not_seeded_but_a_logical_libr
 
     record = json.loads(
         (world.data_root / "state" / "library_access.json").read_text(encoding="utf-8"))
-    assert set(record["libraries"]) == {"default", "diary", "notes", "logical"}
+    assert set(record["libraries"]) == {
+        "default", "diary", "gallery", "notes", "logical"}
+    assert record["libraries"]["gallery"] == {"ai_access": False}
     listed = {row["library_id"]: row for row in access.view()["libraries"]}
-    assert set(listed) == {"default", "diary", "notes", "logical"}
+    assert set(listed) == {"default", "diary", "gallery", "notes", "logical"}
     assert listed["notes"]["name"] == "笔记" and listed["logical"]["ai_access"] is True
 
     world.make("later", "私人笔记")

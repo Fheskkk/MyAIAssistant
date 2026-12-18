@@ -202,7 +202,9 @@ def test_a_malformed_revision_in_the_record_is_unavailable_over_http_and_the_fil
     assert view.status_code == 200
     body = view.json()
     assert body["state"] == "unavailable" and body["revision"] == 0
-    assert [row["library_id"] for row in body["libraries"]] == ["default", "diary"]
+    # A9a：内置图库恒在授权目录里（默认未授权），排序 default → diary → gallery。
+    assert [row["library_id"] for row in body["libraries"]] == [
+        "default", "diary", "gallery"]
     assert all(row["ai_access"] is False for row in body["libraries"])
     for response in (put, put_with_revision):
         assert response.status_code == 503

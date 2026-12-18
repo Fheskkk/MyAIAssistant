@@ -34,7 +34,12 @@ from pathlib import Path
 
 from loguru import logger
 
-from src.common.library import DEFAULT_LIBRARY_ID, DEFAULT_LIBRARY_NAME
+from src.common.library import (
+    DEFAULT_LIBRARY_ID,
+    DEFAULT_LIBRARY_NAME,
+    GALLERY_LIBRARY_ID,
+    GALLERY_LIBRARY_NAME,
+)
 from src.storage import governance as durable
 
 _STATE_NAME = "library_access"
@@ -171,6 +176,9 @@ class LibraryCatalog:
             if key:
                 out.setdefault(key, key)
         out[_DIARY_LIBRARY_ID] = _DIARY_LIBRARY_NAME
+        # 内置图库恒在目录里（A9）：即使没有任何图片也要能在「记忆 → 知识库」里
+        # 看到并显式开启 AI 访问；授权仍只看记录，不因出现在目录里而变为可读。
+        out.setdefault(GALLERY_LIBRARY_ID, GALLERY_LIBRARY_NAME)
         out[DEFAULT_LIBRARY_ID] = out.get(DEFAULT_LIBRARY_ID) or DEFAULT_LIBRARY_NAME
         return out
 
@@ -282,7 +290,12 @@ class LibraryAccess:
             "updated_at": now,
             "updated_by": "init",
             "libraries": {
-                library_id: {"ai_access": True} for library_id in libraries
+                library_id: {
+                    # 图库是隐私面：首次初始化也不授权（产品默认「图库 AI 访问关闭」，
+                    # 用户必须显式打开）。其余库维持既有行为（初始化即授权）。
+                    "ai_access": library_id != GALLERY_LIBRARY_ID,
+                }
+                for library_id in libraries
             },
         }
         try:

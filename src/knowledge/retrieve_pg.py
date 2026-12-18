@@ -233,6 +233,25 @@ class PgKnowledgeRetriever:
     def space_id(self) -> str | None:
         return self._vector_store.space_id if self._vector_store is not None else None
 
+    def space_info(self) -> dict | None:
+        """当前 active 空间的描述（A9a 库响应里的 ``embedding`` 显示块用）。
+
+        空间未就绪/读取失败返回 ``None``——库详情按「向量空间不可用」显示，
+        不阻断库元信息读取。
+        """
+        store = self._vector_store
+        if store is None and self._vector_store_provider is not None:
+            try:
+                store = self._vector_store_provider()
+            except Exception:  # noqa: BLE001 — 空间装配失败 = 不可用
+                return None
+        if store is None:
+            return None
+        try:
+            return dict(store.space_info() or {})
+        except Exception:  # noqa: BLE001 — 读空间失败 = 不可用
+            return None
+
     @property
     def knowledge_store(self):
         """检索所用的 PGKnowledgeStore（授权目录与 knowledge_read 续读共用）。"""
@@ -241,9 +260,18 @@ class PgKnowledgeRetriever:
     def index(self) -> dict:
         return self.reindex()
 
-    def reindex(self) -> dict:
-        """当前 ready chunk → 向量空间（增量：只 embedding 新 chunk_key）。"""
+    def reindex(self, *, library_ids=None, full: bool = False) -> dict:
+        """当前 ready chunk → 向量空间（增量：只 embedding 新 chunk_key）。
+
+        ``library_ids`` 在场 = 只处理这些库的切片（A9a 逐库重建：重建一个库
+        不动其他库的向量）；缺省 = 全量，行为与 A1 后逐字一致。
+        ``full=True`` = 先删这些文档在当前空间的向量再重嵌（``mode=full``）。
+        """
+        ids = _library_set(library_ids)
         rows = self._store.iter_chunks()
+        if ids is not None:
+            allowed = set(ids)
+            rows = [row for row in rows if str(row["library_id"]) in allowed]
         vector_store = self._vector_store
         embedder = self._embedder
         if vector_store is None and self._vector_store_provider is not None:
@@ -257,6 +285,9 @@ class PgKnowledgeRetriever:
         }
         if vector_store is None or embedder is None or not rows:
             return report
+        if full:
+            for doc_id in dict.fromkeys(str(row["doc_id"]) for row in rows):
+                vector_store.delete_doc(doc_id)
         existing = vector_store.existing_keys()
         missing = [
             row for row in rows

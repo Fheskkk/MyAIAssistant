@@ -1,0 +1,756 @@
+"""A9a 知识库实体面：库 CRUD/保护位/软删除/索引状态与重建、类型与媒体闸、路由面。
+
+只用内存替身：不连接 PostgreSQL（PG 语义在
+tests/integration/test_knowledge_libraries_pg.py 覆盖，未配置 DSN 时跳过）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.adapters.web import WebAdapter
+from src.common.media import is_media_upload, sniff_media_kind
+from src.knowledge.catalog import LibraryError, LibraryService, LibraryStore
+from src.knowledge.documents import PGKnowledgeStore
+
+AUTH = {"Authorization": "Bearer secret"}
+
+
+# ---------------------------------------------------------------- 库存储替身
+
+
+class _Store:
+    """LibraryStore 的内存替身（形状对齐；只实现被调用的方法）。"""
+
+    def __init__(self, rows=None, *, counts=None) -> None:
+        self.data = {row["library_id"]: dict(row) for row in (rows or [])}
+        self.jobs: dict[str, dict] = {}
+        self.counts = dict(counts or {})
+        self.builtins = 0
+        self.backfilled = 0
+        self.calls: list = []
+
+    # 种子/回填
+    def ensure_builtins(self):
+        self.calls.append("ensure_builtins")
+        return self.builtins
+
+    def backfill_from_documents(self):
+        self.calls.append("backfill_from_documents")
+        return self.backfilled
+
+    # 读
+    def rows(self, *, include_archived=False):
+        return [dict(row) for row in self.data.values()
+                if include_archived or row.get("status") != "archived"]
+
+    def get(self, library_id):
+        row = self.data.get(library_id)
+        return dict(row) if row else None
+
+    def revision_of(self, library_id):
+        row = self.data.get(library_id)
+        return int(row["revision"]) if row else None
+
+    def count_documents(self, library_id):
+        return int(self.counts.get(library_id, 0))
+
+    # 写
+    def insert(self, library_id, name, description, type_, *, source_kind="upload"):
+        row = {
+            "library_id": library_id, "name": name, "description": description,
+            "type": type_, "builtin": None, "source_kind": source_kind,
+            "embedding_space_id": None, "status": "active", "settings": {},
+            "revision": 1, "archived_at": None,
+            "created_at": "2026-12-18T00:00:00Z",
+            "updated_at": "2026-12-18T00:00:00Z",
+        }
+        self.data[library_id] = row
+        return dict(row)
+
+    def update(self, library_id, fields, *, expected_revision):
+        row = self.data.get(library_id)
+        if row is None or int(row["revision"]) != int(expected_revision):
+            return None
+        row.update(fields)
+        row["revision"] = int(row["revision"]) + 1
+        return dict(row)
+
+    def archive(self, library_id, *, expected_revision):
+        row = self.data.get(library_id)
+        if row is None or int(row["revision"]) != int(expected_revision):
+            return None
+        row["status"] = "archived"
+        row["archived_at"] = "2026-12-18T00:00:00Z"
+        row["revision"] = int(row["revision"]) + 1
+        return dict(row)
+
+    def restore(self, library_id, *, expected_revision):
+        row = self.data.get(library_id)
+        if row is None or int(row["revision"]) != int(expected_revision):
+            return None
+        row["status"] = "active"
+        row["archived_at"] = None
+        row["revision"] = int(row["revision"]) + 1
+        return dict(row)
+
+    # 索引
+    def index_counts(self, library_id, space_id):
+        base = {"documents": 0, "failed_documents": 0, "chunks": 0,
+                "vectors": 0, "missing_vectors": 0}
+        base.update(self.counts.get(library_id, {}))
+        base["missing_vectors"] = max(0, base["chunks"] - base["vectors"])
+        return base
+
+    def insert_job(self, job_id, library_id, space_id, mode, total=0):
+        job = {"job_id": job_id, "library_id": library_id, "space_id": space_id,
+               "mode": mode, "state": "queued", "processed": 0, "total": total,
+               "error": None, "created_at": "2026-12-18T00:00:00Z",
+               "updated_at": "2026-12-18T00:00:00Z"}
+        self.jobs[job_id] = job
+        return dict(job)
+
+    def set_job(self, job_id, *, status, processed=None, total=None, error=None):
+        job = self.jobs.get(job_id)
+        if job is None:
+            return None
+        job["state"] = status
+        if processed is not None:
+            job["processed"] = processed
+        if total is not None:
+            job["total"] = total
+        job["error"] = error
+        return dict(job)
+
+    def get_job(self, job_id):
+        job = self.jobs.get(job_id)
+        return dict(job) if job else None
+
+    def running_job(self, library_id):
+        for job in self.jobs.values():
+            if job["library_id"] == library_id and job["state"] in ("queued", "running"):
+                return dict(job)
+        return None
+
+    def last_job(self, library_id):
+        jobs = [job for job in self.jobs.values() if job["library_id"] == library_id]
+        return dict(jobs[-1]) if jobs else None
+
+
+class _Access:
+    def __init__(self, authorised=("default",), *, fail=False) -> None:
+        self.authorised = set(authorised)
+        self.fail = fail
+        self.calls: list = []
+
+    def authorised_ids(self):
+        return frozenset(self.authorised)
+
+    def set_access(self, library_id, ai_access):
+        self.calls.append((library_id, ai_access))
+        if self.fail:
+            raise RuntimeError("library_access_unavailable")
+        if ai_access:
+            self.authorised.add(library_id)
+        else:
+            self.authorised.discard(library_id)
+        return {}
+
+
+def _row(library_id, *, name=None, type_="text", builtin=None, status="active",
+         revision=1, source_kind="upload"):
+    return {
+        "library_id": library_id, "name": name or library_id, "description": "",
+        "type": type_, "builtin": builtin, "source_kind": source_kind,
+        "embedding_space_id": None, "status": status, "settings": {},
+        "revision": revision, "archived_at": None,
+        "created_at": "2026-12-18T00:00:00Z", "updated_at": "2026-12-18T00:00:00Z",
+    }
+
+
+def _service(*, store=None, access=None, plans=None, registry=None, pg_ids=None,
+             space="vsp_1", reindex=None) -> LibraryService:
+    return LibraryService(
+        store or _Store([_row("default", name="默认知识库", builtin="default"),
+                         _row("diary", name="日记", builtin="diary"),
+                         _row("gallery", name="图库", type_="image",
+                              builtin="gallery", source_kind="gallery")]),
+        library_access=access if access is not None else _Access(),
+        plans_provider=lambda: dict(plans or {}),
+        registry_provider=lambda: dict(registry or {}),
+        pg_library_ids=lambda: list(pg_ids or []),
+        embedding_view=(lambda: {"space_id": space, "provider": "openai",
+                                 "model": "text-embedding-3-small",
+                                 "dimensions": 1536, "status": "active"})
+        if space else (lambda: None),
+        reindex=reindex,
+    )
+
+
+# ---------------------------------------------------------------- 清单与并集
+
+
+def test_list_merges_plans_registry_and_pg_facts_without_losing_libraries():
+    plans = {"default": SimpleNamespace(name="默认知识库")}
+    registry = {"notes": {"name": "笔记", "retired": False}}
+    service = _service(plans=plans, registry=registry, pg_ids=["uploaded"])
+
+    body = service.list_libraries()
+
+    ids = [item["library_id"] for item in body["libraries"]]
+    assert ids[:3] == ["default", "diary", "gallery"]
+    assert set(ids) == {"default", "diary", "gallery", "notes", "uploaded"}
+    assert body["default_library_id"] == "default"
+    assert body["count"] == len(body["libraries"])
+
+
+def test_list_keeps_legacy_keys_and_reports_follow_global_embedding():
+    service = _service()
+
+    item = next(row for row in service.list_libraries()["libraries"]
+                if row["library_id"] == "gallery")
+
+    assert set(item["retrieval"]) == {
+        "bm25", "vector", "rrf_k", "bm25_k1", "bm25_b", "rerank",
+        "rerank_candidates", "rerank_oversample", "top_k"}
+    assert set(item["generation"]) == {"role", "system_prompt", "max_context_chars"}
+    assert item["ai_access"] is False  # gallery 默认未授权
+    assert item["embedding"]["inherited"] is True
+    assert item["embedding"]["display"] == "跟随全局"
+    assert "index" not in item  # 列表默认不做逐库聚合
+
+
+def test_list_include_index_adds_aggregate():
+    store = _Store([_row("default", name="默认知识库", builtin="default")],
+                   counts={"default": {"documents": 2, "chunks": 8, "vectors": 8}})
+
+    item = next(row for row in _service(store=store).list_libraries(
+        include_index=True)["libraries"] if row["library_id"] == "default")
+
+    assert item["index"]["state"] == "ready"
+    assert item["index"]["missing_vectors"] == 0
+
+
+def test_archived_library_is_hidden_but_restorable():
+    store = _Store([_row("lib_a", name="旧项目", status="archived", revision=2)])
+    service = _service(store=store)
+
+    assert "lib_a" not in [row["library_id"] for row in service.list_libraries()["libraries"]]
+    assert "lib_a" in [
+        row["library_id"] for row in service.list_libraries(include_archived=True)["libraries"]]
+
+    restored = service.restore_library("lib_a")
+
+    assert restored["status"] == "active"
+
+
+# ---------------------------------------------------------------- CRUD 与保护位
+
+
+def test_create_library_generates_id_and_defaults_to_text():
+    service = _service()
+
+    view = service.create_library({"name": "周报", "description": "每周记录"})
+
+    assert view["library_id"].startswith("lib_")
+    assert view["type"] == "text" and view["type_label"] == "文本"
+    assert view["status"] == "active" and view["revision"] == 1
+    assert view["ai_access"] is False  # 新库默认不授权
+
+
+@pytest.mark.parametrize("payload,code", [
+    ({"name": "  "}, "invalid_name"),
+    ({"name": "库", "type": "audio"}, "invalid_type"),
+    ({"name": "库", "description": "字" * 501}, "invalid_description"),
+])
+def test_create_library_validates_input(payload, code):
+    service = _service()
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.create_library(payload)
+
+    assert excinfo.value.code == code
+
+
+def test_builtin_library_type_change_is_protected():
+    service = _service()
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("gallery", {"type": "text"})
+
+    assert excinfo.value.code == "library_builtin_protected"
+    assert excinfo.value.status == 403
+
+
+def test_type_change_requires_empty_library():
+    store = _Store([_row("lib_a", name="项目", type_="text")], counts={"lib_a": 3})
+    service = _service(store=store)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("lib_a", {"type": "image"})
+
+    assert excinfo.value.code == "library_type_change_requires_rebuild"
+    assert excinfo.value.status == 409
+
+
+def test_type_change_allowed_when_library_is_empty():
+    store = _Store([_row("lib_a", name="项目", type_="text")])
+    service = _service(store=store)
+
+    view = service.update_library("lib_a", {"type": "mixed"})
+
+    assert view["type"] == "mixed"
+
+
+def test_revision_conflict_reports_current_revision():
+    service = _service()
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("gallery", {"name": "相册", "expected_revision": 99})
+
+    assert excinfo.value.code == "library_revision_conflict"
+    assert excinfo.value.extra["current_revision"] == 1
+
+
+def test_ai_access_is_delegated_to_access_record():
+    access = _Access(authorised=())
+    service = _service(access=access)
+
+    view = service.update_library("gallery", {"ai_access": True})
+
+    assert access.calls == [("gallery", True)]
+    assert view["ai_access"] is True
+
+
+def test_builtin_library_cannot_be_deleted():
+    service = _service()
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.delete_library("diary", confirm="diary")
+
+    assert excinfo.value.code == "library_builtin_protected"
+
+
+def test_delete_requires_confirm_token():
+    store = _Store([_row("lib_a", name="项目")])
+    service = _service(store=store)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.delete_library("lib_a", confirm=None)
+
+    assert excinfo.value.code == "confirm_required"
+
+
+def test_delete_is_soft_and_turns_ai_access_off():
+    store = _Store([_row("lib_a", name="项目")], counts={"lib_a": 4})
+    access = _Access(authorised=("default", "lib_a"))
+    service = _service(store=store, access=access)
+
+    result = service.delete_library("lib_a", confirm="lib_a")
+
+    assert result == {
+        "deleted": True, "mode": "archive", "library_id": "lib_a",
+        "documents_kept": 4, "restorable": True,
+    }
+    assert store.data["lib_a"]["status"] == "archived"
+    assert access.calls == [("lib_a", False)]
+
+
+def test_delete_keeps_working_when_access_record_is_unwritable():
+    store = _Store([_row("lib_a", name="项目")])
+    service = _service(store=store, access=_Access(fail=True))
+
+    result = service.delete_library("lib_a", confirm="lib_a")
+
+    assert result["mode"] == "archive"
+    assert store.data["lib_a"]["status"] == "archived"
+
+
+def test_restore_requires_archived_state():
+    store = _Store([_row("lib_a", name="项目")])
+    service = _service(store=store)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.restore_library("lib_a")
+
+    assert excinfo.value.code == "library_not_archived"
+
+
+def test_archived_library_rejects_new_files():
+    store = _Store([_row("lib_a", name="项目", status="archived")])
+    service = _service(store=store)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.require_library("lib_a")
+
+    assert excinfo.value.code == "library_archived"
+
+
+# ---------------------------------------------------------------- 索引状态/重建
+
+
+@pytest.mark.parametrize("counts,state", [
+    ({"documents": 0, "chunks": 0}, "empty"),
+    ({"documents": 2, "chunks": 4, "vectors": 4}, "ready"),
+    ({"documents": 2, "chunks": 4, "vectors": 1}, "partial"),
+    ({"documents": 2, "chunks": 0}, "error"),
+])
+def test_index_state_is_derived_from_counts(counts, state):
+    store = _Store([_row("default", name="默认知识库", builtin="default")],
+                   counts={"default": counts})
+
+    assert _service(store=store).index_status("default")["state"] == state
+
+
+def test_index_state_is_indexing_while_job_runs():
+    store = _Store([_row("default", name="默认知识库", builtin="default")])
+    store.insert_job("kjob_1", "default", "vsp_1", "missing")
+    store.set_job("kjob_1", status="running")
+
+    status = _service(store=store).index_status("default")
+
+    assert status["state"] == "indexing"
+    assert status["job"]["job_id"] == "kjob_1"
+
+
+def test_rebuild_requires_embedding_space():
+    service = _service(space=None)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.rebuild("default", "missing")
+
+    assert excinfo.value.code == "embedding_unavailable"
+
+
+def test_rebuild_rejects_second_job_for_same_library():
+    store = _Store([_row("default", name="默认知识库", builtin="default")])
+    store.insert_job("kjob_1", "default", "vsp_1", "missing")
+    service = _service(store=store, reindex=lambda **_kwargs: {"chunks": 0})
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.rebuild("default", "missing")
+
+    assert excinfo.value.code == "index_job_running"
+
+
+def test_rebuild_rejects_diary_library():
+    service = _service()
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.rebuild("diary", "missing")
+
+    assert excinfo.value.code == "library_readonly"
+
+
+def test_rebuild_only_reindexes_its_own_library():
+    calls: list = []
+    store = _Store([_row("lib_a", name="项目")],
+                   counts={"lib_a": {"documents": 1, "chunks": 3, "vectors": 1}})
+    service = _service(store=store, reindex=lambda library_ids=None, full=False:
+                       calls.append((list(library_ids), full)) or
+                       {"chunks": 3, "embedded": 2})
+
+    job = service.rebuild("lib_a", "full")
+    done = service.run_job(job)
+
+    assert calls == [(["lib_a"], True)]
+    assert done["state"] == "ready"
+    assert done["processed"] == 2 and done["total"] == 3
+
+
+def test_failed_rebuild_records_error_without_raising():
+    def boom(**_kwargs):
+        raise RuntimeError("embedding down")
+
+    store = _Store([_row("lib_a", name="项目")])
+    service = _service(store=store, reindex=boom)
+
+    done = service.run_job(service.rebuild("lib_a", "missing"))
+
+    assert done["state"] == "failed"
+    assert "embedding down" in done["error"]
+
+
+def test_job_lookup_is_scoped_to_library():
+    store = _Store([_row("lib_a", name="项目"), _row("lib_b", name="另一个")])
+    service = _service(store=store, reindex=lambda **_kwargs: {"chunks": 0})
+    job = service.rebuild("lib_a", "missing")
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.job("lib_b", job["job_id"])
+
+    assert excinfo.value.code == "job_not_found"
+
+
+# ---------------------------------------------------------------- 媒体与类型闸
+
+
+@pytest.mark.parametrize("name,data,kind", [
+    ("clip.mp4", b"\x00\x00\x00\x18ftypmp42", "video"),
+    ("song.mp3", b"ID3\x04\x00\x00", "audio"),
+    ("voice.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ", "audio"),
+    ("talk.m4a", b"\x00\x00\x00\x18ftypM4A ", "audio"),
+])
+def test_media_sniff_detects_audio_and_video(name, data, kind):
+    assert sniff_media_kind(data) == kind
+    assert is_media_upload(name, data) is True
+
+
+@pytest.mark.parametrize("name,data", [
+    ("photo.png", b"\x89PNG\r\n\x1a\n"),
+    ("photo.jpg", b"\xff\xd8\xff\xe0"),
+    ("photo.webp", b"RIFF\x24\x00\x00\x00WEBPVP8 "),
+    ("note.txt", b"hello world"),
+])
+def test_media_sniff_passes_images_and_text(name, data):
+    assert is_media_upload(name, data) is False
+
+
+def test_media_extension_alone_is_enough():
+    assert is_media_upload("holiday.mov", b"anything") is True
+
+
+def test_store_rejects_gallery_text_upload():
+    store = PGKnowledgeStore.__new__(PGKnowledgeStore)  # 走到拒绝分支前不需要连接
+
+    result = store.ingest("笔记.txt", b"hello", library_id="gallery")
+
+    assert result["status"] == "failed"
+    assert result["error_kind"] == "library_type_mismatch"
+
+
+def test_store_rejects_media_with_explicit_reason():
+    store = PGKnowledgeStore.__new__(PGKnowledgeStore)
+
+    result = store.ingest("clip.mp4", b"\x00\x00\x00\x18ftypmp42")
+
+    assert result["status"] == "failed"
+    assert result["error_kind"] == "unsupported_media"
+    assert "音视频" in result["error"]
+
+
+def test_list_documents_excludes_gallery_items_from_the_plain_list():
+    conn = _RecordingConn()
+    store = PGKnowledgeStore.__new__(PGKnowledgeStore)
+    store.dsn = ""
+    store.schema = "public"
+    store.asset_store = None
+    store._connect = lambda: conn
+
+    store.list_documents()
+
+    assert "d.library_id <> 'gallery'" in conn.sql
+    assert conn.params == ("diary",)
+
+
+class _RecordingConn:
+    def __init__(self) -> None:
+        self.sql = ""
+        self.params: tuple = ()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, sql, params=()):
+        self.sql = " ".join(str(sql).split())
+        self.params = tuple(params)
+        return self
+
+    def fetchall(self):
+        return []
+
+    def fetchone(self):
+        return None
+
+
+# ---------------------------------------------------------------- 路由面
+
+
+class _Knowledge:
+    def __init__(self, documents=None, *, ingest_result=None, detail=None) -> None:
+        self.documents = list(documents or [])
+        self.ingest_result = ingest_result or {"status": "ready", "doc_id": "kdoc_1"}
+        self.detail = detail
+        self.calls: list = []
+
+    def list_documents(self, library_id=None):
+        return list(self.documents)
+
+    def page_documents(self, library_id, **kwargs):
+        self.calls.append(("page", library_id, kwargs))
+        return {"items": list(self.documents), "next_cursor": None}
+
+    def ingest(self, filename, data, content_type=None, *, library_id=None):
+        self.calls.append(("ingest", library_id))
+        return dict(self.ingest_result)
+
+    def get(self, doc_id):
+        return self.detail
+
+    def delete(self, doc_id):
+        self.calls.append(("delete", doc_id))
+        return True
+
+
+class _GalleryRoutes:
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    def list_items(self, library_id, **kwargs):
+        self.calls.append(("list", library_id, kwargs))
+        return {"items": [], "next_cursor": None, "count": 0}
+
+    def get_item(self, library_id, doc_id):
+        return {"doc_id": doc_id, "asset_id": "ast_1"}
+
+    def thumbnail(self, library_id, doc_id):
+        return "ast_1"
+
+    def search(self, library_id, query, **kwargs):
+        self.calls.append(("search", library_id, query))
+        return {"query": query, "items": [], "count": 0}
+
+
+def _client(tmp_path, *, library_service=None, gallery_service=None,
+            knowledge_store=None) -> TestClient:
+    adapter = WebAdapter(
+        SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
+        knowledge_store=knowledge_store or _Knowledge(),
+        library_service=library_service, gallery_service=gallery_service,
+    )
+    adapter.api_token = "secret"
+    return TestClient(adapter.app)
+
+
+def test_library_routes_are_declared_absent_without_services(tmp_path):
+    client = _client(tmp_path)
+
+    assert client.post("/knowledge/libraries", headers=AUTH,
+                       json={"name": "周报"}).status_code == 503
+    assert client.get("/knowledge/libraries/gallery", headers=AUTH).status_code == 503
+    assert client.get("/knowledge/libraries/gallery/items", headers=AUTH).status_code == 503
+
+
+def test_create_library_route_returns_201_and_maps_errors(tmp_path):
+    service = _service()
+    client = _client(tmp_path, library_service=service)
+
+    created = client.post("/knowledge/libraries", headers=AUTH,
+                          json={"name": "周报", "type": "text"})
+    assert created.status_code == 201
+    assert created.json()["library_id"].startswith("lib_")
+
+    bad = client.post("/knowledge/libraries", headers=AUTH, json={"name": ""})
+    assert bad.status_code == 400
+    assert bad.json()["error"] == "invalid_name"
+
+
+def test_delete_library_route_maps_builtin_protection(tmp_path):
+    client = _client(tmp_path, library_service=_service())
+
+    response = client.delete("/knowledge/libraries/diary?confirm=diary", headers=AUTH)
+
+    assert response.status_code == 403
+    assert response.json()["error"] == "library_builtin_protected"
+
+
+def test_upload_route_blocks_audio_video_with_explicit_reason(tmp_path):
+    knowledge = _Knowledge()
+    client = _client(tmp_path, library_service=_service(), knowledge_store=knowledge)
+
+    response = client.post(
+        "/knowledge/libraries/default/files", headers=AUTH,
+        files={"file": ("clip.mp4", b"\x00\x00\x00\x18ftypmp42", "video/mp4")},
+    )
+
+    assert response.status_code == 415
+    body = response.json()
+    assert body["error"] == "unsupported_media"
+    assert "暂不支持音视频" in body["detail"]
+    assert knowledge.calls == []  # 零入库
+
+
+def test_upload_route_rejects_text_into_image_library(tmp_path):
+    knowledge = _Knowledge()
+    client = _client(tmp_path, library_service=_service(), knowledge_store=knowledge)
+
+    response = client.post(
+        "/knowledge/libraries/gallery/files", headers=AUTH,
+        files={"file": ("note.txt", b"hello", "text/plain")},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "library_type_mismatch"
+    assert knowledge.calls == []
+
+
+def test_files_route_pages_through_library_scope(tmp_path):
+    knowledge = _Knowledge([{"doc_id": "kdoc_1", "library_id": "notes"}])
+    service = _service(registry={"notes": {"name": "笔记", "retired": False}})
+    client = _client(tmp_path, library_service=service, knowledge_store=knowledge)
+
+    response = client.get(
+        "/knowledge/libraries/notes/files?limit=10&status=ready&q=周报", headers=AUTH)
+
+    assert response.status_code == 200
+    assert knowledge.calls[0][1] == "notes"
+    assert knowledge.calls[0][2]["status"] == "ready"
+    assert knowledge.calls[0][2]["query"] == "周报"
+
+
+def test_files_route_hides_diary_library(tmp_path):
+    client = _client(tmp_path, library_service=_service())
+
+    response = client.get("/knowledge/libraries/diary/files", headers=AUTH)
+
+    assert response.status_code == 403
+    assert response.json()["error"] == "library_readonly"
+
+
+def test_item_thumbnail_redirects_to_asset(tmp_path):
+    client = _client(tmp_path, library_service=_service(),
+                     gallery_service=_GalleryRoutes())
+
+    response = client.get(
+        "/knowledge/libraries/gallery/items/kdoc_1/thumbnail", headers=AUTH,
+        follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["location"] == "/assets/ast_1"
+
+
+def test_items_route_passes_filters(tmp_path):
+    gallery = _GalleryRoutes()
+    client = _client(tmp_path, library_service=_service(), gallery_service=gallery)
+
+    client.get("/knowledge/libraries/gallery/items?album_id=alb_1&tag=海&q=日落",
+               headers=AUTH)
+
+    assert gallery.calls[0][2] == {
+        "album_id": "alb_1", "tag": "海", "query": "日落",
+        "limit": 50, "cursor": None,
+    }
+
+
+def test_libraries_list_route_keeps_legacy_shape_with_service(tmp_path):
+    client = _client(tmp_path, library_service=_service())
+
+    body = client.get("/knowledge/libraries", headers=AUTH).json()
+
+    assert body["default_library_id"] == "default"
+    assert isinstance(body["libraries"], list) and body["count"] == len(body["libraries"])
+    first = body["libraries"][0]
+    for key in ("library_id", "name", "retrieval", "generation", "ai_access"):
+        assert key in first
+
+
+def test_library_store_is_constructible_with_schema_guard():
+    with pytest.raises(ValueError):
+        LibraryStore("postgresql://u:p@127.0.0.1:1/db", schema="bad-name;")
