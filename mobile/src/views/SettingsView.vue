@@ -11,7 +11,8 @@ import { appIconSupported, applyAppIconChoice, getAppIconChoice } from '../appIc
 import type { AppIconChoice } from '../appIcon'
 import { androidCompatibility, parseServerVersion } from '../core/compat'
 import { reloadAll, unsentOutboxCount } from '../stores/chat'
-import { settings, updateSettings } from '../stores/settings'
+import { LAUNCH_TABS, settings, updateSettings } from '../stores/settings'
+import type { LaunchTab } from '../stores/settings'
 import aiAvatarUrl from '../assets/ai-avatar.png'
 import {
   checkLatestRelease,
@@ -50,6 +51,22 @@ const iconSupported = appIconSupported()
 const iconChoice = ref<AppIconChoice>('default')
 const iconBusy = ref(false)
 const iconMessage = ref('')
+
+/** 冷启动首页：只影响冷启动；从后台切回保持当前页与草稿，不改这里。 */
+const launchTab = ref<LaunchTab>(settings.launchTab || 'chat')
+const launchMessage = ref('')
+
+async function onLaunchTabChange(event: Event): Promise<void> {
+  const value = (event.target as HTMLSelectElement).value as LaunchTab
+  launchTab.value = value
+  launchMessage.value = ''
+  try {
+    await updateSettings({ launchTab: value })
+    launchMessage.value = '已保存：下次冷启动从这个页签进入'
+  } catch (error) {
+    launchMessage.value = `保存失败：${error instanceof Error ? error.message : String(error)}`
+  }
+}
 
 const canSave = computed(() => !!form.serverBase.trim())
 
@@ -341,6 +358,23 @@ onMounted(async () => {
           </label>
         </div>
         <p v-if="iconMessage" class="probe" role="status">{{ iconMessage }}</p>
+      </section>
+
+      <section v-if="!props.forced" class="card" data-testid="launch-tab-settings">
+        <h2>启动与导航</h2>
+        <label class="field">
+          <span>冷启动首页</span>
+          <select class="field-select" :value="launchTab" @change="onLaunchTabChange">
+            <option v-for="item in LAUNCH_TABS" :key="item.key" :value="item.key">
+              {{ item.label }}
+            </option>
+          </select>
+        </label>
+        <p class="hint">
+          只影响冷启动（彻底退出后重新打开）；从后台切回会保持当前页、滚动位置和未发送草稿。
+          从账本图标或桌面小部件启动时仍直接进入记账。
+        </p>
+        <p v-if="launchMessage" class="probe" role="status">{{ launchMessage }}</p>
       </section>
 
       <section class="card">

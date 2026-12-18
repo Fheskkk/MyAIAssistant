@@ -24,7 +24,9 @@ vi.mock('../src/launchRoute', () => ({
 vi.mock('../src/stores/settings', async () => {
   const { reactive } = await import('vue')
   return {
-    settings: reactive({ serverBase: 'http://backend.test', apiToken: 'token' }),
+    settings: reactive({
+      serverBase: 'http://backend.test', apiToken: 'token', launchTab: 'chat',
+    }),
   }
 })
 vi.mock('../src/stores/chat', () => ({ onAppActive: vi.fn() }))
@@ -79,11 +81,12 @@ vi.mock('../src/views/AvatarView.vue', () => ({
 }))
 vi.mock('../src/views/MineView.vue', () => ({
   default: {
-    emits: ['open-settings', 'open-about', 'open-gallery'],
+    emits: ['open-settings', 'open-about', 'open-gallery', 'open-memory'],
     template: `<div data-testid="mine-view">
       <button data-testid="mock-settings" @click="$emit('open-settings')">settings</button>
       <button data-testid="mock-about" @click="$emit('open-about')">about</button>
       <button data-testid="mock-gallery" @click="$emit('open-gallery')">gallery</button>
+      <button data-testid="mock-memory" @click="$emit('open-memory')">memory</button>
     </div>`,
   },
 }))
@@ -98,6 +101,15 @@ vi.mock('../src/views/SettingsView.vue', () => ({
     props: ['forced', 'focus'],
     emits: ['close'],
     template: '<div data-testid="settings-view" :data-focus="focus || \'\'">settings</div>',
+  },
+}))
+vi.mock('../src/views/MemoryView.vue', () => ({
+  default: {
+    emits: ['close', 'open-gallery'],
+    template: `<div data-testid="memory-view">
+      <button data-testid="mock-memory-close" @click="$emit('close')">close</button>
+      <button data-testid="mock-memory-gallery" @click="$emit('open-gallery')">gallery</button>
+    </div>`,
   },
 }))
 
@@ -127,6 +139,7 @@ beforeEach(() => {
   launch.initial = { route: 'chat', openRecord: false }
   launch.listener = null
   state.serverBase = 'http://backend.test'
+  state.launchTab = 'chat'
   chatMounts.count = 0
 })
 
@@ -215,7 +228,70 @@ describe('App tabs and overlays', () => {
     expect(host.querySelector('[data-testid="gallery-view"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="app-tabbar"]')).toBeNull()
   })
+
+  it('opens the memory overlay from mine and returns to the same tab', async () => {
+    const host = mount()
+    await flush()
+    tabButton(host, 'mine').click()
+    await flush()
+    ;(host.querySelector('[data-testid="mock-memory"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="memory-view"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="app-tabbar"]')).toBeNull()
+    ;(host.querySelector('[data-testid="mock-memory-close"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="memory-view"]')).toBeNull()
+    expect(tabButton(host, 'mine').getAttribute('aria-current')).toBe('page')
+  })
 })
+
+describe('App 冷启动首页与左右滑', () => {
+  it('冷启动按设置的首页进入；没有显式 Alias 时不再固定进对话', async () => {
+    state.launchTab = 'accounting'
+    const host = mount()
+    await flush()
+    expect(host.querySelector('[data-testid="accounting-view"]')).toBeTruthy()
+    expect(tabButton(host, 'accounting').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('账本 Alias/小部件意图优先于冷启动首页', async () => {
+    state.launchTab = 'mine'
+    launch.initial = { route: 'accounting', openRecord: true }
+    const host = mount()
+    await flush()
+    expect(host.querySelector('[data-testid="accounting-view"]')).toBeTruthy()
+    expect(tabButton(host, 'accounting').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('左右滑切换页签，且不破坏 KeepAlive 状态', async () => {
+    const host = mount()
+    await flush()
+    const pageHost = host.querySelector('.page-host') as HTMLElement
+
+    dispatchTouch(pageHost, 'touchstart', 300, 200)
+    dispatchTouch(pageHost, 'touchend', 180, 204)
+    await flush()
+    expect(host.querySelector('[data-testid="accounting-view"]')).toBeTruthy()
+
+    dispatchTouch(pageHost, 'touchstart', 180, 200)
+    dispatchTouch(pageHost, 'touchend', 300, 198)
+    await flush()
+    expect(host.querySelector('[data-testid="chat-view"]')).toBeTruthy()
+    expect(chatMounts.count).toBe(1)
+  })
+})
+
+/** jsdom 没有 Touch 构造器：按处理器需要的最小字段派发事件。 */
+function dispatchTouch(
+  target: HTMLElement, type: 'touchstart' | 'touchend', x: number, y: number,
+): void {
+  const event = new Event(type, { bubbles: true })
+  const touch = { clientX: x, clientY: y }
+  Object.assign(event, type === 'touchstart'
+    ? { touches: [touch], changedTouches: [touch] }
+    : { touches: [], changedTouches: [touch] })
+  target.dispatchEvent(event)
+}
 
 describe('App keyboard visibility', () => {
   it('hides the tab bar while the visual viewport shrinks', async () => {

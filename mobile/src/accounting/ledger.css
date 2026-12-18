@@ -1,29 +1,30 @@
-/* 账本独立色板：蓝白 + 琥珀跳色 / 深夜蓝，对齐简记；不影响聊天页。 */
+/* 账本色板：随全局 A 方案「深梅紫 + 暖珊瑚」，不另起一套蓝白主题。 */
 .ledger-root {
-  --l-primary: #0b57d0;
-  --l-primary-deep: #0946a8;
-  --l-primary-container: #dfe9fa;
-  --l-on-primary-container: #0946a8;
-  --l-accent: #f5a623;
-  --l-on-accent: #1c2433;
-  --l-income: #16a34a;
-  --l-ink: #1c2433;
-  --l-sub: #5c6b80;
-  --l-faint: #93a1b5;
-  --l-line: #e2e9f1;
-  --l-line-soft: #ecf1f8;
-  --l-bg: #f5f8fc;
-  --l-surface: #ffffff;
-  --l-surface-variant: #edf2f8;
-  --l-danger: #c6402f;
-  --l-chart-1: #0b57d0;
-  --l-chart-2: #f5a623;
-  --l-chart-3: #5b8def;
-  --l-chart-4: #ff8a5c;
-  --l-chart-5: #8b7ce8;
-  --l-chart-6: #2fa8c4;
-  --l-chart-7: #8ca0b5;
-  --l-chart-8: #6ea8ff;
+  --l-primary: #e3a6c0;
+  --l-primary-deep: #cf8aab;
+  --l-primary-container: rgba(227, 166, 192, 0.16);
+  --l-on-primary-container: #f0bfd4;
+  --l-on-primary: #33141f;
+  --l-accent: #ec7f6b;
+  --l-on-accent: #2a1118;
+  --l-income: #7fce9f;
+  --l-ink: #f6eaf1;
+  --l-sub: #b092a1;
+  --l-faint: #8a6f7e;
+  --l-line: rgba(236, 214, 226, 0.17);
+  --l-line-soft: rgba(236, 214, 226, 0.09);
+  --l-bg: #2a1f28;
+  --l-surface: #3c2b37;
+  --l-surface-variant: #48333f;
+  --l-danger: #f08196;
+  --l-chart-1: #e3a6c0;
+  --l-chart-2: #ec7f6b;
+  --l-chart-3: #c98ba8;
+  --l-chart-4: #e8bd85;
+  --l-chart-5: #9f7fbf;
+  --l-chart-6: #6fc0c4;
+  --l-chart-7: #b092a1;
+  --l-chart-8: #f2937e;
   --l-radius: 16px;
   position: relative;
   height: 100%;
@@ -34,33 +35,6 @@
   color: var(--l-ink);
   font-size: 14px;
   padding-top: var(--safe-top);
-}
-
-@media (prefers-color-scheme: dark) {
-  .ledger-root {
-    --l-primary: #a6c8ff;
-    --l-primary-deep: #c4d9ff;
-    --l-primary-container: #123b70;
-    --l-on-primary-container: #d6e4ff;
-    --l-income: #5fd08f;
-    --l-ink: #e7ecf4;
-    --l-sub: #a7b2c2;
-    --l-faint: #74808f;
-    --l-line: #2a3140;
-    --l-line-soft: #232936;
-    --l-bg: #0f131b;
-    --l-surface: #171c26;
-    --l-surface-variant: #202838;
-    --l-danger: #ff8177;
-    --l-chart-1: #6ea8ff;
-    --l-chart-2: #ffbe45;
-    --l-chart-3: #7c9cc9;
-    --l-chart-4: #ff9e77;
-    --l-chart-5: #a996f0;
-    --l-chart-6: #3dbfc9;
-    --l-chart-7: #8d9bb0;
-    --l-chart-8: #d3b4ff;
-  }
 }
 
 .ledger-root button { color: inherit; }
@@ -117,10 +91,7 @@
 .l-empty .emoji { font-size: 44px; }
 .l-primary-btn {
   min-height: 42px; padding: 0 20px; border-radius: 12px;
-  background: var(--l-primary); color: #fff; font-weight: 600;
-}
-@media (prefers-color-scheme: dark) {
-  .l-primary-btn { color: #0b1f3d; }
+  background: var(--l-primary); color: var(--l-on-primary); font-weight: 600;
 }
 .l-text-btn { min-height: 40px; padding: 0 10px; color: var(--l-primary); font-weight: 600; }
 .l-text-btn.danger { color: var(--l-danger); }
@@ -137,10 +108,7 @@
 .l-seg button.active {
   background: var(--l-surface); color: var(--l-ink); font-weight: 700;
 }
-.l-seg.filled button.active { background: var(--l-primary); color: #fff; }
-@media (prefers-color-scheme: dark) {
-  .l-seg.filled button.active { color: #0b1f3d; }
-}
+.l-seg.filled button.active { background: var(--l-primary); color: var(--l-on-primary); }
 
 /* 月份条 */
 .l-month-bar { display: flex; align-items: center; padding: 2px 6px 2px 2px; }
@@ -157,22 +125,28 @@
   overflow: hidden;
 }
 
-/* 底部 Tab */
+/* 账本二级底栏：比主四页签更矮、更暗，带顶部细线与选中短线，避免和主导航混成一条 */
 .l-tabbar {
   display: flex; flex: none; padding-bottom: var(--safe-bottom);
-  background: var(--l-surface); border-top: 1px solid var(--l-line-soft);
+  background: rgba(60, 43, 55, 0.92);
+  border-top: 1px solid var(--l-line-soft);
+  box-shadow: inset 0 1px 0 rgba(236, 214, 226, 0.05);
 }
 .l-tabbar button {
-  flex: 1; min-height: 58px; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 2px;
-  color: var(--l-faint); font-size: 11px;
+  flex: 1; min-height: 48px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 1px;
+  color: var(--l-faint); font-size: 10.5px;
 }
 .l-tabbar button.active { color: var(--l-primary); font-weight: 600; }
-.l-tabbar .tab-icon { font-size: 20px; line-height: 1.1; }
+.l-tabbar button.active::after {
+  content: ''; width: 16px; height: 2px; border-radius: 2px;
+  background: var(--l-primary); margin-top: 1px;
+}
+.l-tabbar .tab-icon { font-size: 17px; line-height: 1.1; }
 
 /* 悬浮记一笔 */
 .l-fab {
-  position: absolute; right: 16px; bottom: calc(74px + var(--safe-bottom));
+  position: absolute; right: 16px; bottom: calc(62px + var(--safe-bottom));
   z-index: 5; display: inline-flex; align-items: center; gap: 6px;
   min-height: 48px; padding: 0 18px; border-radius: 24px;
   background: var(--l-accent); color: var(--l-on-accent);

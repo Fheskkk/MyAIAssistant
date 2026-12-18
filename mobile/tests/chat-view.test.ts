@@ -171,6 +171,37 @@ describe('ChatView 消息操作行与查找入口', () => {
     expect(copy.textContent).toContain('已复制')
   })
 
+  it('发送失败时操作行给按钮式「重试 / 移除」，不再靠点气泡或长按', async () => {
+    chat.outbox = [{
+      clientMessageId: 'cmid-1',
+      sessionId: 's1',
+      text: '发不出去的消息',
+      createdAt: '2026-12-04T09:06:00+08:00',
+      attempts: 1,
+      state: 'failed',
+    }]
+    const host = mount()
+    await flush()
+
+    const actions = host.querySelector('.msg.user .message-actions') as HTMLElement
+    expect(actions).not.toBeNull()
+    expect(actions.querySelector('[data-testid="message-retry"]')?.textContent).toContain('重试')
+    expect(actions.querySelector('[data-testid="message-discard"]')?.textContent).toContain('移除')
+    // 操作行高度常驻：即使没有按钮（如发送中）也保留一行
+    expect(actions.textContent).toContain('09:06')
+  })
+
+  it('消息操作行在时间前保留复制图标，默认低对比度由样式控制', async () => {
+    chat.timeline = [
+      { eventId: 'evt-1', ts: '2026-12-04T09:05:00+08:00', role: 'user', content: '早' },
+    ]
+    const host = mount()
+    await flush()
+    const actions = host.querySelector('.msg.user .message-actions') as HTMLElement
+    expect(actions.querySelector('[data-testid="message-copy"] svg')).not.toBeNull()
+    expect(actions.querySelector('.meta-time')?.textContent).toBe('09:05')
+  })
+
   it('顶部「查找」入口打开覆盖全部历史的查找浮层，空查询给提示', async () => {
     const host = mount()
     await flush()

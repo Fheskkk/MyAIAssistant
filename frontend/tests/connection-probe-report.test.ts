@@ -70,6 +70,31 @@ describe('probeProfile 报告', () => {
     expect(report.result).toBe('unreachable')
     expect(report.status).toBe(503)
     expect(report.reason).toBe('数据库不可用')
+    // 后端自身的 5xx 不按代理层上游不可达处理
+    expect(report.upstreamUnreachable).toBeFalsy()
+  })
+
+  it('代理返回 500 时识别为上游不可达', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response(
+      500,
+      'Error occurred while trying to proxy: assistant.test/config',
+    )))
+
+    const report = await probeProfile(PROFILE.id)
+
+    expect(report.result).toBe('unreachable')
+    expect(report.status).toBe(500)
+    expect(report.upstreamUnreachable).toBe(true)
+    expect(report.reason).toContain('proxy')
+  })
+
+  it('网关 502 且无服务端说明时识别为上游不可达', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response(502, '')))
+
+    const report = await probeProfile(PROFILE.id)
+
+    expect(report.result).toBe('unreachable')
+    expect(report.upstreamUnreachable).toBe(true)
   })
 
   it('网络错误时返回 unreachable 并说明是网络错误', async () => {

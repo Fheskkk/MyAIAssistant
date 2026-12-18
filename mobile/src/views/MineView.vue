@@ -14,6 +14,7 @@ const emit = defineEmits<{
   (event: 'open-settings'): void
   (event: 'open-about'): void
   (event: 'open-gallery'): void
+  (event: 'open-memory'): void
 }>()
 
 const server = computed(() => settings.serverBase.replace(/^https?:\/\//i, '') || '未连接')
@@ -47,6 +48,18 @@ const initial = computed(() => (brand.ai_name || 'AI').slice(0, 1))
           <span class="mine-row-copy">
             <strong>图库</strong>
             <small>照片、相册、标签与最近删除</small>
+          </span>
+          <span class="mine-row-arrow" aria-hidden="true">›</span>
+        </button>
+        <button
+          class="mine-row"
+          type="button"
+          data-testid="mine-memory"
+          @click="emit('open-memory')"
+        >
+          <span class="mine-row-copy">
+            <strong>记忆与知识</strong>
+            <small>对话原文索引、知识资料、日记与图库状态</small>
           </span>
           <span class="mine-row-arrow" aria-hidden="true">›</span>
         </button>

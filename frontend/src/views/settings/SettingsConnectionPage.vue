@@ -226,6 +226,12 @@ function describeProbe(report: ProbeReport): string {
     return `令牌错误（${status || 'HTTP 401'}）：请检查访问令牌`
       + (report.reason ? `；服务端说明：${report.reason}` : '')
   }
+  // 代理/网关连不上后端：不管代理回的是 500 还是 502，都按「后端不可达」提示，
+  // 避免把代理层的 HTTP 500 误当成后端自身报错。
+  if (report.upstreamUnreachable) {
+    return `后端不可达：代理未能连到后端${status ? `（${status}）` : ''}`
+      + `：${report.reason || '请确认后端服务已启动'}`
+  }
   const reason = report.reason || '请检查网络与服务器地址'
   return status ? `后端返回错误（${status}）：${reason}` : `后端不可达：${reason}`
 }

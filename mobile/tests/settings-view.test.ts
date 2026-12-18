@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     apiToken: 'api-token',
     githubToken: '',
     lastSessionId: '',
+    launchTab: 'chat',
   },
   checkLatestRelease: vi.fn(),
   downloadAndInstall: vi.fn(),
@@ -28,6 +29,12 @@ vi.mock('../src/stores/settings', async () => {
   return {
     settings: reactive(mocks.settings),
     updateSettings: mocks.updateSettings,
+    LAUNCH_TABS: [
+      { key: 'chat', label: '对话' },
+      { key: 'accounting', label: '记账' },
+      { key: 'avatar', label: '形象' },
+      { key: 'mine', label: '我的' },
+    ],
   }
 })
 
@@ -219,5 +226,26 @@ describe('SettingsView 检查更新', () => {
 
     expect(host.textContent).toContain('当前已是最新版本')
     expect(hasButton(host, '下载并安装')).toBe(false)
+  })
+})
+
+describe('SettingsView 冷启动首页', () => {
+  it('提供四页签选择，切换后写入本机设置并说明只影响冷启动', async () => {
+    mocks.updateSettings.mockClear()
+    const host = mount()
+    await flush()
+
+    const select = host.querySelector<HTMLSelectElement>(
+      '[data-testid="launch-tab-settings"] select',
+    )
+    expect(select).not.toBeNull()
+    expect(select?.options.length).toBe(4)
+    select!.value = 'accounting'
+    select!.dispatchEvent(new Event('change'))
+    await flush()
+
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ launchTab: 'accounting' })
+    expect(host.textContent).toContain('下次冷启动')
+    expect(host.textContent).toContain('从后台切回会保持当前页')
   })
 })

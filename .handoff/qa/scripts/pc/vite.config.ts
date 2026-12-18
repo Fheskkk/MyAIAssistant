@@ -84,6 +84,9 @@ export default defineConfig({
       '/accounting': BACKEND,
       '/version': BACKEND,
       '/recall': BACKEND,
+      // 后端品牌文件（改名/换头像后由后端静态根提供）；不代理会被 SPA 回退成
+      // HTML，前端按缺失处理，导致改名/头像被误判为未生效。
+      '/brand.json': BACKEND,
     },
   },
 })

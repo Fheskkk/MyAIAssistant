@@ -18,17 +18,34 @@ export interface AppSettings {
   apiToken: string
   githubToken: string
   lastSessionId: string
+  /** 冷启动首页；只在 App 冷启动且没有账本 Alias/小部件意图时生效。 */
+  launchTab: LaunchTab
 }
+
+export type LaunchTab = 'chat' | 'accounting' | 'avatar' | 'mine'
+
+export const LAUNCH_TABS: { key: LaunchTab; label: string }[] = [
+  { key: 'chat', label: '对话' },
+  { key: 'accounting', label: '记账' },
+  { key: 'avatar', label: '形象' },
+  { key: 'mine', label: '我的' },
+]
 
 const KEY_PREFIX = 'mobile.'
 const GITHUB_TOKEN_KEY = KEY_PREFIX + 'githubToken'
 const LEGACY_SESSION_KEY = KEY_PREFIX + 'lastSessionId'
+const LAUNCH_TAB_KEY = KEY_PREFIX + 'launchTab'
+
+function normalizeLaunchTab(value: string): LaunchTab {
+  return LAUNCH_TABS.some((item) => item.key === value) ? (value as LaunchTab) : 'chat'
+}
 
 export const settings = reactive<AppSettings>({
   serverBase: '',
   apiToken: '',
   githubToken: '',
   lastSessionId: '',
+  launchTab: 'chat',
 })
 
 function normalizeBase(value: string): string {
@@ -82,14 +99,16 @@ async function migrateLegacySession(): Promise<string> {
 }
 
 export async function loadSettings(): Promise<void> {
-  const [serverBase, apiToken, githubToken] = await Promise.all([
+  const [serverBase, apiToken, githubToken, launchTab] = await Promise.all([
     readPreference(KEY_PREFIX + 'serverBase'),
     readPreference(KEY_PREFIX + 'apiToken'),
     readPreference(GITHUB_TOKEN_KEY),
+    readPreference(LAUNCH_TAB_KEY),
   ])
   settings.serverBase = normalizeBase(serverBase)
   settings.apiToken = apiToken
   settings.githubToken = githubToken
+  settings.launchTab = normalizeLaunchTab(launchTab)
   settings.lastSessionId = await migrateLegacySession()
 }
 
@@ -105,6 +124,7 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
   if (patch.apiToken !== undefined) settings.apiToken = patch.apiToken
   if (patch.githubToken !== undefined) settings.githubToken = patch.githubToken
   if (patch.lastSessionId !== undefined) settings.lastSessionId = patch.lastSessionId
+  if (patch.launchTab !== undefined) settings.launchTab = normalizeLaunchTab(patch.launchTab)
 
   const writes: Array<Promise<void>> = []
   if (patch.serverBase !== undefined) {
@@ -115,6 +135,9 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
   }
   if (patch.githubToken !== undefined) {
     writes.push(writePreference(GITHUB_TOKEN_KEY, settings.githubToken))
+  }
+  if (patch.launchTab !== undefined) {
+    writes.push(writePreference(LAUNCH_TAB_KEY, settings.launchTab))
   }
 
   if (connectionChanged) {

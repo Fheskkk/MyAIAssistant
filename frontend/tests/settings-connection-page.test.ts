@@ -168,6 +168,29 @@ describe('SettingsConnectionPage 连接档案', () => {
     expect(host.textContent).not.toContain('token-a')
   })
 
+  it('代理档案在后端停机时提示后端不可达，而不是 HTTP 500 错误', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/identity')) return Promise.resolve(jsonResponse({ server_id: 'srv-shared' }))
+      if (url.endsWith('/config')) {
+        return Promise.resolve(new Response(
+          'Error occurred while trying to proxy: a.test/config',
+          { status: 500 },
+        ))
+      }
+      return Promise.resolve(jsonResponse({}))
+    })
+    const host = mountPage()
+    await flush()
+
+    profileItems(host)[0].querySelector<HTMLElement>('[data-testid="connection-profile-test"]')?.click()
+    await flush()
+
+    const text = host.querySelector('[data-testid="connection-probe-result"]')?.textContent ?? ''
+    expect(text).toContain('后端不可达')
+    expect(text).not.toContain('后端返回错误')
+  })
+
   it('显示当前后端缓存占用，并支持检查更新与二次确认清理', async () => {
     invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === 'resource_cache_usage') return 5 * 1024 * 1024

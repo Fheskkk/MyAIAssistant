@@ -1,0 +1,85 @@
+UI5（第四批跟随修复 + 安卓端对齐）状态文件
+生成时间：2026-12-19（Asia/Shanghai）
+仓库：/workspace/MyAIAssistant-adr2lsh8　分支：fix/baseline-merge
+UI4 完成态（增量补丁基准）：97f89c6
+累计基准：e297934
+
+一、第四批跟随修复（电脑端）
+1. 覆盖表第 10 项删去与实现不符的「单模型测试」：
+   - 核对旧设置页（A10b 之前的设置与模型面板）与当前界面，均无单模型测试入口；
+   - 后端 src/adapters/web/routers/model_config.py 只有渠道台账/健康/余额、模型增删改查、
+     语音试听，没有单模型测试端点；
+   - 结论：文档写错，已在 docs/design/settings-coverage.md 改成实际能力，未为凑表新增功能。
+2. 覆盖表第 16 项 MCP「重载」改为「刷新时自动重载（POST /mcp/reload）」，
+   与 SettingsMcpPage.vue 的刷新先 POST mcp/reload 再拉列表一致。
+3. 连接测试增加上游不可达识别：
+   - ProbeReport 新增 upstreamUnreachable；5xx 文案命中代理/网络错误特征
+     （Error occurred while trying to proxy、ECONNREFUSED 等），或 502/504 且无服务端说明时置位；
+   - 设置页显示「后端不可达：代理未能连到后端（HTTP 500）：<原因>」，
+     不再显示成「后端返回错误（HTTP 500）」；后端自身带 detail 的 5xx 仍按原说明展示；
+   - 单测：connection-probe-report +2 例，settings-connection-page +1 例。
+4. QA 包 scripts/pc/vite.config.ts 代理列表补 /brand.json（改名/换头像不再被 SPA 回退误判）；
+   已回灌共享 qa/ 目录与 .handoff/qa 副本。
+
+二、第五批：安卓端对齐
+1. 全局 A 方案「深梅紫 + 暖珊瑚」：底色 #2A1F28、表面 #3C2B37、主色 #E3A6C0、
+   暖珊瑚 #EC7F6B；账本从蓝白/深夜蓝切到同一梅紫色板；标题层级与卡片留白统一。
+2. 四页签：单色线性 SVG 图标（一个页签一个图标）+ 文字标签，56dp + 安全区；
+   新增左右滑（横向 ≥56px、明显大于纵向、700ms 内；输入框/按钮/浮层不触发）；
+   点按与 KeepAlive 保活不变。
+3. 设置新增「启动与导航 → 冷启动首页」（对话/记账/形象/我的，仅存本机）：
+   只在冷启动且无账本 Alias/小部件意图时生效；从后台切回不重跑启动逻辑，
+   当前页、滚动位置与未发送草稿保持（App 挂载即冷启动，后台恢复不重挂载）。
+4. 消息操作行：固定一行、高度常驻 26px、默认低对比度；复制图标 + 时间；
+   发送失败给按钮式「重试 / 移除」并显示原文，不再点气泡/长按；
+   当前未实现引用与重新生成，因此没有放对应图标。
+5. 账本二级底栏：48dp、独立表面、顶部细线 + 选中短线，选中用梅紫主色，
+   与主四页签（暖珊瑚选中）区分；实测 subTop 535 / mainTop 584，零重叠；
+   「记一笔」按钮上移避免被底栏压住。
+6. 新增「我的 → 记忆与知识」覆盖层（z-index 73，低于图库 75）：
+   - 数字卡：对话原文（条/切块/向量/待处理）、知识文档（已入库件数，排除日记图库）、
+     片段/向量、待补/失败、知识资料存储占用；
+   - 资料列表：文件名、所属库、大小、更新时间、索引状态；按库筛选；
+     一次 20 条 + 「显示更多」；日记与图库双保险过滤，不进列表；
+   - 图库入口打开现有图库；日记入口为说明（手机端暂不提供日记编辑，电脑端维护）；
+   - 加载/空/失败可重试/部分失败四态，字段缺失显示「状态不可用」，不用 0 冒充。
+
+三、测试与证据
+- 电脑端：typecheck 通过；vitest 60 文件 / 404 用例全部通过；build 通过。
+- 安卓端：typecheck 通过；vitest 35 文件 / 222 用例全部通过；build 通过；
+  npx cap sync android 通过（3 个插件，资源已同步）。
+- Gradle 编译：本沙箱无 JDK（java: command not found）与 Android SDK
+  （ANDROID_HOME/ANDROID_SDK_ROOT 为空），未能运行；真机/模拟器也未运行。
+- 浏览器（假后端 8899 + mobile/dist 4174 + headless Chrome CDP，360×640 / 320×640）：
+  - 各页截图：qa-evidence/ui5/shots/mobile-<width>-<page>.png
+    （chat/accounting/accounting-secondary/avatar/mine/memory/settings-launch）；
+  - 量测：qa-evidence/ui5/mobile-measure.json
+    · 两档宽度 document.scrollWidth = innerWidth（无横向溢出）；
+    · 消息操作行高 26px，actionBottom 170 < tabbarTop 584（未被页签遮挡）；
+    · 复制图标、失败消息「重试 / 移除」按钮均存在；
+    · 账本二级底栏与主四页签零重叠（subTop 535 / mainTop 584）；
+    · 冷启动首页卡存在，四个选项齐全；
+    · 真实触摸事件左右滑：chat → accounting → chat，两档宽度均通过。
+  - 复跑工具：qa-evidence/ui5/tools/（server.py、mobile-shot.mjs；支持 /history 假消息与
+    /accounting 假数据，便于看操作行与账本二级底栏）。
+- 记录：qa-evidence 与 .handoff 不进补丁。
+
+四、补丁（未提交、未推送）
+- UI5.patch　97f89c6（UI4 完成态）→ 当前
+  sha256 62fe18ea0c64a975a56e4b14d2f6cbadaa4bc2a493c0797cf3b62b3677aba34c
+  2509 行 / 21 个文件；已在干净 HEAD 副本 git apply --check 通过。
+- A0-UI5.patch　e297934 → 当前（累计）
+  sha256 28c1241a998f4381a9b1a0f835e755fb6849e5e5b30529411a4e24104c454da8
+  50223 行；已在干净 e297934 副本 git apply --check 通过。
+- 两份补丁都不含 .handoff/ 与 qa-evidence/；共享 qa/ 与 fix-merge/ 各放一份。
+
+五、仍未做 / 待确认
+- 安卓 Gradle 编译与真机/模拟器验证未跑（沙箱无 JDK/Android SDK），需 QA 在真机复测。
+- 安卓「形象」页当前只有形象展示 + 状态 + 通话入口：形象列表、导入、导出、删除、
+  切换等能力本来只在电脑端设置里，手机端没有这些入口，本批未新增也未删除；
+  完整形象功能留给后续单独一批。
+- 安卓日记：只有说明与入口文案，没有手机端日记编辑/列表（未在手机端实现过，不造假界面）。
+- 安卓消息操作行未放「引用」「重新生成」：手机端本来没有这两个能力。
+- 冷启动首页没有做真机冷启动测试：浏览器只能验证设置读取与挂载时应用，无法区分
+  Android 冷/热启动；代码路径上后台恢复不重挂载。
+- 本轮未动后端与数据库；未跑后端 compileall/pytest（无后端改动）。

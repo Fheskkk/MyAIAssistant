@@ -419,7 +419,26 @@ export interface ProbeReport {
   status?: number
   /** 可读原因：服务端 error/detail 或网络错误；成功时为后端标识补充。 */
   reason?: string
+  /** 有 HTTP 响应，但状态与文案表明是代理/网关连不上上游后端（如 Vite 代理 500）。 */
+  upstreamUnreachable?: boolean
 }
+
+/** 代理层错误文案特征：Vite dev proxy / 常见网关与 Node 网络错误。 */
+const UPSTREAM_ERROR_RE =
+  /error occurred while trying to proxy|proxy error|econnrefused|econnreset|ehostunreach|enotfound|etimedout|socket hang up/i
+
+/**
+ * 上游不可达判定：HTTP 响应来自代理/网关，而不是后端本身。
+ * - 5xx 且文案命中代理/网络错误特征；
+ * - 502/504 且没有服务端说明（网关没拿到上游响应）。
+ * 后端自己的 5xx（带 detail/error）仍按「后端返回错误」展示，避免误判。
+ */
+function looksLikeUpstreamFailure(status: number, reason: string): boolean {
+  if (status < 500) return false
+  if (UPSTREAM_ERROR_RE.test(reason)) return true
+  return (status === 502 || status === 504) && !reason
+}
+
 
 async function readProbeReason(response: Response): Promise<string> {
   try {
@@ -454,6 +473,14 @@ export async function probeProfile(profileId: string): Promise<ProbeReport> {
     })
     if (response.ok) return { result: 'connected', status: response.status }
     const reason = await readProbeReason(response)
+    if (looksLikeUpstreamFailure(response.status, reason)) {
+      return {
+        result: 'unreachable',
+        status: response.status,
+        reason: reason || undefined,
+        upstreamUnreachable: true,
+      }
+    }
     return {
       result: response.status === 401 ? 'auth-failed' : 'unreachable',
       status: response.status,

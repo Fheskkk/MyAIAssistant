@@ -209,17 +209,6 @@ async function onImagePicked(event: Event): Promise<void> {
   await scrollToBottom()
 }
 
-function onBubbleAction(entry: DisplayEntry): void {
-  if (entry.outboxState !== 'failed' || !entry.clientMessageId) return
-  // 长按丢弃由模板 contextmenu 处理；点按 = 重试
-  retryFailed(entry.clientMessageId)
-}
-
-function onBubbleContext(entry: DisplayEntry): void {
-  if (entry.outboxState !== 'failed' || !entry.clientMessageId) return
-  discardFailed(entry.clientMessageId)
-}
-
 function avatarFor(role: 'user' | 'assistant'): string {
   const url = role === 'user' ? avatars.user : avatars.ai
   return avatarFailed.value[role] ? '' : url
@@ -417,14 +406,28 @@ onMounted(() => {
         aria-label="查找历史消息"
         data-testid="chat-search-entry"
         @click="openSearch"
-      >🔍</button>
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path
+            d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Zm4.7-1.8L20 20"
+            fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+          />
+        </svg>
+      </button>
       <button
         class="icon-btn"
         type="button"
         aria-label="打开图库"
         data-testid="chat-gallery-entry"
         @click="emit('open-gallery')"
-      >🖼</button>
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path
+            d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11Zm2.5-.5a.5.5 0 0 0-.5.5v8.2l3.6-3.6 2.9 2.9 3.1-3.1 2.4 2.4V6.5a.5.5 0 0 0-.5-.5h-11Zm3 3.2a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2Z"
+            fill="currentColor"
+          />
+        </svg>
+      </button>
     </header>
 
     <div v-if="chat.compatBlock" class="compat-block" role="alertdialog" aria-label="需要升级客户端">
@@ -477,8 +480,6 @@ onMounted(() => {
             <div
               class="bubble"
               :class="{ failed: entry.outboxState === 'failed', streaming: entry.streaming }"
-              @click="onBubbleAction(entry)"
-              @contextmenu.prevent="onBubbleContext(entry)"
             >
               <span class="bubble-text" v-html="renderMarkdown(entry.content)"></span>
               <span v-if="entry.streaming" class="cursor">▍</span>
@@ -488,28 +489,50 @@ onMounted(() => {
                 :kind="entry.assetKind"
               />
             </div>
-            <div class="meta">
-              <span v-if="entry.outboxState === 'pending'">发送中…</span>
-              <span v-else-if="entry.outboxState === 'failed'" class="fail">
-                发送失败 · 点按重试 / 长按移除
-              </span>
-              <span v-else>
-                <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
-                <span
-                  class="meta-time"
-                  :title="formatFullDate(entry.ts)"
-                  :aria-label="`发送时间 ${formatFullDate(entry.ts)}`"
-                >{{ formatClock(entry.ts) }}</span>
-              </span>
+            <!-- 固定操作行：高度常驻，图标默认低对比度；不推动布局、不被底部页签遮挡 -->
+            <div class="meta message-actions" data-testid="message-actions">
+              <span v-if="entry.outboxState === 'pending'" class="msg-state">发送中…</span>
+              <template v-else-if="entry.outboxState === 'failed'">
+                <button
+                  type="button"
+                  class="msg-action primary"
+                  data-testid="message-retry"
+                  @click="entry.clientMessageId && retryFailed(entry.clientMessageId)"
+                >重试</button>
+                <button
+                  type="button"
+                  class="msg-action"
+                  data-testid="message-discard"
+                  @click="entry.clientMessageId && discardFailed(entry.clientMessageId)"
+                >移除</button>
+              </template>
               <button
                 v-if="entry.content"
                 type="button"
-                class="meta-copy"
+                class="msg-action"
+                :class="{ copied: copiedKey === entry.key }"
                 data-testid="message-copy"
+                :aria-label="copiedKey === entry.key ? '已复制' : '复制消息'"
+                title="复制"
                 @click="copyEntry(entry)"
               >
-                {{ copiedKey === entry.key ? '已复制' : '复制' }}
+                <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                  <path
+                    d="M9 8V6.5A2.5 2.5 0 0 1 11.5 4h6A2.5 2.5 0 0 1 20 6.5v6a2.5 2.5 0 0 1-2.5 2.5H16M6.5 9h6A2.5 2.5 0 0 1 15 11.5v6A2.5 2.5 0 0 1 12.5 20h-6A2.5 2.5 0 0 1 4 17.5v-6A2.5 2.5 0 0 1 6.5 9Z"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span v-if="copiedKey === entry.key" class="msg-action-text">已复制</span>
               </button>
+              <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
+              <span
+                class="meta-time"
+                :title="formatFullDate(entry.ts)"
+                :aria-label="`发送时间 ${formatFullDate(entry.ts)}`"
+              >{{ formatClock(entry.ts) }}</span>
             </div>
           </div>
         </div>

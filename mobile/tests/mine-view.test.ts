@@ -20,12 +20,13 @@ import MineView from '../src/views/MineView.vue'
 function mount() {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const events = { settings: 0, about: 0, gallery: 0 }
+  const events = { settings: 0, about: 0, gallery: 0, memory: 0 }
   const app = createApp({
     render: () => h(MineView as never, {
       onOpenSettings: () => { events.settings += 1 },
       onOpenAbout: () => { events.about += 1 },
       onOpenGallery: () => { events.gallery += 1 },
+      onOpenMemory: () => { events.memory += 1 },
     }),
   })
   app.mount(host)
@@ -41,6 +42,7 @@ describe('MineView', () => {
     const { host, unmount } = mount()
     await nextTick()
     expect(host.querySelector('[data-testid="mine-gallery"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="mine-memory"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-knowledge"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-settings"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-about"]')).toBeTruthy()
@@ -57,7 +59,8 @@ describe('MineView', () => {
     ;(host.querySelector('[data-testid="mine-settings"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-about"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-gallery"]') as HTMLElement).click()
-    expect(events).toEqual({ settings: 1, about: 1, gallery: 1 })
+    ;(host.querySelector('[data-testid="mine-memory"]') as HTMLElement).click()
+    expect(events).toEqual({ settings: 1, about: 1, gallery: 1, memory: 1 })
     unmount()
   })
 
