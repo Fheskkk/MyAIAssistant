@@ -11,6 +11,7 @@ import {
   ApiError,
   authHeaders,
   currentApiBase,
+  describeApiErrorCode,
   joinUrl,
   noteUnauthorized,
 } from '../../api/client'
@@ -248,7 +249,35 @@ async function saveParams(): Promise<void> {
     if (paramsFormat.value.trim()) body.format = paramsFormat.value.trim()
     const rate = paramsRate.value.trim()
     if (rate) body.sample_rate = /^\d+$/.test(rate) ? Number(rate) : rate
+    if (!Object.keys(body).length) {
+      paramsError.value = '三项都为空时不会提交；要恢复默认请点「恢复默认」。'
+      return
+    }
     await apiRequest('PUT', 'config/speech/params', body)
+    paramsOk.value = true
+  } catch (err) {
+    paramsError.value = errText(err)
+  } finally {
+    paramsBusy.value = false
+  }
+}
+
+/** 恢复出厂默认（与后端 TtsParams 的默认值一致）：voice=longxiaochun /
+ *  format=mp3 / sample_rate=22050，写回覆盖层后生效。 */
+async function restoreDefaultParams(): Promise<void> {
+  if (paramsBusy.value) return
+  paramsBusy.value = true
+  paramsError.value = ''
+  paramsOk.value = false
+  paramsVoice.value = 'longxiaochun'
+  paramsFormat.value = 'mp3'
+  paramsRate.value = '22050'
+  try {
+    await apiRequest('PUT', 'config/speech/params', {
+      voice: 'longxiaochun',
+      format: 'mp3',
+      sample_rate: 22050,
+    })
     paramsOk.value = true
   } catch (err) {
     paramsError.value = errText(err)
@@ -288,7 +317,7 @@ async function previewTts(): Promise<void> {
         for (const key of ['detail', 'error', 'message'] as const) {
           const value = data?.[key]
           if (typeof value === 'string' && value) {
-            detail = value
+            detail = describeApiErrorCode(value)
             break
           }
         }
@@ -431,8 +460,10 @@ onUnmounted(() => {
         <input v-model="paramsFormat" class="mm-input mm-input--small" placeholder="format 音频格式" aria-label="format" />
         <input v-model="paramsRate" class="mm-input mm-input--small" placeholder="sample_rate 采样率" aria-label="sample_rate" />
         <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" :disabled="paramsBusy" @click="saveParams">保存参数</button>
+        <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" :disabled="paramsBusy" @click="restoreDefaultParams">恢复默认</button>
         <span v-if="paramsOk" class="mm-ok">✓ 已保存</span>
       </div>
+      <div v-if="paramsLoaded" class="mm-hint">留空 = 保持原值；点「恢复默认」可还原为出厂音色、格式与采样率。</div>
       <div v-if="paramsError" class="mm-hint is-danger">{{ paramsError }}</div>
 
       <div class="mm-divider"></div>

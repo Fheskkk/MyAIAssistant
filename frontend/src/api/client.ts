@@ -16,6 +16,7 @@
 import { ensureConnectionProfiles, markConnectionAuthFailed } from '../stores/connection'
 import { connectionEpoch } from '../stores/connectionEpoch'
 import { AUTH_APP_ERROR, clearAuthAppError, reportAppError } from '../stores/app-error'
+import { CLIENT_PLATFORM, CLIENT_VERSION } from '../clientMeta'
 import { readStoredApiToken, resolveApiBase } from './base'
 
 let apiBaseOverride: string | null = null
@@ -86,7 +87,9 @@ async function readErrorBody(
       : undefined
     for (const key of ['detail', 'error', 'message'] as const) {
       const value = data?.[key]
-      if (typeof value === 'string' && value) return { text: value, detail: data?.detail, body }
+      if (typeof value === 'string' && value) {
+        return { text: describeApiErrorCode(value), detail: data?.detail, body }
+      }
     }
     return { text: '', detail: data?.detail, body }
   } catch {
@@ -94,14 +97,40 @@ async function readErrorBody(
   }
 }
 
+/** 后端常见错误码 → 用户能读懂的说明（含下一步动作）。
+ *  错误体里的 code 不再原样抛给界面；未知码保留后端原文。 */
+const ERROR_CODE_TEXT: Record<string, string> = {
+  token_not_configured:
+    '服务器还没有配置访问令牌，当前网络位置被拒绝——请让服务器管理员设置 ASSISTANT_API_TOKEN，或在服务器本机使用',
+  unauthorized: '访问令牌无效或已被拒绝——请到「设置 · 连接」重新填写访问令牌',
+  provider_admin_disabled:
+    '模型渠道管理暂不可用（服务端未启用该管理组件）——请联系服务器管理员检查配置',
+  speech_admin_disabled:
+    '语音服务管理暂不可用（服务端未启用该管理组件）——请联系服务器管理员检查配置',
+  sensitive_unavailable:
+    '敏感内容服务暂不可用——请稍后重试；若持续出现，请联系服务器管理员检查服务配置',
+  identity_unavailable: '服务器身份服务暂不可用——请稍后重试',
+  mcp_disabled: 'MCP 服务暂不可用——请联系服务器管理员检查配置',
+}
+
+/** 错误码/错误文本 → 中文说明；未收录的文本原样返回（多为后端已写好的中文）。 */
+export function describeApiErrorCode(text: string): string {
+  const key = (text ?? '').trim()
+  if (!key) return ''
+  return ERROR_CODE_TEXT[key] ?? text
+}
+
 /**
- * 裸 fetch 统一请求头：extra 原样保留；token 非空追加 Authorization。
- * token 空 → 不追加 Authorization（headers 逐字节不变）；extra 空且无 token → undefined。
+ * 裸 fetch 统一请求头：extra 原样保留；token 非空追加 Authorization，
+ * 并始终附客户端版本/平台（服务端可据此返回最低版本要求）。
+ * token 空 → 不追加 Authorization；返回值恒含版本/平台两个头。
  */
 export function authHeaders(
   extra?: Record<string, string>,
 ): Record<string, string> | undefined {
   const headers: Record<string, string> = { ...(extra ?? {}) }
+  headers['X-Client-Version'] = CLIENT_VERSION
+  headers['X-Client-Platform'] = CLIENT_PLATFORM
   const token = readStoredApiToken()
   if (token) headers.Authorization = `Bearer ${token}`
   return Object.keys(headers).length ? headers : undefined

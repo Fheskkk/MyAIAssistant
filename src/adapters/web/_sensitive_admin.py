@@ -6,6 +6,10 @@ Authentication/front-door stays in WebAdapter (`/memory` 首段已在前门清�
 状态/重试/撤销、受管理资产盘点。控制面方法是同步阻塞调用（PG、账本文件、flock），
 一律放进线程执行，不占用事件循环。
 物理擦除/硬删除未启用 → 明确 409，不以免禁用按钮冒充已交付。
+
+客户端面说明：`/memory/sensitive/*` 是内部治理/运维控制面，桌面端与安卓端
+当前均不调用（设置页无对应入口）。保留为内部使用——写面需要治理服务装配，
+未装配时 503 声明式缺席；不是客户端功能承诺。
 """
 from __future__ import annotations
 

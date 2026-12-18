@@ -1,5 +1,12 @@
 /** 内置账本 API：金额整数分与元字符串并存，所有请求继承桌面认证/连接代次。 */
-import { apiRequest, authHeaders, currentApiBase, joinUrl, noteUnauthorized } from './client'
+import {
+  apiRequest,
+  authHeaders,
+  currentApiBase,
+  describeApiErrorCode,
+  joinUrl,
+  noteUnauthorized,
+} from './client'
 
 export type AccountingType = 'EXPENSE' | 'INCOME'
 
@@ -160,8 +167,24 @@ export async function importAccountingCsv(file: File): Promise<CsvImportResult> 
   })
   noteUnauthorized(response)
   const body = await response.json().catch(() => ({})) as CsvImportResult & { error?: string }
-  if (!response.ok) throw new Error(body.error || `导入失败（HTTP ${response.status}）`)
+  if (!response.ok) {
+    throw new Error(describeApiErrorCode(body.error || '') || `导入失败（HTTP ${response.status}）`)
+  }
   return body
+}
+
+/** 下载导入模板（GET /accounting/template）——桌面端默认给 Excel 可编辑的 xlsx。 */
+export async function downloadAccountingTemplate(format: 'csv' | 'xlsx' = 'xlsx'): Promise<Blob> {
+  const response = await fetch(
+    joinUrl(currentApiBase(), `accounting/template?format=${encodeURIComponent(format)}`),
+    { headers: authHeaders() },
+  )
+  noteUnauthorized(response)
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as { error?: string }
+    throw new Error(describeApiErrorCode(body.error || '') || `模板下载失败（HTTP ${response.status}）`)
+  }
+  return response.blob()
 }
 
 /** 以认证 fetch 取 CSV Blob，避免把令牌放进下载 URL。 */

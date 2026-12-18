@@ -26,16 +26,21 @@ import {
   createSession,
   getGlobalHistory,
   getHistoryRaw,
+  getServerVersion,
   postChat,
+  postInteractiveAction,
   stopChat,
+  uploadImage,
   wsUrlFor,
 } from '../api/client'
 import type { GlobalHistoryPage } from '../api/client'
+import { resetAssetCache } from '../api/assets'
 import { normalizeHistory } from '../api/normalize'
 import type { WireMessage } from '../api/normalize'
+import { androidCompatibility, parseServerVersion } from '../core/compat'
 import { mergeTranscript } from '../core/merge'
 import type { DisplayEntry } from '../core/merge'
-import { deliveredClientIds, parseOutbox, retryDelayMs } from '../core/outbox'
+import { deliveredClientIds, parseOutbox, retryDelayMs, serverPartitionId } from '../core/outbox'
 import type { OutboxEntry } from '../core/outbox'
 import { newClientMessageId } from '../core/ids'
 import { settings, updateSettings } from './settings'
@@ -62,8 +67,21 @@ export interface ChatState {
   banner: string
   running: boolean
   runTurnRef: string
-  confirmCard: { question: string; options: string[] } | null
+  confirmCard: { id: string; question: string; options: string[] } | null
+  confirmBusy: boolean
+  confirmError: string
+  /** 斜杠命令结果（服务端 command 帧，命令本身不落 message）。 */
+  commandNotices: CommandNotice[]
   outbox: OutboxEntry[]
+  /** 服务端要求的最低客户端版本高于本机时非空：阻断发送并提示升级。 */
+  compatBlock: { requiredVersion: string; currentVersion: string } | null
+  imageUploading: boolean
+}
+
+export interface CommandNotice {
+  id: string
+  name: string
+  summary: string
 }
 
 export const chat = reactive<ChatState>({
@@ -83,7 +101,12 @@ export const chat = reactive<ChatState>({
   running: false,
   runTurnRef: '',
   confirmCard: null,
+  confirmBusy: false,
+  confirmError: '',
+  commandNotices: [],
   outbox: [],
+  compatBlock: null,
+  imageUploading: false,
 })
 
 export const transcript = computed<DisplayEntry[]>(() =>
@@ -104,6 +127,14 @@ export const hasPendingOutbox = computed(() =>
 // ── 内部句柄 ──
 
 const OUTBOX_KEY = 'mobile.outbox'
+/** 服务端版本检查在飞去重（一次连接只查一次，失败不阻断）。 */
+let compatInFlight: Promise<void> | null = null
+let commandNoticeSeq = 0
+
+/** 待发队列按服务器地址 + 令牌分区：切换服务器不会把旧消息发到新服务器。 */
+function outboxStorageKey(): string {
+  return `${OUTBOX_KEY}.${serverPartitionId(settings.serverBase, settings.apiToken)}`
+}
 
 let connection: StreamConnection | null = null
 let lastStreamStatus: StreamStatus = 'closed'
@@ -128,7 +159,7 @@ const SETTLE_RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 32000]
 
 async function readOutbox(): Promise<OutboxEntry[]> {
   try {
-    const result = await Preferences.get({ key: OUTBOX_KEY })
+    const result = await Preferences.get({ key: outboxStorageKey() })
     return parseOutbox(result.value ?? null)
   } catch {
     return []
@@ -136,8 +167,10 @@ async function readOutbox(): Promise<OutboxEntry[]> {
 }
 
 async function persistOutbox(): Promise<void> {
+  // 先同步取键：异步写入期间即使设置变了，也只落到写入时的那个分区
+  const key = outboxStorageKey()
   try {
-    await Preferences.set({ key: OUTBOX_KEY, value: JSON.stringify(chat.outbox) })
+    await Preferences.set({ key, value: JSON.stringify(chat.outbox) })
   } catch {
     /* 存储不可用：内存态继续（重启丢待发，幂等键避免重复——只是未发的不再重试） */
   }
@@ -161,6 +194,7 @@ export async function bootChat(): Promise<void> {
 /** 设置（服务器/令牌）变更后重建连接与数据面。 */
 export async function reloadAll(): Promise<void> {
   disposeStream()
+  resetAssetCache()
   timelineGeneration += 1
   timelineInFlight = null
   timelineInitialized = false
@@ -173,6 +207,11 @@ export async function reloadAll(): Promise<void> {
   chat.streamingText = ''
   chat.pendingIncomplete = false
   chat.confirmCard = null
+  chat.confirmBusy = false
+  chat.confirmError = ''
+  chat.commandNotices = []
+  chat.compatBlock = null
+  chat.imageUploading = false
   chat.authError = false
   chat.banner = ''
   chat.running = false
@@ -182,8 +221,11 @@ export async function reloadAll(): Promise<void> {
   stopConfirmedSeq = 0
   clearSettleRetry()
   chat.currentSid = ''
+  // 待发队列属于某个服务器分区：只恢复当前分区的，旧分区的原样留在旧分区
+  chat.outbox = await readOutbox()
   if (!settings.serverBase) return
   void loadBrand()
+  void checkServerCompatibility()
   // 单窗口径：不枚举会话，恢复最后一次会话；没有则首条消息时自动建会话
   const restored = settings.lastSessionId || newestPendingSessionId()
   if (restored) {
@@ -448,23 +490,42 @@ function maybeRefreshAfterRemoteDelta(): void {
 
 // ── 发送（outbox + 幂等） ──
 
+const UPGRADE_HINT = '当前客户端版本低于服务器要求，请先升级 App 再发送'
+
+/** 当前分区还有多少条未发送完成的消息（pending / sending）。 */
+export function unsentOutboxCount(): number {
+  return chat.outbox.filter(
+    (entry) => entry.state === 'pending' || entry.state === 'sending',
+  ).length
+}
+
+/** 当前会话缺失时分配一个并接上下行流；失败返回空串。 */
+async function ensureSession(): Promise<string> {
+  if (chat.currentSid) return chat.currentSid
+  try {
+    const sid = await createSession()
+    chat.currentSid = sid
+    await updateSettings({ lastSessionId: sid })
+    connectStream()
+    return sid
+  } catch (error) {
+    handleApiError(error)
+    return ''
+  }
+}
+
 export async function sendMessage(text: string): Promise<void> {
   const trimmed = text.trim()
   if (!trimmed) return
-  if (!chat.currentSid) {
-    try {
-      const sid = await createSession()
-      chat.currentSid = sid
-      await updateSettings({ lastSessionId: sid })
-      connectStream()
-    } catch (error) {
-      handleApiError(error)
-      return
-    }
+  if (chat.compatBlock) {
+    chat.banner = UPGRADE_HINT
+    return
   }
+  const sid = await ensureSession()
+  if (!sid) return
   const entry: OutboxEntry = {
     clientMessageId: newClientMessageId(),
-    sessionId: chat.currentSid,
+    sessionId: sid,
     text: trimmed,
     createdAt: nowISO(),
     attempts: 0,
@@ -472,6 +533,28 @@ export async function sendMessage(text: string): Promise<void> {
   }
   replaceOutbox([...chat.outbox, entry])
   void flushOutbox()
+}
+
+/** 发图：走既有上传通路 POST /images（服务端转写后落账 user message）。 */
+export async function sendImage(file: File): Promise<void> {
+  if (!file) return
+  if (chat.compatBlock) {
+    chat.banner = UPGRADE_HINT
+    return
+  }
+  if (chat.imageUploading) return
+  const sid = await ensureSession()
+  if (!sid) return
+  chat.imageUploading = true
+  try {
+    await uploadImage(sid, file)
+    chat.banner = ''
+    scheduleRefresh(250)
+  } catch (error) {
+    handleApiError(error)
+  } finally {
+    chat.imageUploading = false
+  }
 }
 
 /** 重试一条 failed（400 等显式拒绝）的待发消息。 */
@@ -494,6 +577,7 @@ export function discardFailed(clientMessageId: string): void {
 export async function flushOutbox(): Promise<void> {
   if (flushInFlight) return
   if (!settings.serverBase) return
+  if (chat.compatBlock) return
   flushInFlight = true
   clearRetryTimer()
   try {
@@ -514,6 +598,11 @@ export async function flushOutbox(): Promise<void> {
           text: entry.text,
           client_message_id: entry.clientMessageId,
         })
+        if (entry.text.startsWith('/')) {
+          // 斜杠命令不落 message：服务端受理后立即出队，结果经 command 帧显示
+          removeEntry(entry.clientMessageId)
+          continue
+        }
         markState(entry.clientMessageId, 'sent')
         if (entry.sessionId === chat.currentSid) {
           dropLeftoverDraft() // 新一轮开始：上一轮留在屏上的草稿让位
@@ -670,7 +759,16 @@ function connectStream(): void {
       }
     },
     onConfirmRequest: (event) => {
-      chat.confirmCard = { question: event.question, options: event.options }
+      chat.confirmError = ''
+      chat.confirmBusy = false
+      chat.confirmCard = { id: event.id, question: event.question, options: event.options }
+    },
+    onCommand: (event) => {
+      commandNoticeSeq += 1
+      chat.commandNotices = [
+        ...chat.commandNotices.slice(-4),
+        { id: `cmd-${commandNoticeSeq}`, name: event.name, summary: event.summary },
+      ]
     },
     onUserMessage: (event) => {
       // 他端实时语音落账投影：并入展示面与当前会话快照（eventId 去重）
@@ -738,12 +836,75 @@ function finalizeTurn(state?: string): void {
 
 export function dismissConfirmCard(): void {
   chat.confirmCard = null
+  chat.confirmError = ''
 }
 
-/** 确认卡选项：经普通对话通道回传（与桌面端同构）。 */
-export async function respondConfirmCard(option: string): Promise<void> {
-  chat.confirmCard = null
-  await sendMessage(option)
+/**
+ * 高危操作确认：经 POST /chat 的 interactive_action 回传（与文字消息同一端点）。
+ * 失败保留确认卡并在卡内提示，用户可重试。
+ */
+export async function respondConfirm(accepted: boolean): Promise<void> {
+  const card = chat.confirmCard
+  if (!card || chat.confirmBusy) return
+  if (!chat.currentSid) {
+    chat.confirmError = '会话尚未建立，暂时无法发送确认'
+    return
+  }
+  chat.confirmBusy = true
+  chat.confirmError = ''
+  try {
+    await postInteractiveAction(chat.currentSid, card.id, accepted)
+    chat.confirmCard = null
+    scheduleRefresh(250)
+  } catch (error) {
+    chat.confirmError = error instanceof Error
+      ? `确认发送失败：${error.message}`
+      : '确认发送失败，请稍后再试'
+    handleApiError(error)
+  } finally {
+    chat.confirmBusy = false
+  }
+}
+
+// ── 斜杠命令结果 ──
+
+export function dismissCommandNotice(id: string): void {
+  chat.commandNotices = chat.commandNotices.filter((notice) => notice.id !== id)
+}
+
+// ── 版本兼容（GET /version） ──
+
+/**
+ * 连接成功后查询服务端版本：min_android_version 高于本机时阻断使用并提示升级。
+ * /version 不可达或字段缺失（老服务端）→ 不阻断，保持既有状态。
+ */
+export async function checkServerCompatibility(
+  currentVersion: string = __APP_VERSION__,
+): Promise<void> {
+  if (!settings.serverBase) return
+  if (compatInFlight) return compatInFlight
+  const base = settings.serverBase
+  compatInFlight = (async () => {
+    try {
+      const info = parseServerVersion(await getServerVersion())
+      if (base !== settings.serverBase) return
+      const result = androidCompatibility(info, currentVersion)
+      if (result.compatible) {
+        chat.compatBlock = null
+        return
+      }
+      chat.compatBlock = {
+        requiredVersion: result.requiredVersion,
+        currentVersion,
+      }
+      disposeStream()
+    } catch {
+      /* 版本面缺席/不可达：老服务端照常可用，不阻断 */
+    } finally {
+      compatInFlight = null
+    }
+  })()
+  return compatInFlight
 }
 
 // ── 生命周期入口（App.vue 挂接） ──
@@ -752,7 +913,8 @@ export async function onAppActive(): Promise<void> {
   if (!settings.serverBase) return
   if (!chat.booted) return
   void loadBrand()
-  if (!connection || chat.status === 'closed') connectStream()
+  void checkServerCompatibility()
+  if (!chat.compatBlock && (!connection || chat.status === 'closed')) connectStream()
   await flushOutbox()
   await Promise.all([
     refreshTimeline(),

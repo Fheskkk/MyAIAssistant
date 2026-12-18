@@ -89,6 +89,13 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 - **正式版（`Latest`）**：同时包含 PC 安装包与安卓 APK；桌面端通过仓库 `updates/latest.json` 自动检查更新并校验签名，安卓端通过正式发布时生成并提交到 `updates/` 的安卓更新清单检查更新并拉起系统安装器。
 - **开发版预发布（`dev` Pre-release）**：主分支每次推送通过 CI 后自动构建并覆盖更新，供提前体验测试，不影响正式版 `Latest` 与自动更新通道。
-- **版本号**：后端（`src/version.py`）、PC（`frontend/src-tauri/tauri.conf.json` 等）、安卓（`mobile/android/app/build.gradle` 等）各自独立维护三段式 `X.Y.Z`；后端可通过 `GET /version` 查询当前版本。
+- **版本号**：后端（`src/version.py`）、PC（`frontend/src-tauri/tauri.conf.json` 等）、安卓（`mobile/android/app/build.gradle` 等）各自独立维护三段式 `X.Y.Z`；后端可通过 `GET /version` 查询当前版本，响应同时给出 `min_pc_version` / `min_android_version`（空串 = 不限制，只声明不强制，可由 `ASSISTANT_MIN_PC_VERSION` / `ASSISTANT_MIN_ANDROID_VERSION` 覆盖）。客户端可在请求头携带 `X-Client-Version` / `X-Client-Platform`，服务端只记录进日志，不参与认证或版本裁决。
 - 发布说明分端记录在 [服务器](changelogs/server.md)、[PC](changelogs/pc.md)、[安卓](changelogs/android.md)。
 - 正式安装包和签名产物只由 GitHub Actions 生成；CI 不向服务器推送代码，也不执行服务器部署。
+
+## 接口面说明（客户端 / 内部）
+
+- **客户端功能接口**：桌面端与安卓端实际使用的接口（`/chat`、`/history`、`/knowledge/*`、`/accounting/*` 等）。高危操作的确认请求经 WebSocket `confirm_request` 帧下发，客户端以 `POST /chat` 的 `interactive_action` 回传确认或拒绝。
+- **内部 / 运维接口**：`GET /sessions`、`DELETE /sessions/{sid}`（单窗口产品不向客户端暴露会话列表与结束入口）、`GET /config/capabilities`、`/memory/sensitive/*`（治理与诊断面）。保留给排查脚本与内部工具使用，不承诺长期稳定，客户端不得依赖。
+- **已废弃接口**：`POST /files`、`GET /files/{kb_id}`、`DELETE /files/{kb_id}` 在 `/openapi.json` 中标记为 `deprecated`，资料管理请改用 `/knowledge/files`；`POST /files/{kb_id}/promote`（会话临时件转长期）仍在使用，未废弃。
+- **资产读取**：`GET /assets/{ast_id}` 支持 `Authorization: Bearer <token>`；桌面端 `<img>` / `<a>` 等无法附加请求头的场景可用 `?token=<token>`（仅该读路径生效，其余接口仍只认请求头）。

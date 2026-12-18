@@ -1,0 +1,116 @@
+/**
+ * api/assets ——消息附件（图片/语音）的带令牌取流与播放。
+ *
+ * GET /assets/{ast_id} 需要 Bearer；<img>/<audio> 不能自定义请求头，
+ * 因此先 fetch 成 Blob 再转对象 URL。缓存只在当前服务器分区内有效：
+ * 切换连接（reloadAll）时释放全部对象 URL，迟到的旧响应直接丢弃。
+ */
+import { ref } from 'vue'
+
+import { joinUrl } from './client'
+import { settings } from '../stores/settings'
+
+const objectUrls = new Map<string, string>()
+const inFlight = new Map<string, Promise<string | null>>()
+let generation = 0
+let activeBase = ''
+
+/** 当前正在播放的资产 id（空串 = 没有播放）。语音条据此切换播放/暂停图标。 */
+export const playingAssetId = ref('')
+
+let activeAudio: HTMLAudioElement | null = null
+
+function stopActiveAudio(): void {
+  const audio = activeAudio
+  activeAudio = null
+  playingAssetId.value = ''
+  if (!audio) return
+  try {
+    audio.pause()
+  } catch {
+    /* 已结束/未开始 */
+  }
+}
+
+function releaseAll(): void {
+  for (const url of objectUrls.values()) {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      /* 旧 WebView 容忍 */
+    }
+  }
+  objectUrls.clear()
+  inFlight.clear()
+}
+
+/** 切换服务器/重连配置后调用：旧资产 URL 不能跨服务器复用。 */
+export function resetAssetCache(): void {
+  generation += 1
+  activeBase = settings.serverBase
+  stopActiveAudio()
+  releaseAll()
+}
+
+/** 取附件 Blob URL（带 Authorization）；失败返回 null，由调用方降级展示。 */
+export async function loadAssetUrl(assetId: string): Promise<string | null> {
+  if (!assetId) return null
+  const base = settings.serverBase
+  if (!base) return null
+  if (base !== activeBase) resetAssetCache()
+
+  const cached = objectUrls.get(assetId)
+  if (cached) return cached
+  const pending = inFlight.get(assetId)
+  if (pending) return pending
+
+  const current = generation
+  const request = (async (): Promise<string | null> => {
+    try {
+      const token = settings.apiToken.trim()
+      const response = await fetch(joinUrl(base, `assets/${encodeURIComponent(assetId)}`), {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      })
+      if (!response.ok) return null
+      const blob = await response.blob()
+      if (current !== generation || base !== settings.serverBase) return null
+      const url = URL.createObjectURL(blob)
+      objectUrls.set(assetId, url)
+      return url
+    } catch {
+      return null
+    } finally {
+      inFlight.delete(assetId)
+    }
+  })()
+  inFlight.set(assetId, request)
+  return request
+}
+
+/** 点击语音条：同一资产再点一次 = 暂停；换一条 = 抢占上一条。 */
+export async function playAsset(assetId: string): Promise<boolean> {
+  if (!assetId) return false
+  if (playingAssetId.value === assetId) {
+    stopActiveAudio()
+    return true
+  }
+  const url = await loadAssetUrl(assetId)
+  if (!url) return false
+  stopActiveAudio()
+  try {
+    const audio = new Audio(url)
+    activeAudio = audio
+    playingAssetId.value = assetId
+    audio.addEventListener('ended', () => {
+      if (activeAudio === audio) {
+        activeAudio = null
+        playingAssetId.value = ''
+      }
+    })
+    await audio.play()
+    return true
+  } catch {
+    stopActiveAudio()
+    return false
+  }
+}

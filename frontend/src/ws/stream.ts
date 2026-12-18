@@ -66,6 +66,10 @@ export interface ConfirmRequestEvent {
   id: string
   question: string
   options: string[]
+  /** 卡片标题（可选；缺省由界面兜底） */
+  title?: string
+  /** 确认流提案 id（确认时配对用；缺省 = id） */
+  proposalId?: string
 }
 
 /**audio 附加帧（与 chunk 平级——句级 TTS 合成产物投递载体）；
@@ -272,6 +276,23 @@ function parseCitationRows(raw: unknown): CitationDto[] {
   return out
 }
 
+/** confirm_request.options：兼容字符串数组与 {label/value/text} 对象数组。 */
+function parseConfirmOptions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item === 'string' && item) {
+      out.push(item)
+      continue
+    }
+    if (!isRecord(item)) continue
+    const candidates = [item.label, item.title, item.text, item.name, item.value]
+    const label = candidates.find((value): value is string => typeof value === 'string' && !!value)
+    if (label) out.push(label)
+  }
+  return out
+}
+
 export function parseStreamFrame(text: string): ParsedStreamFrame {
   const trimmed = text.trim()
   if (trimmed) {
@@ -294,15 +315,25 @@ export function parseStreamFrame(text: string): ParsedStreamFrame {
           }
         }
         if (type === 'confirm_request') {
-          return {
-            confirmRequest: {
-              id: typeof frame.id === 'string' ? frame.id : '',
-              question: typeof frame.question === 'string' ? frame.question : '',
-              options: Array.isArray(frame.options)
-                ? frame.options.filter((item): item is string => typeof item === 'string')
-                : [],
-            },
+          const options = parseConfirmOptions(frame.options)
+          const question = typeof frame.question === 'string'
+            ? frame.question
+            : typeof frame.body === 'string'
+              ? frame.body
+              : typeof frame.text === 'string' ? frame.text : ''
+          const id = typeof frame.id === 'string' && frame.id
+            ? frame.id
+            : typeof frame.action_id === 'string' && frame.action_id
+              ? frame.action_id
+              : typeof frame.proposal_id === 'string' ? frame.proposal_id : ''
+          const title = typeof frame.title === 'string' && frame.title ? frame.title : undefined
+          if (!id && !question && !options.length) return {}
+          const confirmRequest: ConfirmRequestEvent = { id, question, options }
+          if (title) confirmRequest.title = title
+          if (typeof frame.proposal_id === 'string' && frame.proposal_id) {
+            confirmRequest.proposalId = frame.proposal_id
           }
+          return { confirmRequest }
         }
         if (type === 'audio') {
           // audio 帧解析（asset_id 必须是 ast_ 前缀形态、speech_id 非空——畸形帧忽略不炸流）

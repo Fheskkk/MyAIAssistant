@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { desktopWindowAction, startDesktopDrag } from '../desktop/bridge'
 import { avatars, brand } from '../stores/brand'
+import AuthedImage from './AuthedImage.vue'
 
 const route = useRoute()
 const avatarBroken = ref(false)
@@ -14,7 +15,7 @@ const sectionLabel = computed(() => (String(route.name ?? '').startsWith('settin
 <template>
   <header class="desktop-titlebar" data-testid="desktop-titlebar" @dblclick="desktopWindowAction('toggleMaximize')">
     <div class="desktop-brand" @pointerdown="startDesktopDrag">
-      <img
+      <AuthedImage
         v-if="showAvatar"
         class="desktop-avatar"
         :src="avatars.ai ?? ''"

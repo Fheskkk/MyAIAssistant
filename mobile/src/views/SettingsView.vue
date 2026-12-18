@@ -5,11 +5,12 @@
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 
-import { probeConfig, probeIdentity } from '../api/client'
+import { getServerVersion, probeConfig, probeIdentity } from '../api/client'
 import { call } from '../call'
 import { appIconSupported, applyAppIconChoice, getAppIconChoice } from '../appIcon'
 import type { AppIconChoice } from '../appIcon'
-import { reloadAll } from '../stores/chat'
+import { androidCompatibility, parseServerVersion } from '../core/compat'
+import { reloadAll, unsentOutboxCount } from '../stores/chat'
 import { settings, updateSettings } from '../stores/settings'
 import aiAvatarUrl from '../assets/ai-avatar.png'
 import {
@@ -35,6 +36,7 @@ const probeState = ref<'idle' | 'busy' | 'ok' | 'fail'>('idle')
 const probeMessage = ref('')
 const saveError = ref('')
 const savedNotice = ref('')
+const baseNotice = ref('')
 
 const appVersion = ref('')
 const updateResult = ref<UpdateCheckResult | null>(null)
@@ -48,6 +50,45 @@ const iconBusy = ref(false)
 const iconMessage = ref('')
 
 const canSave = computed(() => !!form.serverBase.trim())
+
+const SERVER_SCHEME_RE = /^https?:\/\//i
+const ANY_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i
+
+interface ServerBaseResult {
+  base: string
+  /** 是否由用户输入自动补全了 http:// 前缀。 */
+  completed: boolean
+  error: string
+}
+
+function validateServerBase(raw: string): ServerBaseResult {
+  const text = raw.trim()
+  if (!text) {
+    return { base: '', completed: false, error: '请填写服务器地址（如 http://你的服务器地址:8800）' }
+  }
+  if (ANY_SCHEME_RE.test(text) && !SERVER_SCHEME_RE.test(text)) {
+    return { base: '', completed: false, error: '服务器地址必须以 http:// 或 https:// 开头' }
+  }
+  const completed = !SERVER_SCHEME_RE.test(text)
+  const base = completed ? `http://${text}` : text
+  try {
+    const url = new URL(base)
+    if (!url.hostname) throw new Error('missing host')
+    return { base, completed, error: '' }
+  } catch {
+    return { base: '', completed: false, error: '服务器地址格式不正确，请检查后重试' }
+  }
+}
+
+/** 失焦时自动补全 http:// 并提示，避免用户不知道地址该带协议。 */
+function onServerBaseBlur(): void {
+  const result = validateServerBase(form.serverBase)
+  if (result.error) return
+  if (result.completed) {
+    form.serverBase = result.base
+    baseNotice.value = `已自动补全为 ${result.base}；如需加密连接请手动改为 https://`
+  }
+}
 
 async function onIconToggle(event: Event): Promise<void> {
   const enabled = (event.target as HTMLInputElement).checked
@@ -72,17 +113,45 @@ async function onIconToggle(event: Event): Promise<void> {
 
 async function onProbe(): Promise<void> {
   if (probeState.value === 'busy') return
+  const target = validateServerBase(form.serverBase)
+  if (target.error) {
+    probeState.value = 'fail'
+    probeMessage.value = target.error
+    return
+  }
+  if (target.completed) {
+    form.serverBase = target.base
+    baseNotice.value = `已自动补全为 ${target.base}；如需加密连接请手动改为 https://`
+  }
   probeState.value = 'busy'
   probeMessage.value = '正在测试连接…'
   try {
-    const base = form.serverBase.trim()
+    const base = target.base
     const token = form.apiToken.trim()
     const config = await probeConfig(base, token)
     const identity = await probeIdentity(base, token)
     const serverId = identity?.server_id ?? ''
     const model = config?.roles?.chat ?? '未绑定'
+    let serverVersion = ''
+    let versionHint = ''
+    try {
+      const info = parseServerVersion(await getServerVersion(base, token))
+      serverVersion = info.version
+      const current = appVersion.value || __APP_VERSION__
+      const compat = androidCompatibility(info, current)
+      if (!compat.compatible) {
+        probeState.value = 'fail'
+        probeMessage.value =
+          `服务端要求安卓客户端至少 v${compat.requiredVersion}，当前 v${current}，请先升级客户端`
+        return
+      }
+    } catch {
+      /* /version 不可达（老服务端）：不阻断连接测试 */
+    }
+    if (serverVersion) versionHint = ` · 服务端 v${serverVersion}`
     probeState.value = 'ok'
-    probeMessage.value = `连接成功 · 模型 ${model}${serverId ? ` · 服务器 ${serverId.slice(0, 8)}…` : ''}`
+    probeMessage.value =
+      `连接成功 · 模型 ${model}${serverId ? ` · 服务器 ${serverId.slice(0, 8)}…` : ''}${versionHint}`
   } catch (error) {
     probeState.value = 'fail'
     probeMessage.value = error instanceof Error ? error.message : String(error)
@@ -91,16 +160,33 @@ async function onProbe(): Promise<void> {
 
 async function onSave(): Promise<void> {
   saveError.value = ''
-  const base = form.serverBase.trim()
-  if (!base) {
-    saveError.value = '请填写服务器地址（如 http://你的服务器地址:8800）'
+  const target = validateServerBase(form.serverBase)
+  if (target.error) {
+    saveError.value = target.error
     return
+  }
+  if (target.completed) {
+    form.serverBase = target.base
+    baseNotice.value = `已自动补全为 ${target.base}；如需加密连接请手动改为 https://`
+  }
+  const base = target.base
+  const token = form.apiToken.trim()
+  // 切换服务器/令牌 = 切换数据分区：旧分区还有未发送消息时先拦住，
+  // 避免用户以为消息会跟着走（它们会留在原服务器分区，不会发到新服务器）。
+  if ((base !== settings.serverBase || token !== settings.apiToken)) {
+    const unsent = unsentOutboxCount()
+    if (unsent > 0) {
+      saveError.value =
+        `当前服务器还有 ${unsent} 条消息未发送完成；请等待发送完成后再切换，`
+        + '切换后这些消息会留在原服务器。'
+      return
+    }
   }
   // 连接配置变化后旧通话的上下行/鉴权均失效：先释放麦克风，再重建聊天连接。
   if (call.state.value !== 'idle') call.stop()
   await updateSettings({
     serverBase: base,
-    apiToken: form.apiToken.trim(),
+    apiToken: token,
     githubToken: form.githubToken.trim(),
   })
   await reloadAll()
@@ -111,11 +197,17 @@ async function onSave(): Promise<void> {
 /**
  * 更新令牌不经过“保存”按钮：用户通常只在应用更新卡片内检查/安装。
  * 失焦或检查更新前自动持久化，避免每次进入设置重新粘贴。
+ * 存储写入失败不阻断后续检查（内存态仍生效）；返回是否成功落盘。
  */
-async function persistGithubToken(): Promise<void> {
+async function persistGithubToken(): Promise<boolean> {
   const token = form.githubToken.trim()
-  if (token === settings.githubToken) return
-  await updateSettings({ githubToken: token })
+  if (token === settings.githubToken) return true
+  try {
+    await updateSettings({ githubToken: token })
+    return true
+  } catch {
+    return false
+  }
 }
 
 async function onCheckUpdate(): Promise<void> {
@@ -123,13 +215,19 @@ async function onCheckUpdate(): Promise<void> {
   updateBusy.value = true
   updateMessage.value = '正在检查更新…'
   updateResult.value = null
-  await persistGithubToken()
   try {
+    if (!(await persistGithubToken())) {
+      updateMessage.value = '检查失败，请稍后再试'
+      return
+    }
     const result = await checkLatestRelease(form.githubToken.trim())
     updateResult.value = result
     if (!result.ok) updateMessage.value = result.error
     else if (result.hasUpdate) updateMessage.value = `发现新版本 v${result.release.version}`
     else updateMessage.value = '当前已是最新版本'
+  } catch {
+    // 存储写入或版本查询抛错：必须落到失败提示，不能卡在“正在检查更新…”
+    updateMessage.value = '检查失败，请稍后再试'
   } finally {
     updateBusy.value = false
   }
@@ -186,8 +284,10 @@ onMounted(async () => {
             inputmode="url"
             autocomplete="off"
             placeholder="http://你的服务器地址:8800"
+            @blur="onServerBaseBlur"
           />
         </label>
+        <p v-if="baseNotice" class="probe ok" role="status">{{ baseNotice }}</p>
         <label class="field">
           <span>访问令牌（ASSISTANT_API_TOKEN）</span>
           <div class="token-row">

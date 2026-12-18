@@ -165,7 +165,9 @@ async function resolveAvatarPath(
   if (local) return local
   try {
     const url = joinUrl(baseUrl, safe)
-    const response = await fetch(url)
+    // 头像读面与 /assets 同属受保护资源；先带认证探测可用性，
+    // 真正显示由 AuthedImage 再取一次 Blob（Tauri 内才能带令牌）。
+    const response = await fetch(url, { headers: authHeaders() })
     if (!activeRequest(generation, epoch, baseUrl)) return null
     if (response.ok && isImageResponse(response)) return url
   } catch {

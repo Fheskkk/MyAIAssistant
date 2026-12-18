@@ -252,7 +252,7 @@ onMounted(probeMcp)
           </div>
         </template>
         <div v-else-if="mcpTried && !mcpReady" class="placeholder-hint">
-          MCP 服务管理面板待后端 /mcp 端点点亮（当前不可达或未装配）
+          MCP 服务管理暂未开放（当前后端不可达或未启用该能力）。
         </div>
       </div>
     </div>

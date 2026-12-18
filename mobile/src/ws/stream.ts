@@ -32,6 +32,12 @@ export interface UserMessageEvent {
   content: string
 }
 
+/** 斜杠命令结果帧：命令不落 message，结果通过本帧回显。 */
+export interface CommandFrameEvent {
+  name: string
+  summary: string
+}
+
 export interface AudioChunkHeader {
   speechId: string
   seq: number
@@ -67,6 +73,7 @@ export interface ParsedFrame {
   runState?: RunStateEvent
   confirmRequest?: ConfirmRequestEvent
   userMessage?: UserMessageEvent
+  command?: CommandFrameEvent
   audio?: AudioFrameEvent
   audioChunk?: AudioChunkHeader
   audioDone?: AudioDoneEvent
@@ -81,6 +88,7 @@ export interface StreamHandlers {
   onRunState?: (event: RunStateEvent) => void
   onConfirmRequest?: (event: ConfirmRequestEvent) => void
   onUserMessage?: (event: UserMessageEvent) => void
+  onCommand?: (event: CommandFrameEvent) => void
   onAudio?: (event: AudioFrameEvent) => void
   onAudioChunk?: (header: AudioChunkHeader) => void
   onAudioBinary?: (header: AudioChunkHeader, bytes: ArrayBuffer) => void
@@ -196,6 +204,12 @@ export function parseStreamFrame(text: string): ParsedFrame {
           content,
         },
       }
+    }
+    case 'command': {
+      const name = typeof frame.name === 'string' ? frame.name.trim() : ''
+      const summary = typeof frame.result_summary === 'string' ? frame.result_summary : ''
+      if (!name && !summary) return {}
+      return { command: { name, summary } }
     }
     case 'audio_chunk': {
       const header = parseAudioChunk(frame)
@@ -313,6 +327,7 @@ export class StreamConnection {
       if (frame.runState) this.handlers.onRunState?.(frame.runState)
       if (frame.confirmRequest) this.handlers.onConfirmRequest?.(frame.confirmRequest)
       if (frame.userMessage) this.handlers.onUserMessage?.(frame.userMessage)
+      if (frame.command) this.handlers.onCommand?.(frame.command)
       if (frame.audio) this.handlers.onAudio?.(frame.audio)
       if (frame.audioChunk) this.handlers.onAudioChunk?.(frame.audioChunk)
       if (frame.audioDone) this.handlers.onAudioDone?.(frame.audioDone)

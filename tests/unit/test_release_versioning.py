@@ -129,16 +129,22 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("--clobber", script)
 
 
-def test_get_version_endpoint_returns_server_version(tmp_path):
+def test_get_version_endpoint_returns_server_version(tmp_path, monkeypatch):
     from tests._memory_event_store import MemoryEventStore
 
+    monkeypatch.delenv("ASSISTANT_MIN_PC_VERSION", raising=False)
+    monkeypatch.delenv("ASSISTANT_MIN_ANDROID_VERSION", raising=False)
     adapter = WebAdapter(MemoryEventStore(tmp_path), asyncio.Queue(), assets_root=tmp_path)
     adapter.api_token = "test-token"
     client = TestClient(adapter.app)
 
     resp = client.get("/version", headers={"Authorization": "Bearer test-token"})
     assert resp.status_code == 200
-    assert resp.json() == {"version": SERVER_VERSION}
+    assert resp.json() == {
+        "version": SERVER_VERSION,
+        "min_pc_version": "",
+        "min_android_version": "",
+    }
 
 
 if __name__ == "__main__":

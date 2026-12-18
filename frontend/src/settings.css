@@ -18,6 +18,17 @@
 .brand-avatar { width: 24px; height: 24px; border-radius: 8px; }
 .top-spacer { flex: 1; }
 .top-connection { display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 11px; white-space: nowrap; }
+.top-connection-action {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.top-connection-action:hover { color: var(--text-bright); }
 .icon-btn {
   width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
   border: 1px solid transparent; border-radius: var(--radius-sm);

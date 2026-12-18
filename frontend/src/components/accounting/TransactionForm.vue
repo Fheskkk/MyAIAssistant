@@ -20,6 +20,20 @@ const note = ref(props.transaction?.note ?? '')
 const categoryId = ref(props.transaction?.category_id ?? '')
 const saving = ref(false)
 const error = ref('')
+const amountTouched = ref(false)
+
+/** 与后端一致：必须大于 0、最多两位小数、不超过 999,999,999.99 元。 */
+const MAX_AMOUNT = 999999999.99
+const amountError = computed(() => {
+  const text = amount.value.trim()
+  if (!text) return '请输入金额'
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return '金额只能填数字，最多两位小数（如 25.80）'
+  const value = Number(text)
+  if (!Number.isFinite(value) || value <= 0) return '金额必须大于 0'
+  if (value > MAX_AMOUNT) return '单笔金额不能超过 999,999,999.99 元'
+  return ''
+})
+const canSave = computed(() => !amountError.value && !saving.value)
 
 const leaves = computed(() => props.categories.filter(
   (c) => c.type === type.value && c.parent_id && !c.is_deleted))
@@ -43,8 +57,9 @@ async function save(): Promise<void> {
     error.value = '请选择二级分类'
     return
   }
-  if (!amount.value.trim() || Number.isNaN(Number(amount.value))) {
-    error.value = '请输入有效金额'
+  if (amountError.value) {
+    amountTouched.value = true
+    error.value = amountError.value
     return
   }
   saving.value = true
@@ -78,8 +93,17 @@ async function save(): Promise<void> {
 
     <label class="field">
       <span>金额（元）</span>
-      <input v-model="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="金额（元）" />
+      <input
+        v-model="amount"
+        inputmode="decimal"
+        autocomplete="off"
+        placeholder="0.00"
+        aria-label="金额（元）"
+        @input="amountTouched = true"
+        @blur="amountTouched = true"
+      />
     </label>
+    <p v-if="(amountTouched || amount.trim()) && amountError" class="field-hint" role="alert">{{ amountError }}</p>
     <label class="field">
       <span>日期</span>
       <input v-model="date" type="date" aria-label="业务日期" />
@@ -103,7 +127,7 @@ async function save(): Promise<void> {
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <footer class="form-actions">
       <button type="button" class="btn-sm" @click="emit('close')">取消</button>
-      <button type="button" class="btn-sm btn-primary" :disabled="saving" @click="save">
+      <button type="button" class="btn-sm btn-primary" :disabled="!canSave" @click="save">
         {{ saving ? '保存中…' : '保存' }}
       </button>
     </footer>
@@ -121,6 +145,7 @@ async function save(): Promise<void> {
 .field { display: grid; gap: 0.35rem; margin-bottom: 0.8rem; font-size: 0.78rem; color: var(--text-dim); }
 .field input, .field select { width: 100%; background: var(--bg-1); color: var(--text-body); border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.62rem 0.7rem; }
 .form-error { color: var(--danger, #e0555a); font-size: 0.8rem; }
+.field-hint { margin: -0.4rem 0 0.7rem; color: var(--danger, #e0555a); font-size: 0.75rem; }
 .form-actions { display: flex; justify-content: flex-end; gap: 0.6rem; margin-top: 1rem; }
 .btn-primary { border-color: var(--accent); background: var(--chip-accent-bg); color: var(--text-hi); }
 </style>

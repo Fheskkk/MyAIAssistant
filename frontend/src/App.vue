@@ -11,9 +11,17 @@ import UpdateBanner from './components/UpdateBanner.vue'
 import { appError, clearAppError } from './stores/app-error'
 import { loadBrand } from './stores/brand'
 import { disposeCompanion, initCompanion } from './stores/companion'
-import { connectionEpoch, probeConnection } from './stores/connection'
+import { connectionEpoch, connectionState, probeConnection } from './stores/connection'
 import { resetRefineStatus } from './stores/refineStatus'
 import { disposeUpdater, initUpdater } from './stores/updater'
+import {
+  checkVersionCompatibility,
+  clientVersion,
+  minimumPcVersion,
+  resetVersionGate,
+  versionBlocked,
+} from './stores/versionGate'
+import { clearAssetCache } from './composables/useAuthenticatedAssets'
 
 const router = useRouter()
 const route = useRoute()
@@ -44,17 +52,21 @@ function navigate(section: AppSection): void {
   void router.push(SECTION_TO_PATH[section])
 }
 
-/** 主窗左下角后端状态点：启动/切档/重新聚焦时刷新连接态。 */
-function refreshBackendStatus(): void {
+/** 主窗状态点：启动/切档/重新聚焦时刷新连接态。 */
+async function refreshBackendStatus(): Promise<void> {
   if (bareMode.value) return
-  void probeConnection()
+  await probeConnection()
+}
+
+function openConnectionSettings(): void {
+  void router.push('/settings/connection')
 }
 
 onMounted(() => {
   void loadBrand()
   if (!panelMode.value) void initCompanion()
   if (!bareMode.value) {
-    refreshBackendStatus()
+    void refreshBackendStatus()
     window.addEventListener('focus', refreshBackendStatus)
     void initUpdater()
   }
@@ -65,14 +77,21 @@ onUnmounted(() => {
   disposeUpdater()
 })
 
+// 任一入口把连接探测为 connected（启动/重试/换档）→ 核对最低版本要求
+watch(connectionState, (state) => {
+  if (!bareMode.value && state === 'connected') void checkVersionCompatibility()
+}, { immediate: true })
+
 // 切换连接档案 → 旧品牌的迟到响应作废，形象按新后端重新装载。
 watch(connectionEpoch, () => {
+  clearAssetCache()
+  resetVersionGate()
   if (panelMode.value) return
   resetRefineStatus()
   void loadBrand()
   disposeCompanion()
   void initCompanion()
-  refreshBackendStatus()
+  void refreshBackendStatus()
 })
 </script>
 
@@ -98,5 +117,66 @@ watch(connectionEpoch, () => {
     </main>
     <CompanionDock v-if="showCompanionDock" />
     <CaptureBadge v-if="!panelMode" />
+
+    <!-- 服务端要求更高版本时整页阻断：数据仍在服务器，升级客户端即可继续使用 -->
+    <div
+      v-if="!bareMode && versionBlocked"
+      class="version-gate"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="version-gate-title"
+    >
+      <div class="version-gate-card">
+        <h1 id="version-gate-title">需要升级客户端</h1>
+        <p>
+          服务器要求至少使用 <strong>{{ minimumPcVersion || '更高' }}</strong> 版桌面客户端，
+          当前版本是 <strong>{{ clientVersion }}</strong>。
+        </p>
+        <p>你的聊天与资料都保存在服务器上，升级后不会丢失。</p>
+        <div class="version-gate-actions">
+          <button type="button" class="btn-sm" @click="refreshBackendStatus">重新检测</button>
+          <button type="button" class="btn-sm" @click="openConnectionSettings">更换连接</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.version-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--bg-0, #121014) 82%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.version-gate-card {
+  width: min(440px, 100%);
+  padding: 26px 26px 20px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: var(--card-bg);
+  box-shadow: var(--popover-shadow);
+  color: var(--text-soft);
+}
+.version-gate-card h1 {
+  margin: 0 0 12px;
+  font-size: 19px;
+  color: var(--text-bright);
+}
+.version-gate-card p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.version-gate-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+</style>

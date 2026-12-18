@@ -12,13 +12,16 @@ import { renderMarkdown } from '../core/markdown'
 import type { DisplayEntry } from '../core/merge'
 import { avatars, brand } from '../stores/brand'
 import { call } from '../call'
+import MessageAttachments from '../components/MessageAttachments.vue'
 import {
   chat,
   dismissBanner,
+  dismissCommandNotice,
   discardFailed,
   loadOlderTimeline,
-  respondConfirmCard,
+  respondConfirm,
   retryFailed,
+  sendImage,
   sendMessage,
   stopCurrentRun,
   transcript,
@@ -32,11 +35,14 @@ const emit = defineEmits<{
 const entries = transcript
 const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
 const following = ref(true)
 const loadingOlder = ref(false)
 const avatarFailed = ref<Record<'user' | 'assistant', boolean>>({ assistant: false, user: false })
 const FOLLOW_THRESHOLD_PX = 80
 const LOAD_OLDER_THRESHOLD_PX = 60
+/** 手机端已接好的斜杠命令（结果经服务端 command 帧回显）。 */
+const SUPPORTED_SLASH_COMMANDS = new Set(['/ingest-status'])
 
 const canStop = computed(() => chat.running || chat.streaming)
 const callActive = computed(() => call.state.value !== 'idle')
@@ -151,9 +157,29 @@ watch(
 async function onSend(): Promise<void> {
   const text = draft.value.trim()
   if (!text) return
+  // 斜杠命令：手机端只接已支持的那几个；其余明确提示，避免“发了没反应”
+  const command = text.split(/\s+/)[0]
+  if (command.startsWith('/') && !SUPPORTED_SLASH_COMMANDS.has(command.toLowerCase())) {
+    chat.banner = `手机端暂不支持命令 ${command}；请直接用文字告诉 TA 你想做什么`
+    return
+  }
   draft.value = ''
   following.value = true
   await sendMessage(text)
+  await scrollToBottom()
+}
+
+function pickImage(): void {
+  fileInput.value?.click()
+}
+
+async function onImagePicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  following.value = true
+  await sendImage(file)
   await scrollToBottom()
 }
 
@@ -223,6 +249,18 @@ onUnmounted(() => {
       <button class="icon-btn" aria-label="设置" @click="openSettings">⚙</button>
     </header>
 
+    <div v-if="chat.compatBlock" class="compat-block" role="alertdialog" aria-label="需要升级客户端">
+      <div class="compat-card">
+        <h2>需要升级客户端</h2>
+        <p>
+          服务器要求安卓客户端至少 v{{ chat.compatBlock.requiredVersion }}，
+          当前版本 v{{ chat.compatBlock.currentVersion }}。
+        </p>
+        <p class="hint">请到设置页检查更新；也可以先切换到版本兼容的服务器。</p>
+        <button class="primary-btn" @click="openSettings">去设置</button>
+      </div>
+    </div>
+
     <button v-if="chat.banner" class="banner" @click="dismissBanner">
       {{ chat.banner }}（点按关闭）
     </button>
@@ -232,6 +270,7 @@ onUnmounted(() => {
 
     <main ref="scroller" class="messages" @scroll="onScroll">
       <div v-if="loadingOlder" class="older-hint">加载更早消息…</div>
+      <div v-if="chat.imageUploading" class="older-hint">图片上传中…</div>
 
       <div v-if="!entries.length" class="empty-hint">
         <div class="empty-icon">✳</div>
@@ -264,6 +303,11 @@ onUnmounted(() => {
             >
               <span class="bubble-text" v-html="renderMarkdown(entry.content)"></span>
               <span v-if="entry.streaming" class="cursor">▍</span>
+              <MessageAttachments
+                v-if="entry.assets?.length"
+                :assets="entry.assets"
+                :kind="entry.assetKind"
+              />
             </div>
             <div class="meta">
               <span v-if="entry.outboxState === 'pending'">发送中…</span>
@@ -279,18 +323,35 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div v-for="notice in chat.commandNotices" :key="notice.id" class="command-card">
+        <div class="command-head">
+          <strong>{{ notice.name ? `/${notice.name}` : '命令结果' }}</strong>
+          <button class="command-close" aria-label="关闭命令结果" @click="dismissCommandNotice(notice.id)">✕</button>
+        </div>
+        <div class="command-text">{{ notice.summary || '命令已受理' }}</div>
+      </div>
+
       <div v-if="chat.confirmCard" class="confirm-card">
-        <div class="confirm-q">{{ chat.confirmCard.question || '需要你确认' }}</div>
+        <div class="confirm-q">{{ chat.confirmCard.question || '需要你确认的高危操作' }}</div>
         <div class="confirm-options">
           <button
-            v-for="option in chat.confirmCard.options"
-            :key="option"
-            class="opt-btn"
-            @click="respondConfirmCard(option)"
+            class="opt-btn reject"
+            type="button"
+            :disabled="chat.confirmBusy"
+            @click="respondConfirm(false)"
           >
-            {{ option }}
+            拒绝
+          </button>
+          <button
+            class="opt-btn accept"
+            type="button"
+            :disabled="chat.confirmBusy"
+            @click="respondConfirm(true)"
+          >
+            确认
           </button>
         </div>
+        <p v-if="chat.confirmError" class="confirm-error">{{ chat.confirmError }}</p>
       </div>
     </main>
 
@@ -314,6 +375,18 @@ onUnmounted(() => {
     </section>
 
     <footer class="composer">
+      <button
+        class="attach-btn"
+        type="button"
+        aria-label="发送图片"
+        :disabled="callActive || chat.imageUploading"
+        @click="pickImage"
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11Zm2.5-.5a.5.5 0 0 0-.5.5v8.2l3.6-3.6 2.9 2.9 3.1-3.1 2.4 2.4V6.5a.5.5 0 0 0-.5-.5h-11Zm3 3.2a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2Z" fill="currentColor" />
+        </svg>
+      </button>
+      <input ref="fileInput" type="file" accept="image/*" hidden @change="onImagePicked" />
       <button
         class="call-toggle"
         :class="{ active: callActive }"

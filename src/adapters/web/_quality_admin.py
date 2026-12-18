@@ -4,6 +4,10 @@ Authentication/front-door stays in WebAdapter (`/memory`, `/config` 首段已在
 清单内）。数据源由装配根注入为属性（缺席 = 503 声明式降级，零臆造）：能力声明/
 显式自检、向量空间生命周期与构建作业、精排开关。本模块不持状态、不 import
 knowledge/llm——只做请求校验 + 结果信封。
+
+客户端面说明：本组端点是内部管理/诊断面（`GET /config/capabilities` 等），
+桌面端与安卓端当前均不调用；设置页的向量空间与精排管理走 `/config/*` 顶层
+端点。保留供运维排查与内部工具使用，不是客户端功能承诺。
 """
 from __future__ import annotations
 

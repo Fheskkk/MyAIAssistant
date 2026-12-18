@@ -31,8 +31,8 @@ const emoji = ref(props.initialEmoji || '✨')
         >{{ choice }}</button>
       </div>
       <input
-        v-model="name" class="l-text-input" maxlength="8"
-        placeholder="名称（最多 8 字）" aria-label="分类名称" style="margin-top:12px"
+        v-model="name" class="l-text-input" maxlength="32"
+        placeholder="名称（最多 32 字）" aria-label="分类名称" style="margin-top:12px"
       />
       <p v-if="canDelete && count" class="l-muted" style="font-size:11px;line-height:1.6">
         删除后，该分类<template v-if="isParent">及其二级分类</template>下 {{ count }} 条记录将归入「其它」。

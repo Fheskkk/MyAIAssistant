@@ -234,7 +234,9 @@ async def _propose_intention_event(kind: str, payload: dict, subject: str) -> st
             "（确认流未接入：该操作属高危面，未经用户确认不落账。"
             "请告知用户手动处理后重试。）"
         )
-    proposal = {"kind": kind, "payload": dict(payload)}
+    proposal = {"kind": kind, "payload": dict(payload),
+                # 会话锚点：确认请求要能推回发起这轮对话的客户端（确认卡数据源）
+                "session_id": current_session_id()}
     pid = await flow.propose(_INTENTION_SCENE, proposal)
     if not (isinstance(pid, str) and pid.startswith("prop_")):
         # 场景未开通字面（占位语义，零副作用）——原样说明
