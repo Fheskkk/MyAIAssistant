@@ -160,7 +160,7 @@ def test_filesystem_http_image_and_audio_roundtrip(store, postgres_dsn, schema, 
 def test_pg_knowledge_and_shared_assets_keep_reference_safety(store, postgres_dsn, schema):
     from src.events import Event
     from src.storage.pg_event_store import PgEventStore
-    from src.storage.pg_knowledge import PGKnowledgeStore
+    from src.knowledge.documents import PGKnowledgeStore
 
     knowledge = PGKnowledgeStore(postgres_dsn, schema=schema, asset_store=store)
     text = "相同正文用于验证多知识库共享物理对象与删除隔离。".encode("utf-8")

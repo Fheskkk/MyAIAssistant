@@ -438,13 +438,13 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
     """
     try:
         from src.knowledge.config import load_library_plans
+        from src.knowledge.documents import PGKnowledgeStore
         from src.knowledge.retrieve_pg import PgKnowledgeRetriever
         from src.storage import config as storage_config
         from src.storage.pg_embedding_spaces import (
             EmbeddingSpaceService,
             read_rerank_enabled,
         )
-        from src.storage.pg_knowledge import PGKnowledgeStore
         from src.storage.pg_vector_store import PgVectorStore, VectorSpace
 
         resolved = storage_config.resolve_storage_config()
@@ -2102,10 +2102,11 @@ def _ingest_now() -> None:
     _preflight_config_versions()
     setup_logging()
     _load_dotenv()
+    from src.projections.conversations import message_view
     from src.storage.config import apply_storage_defaults, build_event_store
 
     apply_storage_defaults()
-    writer = build_event_store(_DATA_ROOT)
+    writer = build_event_store(_DATA_ROOT, message_view=message_view)
     asr_client = _build_speech_asr()
     knowledge_collections = _build_ingest_knowledge_store(_DATA_ROOT)
     scheduler = _build_ingest_scheduler(
@@ -2407,10 +2408,11 @@ async def _supervise(core_factories, sensory_factories, mailbox) -> None:
 
 def _build_event_runtime():
     """创建当前 PG 事件存储与可销账信箱；配置或连接失败时启动失败。"""
+    from src.projections.conversations import message_view
     from src.storage.config import build_event_store
     from src.storage.pg_event_store import OutboxQueue
 
-    writer = build_event_store(_DATA_ROOT)
+    writer = build_event_store(_DATA_ROOT, message_view=message_view)
     return writer, OutboxQueue(writer)
 
 
@@ -3018,8 +3020,8 @@ def _manual_diary_access_check():
     未授权，不是"没有模块就放行"）。
     """
     try:
+        from src.knowledge.documents import PGKnowledgeStore
         from src.storage import config as storage_config
-        from src.storage.pg_knowledge import PGKnowledgeStore
 
         resolved = storage_config.resolve_storage_config()
         store = PGKnowledgeStore(resolved.dsn, schema=resolved.schema)

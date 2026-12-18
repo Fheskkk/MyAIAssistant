@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from src.knowledge.retrieve_pg import PgKnowledgeRetriever
-from src.storage.pg_knowledge import PGKnowledgeStore
+from src.knowledge.documents import PGKnowledgeStore
 from src.storage.pg_vector_store import (
     PgVectorStore,
     SpaceReadOnlyError,
@@ -624,9 +624,11 @@ def test_http_embedding_space_endpoints_secret_free(env, tmp_path):
     from fastapi.testclient import TestClient
 
     from src.adapters.web import WebAdapter
+    from src.projections.conversations import message_view
     from src.storage.pg_event_store import OutboxQueue, PgEventStore
 
-    events = PgEventStore(env.dsn, root=tmp_path, schema=env.schema)
+    events = PgEventStore(
+        env.dsn, root=tmp_path, schema=env.schema, message_view=message_view)
     adapter = WebAdapter(events, OutboxQueue(events), knowledge_store=env.store)
     adapter.embedding_spaces_source = env.service.list_spaces
     adapter.embedding_build_source = env.service.start_build

@@ -15,7 +15,7 @@ from src.knowledge.names import PERMANENT_COLLECTION, file_collection, session_c
 from src.knowledge.pg_collections import PgKnowledgeCollections
 from src.storage import extension as extension_unit
 from src.storage.file_parser import parse
-from src.storage.pg_knowledge import PGKnowledgeStore
+from src.knowledge.documents import PGKnowledgeStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

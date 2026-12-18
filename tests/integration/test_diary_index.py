@@ -92,7 +92,7 @@ def _setup_space(dsn, schema):
 
 def test_index_version_and_old_vectors_exit(postgres_dsn, schema):
     from src.diary.index import DiaryIndexer, diary_doc_id
-    from src.storage.pg_knowledge import PGKnowledgeStore
+    from src.knowledge.documents import PGKnowledgeStore
     _setup_space(postgres_dsn, schema)
     indexer = DiaryIndexer(postgres_dsn, schema=schema, embedder=FakeEmbedder())
     store = PGKnowledgeStore(postgres_dsn, schema=schema)

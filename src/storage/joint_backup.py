@@ -623,24 +623,6 @@ def _verify_assets(dsn: str, schema: str, manifest: dict,
     }
 
 
-def _verify_knowledge(dsn: str, schema: str, baseline: dict) -> dict:
-    from src.knowledge.retrieve_pg import PgBM25Recaller
-    from src.storage.pg_knowledge import PGKnowledgeStore
-
-    store = PGKnowledgeStore(dsn, schema=schema)
-    documents = store.list_documents()
-    golden = baseline.get("golden_query")
-    result = {"status": "ok", "documents": len(documents), "chunks": len(store.iter_chunks()),
-              "golden_query": golden, "hits": []}
-    if golden:
-        hits = PgBM25Recaller(store).recall(str(golden.get("query") or ""), 5)
-        doc_ids = [str((hit.get("metadata") or {}).get("doc_id") or "") for hit in hits]
-        result["hits"] = doc_ids
-        if str(golden.get("expected_doc_id") or "") not in doc_ids:
-            result["status"] = "failed"
-    return result
-
-
 def _verify_vector_spaces(dsn: str, schema: str, baseline: dict) -> dict:
     from src.storage.pg_vector_store import load_active_space
 
@@ -718,8 +700,14 @@ def verify_restored(
     schema: str,
     configs_dir,
     manifest: dict | None = None,
+    knowledge_check=None,
 ) -> dict:
-    """恢复后对账；任一域失败即整体失败（不写成功标记）。"""
+    """恢复后对账；任一域失败即整体失败（不写成功标记）。
+
+    ``knowledge_check`` 为知识域对账端口（``(dsn, schema, baseline) -> dict``），
+    由装配根注入（scripts/restore.py 注入 ``knowledge.backup_check.verify_knowledge``）；
+    storage 不导入知识域。端口缺席按**失败**记账（不静默跳过知识域校验）。
+    """
     backup_root = Path(backup_dir)
     manifest = manifest or verify_backup(backup_root)
     baseline = manifest.get("pg_baseline") or {}
@@ -765,7 +753,16 @@ def verify_restored(
         dsn, schema, manifest, data_root=data_root))
     run_check("diary", lambda: _verify_files(
         backup_root, Path(data_root) / _DIARY_DIR, _DIARY_DIR, required=True))
-    run_check("knowledge", lambda: _verify_knowledge(dsn, schema, baseline.get("knowledge") or {}))
+
+    def knowledge_report() -> dict:
+        if not callable(knowledge_check):
+            return {
+                "status": "error",
+                "error": "知识域对账未装配（装配根未注入 knowledge_check）",
+            }
+        return knowledge_check(dsn, schema, baseline.get("knowledge") or {})
+
+    run_check("knowledge", knowledge_report)
     run_check("vector_spaces", lambda: _verify_vector_spaces(
         dsn, schema, baseline.get("vector_spaces") or {}
     ))
@@ -936,6 +933,7 @@ def restore_backup(
     schema: str = "public",
     configs_dir=None,
     marker_path=None,
+    knowledge_check=None,
 ) -> dict:
     """恢复到目标环境并对账；失败不写 ``restore-complete.json``。
 
@@ -993,6 +991,7 @@ def restore_backup(
         schema=schema,
         configs_dir=target_configs,
         manifest=manifest,
+        knowledge_check=knowledge_check,
     )
     report["schema"] = schema
     report["backup_server_id"] = str(manifest.get("server_id") or "")

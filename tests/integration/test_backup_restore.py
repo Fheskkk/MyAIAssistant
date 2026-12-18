@@ -18,6 +18,9 @@ from pathlib import Path
 import pytest
 
 from src.events import Event
+from src.knowledge.backup_check import verify_knowledge
+from src.knowledge.documents import PGKnowledgeStore
+from src.projections.conversations import message_view
 from src.recall.indexer import ConversationIndexer
 from src.recall.store import PgConversationStore
 from src.storage.joint_backup import (
@@ -30,7 +33,6 @@ from src.storage.joint_backup import (
 )
 from src.storage.assets import AssetStore
 from src.storage.pg_event_store import PgEventStore
-from src.storage.pg_knowledge import PGKnowledgeStore
 from src.storage.pg_vector_store import chunk_key
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -172,7 +174,9 @@ def _seed(env, tmp_path: Path) -> dict:
     asset_store = AssetStore(data_root)
     asset_id = asset_store.save(b"\x89PNG\r\n\x1a\nfixture", "png")
 
-    event_store = PgEventStore(env["ASSISTANT_POSTGRES_DSN"], root=data_root, schema=schema)
+    event_store = PgEventStore(
+        env["ASSISTANT_POSTGRES_DSN"], root=data_root, schema=schema,
+        message_view=message_view)
     asyncio.run(event_store.append(Event(
         event_id=f"evt_{uuid.uuid4()}",
         ts="2026-11-24T10:00:00+08:00",
@@ -299,6 +303,7 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
         schema=ctx["schema"],
         configs_dir=restored_configs,
         marker_path=restored_root / "restore-complete.json",
+        knowledge_check=verify_knowledge,
     )
 
     assert report["ok"] is True, report

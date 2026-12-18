@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src.knowledge.backup_check import verify_knowledge  # noqa: E402
 from src.storage.joint_backup import (  # noqa: E402
     JointBackupError,
     restore_backup,
@@ -77,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
             schema=args.schema,
             configs_dir=args.configs,
             marker_path=Path(args.root) / "restore-complete.json",
+            knowledge_check=verify_knowledge,
         )
     except Exception as exc:  # noqa: BLE001 — CLI 失败面统一转非零退出
         print(f"恢复失败（未写成功标记）：{type(exc).__name__}: {exc}", file=sys.stderr)

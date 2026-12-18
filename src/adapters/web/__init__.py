@@ -1070,7 +1070,7 @@ class WebAdapter:
         if self._knowledge_store is None:
             # PG-only：知识存储是启动必需面，装配/连接失败即启动失败关闭，
             # 不得以“不注册路由”伪装降级成功。
-            from src.storage.pg_knowledge import knowledge_store_from_env
+            from src.knowledge.documents import knowledge_store_from_env
             self._knowledge_store = knowledge_store_from_env(self._asset_store)
         # 内置日记知识库（用户原文层）：显式注入优先，否则按数据根自装配。
         # 原文 = data/diary/YYYY-MM-DD.md；索引钩子由装配根后续 set_indexer 接线。

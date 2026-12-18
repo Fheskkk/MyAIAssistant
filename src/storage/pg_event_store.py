@@ -17,7 +17,6 @@ from psycopg import errors
 from psycopg.types.json import Jsonb
 
 from src.events import Event, compute_content_hash, validate_payload
-from src.projections.conversations import message_view
 from src.storage.errors import DuplicateEventError
 
 _DEFAULT_DSN = "postgresql://assistant:assistant@127.0.0.1:55432/assistant"
@@ -85,12 +84,21 @@ _EVENT_COLUMNS_QUALIFIED = (
 class PgEventStore:
     backend = "postgres"
 
-    def __init__(self, dsn: str, *, root: Path, schema: str = "public") -> None:
+    def __init__(self, dsn: str, *, root: Path, schema: str = "public",
+                 message_view=None) -> None:
+        """事件存储。
+
+        ``message_view`` 为会话读模型映射端口（``Event -> dict``）：由装配根注入
+        ``projections.conversations.message_view``，storage 不反向依赖投影层。
+        端口缺席时 message 事件写入会显式失败（不做静默降级：读模型是
+        /history 的事实面，缺投影写出的日志无法回放成会话）。
+        """
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
         self.dsn = dsn
         self.schema = schema
         self.root = Path(root)
+        self._message_view = message_view if callable(message_view) else None
         apply_migrations(dsn, schema)
 
     def _connect(self):
@@ -141,6 +149,11 @@ class PgEventStore:
     def _project_event(self, conn, event: Event) -> None:
         if event.type != "message" or event.session_id is None:
             return
+        view_fn = self._message_view
+        if view_fn is None:
+            raise RuntimeError(
+                "会话读模型投影端口未装配：PgEventStore 需要注入 message_view"
+            )
         seq = _event_seq(conn, event.event_id)
         conn.execute(
             """
@@ -148,7 +161,7 @@ class PgEventStore:
             VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (event_id) DO NOTHING
             """,
-            (seq, event.event_id, event.session_id, event.ts, Jsonb(message_view(event))),
+            (seq, event.event_id, event.session_id, event.ts, Jsonb(view_fn(event))),
         )
         conn.execute(
             """

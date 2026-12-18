@@ -312,7 +312,7 @@ def test_refine_now_gate_seeds_from_the_same_pruned_registry(
     monkeypatch.setattr(main_module, "_DATA_ROOT", world.data_root)
     monkeypatch.setattr("src.storage.config.resolve_storage_config",
                         lambda: SimpleNamespace(dsn="postgresql://unused", schema="unused"))
-    monkeypatch.setattr("src.storage.pg_knowledge.PGKnowledgeStore",
+    monkeypatch.setattr("src.knowledge.documents.PGKnowledgeStore",
                         lambda *args, **kwargs: _FakeStore([]))
 
     diary_authorised = main_module._manual_diary_access_check()

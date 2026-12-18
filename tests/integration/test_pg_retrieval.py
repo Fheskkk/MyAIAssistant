@@ -21,7 +21,7 @@ from src.knowledge.citations import build_citations
 from src.knowledge.config import GenerationPlan, LibraryPlan, RetrievalPlan
 from src.knowledge.retrieve_pg import PgKnowledgeRetriever
 from src.retrieval.bm25 import BM25Index
-from src.storage.pg_knowledge import PGKnowledgeStore
+from src.knowledge.documents import PGKnowledgeStore
 from src.storage.pg_vector_store import (
     DimensionMismatchError,
     PgVectorStore,

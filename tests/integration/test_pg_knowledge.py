@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from src.storage.assets import AssetStore
-from src.storage.pg_knowledge import PGKnowledgeStore
+from src.knowledge.documents import PGKnowledgeStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -169,7 +169,7 @@ def test_empty_unsupported_and_parse_failure_are_visible_and_not_ready(store: PG
     assert unsupported["status"] == "failed"
     assert unsupported["error_kind"] == "unsupported"
 
-    import src.storage.pg_knowledge as pg_knowledge
+    import src.knowledge.documents as pg_knowledge
 
     def explode(*_args, **_kwargs):
         raise ValueError("parser exploded")
@@ -336,9 +336,11 @@ def test_knowledge_files_http_routes_when_store_injected(store: PGKnowledgeStore
     from fastapi.testclient import TestClient
 
     from src.adapters.web import WebAdapter
+    from src.projections.conversations import message_view
     from src.storage.pg_event_store import OutboxQueue, PgEventStore
 
-    events = PgEventStore(store.dsn, root=tmp_path, schema=store.schema)
+    events = PgEventStore(
+        store.dsn, root=tmp_path, schema=store.schema, message_view=message_view)
     adapter = WebAdapter(
         events, OutboxQueue(events), knowledge_store=store,
         asset_store=store.asset_store,

@@ -79,12 +79,12 @@ def test_manual_diary_access_check_fails_closed_when_pg_store_unavailable(
 ):
     """`--refine-now` 装配日记授权门禁时 PG 不可用（或任何
     装配步骤异常）→ 门禁恒返回 False（失败关闭），不是"没有授权模块就放行"。"""
-    from src.storage import pg_knowledge as pg_knowledge_module
+    from src.knowledge import documents as documents_module
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("PG 不可用")
 
-    monkeypatch.setattr(pg_knowledge_module, "PGKnowledgeStore", boom)
+    monkeypatch.setattr(documents_module, "PGKnowledgeStore", boom)
 
     check = main_module._manual_diary_access_check()
 

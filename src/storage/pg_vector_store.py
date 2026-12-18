@@ -95,7 +95,8 @@ class VectorSpace:
         return f"vsp_{digest.hexdigest()[:24]}"
 
 
-def _vector_literal(vector) -> str:
+def vector_literal(vector) -> str:
+    """向量 → pgvector 文本字面量（空/NaN/Inf 直接拒绝）；跨模块共用同一实现。"""
     values = [float(x) for x in vector]
     if not values:
         raise DimensionMismatchError("空向量不能写入/查询")
@@ -319,7 +320,7 @@ class PgVectorStore:
             prepared.append((
                 self.space_id, doc_id, version, seq,
                 str(_chunk_value(chunk, "chunk_key") or chunk_key(doc_id, version, seq)),
-                text, Jsonb(metadata), _vector_literal(vector),
+                text, Jsonb(metadata), vector_literal(vector),
             ))
         if not prepared:
             return 0
@@ -392,7 +393,7 @@ class PgVectorStore:
         self._assert_dim(query_embedding)
         if k is None or int(k) <= 0:
             return []
-        vector = _vector_literal(query_embedding)
+        vector = vector_literal(query_embedding)
         clauses = ["v.space_id = %s"]
         filter_params: list = [self.space_id]
         direct = {"doc_id", "version", "seq", "chunk_key"}

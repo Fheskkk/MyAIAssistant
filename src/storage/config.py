@@ -123,9 +123,14 @@ def knowledge_postgres_config(environ=None) -> tuple[str, str] | None:
     return _dsn(env), _schema(env)
 
 
-def build_event_store(root, environ=None):
-    """构造运行时唯一事件 writer（PG）；配置缺席视为装配错误，不回退其他存储。"""
+def build_event_store(root, environ=None, *, message_view=None):
+    """构造运行时唯一事件 writer（PG）；配置缺席视为装配错误，不回退其他存储。
+
+    ``message_view`` 为会话读模型映射端口，由装配根（main）注入投影层实现；
+    本函数只做透传，storage 不导入 projections。
+    """
     from src.storage.pg_event_store import PgEventStore
 
     config = resolve_storage_config(environ)
-    return PgEventStore(config.dsn, root=root, schema=config.schema)
+    return PgEventStore(
+        config.dsn, root=root, schema=config.schema, message_view=message_view)

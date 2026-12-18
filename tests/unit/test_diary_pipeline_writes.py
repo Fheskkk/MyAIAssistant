@@ -1,0 +1,173 @@
+"""日记与上传两条写入路径都经知识域唯一写入管线（不直写知识表）。
+
+替身只记录方法调用：断言调用顺序、行内容与空闲路径，不需要真实 PostgreSQL。
+"""
+
+from __future__ import annotations
+
+import contextlib
+
+from src.diary.index import DIARY_CHUNK_PROFILE, DiaryIndexer, diary_doc_id
+from src.knowledge.documents import PGKnowledgeStore
+
+
+class FakeTransactionConn:
+    """最小假连接：支持 with conn / conn.transaction()。"""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    @contextlib.contextmanager
+    def transaction(self):
+        yield None
+
+
+class FakeWrites:
+    """记录管线调用；append_version 返回固定版本号。"""
+
+    def __init__(self, new_version: int = 7, sha: str | None = None) -> None:
+        self.calls: list[tuple] = []
+        self._new_version = new_version
+        self._sha = sha
+
+    def indexed_sha(self, conn, doc_id, space_id, chunk_profile):
+        self.calls.append(("indexed_sha", doc_id, space_id, chunk_profile))
+        return self._sha
+
+    def upsert_indexed_document(self, conn, header):
+        self.calls.append(("upsert_indexed_document", header))
+
+    def append_version(self, conn, doc_id, text, chunk_count):
+        self.calls.append(("append_version", doc_id, text, chunk_count))
+        return self._new_version
+
+    def write_chunks(self, conn, doc_id, version, rows, *, upsert=False):
+        self.calls.append(("write_chunks", doc_id, version, rows, upsert))
+
+    def delete_vectors(self, conn, doc_id, *, version=None):
+        self.calls.append(("delete_vectors", doc_id, version))
+
+    def write_vectors(self, conn, space_id, doc_id, version, rows):
+        self.calls.append(("write_vectors", space_id, doc_id, version, rows))
+
+    def delete_documents(self, conn, doc_ids):
+        self.calls.append(("delete_documents", list(doc_ids)))
+
+    def insert_upload_document(self, conn, header):
+        self.calls.append(("insert_upload_document", header))
+        return True
+
+    def insert_version(self, conn, doc_id, version, text, chunk_count):
+        self.calls.append(("insert_version", doc_id, version, text, chunk_count))
+
+    def register_failed_document(self, conn, header, message):
+        self.calls.append(("register_failed_document", header, message))
+
+
+class FakeEmbedder:
+    def __init__(self, dims: int = 2) -> None:
+        self._dims = dims
+
+    def embed(self, texts):
+        return [[0.1 * (index + 1)] * self._dims for index, _ in enumerate(texts)]
+
+
+def _indexer(monkeypatch, writes: FakeWrites) -> DiaryIndexer:
+    monkeypatch.setattr("src.diary.index.apply_migrations", lambda *a, **k: None)
+    indexer = DiaryIndexer(
+        "postgresql://u:p@127.0.0.1:1/db", embedder=FakeEmbedder(),
+        space_id="vsp_diary", dimensions=2, writes=writes,
+    )
+    indexer._connect = lambda: FakeTransactionConn()
+    return indexer
+
+
+def test_index_writes_one_transaction_through_pipeline(monkeypatch):
+    writes = FakeWrites(new_version=7)
+    indexer = _indexer(monkeypatch, writes)
+
+    result = indexer.index("2026-01-02", "今天写了一点日记。", "sha-body")
+
+    assert result["status"] == "ready"
+    assert result["version"] == 7
+    names = [call[0] for call in writes.calls]
+    assert names == [
+        "indexed_sha", "upsert_indexed_document", "append_version",
+        "write_chunks", "delete_vectors", "write_vectors",
+    ]
+    header = writes.calls[1][1]
+    assert header.doc_id == diary_doc_id("2026-01-02")
+    assert header.library_id == "diary"
+    assert header.sha256 == "sha-body"
+    assert header.ext == "md"
+
+    chunk_rows = writes.calls[3][3]
+    assert [row.seq for row in chunk_rows] == list(range(len(chunk_rows)))
+    assert all(row.metadata["library_id"] == "diary" for row in chunk_rows)
+    assert all(
+        row.metadata["chunk_profile"] == DIARY_CHUNK_PROFILE for row in chunk_rows)
+
+    # 旧向量先整体清空（跨空间），再写新版本向量
+    assert writes.calls[4][1] == diary_doc_id("2026-01-02")
+    assert writes.calls[4][2] is None
+    space_id, doc_id, version, vector_rows = writes.calls[5][1:]
+    assert (space_id, doc_id, version) == ("vsp_diary", diary_doc_id("2026-01-02"), 7)
+    assert len(vector_rows) == len(chunk_rows)
+    assert vector_rows[0].metadata["doc_id"] == doc_id
+    assert vector_rows[0].metadata["version"] == 7
+    assert vector_rows[0].metadata["space_id"] == "vsp_diary"
+
+
+def test_unchanged_version_skips_all_writes(monkeypatch):
+    writes = FakeWrites(sha="same-sha")
+    indexer = _indexer(monkeypatch, writes)
+
+    result = indexer.index("2026-01-03", "正文", "same-sha")
+
+    assert result["status"] == "unchanged"
+    assert [call[0] for call in writes.calls] == ["indexed_sha"]
+
+
+def test_empty_text_removes_document_through_pipeline(monkeypatch):
+    writes = FakeWrites()
+    indexer = _indexer(monkeypatch, writes)
+
+    result = indexer.index("2026-01-04", "   ", "sha-empty")
+
+    assert result["status"] == "empty"
+    assert writes.calls[-1] == ("delete_documents", [diary_doc_id("2026-01-04")])
+
+
+def test_indexed_sha_uses_diary_profile(monkeypatch):
+    writes = FakeWrites(sha="abc")
+    indexer = _indexer(monkeypatch, writes)
+
+    assert indexer.indexed_sha("2026-01-05") == "abc"
+    assert writes.calls[0] == (
+        "indexed_sha", diary_doc_id("2026-01-05"), "vsp_diary", DIARY_CHUNK_PROFILE)
+
+
+def test_upload_persist_ready_goes_through_pipeline(monkeypatch):
+    writes = FakeWrites()
+    monkeypatch.setattr("src.knowledge.documents.apply_migrations", lambda *a, **k: None)
+    store = PGKnowledgeStore(
+        "postgresql://u:p@127.0.0.1:1/db", schema="public", writes=writes)
+    store._connect = lambda: FakeTransactionConn()
+
+    inserted = store._persist_ready(
+        "kdoc_x", "a.md", "text/markdown", "md", 3, "sha1", "ast_1",
+        "正文", ["切片一", "切片二"], "a", "upload", "default",
+    )
+
+    assert inserted is True
+    names = [call[0] for call in writes.calls]
+    assert names == ["insert_upload_document", "insert_version", "write_chunks"]
+    header = writes.calls[0][1]
+    assert (header.doc_id, header.sha256, header.asset_id) == ("kdoc_x", "sha1", "ast_1")
+    assert writes.calls[1][1:4] == ("kdoc_x", 1, "正文")
+    rows = writes.calls[2][3]
+    assert [row.text for row in rows] == ["切片一", "切片二"]
+    assert rows[0].metadata["source"] == "upload"

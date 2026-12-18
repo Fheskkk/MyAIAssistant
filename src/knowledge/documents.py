@@ -1,4 +1,4 @@
-"""storage/pg_knowledge.py ——知识资料原件、提取文本与确定性 chunk 的 PostgreSQL 权威面。
+"""knowledge/documents.py ——知识资料原件、提取文本与确定性 chunk 的 PostgreSQL 权威面。
 
 `/files` 上传、会话临时件与大文件域由 `knowledge.pg_collections` 写入同一组表，
 以 `scope`/`session_id`/`mode=file_search` 区分；本模块负责 /knowledge/files 的
@@ -6,6 +6,9 @@
 - 原件字节：本地目录 AssetStore（source="knowledge"）；
 - 提取文本：knowledge_document_versions.text；
 - 确定性 chunk：knowledge_chunks（由 knowledge.chunking 生成）。
+
+四张知识表的写入统一经 `knowledge.writes.KnowledgeWrites`（唯一 DML 落点）；
+本模块只负责上传语义（去重、失败登记、原件补偿）与读面。
 
 重复上传按 sha256 去重：同一内容只保留一份文档/版本/chunk。解析失败、空文本、
 不支持格式与存储/数据库故障返回结构化失败并尽可能登记 failed 行，绝不留下
@@ -16,13 +19,10 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
-import os
 import re
-from collections.abc import Mapping
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from loguru import logger
-from psycopg.types.json import Jsonb
 
 from src.common.library import (
     DEFAULT_LIBRARY_ID,
@@ -30,6 +30,7 @@ from src.common.library import (
     valid_library_id,
 )
 from src.knowledge.chunking import chunk_doc, structured_summary
+from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
 from src.storage.file_parser import ParsedDoc, parse
 from src.storage.pg_event_store import apply_migrations
 
@@ -95,12 +96,16 @@ def _summary(text: str, filename: str, ext: str) -> str:
 class PGKnowledgeStore:
     backend = "postgres"
 
-    def __init__(self, dsn: str, *, schema: str = "public", asset_store=None) -> None:
+    def __init__(self, dsn: str, *, schema: str = "public", asset_store=None,
+                 writes: KnowledgeWrites | None = None) -> None:
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
         self.dsn = dsn
         self.schema = schema
         self.asset_store = asset_store
+        # 四表写入的唯一管线（装配根可注入替身；缺省同 dsn/schema）。
+        self._writes = writes if writes is not None else KnowledgeWrites(
+            dsn, schema=schema)
         apply_migrations(dsn, schema)
 
     def _connect(self):
@@ -263,43 +268,27 @@ class PGKnowledgeStore:
                        chunks: list[str], title: str, source: str,
                        library_id: str = DEFAULT_LIBRARY_ID) -> bool:
         """单事务写入文档 + 版本 + 全部 chunk；库内 sha 冲突返回 False。"""
+        writes = self._writes
+        header = DocumentHeader(
+            doc_id=doc_id, filename=filename, size=size, sha256=digest,
+            library_id=library_id, content_type=content_type, ext=ext,
+            asset_id=asset_id,
+        )
         with self._connect() as conn:
             with conn.transaction():
-                row = conn.execute(
-                    f"""
-                    INSERT INTO knowledge_documents(
-                        doc_id, filename, content_type, ext, size, sha256, asset_id,
-                        status, error, library_id
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'ready', NULL, %s)
-                    ON CONFLICT (library_id, sha256) WHERE library_id <> 'diary' DO NOTHING
-                    RETURNING doc_id
-                    """,
-                    (doc_id, filename, content_type, ext, size, digest, asset_id,
-                     library_id),
-                ).fetchone()
-                if row is None:
+                if not writes.insert_upload_document(conn, header):
                     return False
-                conn.execute(
-                    """
-                    INSERT INTO knowledge_document_versions(doc_id, version, text, chunk_count)
-                    VALUES (%s, 1, %s, %s)
-                    """,
-                    (doc_id, text, len(chunks)),
-                )
-                for seq, chunk in enumerate(chunks):
-                    conn.execute(
-                        """
-                        INSERT INTO knowledge_chunks(doc_id, version, seq, text, metadata)
-                        VALUES (%s, 1, %s, %s, %s)
-                        """,
-                        (doc_id, seq, chunk, Jsonb({
-                            "chunk_index": seq,
-                            "filename": filename,
-                            "title": title,
-                            "source": source,
-                            "library_id": library_id,
-                        })),
-                    )
+                writes.insert_version(conn, doc_id, 1, text, len(chunks))
+                writes.write_chunks(conn, doc_id, 1, [
+                    ChunkRow(seq=seq, text=chunk, metadata={
+                        "chunk_index": seq,
+                        "filename": filename,
+                        "title": title,
+                        "source": source,
+                        "library_id": library_id,
+                    })
+                    for seq, chunk in enumerate(chunks)
+                ])
         return True
 
     def _invalid(self, filename: str, digest: str, message: str) -> dict:
@@ -322,25 +311,12 @@ class PGKnowledgeStore:
         """登记 failed 行（不覆盖同库已 ready 的同 sha 文档）；PG 不可用则仅返回。"""
         doc_id = self._doc_id(digest, library_id)
         try:
+            header = DocumentHeader(
+                doc_id=doc_id, filename=filename, size=len(data), sha256=digest,
+                library_id=library_id, content_type=content_type, ext=ext,
+            )
             with self._connect() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO knowledge_documents(
-                        doc_id, filename, content_type, ext, size, sha256, asset_id,
-                        status, error, library_id
-                    ) VALUES (%s, %s, %s, %s, %s, %s, NULL, 'failed', %s, %s)
-                    ON CONFLICT (library_id, sha256) WHERE library_id <> 'diary' DO UPDATE SET
-                        filename = EXCLUDED.filename,
-                        content_type = EXCLUDED.content_type,
-                        ext = EXCLUDED.ext,
-                        size = EXCLUDED.size,
-                        status = 'failed',
-                        error = EXCLUDED.error
-                    WHERE knowledge_documents.status <> 'ready'
-                    """,
-                    (doc_id, filename, content_type, ext, len(data), digest,
-                     message, library_id),
-                )
+                self._writes.register_failed_document(conn, header, message)
         except Exception as exc:  # noqa: BLE001 — PG 故障时保持结构化失败即可
             logger.warning("知识失败记录落库失败（{}）：{}", exc.__class__.__name__, filename)
         return {
@@ -367,7 +343,7 @@ class PGKnowledgeStore:
 
     def _delete_row(self, doc_id: str) -> None:
         with self._connect() as conn:
-            conn.execute("DELETE FROM knowledge_documents WHERE doc_id = %s", (doc_id,))
+            self._writes.delete_document_row(conn, doc_id)
 
     def _existing_for_ingest(self, digest: str,
                              library_id: str = DEFAULT_LIBRARY_ID) -> dict | None:
@@ -610,10 +586,7 @@ class PGKnowledgeStore:
                 ).fetchone()
                 if row is None:
                     return False
-                conn.execute(
-                    "DELETE FROM knowledge_chunk_vectors WHERE doc_id = %s", (doc_id,)
-                )
-                conn.execute("DELETE FROM knowledge_documents WHERE doc_id = %s", (doc_id,))
+                self._writes.delete_documents(conn, [doc_id])
         asset_id = row[0]
         if asset_id and self.asset_store is not None:
             try:

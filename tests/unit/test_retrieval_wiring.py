@@ -88,8 +88,9 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     拦不住装配根漏挂（/memory/embedding/spaces 与 /config/rerank 同时 503）。"""
     from fastapi.testclient import TestClient
 
+    from src.knowledge import documents as knowledge_documents
     from src.storage import config as storage_config
-    from src.storage import pg_embedding_spaces, pg_knowledge
+    from src.storage import pg_embedding_spaces
 
     calls: list = []
 
@@ -138,7 +139,7 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     monkeypatch.setattr(
         storage_config, "resolve_storage_config",
         lambda: SimpleNamespace(dsn="postgresql://u:p@127.0.0.1:1/db", schema="wiring"))
-    monkeypatch.setattr(pg_knowledge, "PGKnowledgeStore", Store)
+    monkeypatch.setattr(knowledge_documents, "PGKnowledgeStore", Store)
     monkeypatch.setattr(pg_embedding_spaces, "EmbeddingSpaceService", Spaces)
     monkeypatch.setenv("ASSISTANT_ENABLE_WEB", "1")
     monkeypatch.delenv("ASSISTANT_ENABLE_FEISHU", raising=False)

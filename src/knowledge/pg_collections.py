@@ -37,6 +37,7 @@ from src.knowledge.names import (
     _FILE_COLLECTION_PREFIX,
     session_collection,
 )
+from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
 from src.retrieval.bm25 import BM25Index
 from src.storage.pg_event_store import apply_migrations
 
@@ -119,12 +120,16 @@ class PgKnowledgeCollections:
 
     backend = "postgres"
 
-    def __init__(self, dsn: str, *, schema: str = "public") -> None:
+    def __init__(self, dsn: str, *, schema: str = "public",
+                 writes=None) -> None:
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
         self.dsn = dsn
         self.schema = schema
         self._reindex_hook = None
+        # 四表写入统一走 knowledge.writes（缺省同 dsn/schema；可注入替身）。
+        self._writes = writes if writes is not None else KnowledgeWrites(
+            dsn, schema=schema)
         apply_migrations(dsn, schema)
 
     # ------------------------------------------------------------- 装配缝
@@ -191,8 +196,6 @@ class PgKnowledgeCollections:
     def _persist_document(self, conn, kind: str, target: str | None, doc_id: str,
                           items: list[tuple[str, str, dict, int]], *,
                           force_scope: bool) -> None:
-        from psycopg.types.json import Jsonb
-
         first_meta = items[0][2]
         library_id = str(first_meta.get("library_id") or "").strip() \
             or DEFAULT_LIBRARY_ID
@@ -211,75 +214,28 @@ class PgKnowledgeCollections:
         else:
             scope, session_id = None, None
 
-        conn.execute(
-            """
-            INSERT INTO knowledge_documents(
-                doc_id, filename, content_type, ext, size, sha256, asset_id,
-                status, error, library_id, scope, session_id, mode
-            ) VALUES (%s, %s, %s, %s, %s, %s, NULL, 'ready', NULL, %s, %s, %s, %s)
-            ON CONFLICT (doc_id) DO UPDATE SET
-                filename = EXCLUDED.filename,
-                content_type = EXCLUDED.content_type,
-                ext = EXCLUDED.ext,
-                size = EXCLUDED.size,
-                sha256 = EXCLUDED.sha256,
-                status = 'ready',
-                error = NULL,
-                library_id = EXCLUDED.library_id,
-                scope = CASE WHEN %s THEN EXCLUDED.scope
-                             ELSE knowledge_documents.scope END,
-                session_id = CASE WHEN %s THEN EXCLUDED.session_id
-                                  ELSE knowledge_documents.session_id END,
-                mode = CASE WHEN knowledge_documents.mode = 'file_search'
-                                  OR EXCLUDED.mode = 'file_search'
-                            THEN 'file_search' ELSE EXCLUDED.mode END
-            """,
-            (
-                doc_id, filename,
-                mimetypes.guess_type(filename)[0], ext,
-                len(joined.encode("utf-8")), digest, library_id,
-                scope if scope is not None else "permanent",
-                session_id,
-                mode,
-                force_scope, force_scope,
-            ),
+        header = DocumentHeader(
+            doc_id=doc_id, filename=filename,
+            content_type=mimetypes.guess_type(filename)[0], ext=ext,
+            size=len(joined.encode("utf-8")), sha256=digest,
+            library_id=library_id,
+        )
+        writes = self._writes
+        writes.upsert_scoped_document(
+            conn, header,
+            scope=scope if scope is not None else "permanent",
+            session_id=session_id, mode=mode, force_scope=force_scope,
         )
         # 文件域第二次写入只补装 mode；scope/session 保持第一次 scope 集合的值。
-        conn.execute(
-            """
-            INSERT INTO knowledge_document_versions(doc_id, version, text, chunk_count)
-            VALUES (%s, 1, %s, %s)
-            ON CONFLICT (doc_id, version) DO UPDATE SET
-                text = EXCLUDED.text,
-                chunk_count = EXCLUDED.chunk_count
-            """,
-            (doc_id, joined, len(items)),
-        )
-        for chunk_id, text, metadata, seq in items:
-            conn.execute(
-                """
-                INSERT INTO knowledge_chunks(
-                    doc_id, version, seq, text, metadata, chunk_id
-                ) VALUES (%s, 1, %s, %s, %s, %s)
-                ON CONFLICT (doc_id, version, seq) DO UPDATE SET
-                    text = EXCLUDED.text,
-                    metadata = EXCLUDED.metadata,
-                    chunk_id = EXCLUDED.chunk_id
-                """,
-                (doc_id, seq, text, Jsonb(dict(metadata)), chunk_id),
-            )
+        writes.upsert_version(conn, doc_id, 1, joined, len(items))
+        writes.write_chunks(conn, doc_id, 1, [
+            ChunkRow(seq=seq, text=text, metadata=dict(metadata), chunk_id=chunk_id)
+            for chunk_id, text, metadata, seq in items
+        ], upsert=True)
         # 同版本重写导致 chunk 变少时，upsert 不会删掉旧 seq：显式清掉多出来的
         # chunk 及其在所有向量空间的向量，否则它们会冒充当前版本的内容残留。
         max_seq = max((seq for _cid, _text, _meta, seq in items), default=-1)
-        conn.execute(
-            "DELETE FROM knowledge_chunk_vectors WHERE doc_id = %s AND version = 1 "
-            "AND seq > %s",
-            (doc_id, max_seq),
-        )
-        conn.execute(
-            "DELETE FROM knowledge_chunks WHERE doc_id = %s AND version = 1 AND seq > %s",
-            (doc_id, max_seq),
-        )
+        writes.prune_chunks(conn, doc_id, 1, max_seq)
 
     def _trigger_reindex(self, rows: list[dict]) -> None:
         """非 ingest 写入后增量补嵌（失败只告警，不阻断上传）。"""
@@ -294,8 +250,6 @@ class PgKnowledgeCollections:
 
     def update_metadatas(self, name: str, ids, metadatas) -> None:
         """chunk 元数据原位更新（换库/移动；零重嵌入）。"""
-        from psycopg.types.json import Jsonb
-
         kind, target = self._kind(name)
         predicate, params = self._predicate(kind, target)
         pairs = list(zip([str(item) for item in ids], [dict(m or {}) for m in metadatas]))
@@ -316,11 +270,6 @@ class PgKnowledgeCollections:
                         continue
                     doc_id, version, seq, old_meta, library_id, filename = row
                     merged = {**dict(old_meta or {}), **updates}
-                    conn.execute(
-                        "UPDATE knowledge_chunks SET metadata = %s "
-                        "WHERE doc_id = %s AND version = %s AND seq = %s",
-                        (Jsonb(merged), doc_id, version, seq),
-                    )
                     # library_id 显式传空串 = 清空旧归属（换到无库区域），
                     # 不能按“缺键”回退旧值。
                     if "library_id" in updates:
@@ -331,34 +280,16 @@ class PgKnowledgeCollections:
                         new_filename = str(updates.get("filename") or "").strip() or filename
                     else:
                         new_filename = filename
-                    conn.execute(
-                        "UPDATE knowledge_documents SET library_id = %s, filename = %s "
-                        "WHERE doc_id = %s",
-                        (new_library or DEFAULT_LIBRARY_ID, new_filename, doc_id),
-                    )
-                    vector_meta = {
-                        **merged,
-                        "doc_id": doc_id,
-                        "version": int(version),
-                        "seq": int(seq),
-                        "chunk_index": int(seq),
-                        "library_id": new_library or DEFAULT_LIBRARY_ID,
-                        "filename": new_filename,
-                    }
-                    conn.execute(
-                        "UPDATE knowledge_chunk_vectors SET metadata = %s "
-                        "WHERE doc_id = %s AND version = %s AND seq = %s",
-                        (Jsonb(vector_meta), doc_id, version, seq),
+                    # 切片 metadata + 文档归属 + 向量 metadata 三处同步写。
+                    self._writes.update_chunk_metadata(
+                        conn, doc_id=doc_id, version=version, seq=seq,
+                        metadata=merged, library_id=new_library,
+                        filename=new_filename,
                     )
 
-    @staticmethod
-    def _delete_docs(conn, doc_ids: list[str]) -> None:
-        if not doc_ids:
-            return
-        conn.execute(
-            "DELETE FROM knowledge_chunk_vectors WHERE doc_id = ANY(%s)", (doc_ids,))
-        conn.execute(
-            "DELETE FROM knowledge_documents WHERE doc_id = ANY(%s)", (doc_ids,))
+    def _delete_docs(self, conn, doc_ids: list[str]) -> None:
+        """文档摘除（向量 + 文档行）统一交写入管线。"""
+        self._writes.delete_documents(conn, doc_ids)
 
     def delete_documents(self, name: str, where: dict) -> None:
         """按 metadata 条件摘除 collection 内命中的文档（含 chunk/向量）。"""
@@ -585,11 +516,7 @@ class PgKnowledgeCollections:
             raise ValueError("knowledge_permanent 不支持整体删除")
         with self._connect() as conn:
             if kind == "file":
-                conn.execute(
-                    "UPDATE knowledge_documents SET mode = 'indexed' "
-                    "WHERE doc_id = %s AND mode = 'file_search'",
-                    (target or "",),
-                )
+                self._writes.clear_file_mode(conn, target or "")
                 return
             rows = conn.execute(
                 "SELECT doc_id FROM knowledge_documents "
