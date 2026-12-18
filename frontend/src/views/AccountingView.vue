@@ -230,15 +230,25 @@ watch(typeFilter, () => { void reload() })
 <template>
   <div class="accounting-page">
     <div class="page-header">
-      <div class="page-title">账本</div>
-      <div class="page-desc">收支保存在后端 SQLite 账本；桌面与安卓共享同一本账，AI 可查询并按明确指令新增。</div>
+      <div class="page-header-copy">
+        <div class="page-title">账本</div>
+        <div class="page-desc">收支保存在后端 SQLite 账本；桌面与安卓共享同一本账，AI 可查询并按明确指令新增。</div>
+      </div>
+      <div class="page-header-actions">
+        <button type="button" class="btn-sm btn-primary" @click="openCreate">＋ 记一笔</button>
+      </div>
     </div>
 
     <div class="px-6 py-4">
-      <ErrorBanner v-if="errorText" :message="errorText" class="mb-3" />
+      <div v-if="errorText" class="page-error-row mb-3">
+        <ErrorBanner :message="errorText" />
+        <button type="button" class="btn-sm" :disabled="loading" @click="reloadAll">
+          {{ loading ? '重试中…' : '重试' }}
+        </button>
+      </div>
       <div v-if="notice" class="notice mb-3" role="status" @click="resetNotice">{{ notice }}</div>
 
-      <section class="toolbar card-surface" aria-label="账本筛选">
+      <section class="toolbar page-card" aria-label="账本筛选">
         <div class="month-switch">
           <button type="button" class="btn-sm" aria-label="上一月" @click="changeMonth(-1)">‹</button>
           <input v-model="month" type="month" aria-label="选择月份" @change="reload" />
@@ -263,24 +273,34 @@ watch(typeFilter, () => { void reload() })
           <button type="button" class="btn-sm" :disabled="templateBusy" @click="downloadTemplate">{{ templateBusy ? '下载中…' : '下载导入模板' }}</button>
           <button type="button" class="btn-sm" :disabled="importing" @click="fileInput?.click()">{{ importing ? '导入中…' : '导入 CSV/Excel' }}</button>
           <button type="button" class="btn-sm" :disabled="exporting" @click="exportCsv">{{ exporting ? '导出中…' : '导出' }}</button>
-          <button type="button" class="btn-sm btn-primary" @click="openCreate">＋ 记一笔</button>
           <input ref="fileInput" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden-input" aria-label="导入账目 CSV 或 Excel" @change="onImport" />
         </div>
       </section>
 
       <section class="summary-grid" aria-label="月度收支总览">
-        <div class="summary-card"><span>支出</span><strong class="expense">{{ formatMinor(stats?.expense_total_minor ?? 0, true) }}</strong></div>
-        <div class="summary-card"><span>收入</span><strong class="income">{{ formatMinor(stats?.income_total_minor ?? 0, true) }}</strong></div>
-        <div class="summary-card"><span>结余</span><strong>{{ formatMinor(stats?.balance_minor ?? 0, true) }}</strong></div>
+        <div class="summary-card"><span>支出</span><strong class="expense">{{ stats ? formatMinor(stats.expense_total_minor, true) : '—' }}</strong></div>
+        <div class="summary-card"><span>收入</span><strong class="income">{{ stats ? formatMinor(stats.income_total_minor, true) : '—' }}</strong></div>
+        <div class="summary-card"><span>结余</span><strong>{{ stats ? formatMinor(stats.balance_minor, true) : '—' }}</strong></div>
       </section>
 
-      <div v-if="loading" class="state">加载中…</div>
-      <div v-else-if="!transactions.length && view === 'transactions'" class="state empty">
-        这个月还没有账目。点击“记一笔”开始，或导入 CSV / Excel。
+      <div v-if="loading" class="loading-skeleton page-card" data-testid="accounting-loading" aria-hidden="true">
+        <div class="loading-skeleton-line"></div>
+        <div class="loading-skeleton-line"></div>
+        <div class="loading-skeleton-line"></div>
+      </div>
+      <div v-else-if="!transactions.length && view === 'transactions'" class="page-state" data-testid="accounting-empty">
+        <strong>{{ errorText ? '账目没有加载出来' : '这个月还没有账目' }}</strong>
+        <span>{{ errorText ? '可以点上方「重试」重新读取。' : '记下第一笔，或从 CSV / Excel 导入已有账目。' }}</span>
+        <div v-if="!errorText" class="page-state-actions">
+          <button type="button" class="btn-sm btn-primary" @click="openCreate">＋ 记一笔</button>
+        </div>
       </div>
 
-      <section v-else-if="view === 'transactions'" class="ledger card-surface" aria-label="账目明细">
-        <div class="list-head"><span>{{ monthLabel(month) }} · {{ total }} 笔</span><span>金额</span></div>
+      <section v-else-if="view === 'transactions'" class="ledger page-card" aria-label="账目明细">
+        <div class="list-head">
+          <span>{{ monthLabel(month) }} · 共 {{ total }} 笔</span>
+          <span>已显示 {{ transactions.length }} 笔 · 金额</span>
+        </div>
         <article v-for="txn in transactions" :key="txn.id" class="txn-row">
           <div class="txn-main">
             <div class="txn-title">{{ txn.category_name || '其它' }}<small>{{ categoryName(txn) }}</small></div>
@@ -300,14 +320,14 @@ watch(typeFilter, () => { void reload() })
       </section>
 
       <section v-else class="stats-layout">
-        <div class="card-surface chart-card">
-          <h2>每日趋势</h2>
+        <div class="page-card chart-card">
+          <div class="page-card-head"><h2 class="page-card-title">每日趋势</h2></div>
           <MiniBarChart v-if="dailyItems.length" :items="dailyItems" label="每日收支合计（元）" :height="150" />
-          <p v-else class="state">本月暂无趋势数据。</p>
+          <p v-else class="page-state page-state--plain">本月暂无趋势数据。</p>
         </div>
-        <div class="card-surface category-card">
-          <h2>分类排行</h2>
-          <p v-if="!visibleCategoryTotal.length" class="state">暂无分类数据。</p>
+        <div class="page-card category-card">
+          <div class="page-card-head"><h2 class="page-card-title">分类排行</h2></div>
+          <p v-if="!visibleCategoryTotal.length" class="page-state page-state--plain">暂无分类数据。</p>
           <div v-for="item in visibleCategoryTotal" :key="`${item.type}-${item.category_id}`" class="cat-row">
             <div class="cat-line"><span>{{ item.emoji }} {{ item.parent_name ? `${item.parent_name} / ` : '' }}{{ item.name }}</span><strong>{{ formatMinor(item.total_minor, true) }}</strong></div>
             <div class="bar-track"><div class="bar-fill" :style="{ width: `${Math.min(100, item.total_minor / Math.max(1, visibleCategoryTotal[0]?.total_minor ?? 1) * 100)}%` }"></div></div>
@@ -326,25 +346,25 @@ watch(typeFilter, () => { void reload() })
 </template>
 
 <style scoped>
-.card-surface { background: var(--card-bg); border: 1px solid var(--border); border-radius: .75rem; padding: .9rem; }
 .toolbar { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.page-error-row { display: flex; align-items: flex-start; gap: 8px; }
+.page-error-row :deep(.error-banner), .page-error-row > :first-child { flex: 1; min-width: 0; }
 .month-switch, .tools, .search { display: flex; align-items: center; gap: .45rem; }
-.month-switch input, .tools select, .search input { background: var(--bg-1); color: var(--text-body); border: 1px solid var(--border); border-radius: .45rem; padding: .42rem .55rem; }
+.month-switch input, .tools select, .search input { background: var(--input-bg); color: var(--text-body); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .42rem .55rem; }
 .view-tabs { padding: 0; border-bottom: 0; }
 .view-tabs .tab { padding: .45rem .8rem; }
-.tools { margin-left: auto; }
+.tools { margin-left: auto; flex-wrap: wrap; }
 .btn-primary { border-color: var(--accent); background: var(--chip-accent-bg); color: var(--text-hi); }
+.btn-primary:hover { background: var(--chip-accent-bg-hover); }
 .hidden-input { display: none; }
 .summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .8rem; margin: .9rem 0; }
-.summary-card { display: flex; align-items: baseline; justify-content: space-between; padding: .85rem 1rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--card-bg); }
+.summary-card { display: flex; align-items: baseline; justify-content: space-between; padding: .85rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card-bg); }
 .summary-card span { color: var(--text-dim); font-size: .8rem; }
 .summary-card strong { font-family: var(--font-mono); font-size: 1.15rem; }
-.expense { color: #e07a7f; }
-.income { color: #4fb78a; }
-.state { padding: 2rem; text-align: center; color: var(--text-dim); }
-.state.empty { border: 1px dashed var(--border); border-radius: .7rem; }
+.expense { color: var(--danger); }
+.income { color: var(--success); }
 .ledger { padding: .2rem 1rem; }
-.list-head { display: flex; justify-content: space-between; padding: .6rem 0; color: var(--text-dim); font-size: .75rem; border-bottom: 1px solid var(--border); }
+.list-head { display: flex; justify-content: space-between; gap: 1rem; padding: .6rem 0; color: var(--text-dim); font-size: .75rem; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .txn-row { display: grid; grid-template-columns: minmax(0, 1fr) 8rem 7rem; align-items: center; gap: .8rem; padding: .8rem 0; border-bottom: 1px solid var(--border-soft); }
 .txn-row:last-child { border-bottom: 0; }
 .txn-title { color: var(--text-hi); font-weight: 600; }
@@ -353,16 +373,17 @@ watch(typeFilter, () => { void reload() })
 .txn-row strong { text-align: right; font-family: var(--font-mono); }
 .row-actions { display: flex; justify-content: flex-end; gap: .6rem; }
 .link { color: var(--text-dim); font-size: .78rem; }
-.link.danger { color: var(--danger, #e0555a); }
+.link:hover { color: var(--text-hi); }
+.link.danger { color: var(--danger); }
 .load-more { display: flex; justify-content: center; padding: .8rem 0; }
 .stats-layout { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem; }
-.stats-layout h2 { font-size: .95rem; margin: 0 0 .8rem; }
+.stats-layout h2 { margin: 0; }
 .cat-row { margin-bottom: .8rem; }
 .cat-line { display: flex; justify-content: space-between; gap: .6rem; font-size: .82rem; }
 .cat-line strong { font-family: var(--font-mono); }
 .bar-track { height: 5px; background: var(--bg-1); border-radius: 4px; margin-top: .35rem; overflow: hidden; }
 .bar-fill { height: 100%; background: var(--accent); border-radius: 4px; }
-.notice { padding: .55rem .8rem; border: 1px solid var(--accent-dim); border-radius: .5rem; color: var(--text-body); font-size: .82rem; cursor: pointer; }
+.notice { padding: .55rem .8rem; border: 1px solid var(--accent-dim); border-radius: var(--radius-sm); color: var(--text-body); font-size: .82rem; cursor: pointer; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.45); display: grid; place-items: center; padding: 1rem; }
 @media (max-width: 1100px) { .stats-layout { grid-template-columns: 1fr; } .tools { margin-left: 0; } }
 @media (max-width: 720px) {

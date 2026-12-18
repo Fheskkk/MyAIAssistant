@@ -34,7 +34,16 @@ const saving = ref('')
 const error = ref('')
 
 const current = computed(() => roles.value.chat ?? '')
-const currentLabel = computed(() => current.value || '未选择')
+/** 读取失败且没有已绑定值时，明确显示「状态不可用」，不把失败伪装成「未选择」。 */
+const modelStatusUnknown = computed(
+  () => !current.value && Boolean(libraryError.value || rolesError.value),
+)
+const currentLabel = computed(() =>
+  modelStatusUnknown.value ? '状态不可用' : (current.value || '未选择'))
+const modelStatusTitle = computed(() =>
+  modelStatusUnknown.value
+    ? `模型状态不可用：${rolesError.value || libraryError.value}`
+    : (current.value || '尚未绑定对话模型'))
 /** 设置页内行内已回显当前绑定——顶栏按钮在设置族路由上不重复回显。 */
 const showCurrentInButton = computed(() => !String(route.name ?? '').startsWith('settings'))
 
@@ -109,9 +118,9 @@ defineExpose({ load })
 
 <template>
   <div class="model-selector">
-    <button type="button" class="ms-btn" @click.stop="open = !open">
+    <button type="button" class="ms-btn" :title="modelStatusTitle" @click.stop="open = !open">
       <span class="text-xs text-slate-500">模型</span>
-      <span v-if="showCurrentInButton" class="font-mono text-xs text-accent">{{ currentLabel }}</span>
+      <span v-if="showCurrentInButton" class="font-mono text-xs" :class="{ 'ms-status-unknown': modelStatusUnknown, 'text-accent': !modelStatusUnknown }">{{ currentLabel }}</span>
       <span class="text-slate-600">▾</span>
     </button>
     <div v-if="open" class="ms-panel" @click.stop>
@@ -164,6 +173,7 @@ defineExpose({ load })
   transition: border-color var(--dur-fast) var(--ease-soft);
 }
 .ms-btn:hover { border-color: var(--btn-hover-border); }
+.ms-status-unknown { color: var(--warn); }
 .ms-panel {
   position: absolute;
   top: 100%;

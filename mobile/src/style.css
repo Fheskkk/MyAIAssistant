@@ -2008,6 +2008,11 @@ textarea:focus {
   gap: 10px;
 }
 
+/* 小屏（320）内容高于一屏时，卡片不能被 flex 压扁后裁掉说明文字；改为正常滚动 */
+.mine-body > * {
+  flex: none;
+}
+
 .mine-profile {
   display: flex;
   align-items: center;

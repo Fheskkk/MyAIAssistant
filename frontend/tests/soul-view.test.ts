@@ -104,6 +104,21 @@ afterEach(() => {
 })
 
 describe('灵魂页（纯只读）', () => {
+  it('读取失败显示错误与重试，重试成功后恢复概览', async () => {
+    mockedRequest.mockRejectedValueOnce(new Error('后端不可达'))
+    const host = mountPage()
+    await flush()
+
+    expect(host.textContent).toContain('后端不可达')
+    const retry = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === '重试')
+    expect(retry).toBeTruthy()
+    retry?.dispatchEvent(new Event('click'))
+    await flush()
+
+    expect(host.textContent).toContain('注入概览')
+    expect(host.textContent).not.toContain('后端不可达')
+  })
+
   it('展开演化历史：显示演化记录，但不提供可点击的撤销控件', async () => {
     const host = mountPage()
     await flush()

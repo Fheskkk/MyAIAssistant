@@ -3,7 +3,7 @@
 这套包让你在**自己的机器上**从零跑起整套：PostgreSQL + 后端 + 电脑端界面 + 安卓界面，
 全部指向本地 Mock 模型，不联网、不需要任何真实模型密钥。
 
-- 补丁：`A0-UI2.patch`（从 `e297934` 到当前工作区的累计改动，239 个文件）
+- 补丁：`A0-UI6.patch`（从 `e297934` 到当前工作区的累计改动，261 个文件）
   已在干净 `e297934` 副本上 `git apply --check` 通过。
 - 起包：`qa.env.example` + `scripts/`（Mock 模型、两个 Vite 配置与代理、启动/自检脚本）。
 - 兼容：后端 Python 3.11；Node ≥ 20.19（电脑端）/ ≥ 22（安卓）；PostgreSQL 16 + pgvector。
@@ -16,8 +16,8 @@
 git clone <你的仓库> MyAIAssistant          # 或解压一份 e297934 的干净副本
 cd MyAIAssistant
 git checkout e297934                         # 起点必须是这个提交
-git apply --check /path/to/qa/A0-UI2.patch   # 先干跑，应当无输出（只有空白警告）
-git apply /path/to/qa/A0-UI2.patch
+git apply --check /path/to/qa/A0-UI6.patch   # 先干跑，应当无输出（只有空白警告）
+git apply /path/to/qa/A0-UI6.patch
 ```
 
 不提交、不推送。工作区就是最终形态。

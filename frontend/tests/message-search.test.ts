@@ -219,6 +219,22 @@ describe('消息查找浮层', () => {
 })
 
 describe('侧栏：总消息数与查找入口', () => {
+  it('总数缺失时显示状态不可用，0 条时显示空态，不伪造数字', async () => {
+    setTimelineTotal(null)
+    const host = mount(AppSidebar)
+    await flush()
+    expect(host.querySelector('[data-testid="sidebar-timeline"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="sidebar-total"]')?.textContent).toContain('状态不可用')
+
+    setTimelineTotal(0)
+    await flush()
+    expect(host.querySelector('[data-testid="sidebar-total"]')?.textContent).toContain('还没有消息')
+
+    setTimelineTotal(Number.NaN)
+    await flush()
+    expect(host.querySelector('[data-testid="sidebar-total"]')?.textContent).toContain('状态不可用')
+  })
+
   it('有总数时显示条数，入口可打开查找浮层，且没有会话列表', async () => {
     setTimelineTotal(128)
     const host = mount(AppSidebar)

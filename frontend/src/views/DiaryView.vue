@@ -67,6 +67,7 @@ const selectedDay = ref(fmt(now))
 const entry = ref<DiaryEntry | null>(null)
 const draft = ref('')
 const loadingDay = ref(false)
+const loadingCalendar = ref(false)
 const saving = ref(false)
 const errorText = ref('')
 const noticeText = ref('')
@@ -111,6 +112,7 @@ function statusClass(s: string): string {
 
 async function loadCalendar(): Promise<void> {
   const { start, end } = monthRange(viewYear.value, viewMonth.value)
+  loadingCalendar.value = true
   try {
     const entries = await getCalendar(start, end)
     const map: Record<string, DiaryCalendarEntry> = {}
@@ -118,6 +120,8 @@ async function loadCalendar(): Promise<void> {
     calMap.value = map
   } catch (e) {
     errorText.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    loadingCalendar.value = false
   }
 }
 
@@ -296,19 +300,32 @@ watch(() => diaryImport.finishedAt, (stamp) => {
 <template>
   <div class="diary-page">
     <div class="page-header">
-      <div class="page-title">日记</div>
-      <div class="page-desc">
-        按日记录的 Markdown 日记。点击日历中的一天打开或新建当天日记；保存后 AI 会在空闲时段自动阅读。
+      <div class="page-header-copy">
+        <div class="page-title">日记</div>
+        <div class="page-desc">
+          按日记录的 Markdown 日记。点击日历中的一天打开或新建当天日记；保存后 AI 会在空闲时段自动阅读。
+        </div>
+        <div class="import-rule">
+          导入文件名须为 <code>YYYY-MM-DD.md</code>（也支持 <code>.markdown</code> / <code>.txt</code>），
+          例如 <code>2025-01-28.md</code>；不支持月度合订或其他名称。同日期、同正文重复导入会自动跳过。
+          导入只等待原文保存，检索索引与 AI 阅读在后台进行。
+        </div>
       </div>
-      <div class="import-rule">
-        导入文件名须为 <code>YYYY-MM-DD.md</code>（也支持 <code>.markdown</code> / <code>.txt</code>），
-        例如 <code>2025-01-28.md</code>；不支持月度合订或其他名称。同日期、同正文重复导入会自动跳过。
-        导入只等待原文保存，检索索引与 AI 阅读在后台进行。
+      <div class="page-header-actions">
+        <button type="button" class="btn-sm" :disabled="diaryImport.running" @click="triggerImport">
+          {{ diaryImport.running ? `导入中 ${diaryImport.completed}/${diaryImport.total}` : '导入日记' }}
+        </button>
+        <button type="button" class="btn-sm" @click="goToday">今天</button>
       </div>
     </div>
 
     <div class="px-6 py-4">
-      <ErrorBanner v-if="errorText" :message="errorText" class="mb-3" />
+      <div v-if="errorText" class="page-error-row mb-3">
+        <ErrorBanner :message="errorText" />
+        <button type="button" class="btn-sm" :disabled="loadingDay || loadingCalendar" @click="reloadAll">
+          {{ loadingDay || loadingCalendar ? '重试中…' : '重试' }}
+        </button>
+      </div>
       <div v-if="noticeText || diaryImport.retryPending > 0" class="diary-notice mb-3">
         <span v-if="noticeText">{{ noticeText }}</span>
         <button
@@ -324,16 +341,13 @@ watch(() => diaryImport.finishedAt, (stamp) => {
 
       <div class="diary-layout">
         <!-- 日面板 -->
-        <section class="diary-editor card-surface" aria-label="日记编辑">
+        <section class="diary-editor page-card" aria-label="日记编辑">
           <div class="editor-head">
             <div class="editor-date">
               {{ selectedDay }}
               <span class="badge" :class="statusClass(selectedStatus)">{{ statusLabel(selectedStatus) }}</span>
             </div>
             <div class="editor-actions">
-              <button type="button" class="btn-sm" :disabled="diaryImport.running" @click="triggerImport">
-                {{ diaryImport.running ? `导入中 ${diaryImport.completed}/${diaryImport.total}` : '导入' }}
-              </button>
               <button type="button" class="btn-sm btn-save" :disabled="saving || !dirty" @click="save">
                 {{ saving ? '保存中…' : '保存' }}
               </button>
@@ -377,8 +391,17 @@ watch(() => diaryImport.finishedAt, (stamp) => {
             </div>
           </div>
 
-          <div v-if="loadingDay" class="editor-loading">加载中…</div>
-          <DiaryMarkdownEditor v-else v-model="draft" />
+          <div v-if="loadingDay" class="loading-skeleton" data-testid="diary-loading" aria-hidden="true">
+            <div class="loading-skeleton-line"></div>
+            <div class="loading-skeleton-line"></div>
+            <div class="loading-skeleton-line"></div>
+          </div>
+          <template v-else>
+            <p v-if="!entry?.exists && !errorText" class="diary-empty-hint">
+              这一天还没有日记。直接写点什么，保存后 AI 会在空闲时段阅读。
+            </p>
+            <DiaryMarkdownEditor v-model="draft" />
+          </template>
 
           <div class="editor-foot">
             <span v-if="dirty" class="foot-dirty">有未保存修改</span>
@@ -388,7 +411,7 @@ watch(() => diaryImport.finishedAt, (stamp) => {
         </section>
 
         <!-- 月历 -->
-        <section class="diary-calendar card-surface" aria-label="日记日历">
+        <section class="diary-calendar page-card" aria-label="日记日历">
           <div class="cal-head">
             <button type="button" class="btn-sm" aria-label="上一月" @click="shiftMonth(-1)">‹</button>
             <input
@@ -398,12 +421,16 @@ watch(() => diaryImport.finishedAt, (stamp) => {
               aria-label="选择年份和月份"
             />
             <button type="button" class="btn-sm" aria-label="下一月" @click="shiftMonth(1)">›</button>
-            <button type="button" class="btn-sm" @click="goToday">今天</button>
           </div>
           <div class="cal-weekdays">
             <span v-for="w in WEEKDAYS" :key="w">{{ w }}</span>
           </div>
-          <div class="cal-grid" role="grid">
+          <div v-if="loadingCalendar && !Object.keys(calMap).length" class="loading-skeleton" data-testid="calendar-loading" aria-hidden="true">
+            <div class="loading-skeleton-bar"></div>
+            <div class="loading-skeleton-line"></div>
+            <div class="loading-skeleton-line"></div>
+          </div>
+          <div v-else class="cal-grid" role="grid">
             <button
               v-for="cell in cells"
               :key="cell.date"
@@ -429,7 +456,7 @@ watch(() => diaryImport.finishedAt, (stamp) => {
               ></span>
             </button>
           </div>
-          <div class="cal-legend">
+          <div v-if="!loadingCalendar || Object.keys(calMap).length" class="cal-legend">
             <span><i class="cal-dot dot-read"></i>已读</span>
             <span><i class="cal-dot dot-pending_reread"></i>待重读</span>
             <span><i class="cal-dot dot-unread"></i>未读</span>
@@ -442,10 +469,11 @@ watch(() => diaryImport.finishedAt, (stamp) => {
 
 <style scoped>
 .import-rule {
-  margin: 0 1.5rem 0.75rem;
+  margin: 0.35rem 0 0.75rem;
   color: var(--text-dim);
   font-size: 0.78rem;
   line-height: 1.6;
+  max-width: 78ch;
 }
 .import-rule code {
   color: var(--text-body);
@@ -456,11 +484,15 @@ watch(() => diaryImport.finishedAt, (stamp) => {
   gap: 1rem;
   align-items: flex-start;
 }
-.card-surface {
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  padding: 0.9rem;
+.page-error-row { display: flex; align-items: flex-start; gap: 8px; }
+.page-error-row :deep(.error-banner), .page-error-row > :first-child { flex: 1; min-width: 0; }
+.diary-empty-hint {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--hover-wash);
+  color: var(--text-dim);
+  font-size: 12.5px;
 }
 .diary-calendar {
   width: 19rem;
@@ -629,14 +661,8 @@ watch(() => diaryImport.finishedAt, (stamp) => {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.editor-loading {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-dim);
-  min-height: clamp(26rem, 60vh, 56rem);
-}
+/* 加载骨架保持编辑区最小高度，避免加载完页面跳动 */
+.diary-editor .loading-skeleton { min-height: clamp(20rem, 46vh, 36rem); }
 .editor-foot {
   margin-top: 0.5rem;
   font-size: 0.75rem;

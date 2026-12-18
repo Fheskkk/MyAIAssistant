@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { connectionState, type ConnectionState } from '../stores/connection'
-import { openMessageSearch, timelineTotal } from '../stores/messageSearch'
+import { openMessageSearch, refreshTimelineTotal, timelineTotal } from '../stores/messageSearch'
 
 export type AppSection = 'chat' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'soul' | 'settings' | 'companion'
 
@@ -32,7 +32,12 @@ const STATUS_LABELS: Record<ConnectionState, string> = {
   unreachable: '断开 · 待后端连接',
 }
 
-const statusLabel = computed(() => STATUS_LABELS[connectionState.value] ?? '状态未知')
+const statusLabel = computed(() => STATUS_LABELS[connectionState.value] ?? '状态不可用')
+
+// 侧栏在所有页面都显示时间线概览：没有对话页加载时，自己取一次真实总数。
+onMounted(() => {
+  if (timelineTotal.value === null) void refreshTimelineTotal()
+})
 
 const statusClass = computed(() => {
   switch (connectionState.value) {
@@ -68,8 +73,22 @@ const statusClass = computed(() => {
       </div>
     </template>
 
-    <!-- 单窗口单时间线：侧栏不列会话，只给总消息数与查找入口（不按日期分组） -->
-    <div class="side-search">
+    <!-- 单窗口单时间线：侧栏不列会话、不按日期分组，只给真实总数与查找入口 -->
+    <div class="side-search side-timeline" data-testid="sidebar-timeline">
+      <div class="side-timeline-head">
+        <span class="side-timeline-title">时间线</span>
+        <span class="side-timeline-caption">单窗口 · 全部历史</span>
+      </div>
+      <div
+        v-if="timelineTotal !== null"
+        class="side-total"
+        data-testid="sidebar-total"
+      >
+        {{ timelineTotal === 0 ? '还没有消息' : `共 ${timelineTotal} 条消息` }}
+      </div>
+      <div v-else class="side-total side-total--unknown" data-testid="sidebar-total">
+        状态不可用
+      </div>
       <button
         type="button"
         class="nav-item side-search-btn"
@@ -80,9 +99,6 @@ const statusClass = computed(() => {
       >
         <span class="nav-icon">🔍</span><span class="nav-label">查找消息</span>
       </button>
-      <div v-if="timelineTotal > 0" class="side-total" data-testid="sidebar-total">
-        共 {{ timelineTotal }} 条消息
-      </div>
     </div>
 
     <div class="side-status" data-testid="backend-status">

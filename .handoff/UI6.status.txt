@@ -1,0 +1,91 @@
+UI6（第六批：其余页面统一 + 第 0/1 批遗留收尾）状态文件
+生成时间：2026-12-19（Asia/Shanghai）
+仓库：/workspace/MyAIAssistant-adr2lsh8　分支：fix/baseline-merge
+UI5 完成态（增量补丁基准）：171aeda
+累计基准：e297934
+
+一、电脑端页面统一（历史 / 日记 / 账本 / 灵魂 / 观测）
+1. 公共规则：页头统一 .page-header + .page-header-copy + .page-header-actions；
+   卡片统一 .page-card / .page-card-head；状态统一 .page-state 与 .loading-skeleton；
+   按钮统一 .btn-sm（单行不折字）；输入走 --input-bg/--border；A「深梅紫 + 暖珊瑚」不变。
+2. 历史：产品口径为单窗口一条全局时间线，没有独立历史页。本批核对并补侧栏概览：
+   卡片化「时间线 · 单窗口 · 全部历史」，数字来自 GET /history 的 total；
+   非对话页挂载时主动拉一次，失败保持 null 显示「状态不可用」，0 条显示「还没有消息」，
+   不按日期分组、不出现「今天 / 昨天」。
+3. 日记：页头补「导入日记」「今天」；编辑卡与日历头的重复入口移除（仅移动）；
+   编辑区最小高度收紧；日历与正文加载改骨架；错误条补「重试」；新日记给空态提示。
+4. 账本：页头补「＋ 记一笔」，筛选卡重复按钮移除（仅移动）；汇总读取失败显示「—」；
+   加载骨架；错误条补「重试」；空态给「记一笔」；表头显示「共 N 笔 / 已显示 M 笔」；
+   工具栏 flex-wrap，940 宽按钮不竖排、不被裁。
+5. 灵魂：整页按 A 主题重排——页头（刷新 / 演化历史）、注入概览数字卡 + 容量条、文件卡、
+   段落限高滚动、文件状态缺失显示「状态不可用」、历史游标分页、骨架、空态、错误重试；
+   保持只读，无编辑/撤销。
+6. 观测：入口仍只有「设置 → 监测」；设置页新增统一子页标题与一句说明，
+   监测页因此有明确标题层级；九块真实数据、各自空/加载/失败状态保留。
+7. 覆盖表：docs/design/ui6-coverage.md，逐页列出旧能力、现在位置、本批变化、删除项。
+   本批零功能删除，只有两处重复入口合并：
+   - 账本「记一笔」从筛选卡移到页头；
+   - 日记「导入日记」从编辑卡移到页头，「今天」从日历头移到页头。
+
+二、第 0/1 批遗留收尾
+1. 侧栏时间线概览：真实数据、不按日期分组、无今天/昨天分隔；未知/失败显示「状态不可用」。
+   实测 1440 / 1280 / 940 三档 side-timeline 均显示「共 3 条消息」，dateSeparators = 0。
+2. 顶栏状态：连接状态继续读 connectionState；模型读取失败显示「状态不可用」并提示原因，
+   不再伪装成「未选择」；同步/提炼徽标只在有真实状态时出现。
+3. 页头与公共组件：电脑端页头/卡片/状态/按钮公共类已在五页与设置页复用，
+   页面特有布局（日历网格、账目表、监测 KPI）仍留在各自 scoped style。
+
+三、安卓端最小对齐
+审计：日记说明入口（我的 → 记忆与知识）、账本、形象与电脑端版式一致，不改。
+修正一处小屏裁切：「我的」页在 320 宽、内容高于一屏时，卡片被纵向 flex 压扁，
+「知识库」说明与「关于」行文字被裁；改为卡片按内容高度排布、页面正常滚动。
+未新增功能，未改第五批已验收的四页签、左右滑、冷启动首页与消息操作行。
+
+四、测试
+- 电脑端：npm run typecheck 通过；npx vitest run 60 文件 / 412 用例全部通过；
+  npm run build 通过。
+- 安卓端：npm run typecheck 通过；npx vitest run 35 文件 / 222 用例全部通过；
+  npm run build 通过；npx cap sync android 通过（app/filesystem/preferences 三插件）。
+- 后端本批未改，未跑 compileall / pytest。
+- 累计补丁实机验证：在干净 e297934 副本 /tmp/a0-ui6-verify 上实际 apply A0-UI6.patch，
+  软链现成 node_modules 后实际执行：
+  电脑端 typecheck → 60/412 测试 → build 全部通过；
+  安卓 typecheck → 35/222 测试 → build → cap sync android 全部通过。
+- UI6.patch 已在干净 171aeda 副本 /tmp/ui6-verify 上 git apply --check 通过。
+
+五、视觉验证（假后端 8899 + QA Vite 5173 + headless Chrome CDP 9222）
+- 电脑端 1440 / 1280 / 940：qa-evidence/ui6/shots/pc-<width>-<page>.png
+  （soul / diary / accounting / monitor / history / history-search）。
+- 电脑端量测：qa-evidence/ui6/desktop-measure.json
+  · 三档 document.scrollWidth = innerWidth（无横向溢出）；
+  · clipped 为空（无按钮/输入被裁）；
+  · 灵魂 / 日记 / 账本 / 监测页侧栏均显示「共 3 条消息」，连接状态「已连接 · 后端正常」；
+  · 历史查找浮层「共 2 条结果」，结果 2 条，摘要与关键词高亮正常；
+  · 页面内「今天 / 昨天 / 前天」分隔符计数为 0。
+- 安卓 360 / 320：qa-evidence/ui6/shots/mobile-<width>-<page>.png
+  （chat / accounting / accounting-secondary / avatar / mine / memory / settings-launch）。
+- 安卓量测：qa-evidence/ui6/mobile-measure.json
+  · 两档 scrollWidth = innerWidth（无横向溢出）；
+  · 账本二级底栏 subTop 535 / 主底栏 mainTop 584，overlap = false；
+  · 消息操作行 actionBottom 170 < tabbarTop 584，actionObscured = false，行高 26；
+  · 真实触摸左右滑 chat → accounting → chat 通过；
+  · 320「我的」页修正后知识库说明完整显示（截图 mobile-320-mine.png）。
+- 记录：qa-evidence 与 .handoff 不进补丁。
+
+六、补丁（未提交、未推送）
+- UI6.patch　171aeda（UI5 完成态）→ 当前
+  sha256 64704082aeaee8ed9db4b70f41ae64aa6afeb44bcf2508a0c8a8ac341328569d
+  1433 行 / 19 个文件；含新增 docs/design/ui6-coverage.md。
+- A0-UI6.patch　e297934 → 当前（累计）
+  sha256 00867a59e30a32992a6f92fb0ecf91f31757d49be6c793409ec1d586ecc2506e
+  52433 行 / 261 个文件；已在干净 e297934 副本实际构建通过（见第四节）。
+- 两份补丁都不含 .handoff/ 与 qa-evidence/；共享 qa/ 与 fix-merge/ 各放一份。
+
+七、仍未做 / 待确认
+- 安卓 Gradle 编译与真机/模拟器验证未跑：本沙箱无 JDK（java 不存在）与 Android SDK
+  （ANDROID_HOME / ANDROID_SDK_ROOT 为空），需 QA 在真机复测。
+- 电脑端 Tauri 壳（托盘、钥匙串、自动更新）未在本批验证，界面改动不影响原生能力。
+- 历史仍没有独立页面：单窗口时间线是既定产品口径，本批只补侧栏概览与查找。
+- 页面「数据过多」处理沿用现有能力：历史 next_before 游标、账本加载更多、
+  灵魂历史游标、搜索 limit 截断；本批未新增分页端点。
+- 后端与数据库本批未动，无迁移。

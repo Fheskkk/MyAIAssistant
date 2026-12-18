@@ -144,6 +144,29 @@ describe('AccountingView', () => {
     expect(api.listTransactions).toHaveBeenCalledTimes(2)
   })
 
+  it('汇总读取失败时显示 — 而不是 0，并提供重试', async () => {
+    api.listTransactions.mockResolvedValueOnce({ items: [txn], total: 1, has_more: false })
+    api.getStats.mockRejectedValueOnce(new Error('汇总服务不可用'))
+    const host = mount()
+    await flush()
+
+    expect(host.textContent).toContain('汇总服务不可用')
+    expect(host.querySelectorAll('.summary-card strong')[0].textContent).toBe('—')
+    const retry = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === '重试')
+    expect(retry).toBeTruthy()
+  })
+
+  it('空账本给出空态与「记一笔」入口', async () => {
+    api.listTransactions.mockResolvedValueOnce({ items: [], total: 0, has_more: false })
+    const host = mount()
+    await flush()
+
+    expect(host.querySelector('[data-testid="accounting-empty"]')).not.toBeNull()
+    const create = [...host.querySelectorAll('button')]
+      .find((b) => b.textContent?.includes('记一笔'))
+    expect(create).toBeTruthy()
+  })
+
   it('shows category statistics and daily chart', async () => {
     const host = mount()
     await flush()

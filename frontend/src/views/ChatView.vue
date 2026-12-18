@@ -1784,7 +1784,7 @@ watch(routeAnchor, (anchor, prev) => {
 // 切换连接档案 = 旧 WS/语音/在途会话状态全部作废，草稿按新作用域重载。
 watch(connectionEpoch, () => {
   // 换连接档案 = 换后端：上一套库的总条数不能留在侧栏
-  setTimelineTotal(0)
+  setTimelineTotal(null)
   connection?.dispose()
   connection = null
   clearAudioQueue()

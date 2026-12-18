@@ -106,7 +106,7 @@ function onFallbackInput(event: Event): void {
 }
 .milkdown-host {
   flex: 1;
-  min-height: clamp(26rem, 60vh, 56rem);
+  min-height: clamp(20rem, 46vh, 36rem);
   overflow: auto;
   background: var(--bg-1);
   border: 1px solid var(--border);
@@ -122,7 +122,7 @@ function onFallbackInput(event: Event): void {
   min-height: 100%;
 }
 .milkdown-host :deep(.ProseMirror) {
-  min-height: clamp(26rem, 60vh, 56rem);
+  min-height: clamp(20rem, 46vh, 36rem);
   padding: 0.9rem 1.1rem;
   outline: none;
 }
@@ -171,7 +171,7 @@ function onFallbackInput(event: Event): void {
 }
 .fallback-textarea {
   flex: 1;
-  min-height: clamp(26rem, 60vh, 56rem);
+  min-height: clamp(20rem, 46vh, 36rem);
   width: 100%;
   resize: vertical;
   background: var(--bg-1);

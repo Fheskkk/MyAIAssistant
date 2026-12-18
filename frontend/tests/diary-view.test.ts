@@ -91,6 +91,22 @@ describe('DiaryView', () => {
     expect(textarea.value).toBe('原始正文')
   })
 
+  it('读取失败显示错误与重试，重试成功后恢复正文', async () => {
+    mockedGet.mockRejectedValueOnce(new Error('日记服务不可用'))
+    const host = mount()
+    await flush()
+
+    expect(host.textContent).toContain('日记服务不可用')
+    const retry = Array.from(host.querySelectorAll('button'))
+      .find((b) => b.textContent?.trim() === '重试') as HTMLButtonElement
+    expect(retry).toBeTruthy()
+    retry.click()
+    await flush()
+
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('原始正文')
+    expect(host.textContent).not.toContain('日记服务不可用')
+  })
+
   it('修改后保存调用 saveDiary', async () => {
     const host = mount()
     await flush()

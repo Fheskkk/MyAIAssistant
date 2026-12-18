@@ -94,6 +94,18 @@ afterEach(() => {
 })
 
 describe('顶栏模型切换（A10b）', () => {
+  it('模型状态读取失败时显示「状态不可用」，不伪装成未选择', async () => {
+    mockedRequest.mockRejectedValue(new Error('连接失败'))
+    const { host, app } = mount()
+    await flush()
+
+    const button = host.querySelector('.ms-btn') as HTMLButtonElement
+    expect(button.textContent).toContain('状态不可用')
+    expect(button.getAttribute('title')).toContain('模型状态不可用')
+
+    app.unmount()
+  })
+
   it('按渠道分组、只列对话类模型，不可用渠道整组置灰', async () => {
     installApi()
     const { host, app } = mount()
