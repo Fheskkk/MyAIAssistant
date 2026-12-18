@@ -242,23 +242,61 @@ let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 const SEND_REFocus_DELAY_MS = 32
 let sendRefocusTimer: ReturnType<typeof setTimeout> | null = null
 
-// 向上补齐更早消息（单会话历史接口当前不分页：重取整段后在本地去重）
+// 统一历史游标（A3）：会话窗与全局窗都走 GET /history + next_before；
+// 单会话窗用 session_id 过滤，不再调用 GET /history/{sid}。
 const HISTORY_PAGE_SIZE = 50
+// 对账快照取该会话最近一页（上限 200）：只用于断线/他端消息补齐，不用于翻页
+const SESSION_SNAPSHOT_LIMIT = 200
 const loadingMore = ref(false)
 const noMore = ref(false)
-const oldestTs = ref('')
 
-// 全局时间线游标：oldest_ts/oldest_id 前端透传即可
-// （信封字段即本页最末条）；loadingMore/noMore 与单会话窗共用（双窗互斥，切窗复位）
-const globalCursorTs = ref('')
-const globalCursorId = ref('')
+/** 一页的游标：next 优先（新服务端）；ts/id 仅旧服务端兼容窗口（全局窗）。 */
+interface HistoryCursor {
+  next: string
+  ts: string
+  id: string
+}
 
-/** GET /history 全局信封（四个字段） */
+function emptyCursor(): HistoryCursor {
+  return { next: '', ts: '', id: '' }
+}
+
+// 双窗互斥，切窗复位：会话窗游标与全局窗游标各存一份
+const sessionCursor = ref<HistoryCursor>(emptyCursor())
+const globalCursor = ref<HistoryCursor>(emptyCursor())
+
+/** GET /history 统一信封（next_before 为唯一游标；oldest_* 仅兼容旧服务端） */
 interface GlobalHistoryPage {
   messages?: unknown
   has_more?: boolean
+  next_before?: string | null
   oldest_ts?: string | null
   oldest_id?: string | null
+}
+
+function pageCursor(page: GlobalHistoryPage): HistoryCursor {
+  return {
+    next: typeof page.next_before === 'string' ? page.next_before : '',
+    ts: typeof page.oldest_ts === 'string' ? page.oldest_ts : '',
+    id: typeof page.oldest_id === 'string' ? page.oldest_id : '',
+  }
+}
+
+/** 统一历史路径：会话窗 = session_id 过滤；缺游标 = 第一页。
+ *  新服务端发 before；旧服务端（无 next_before）全局窗退回 before_ts/before_id。 */
+function historyPath(limit: number, session: string, cursor?: HistoryCursor): string {
+  const scope = session ? `&session_id=${encodeURIComponent(session)}` : ''
+  if (cursor?.next) {
+    return `history?limit=${limit}${scope}&before=${encodeURIComponent(cursor.next)}`
+  }
+  if (!session && cursor?.ts && cursor.id) {
+    return (
+      `history?limit=${limit}` +
+      `&before_ts=${encodeURIComponent(cursor.ts)}` +
+      `&before_id=${encodeURIComponent(cursor.id)}`
+    )
+  }
+  return `history?limit=${limit}${scope}`
 }
 
 let connection: StreamConnection | null = null
@@ -1019,13 +1057,20 @@ async function loadHistory(sid: string): Promise<void> {
   if (!sid) return
   historyError.value = ''
   try {
-    const data = await apiRequest<unknown>('GET', `history/${encodeURIComponent(sid)}`)
-    const messages = normalizeMessageList(data)
+    const data = await apiRequest<GlobalHistoryPage>('GET', historyPath(HISTORY_PAGE_SIZE, sid))
+    if (sessionId.value !== sid) return // 会话已切换：迟到快照不回填
+    // API 降序 → 窗内升序呈现（顶部最旧、最新在底）
+    const messages = normalizeMessageList(data).slice().reverse()
     if (messages.length && transcript.value.length === 0) {
       transcript.value = messages.map(toEntry)
-      oldestTs.value = messages[0]?.ts ?? ''
+      const cursor = pageCursor(data)
+      sessionCursor.value = cursor
+      // 旧服务端没有 next_before：首屏后停止翻页，避免重复页（服务端应先升级）
+      noMore.value = data.has_more !== true || !cursor.next
       void scrollToBottom()
       void loadHistoryVoiceAssets()
+    } else if (!messages.length) {
+      noMore.value = true
     }
   } catch (e) {
     historyError.value = e instanceof Error ? e.message : String(e)
@@ -1074,10 +1119,14 @@ async function refreshSessionHistory(): Promise<void> {
   historyFetchSeq += 1
   const fetchSeq = historyFetchSeq
   try {
-    const data = await apiRequest<unknown>('GET', `history/${encodeURIComponent(sid)}`)
+    const data = await apiRequest<GlobalHistoryPage>(
+      'GET',
+      historyPath(SESSION_SNAPSHOT_LIMIT, sid),
+    )
     if (sessionId.value !== sid) return // 会话已切换：迟到快照不回填
     if (!isHistorySnapshot(data)) return // 形状不对：不合并，也不收口待对账的气泡
-    const messages = normalizeMessageList(data)
+    // API 降序 → 合并面统一升序（与页面上滚加载顺序一致）
+    const messages = normalizeMessageList(data).slice().reverse()
     // 序号随合并交给纯函数：待对账气泡标记之后才发出的成功快照里仍没有人认领的，
     // 说明这一轮没有落账回复，就此收口；失败/被跳过/更早发出的快照都不会走到这里。
     const merged = mergeServerHistory(transcript.value, messages, toEntry, {
@@ -1086,8 +1135,6 @@ async function refreshSessionHistory(): Promise<void> {
     })
     if (!merged.changed) return
     transcript.value = merged.entries
-    // 单会话窗的翻页游标；全局时间线窗有自己的游标，这里不碰
-    if (!claimOnly && !oldestTs.value && messages.length) oldestTs.value = messages[0]?.ts ?? ''
     applyHistoryVoiceAssets()
     if (!historyVoiceLoaded) void loadHistoryVoiceAssets()
     if (merged.settledStreaming) {
@@ -1137,34 +1184,37 @@ function onWindowVisibilityChange(): void {
 
 async function loadOlder(): Promise<void> {
   const sid = sessionId.value
-  if (!sid || loadingMore.value || noMore.value || !oldestTs.value) return
+  if (!sid || loadingMore.value || noMore.value || !sessionCursor.value.next) return
   loadingMore.value = true
   const el = transcriptEl.value
   const prevHeight = el?.scrollHeight ?? 0
   const prevTop = el?.scrollTop ?? 0
   try {
-    const data = await apiRequest<unknown>('GET', `history/${encodeURIComponent(sid)}`)
-    // 后端单会话历史接口当前不分页（返回整段会话）——按 event_id 滤掉已在窗内的
-    // 条目，避免上拉触发整段历史重复 prepend（跨端合并同键）
+    const data = await apiRequest<GlobalHistoryPage>(
+      'GET',
+      historyPath(HISTORY_PAGE_SIZE, sid, sessionCursor.value),
+    )  // 会话窗只用 next_before（旧服务端无该字段 → 首屏即停）
+    if (sessionId.value !== sid) return // 会话已切换：迟到页不回填
     const known = new Set(
       transcript.value
         .map((entry) => entry.eventId)
         .filter((id): id is string => typeof id === 'string' && id.length > 0),
     )
-    const older = normalizeMessageList(data).filter(
-      (message) => !message.event_id || !known.has(message.event_id),
-    )
+    // API 降序 → 反转后 prepend（窗内升序）；event_id 去重防跨端重复
+    const older = normalizeMessageList(data)
+      .slice()
+      .reverse()
+      .filter((message) => !message.event_id || !known.has(message.event_id))
+    const cursor = pageCursor(data)
+    sessionCursor.value = cursor
+    noMore.value = data.has_more !== true || !cursor.next || older.length === 0
     if (older.length) {
-      oldestTs.value = older[0]?.ts ?? oldestTs.value
       transcript.value = [...older.map(toEntry), ...transcript.value]
-      if (older.length < HISTORY_PAGE_SIZE) noMore.value = true
       applyHistoryVoiceAssets()
       if (!historyVoiceLoaded) void loadHistoryVoiceAssets()
       // 恢复滚动锚点：视口保持在原位置，不跳到顶部
       await nextTick()
       if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
-    } else {
-      noMore.value = true
     }
   } catch {
     /* 加载失败保持现状，下次滚动可重试 */
@@ -1181,15 +1231,17 @@ const SCROLL_TOP_THRESHOLD = 60
 async function loadGlobalFirstPage(): Promise<void> {
   historyError.value = ''
   try {
-    const data = await apiRequest<GlobalHistoryPage>('GET', `history?limit=${HISTORY_PAGE_SIZE}`)
+    const data = await apiRequest<GlobalHistoryPage>(
+      'GET',
+      historyPath(HISTORY_PAGE_SIZE, ''),
+    )
     // 切窗竞态防护：响应落地时已入单会话窗则丢弃（transcript 归属单会话窗）
     if (routeSession.value) return
     const messages = normalizeMessageList(data)
     // API 降序→ 窗内升序呈现（交互链：顶部最旧、最新在底）
     transcript.value = messages.slice().reverse().map(toEntry)
     noMore.value = data.has_more !== true
-    globalCursorTs.value = data.oldest_ts ?? ''
-    globalCursorId.value = data.oldest_id ?? ''
+    globalCursor.value = pageCursor(data)
     void scrollToBottom()
     void loadHistoryVoiceAssets()
   } catch (e) {
@@ -1202,8 +1254,7 @@ function canLoadOlderGlobal(): boolean {
   return (
     !routeSession.value &&
     !noMore.value &&
-    !!globalCursorTs.value &&
-    !!globalCursorId.value &&
+    !!(globalCursor.value.next || (globalCursor.value.ts && globalCursor.value.id)) &&
     !!el &&
     el.scrollTop < SCROLL_TOP_THRESHOLD
   )
@@ -1224,9 +1275,7 @@ async function loadOlderGlobal(): Promise<void> {
     try {
       const data = await apiRequest<GlobalHistoryPage>(
         'GET',
-        `history?limit=${HISTORY_PAGE_SIZE}` +
-          `&before_ts=${encodeURIComponent(globalCursorTs.value)}` +
-          `&before_id=${encodeURIComponent(globalCursorId.value)}`,
+        historyPath(HISTORY_PAGE_SIZE, '', globalCursor.value),
       )
       if (routeSession.value) return
       const older = normalizeMessageList(data)
@@ -1236,8 +1285,7 @@ async function loadOlderGlobal(): Promise<void> {
       }
       // API 降序→ 反转后 prepend 到窗顶（窗内升序——同 loadGlobalFirstPage）
       transcript.value = [...older.slice().reverse().map(toEntry), ...transcript.value]
-      globalCursorTs.value = data.oldest_ts ?? globalCursorTs.value
-      globalCursorId.value = data.oldest_id ?? globalCursorId.value
+      globalCursor.value = pageCursor(data)
       noMore.value = data.has_more !== true
       applyHistoryVoiceAssets()
       if (!historyVoiceLoaded) void loadHistoryVoiceAssets()
@@ -1537,9 +1585,8 @@ function resetView(): void {
   hasAssistantReplied.value = false
   loadingMore.value = false
   noMore.value = false
-  oldestTs.value = ''
-  globalCursorTs.value = ''
-  globalCursorId.value = ''
+  sessionCursor.value = emptyCursor()
+  globalCursor.value = emptyCursor()
   playedAssets.clear()
   // 切窗/新会话复位语音映射快照：本页新落账的 delivery 可能不在旧快照内，
   // 下次 loadHistory 重新拉一次（只读、小载荷；避免切回旧会话时语音不可回放）。

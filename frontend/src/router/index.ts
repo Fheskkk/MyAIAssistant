@@ -1,8 +1,8 @@
 /**
  * router ——hash 路由（createWebHashHistory——Tauri file:// 兼容
  * + 相对 base 语义稳定：导航只改 hash，页面路径不变，'./' 相对解析全程成立）。
- *  路由表：各设计视图 + /history/:sessionId（既有
- * 面，语义不变）+ 默认重定向 /。
+ *  路由表：各设计视图 + 默认重定向 /。
+ *  /history/:sessionId 无入口已移除（单窗口产品，历史只走对话窗的全局时间线）。
  * 对话视图增 /chat 别名（会话块点击改入 /chat?session={sid}）。
  * 设置中枢五页子路由——/settings 嵌套 children 形态
  * （实现面裁量）：壳组件 SettingsView（页签导航
@@ -19,7 +19,6 @@ import CompanionView from '../views/CompanionView.vue'
 import CompanionPartsPanelView from '../views/CompanionPartsPanelView.vue'
 import DiaryView from '../views/DiaryView.vue'
 import AccountingView from '../views/AccountingView.vue'
-import HistoryView from '../views/HistoryView.vue'
 import MemoryView from '../views/MemoryView.vue'
 import ObservabilityView from '../views/ObservabilityView.vue'
 import SettingsView from '../views/SettingsView.vue'
@@ -74,7 +73,6 @@ export function createAppRouter() {
         name: 'companion-parts',
         component: CompanionPartsPanelView,
       },
-      { path: '/history/:sessionId', name: 'history', component: HistoryView },
       { path: '/:pathMatch(.*)*', redirect: '/' },
     ],
   })

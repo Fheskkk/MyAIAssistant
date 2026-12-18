@@ -54,6 +54,9 @@ export interface ChatState {
   /** 全局时间线（展示面，升序：旧→新）。 */
   timeline: WireMessage[]
   timelineHasMore: boolean
+  /** GET /history 的 next_before（不透明游标；新服务端）。 */
+  timelineCursor: string
+  /** 兼容窗口：旧服务端没有 next_before 时用 oldest_ts/oldest_id 翻页。 */
   timelineCursorTs: string
   timelineCursorId: string
   /** 当前会话快照（仅对账/收口，不直接展示）。 */
@@ -89,6 +92,7 @@ export const chat = reactive<ChatState>({
   currentSid: '',
   timeline: [],
   timelineHasMore: false,
+  timelineCursor: '',
   timelineCursorTs: '',
   timelineCursorId: '',
   serverMessages: [],
@@ -200,6 +204,7 @@ export async function reloadAll(): Promise<void> {
   timelineInitialized = false
   chat.timeline = []
   chat.timelineHasMore = false
+  chat.timelineCursor = ''
   chat.timelineCursorTs = ''
   chat.timelineCursorId = ''
   chat.serverMessages = []
@@ -280,16 +285,16 @@ export function refreshTimeline(): Promise<void> {
 /** 向上加载更早一页；返回是否新增了条目（调用方据此做滚动锚定）。 */
 export async function loadOlderTimeline(): Promise<boolean> {
   if (loadingOlderTimeline || !chat.timelineHasMore) return false
-  const beforeTs = chat.timelineCursorTs
-  if (!beforeTs) return false
+  // 新服务端用不透明游标；旧服务端没有 next_before 时退回 before_ts/before_id
+  const cursor = chat.timelineCursor
+  const legacyTs = chat.timelineCursorTs
+  if (!cursor && !legacyTs) return false
   loadingOlderTimeline = true
   const generation = timelineGeneration
   try {
-    const page = await getGlobalHistory(
-      TIMELINE_PAGE_SIZE,
-      beforeTs,
-      chat.timelineCursorId,
-    )
+    const page = cursor
+      ? await getGlobalHistory(TIMELINE_PAGE_SIZE, '', '', cursor)
+      : await getGlobalHistory(TIMELINE_PAGE_SIZE, legacyTs, chat.timelineCursorId)
     if (generation !== timelineGeneration) return false
     const older = normalizeHistory(page).slice().reverse()
     const known = new Set(chat.timeline.map((message) => message.eventId))
@@ -324,6 +329,9 @@ function compareTimeline(a: WireMessage, b: WireMessage): number {
 }
 
 function applyTimelineCursor(page: GlobalHistoryPage, oldestAscending: WireMessage[]): void {
+  chat.timelineCursor =
+    typeof page.next_before === 'string' ? page.next_before : ''
+  // 兼容窗口：旧服务端没有 next_before，保留 oldest_ts/oldest_id 翻页
   const oldest = oldestAscending[0]
   chat.timelineCursorTs =
     typeof page.oldest_ts === 'string' ? page.oldest_ts : (oldest?.ts ?? '')

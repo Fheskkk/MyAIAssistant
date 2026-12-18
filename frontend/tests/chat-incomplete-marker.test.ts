@@ -156,22 +156,33 @@ function installHistoryServer(): void {
   const realNow = Date.now.bind(Date)
   vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockSkew)
   mocks.apiRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
-    if (path.startsWith('history?')) return { messages: [], has_more: false, oldest_ts: '', oldest_id: '' }
+    // 会话快照：统一 GET /history?session_id=（A3 起不再有 /history/{sid}）
+    if (path.startsWith('history?') && path.includes('session_id=')) {
+      server.calls += 1
+      const mode = server.modes.shift() ?? 'ok'
+      // 服务端统一历史按 (ts, event_id) 降序返回；persisted 按落账顺序（升序）维护
+      const snapshot = server.persisted.slice().reverse()
+      if (mode === 'fail') throw new Error('network down')
+      if (mode === 'junk') return { detail: 'not a history snapshot' }
+      if (mode === 'hold') await new Promise<void>((resolve) => server.held.push(resolve))
+      return {
+        messages: snapshot,
+        has_more: false,
+        next_before: null,
+        oldest_ts: '',
+        oldest_id: '',
+      }
+    }
+    // 全局时间线首页：空历史（本文件只关心会话快照对账）
+    if (path.startsWith('history?')) {
+      return { messages: [], has_more: false, next_before: null, oldest_ts: '', oldest_id: '' }
+    }
     if (path === 'knowledge/libraries') return { libraries: [] }
     if (method === 'POST' && path === 'chat') {
       const clientMessageId = String((body as { client_message_id?: unknown } | undefined)?.client_message_id ?? '')
       server.clientMessageIds.push(clientMessageId)
       if (server.persistUserOnPost) server.persisted.push(persistedUser(clientMessageId))
       return { session_id: 'sess_1', turn_ref: 'turn_1' }
-    }
-    if (/^history\/sess_\d+$/.test(path)) {
-      server.calls += 1
-      const mode = server.modes.shift() ?? 'ok'
-      const snapshot = server.persisted.slice()
-      if (mode === 'fail') throw new Error('network down')
-      if (mode === 'junk') return { detail: 'not a history snapshot' }
-      if (mode === 'hold') await new Promise<void>((resolve) => server.held.push(resolve))
-      return snapshot
     }
     return {}
   })

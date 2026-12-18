@@ -25,10 +25,13 @@ DELETE /sessions/{sid} → session_ended 落盘 + 入队（kernel 消费 → kb_
 透传（web 请求体带 ses_ 即接续飞书会话）、缺省新生成（ID 规范）——GET
 /history* 读事件流里的全部 message，任一渠道落账的消息同屏可见。
 
-全局时间线：GET /history（无参数段）= 跨会话
+全局时间线：GET /history（无参数段）= 唯一历史主路径——跨会话
 message 事件按 (ts, event_id) 降序的只读分页读面（缺省 50 条、上限 200 钳制；
-(ts, event_id) 严格更旧游标）——前端裸开对话即历史；本包零
-写入零新事件类型，条目复用 _message_view 冻结形态。
+before=上页 next_before 的不透明严格更旧游标；session_id=可选会话作用域过滤，
+取代客户端对 GET /history/{sid} 的调用）——前端裸开对话即历史；本包零
+写入零新事件类型，条目复用 _message_view 冻结形态。旧 /history/{sid}、
+/sessions、DELETE /sessions/{sid} 保留为 deprecated 兼容/内部面（契约见
+docs/design/conversation-history.md）。
 
 WS 分发（错误与边界）：render(chunk) 是注册表消费入口——chunk
 附着的 session_id 定位连接（缺席 = 全渠广播，proactive 通知语义）；按会话广播
@@ -207,7 +210,8 @@ index.html）；首段命中 API 前缀的 404 一律原样透传（回 404 JSON
 作 immutable 强缓存。
 
 OpenAPI 契约冻结：FastAPI 自带 schema 即冻结面——/chat、
-/history/{session_id}、/sessions、/config（GET+PUT）；WS /stream 不进 OpenAPI
+/history、/config（GET+PUT）；/history/{session_id}、/sessions 与
+DELETE /sessions/{session_id} 标记 deprecated（兼容/内部面）；WS /stream 不进 OpenAPI
 属常态。app 对象经 WebAdapter.app 属性暴露（契约约定的发现形态之一）。
 
  资料：POST /files（multipart → file_parser
@@ -763,6 +767,26 @@ def _image_dimensions(data: bytes, ext: str) -> tuple[int, int] | None:
 _GLOBAL_LIMIT_DEFAULT = 50
 _GLOBAL_LIMIT_MAX = 200
 _LIMIT_DIGITS_RE = re.compile(r"[0-9]+")
+
+# 统一历史游标：不透明串 = "<ts>|<event_id>"（ts 为统一 +08:00 ISO 串，字典序即时序）。
+# 客户端只回传 next_before，不解析；服务端在此处做唯一一次编解码与合法性校验。
+_HISTORY_CURSOR_SEP = "|"
+
+
+def _history_cursor(ts: str, event_id: str) -> str:
+    return f"{ts}{_HISTORY_CURSOR_SEP}{event_id}"
+
+
+def _parse_history_cursor(value: str) -> tuple[str, str] | None:
+    """非法游标返回 None（端点显式 400，不猜、不静默从头开始）。"""
+    ts, sep, event_id = value.rpartition(_HISTORY_CURSOR_SEP)
+    if not sep or not ts or not event_id:
+        return None
+    try:
+        datetime.datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    return ts, event_id
 
 # 移动端消息幂等键（POST /chat）：客户端生成的 UUID/短 id 形态，
 # 同会话同键视为同一条用户消息事实（重试不落第二条事件、不重复入队）。
@@ -1973,23 +1997,30 @@ class WebAdapter:
             limit: str | None = None,
             before_ts: str | None = None,
             before_id: str | None = None,
+            before: str | None = None,
+            session_id: str | None = None,
         ) -> JSONResponse:
-            """GET /history：跨会话全局时间线（只读分页）。
+            """GET /history：唯一历史主路径（只读分页）。
 
-            口径：type=="message" 事件全局收集（web/feishu/terminal 全渠道；tool/系统
+            口径：type=="message" 事件收集（web/feishu/terminal 全渠道；tool/系统
             事件不入窗），按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 =
-            "严格更旧"——(ts < before_ts) or (ts == before_ts and event_id <
-            before_id)（event_id 字典序 tiebreak，稳定且实现无关）；缺席游标 = 从
-            最新起。信封 {"messages", "has_more", "oldest_ts", "oldest_id"}；条目
-            形态 = _message_view（零新字段）。读路径 CQRS：iter_events 复用、
-            零写入、零新事件类型；全量收集后内存排序（当前量级千条/日可接受，按事件
-            日倒序短路 = 后续优化位）。
+            "严格更旧"——(ts < cursor_ts) or (ts == cursor_ts and event_id <
+            cursor_id)（event_id 字典序 tiebreak，稳定且实现无关）；缺席游标 = 从
+            最新起。信封 {"messages", "has_more", "next_before", "oldest_ts",
+            "oldest_id"}；条目形态 = _message_view（零新字段）。读路径 CQRS：
+            iter_events 复用、零写入、零新事件类型；全量收集后内存排序（当前量级
+            千条/日可接受，按事件日倒序短路 = 后续优化位）。
 
-            错误与边界：空日志 → 冻结空信封；before_ts 非法格式 → 400（显式拒绝
-            不猜）；limit 非数字 → 400、超限钳制 200。before_id 缺席按空串（同 ts
-            尾组全滤出）；before_ts 缺席 = 无游标（before_id 单独出现被忽略）。
-            与 GET /history/{session_id} 并存（路由精确段 vs 参数段互斥，本路由
-            先注册表意精确面优先）。"""
+            统一契约（A3）：`before` = 上一页 next_before（不透明串 "<ts>|<event_id>"）；
+            `session_id` = 可选会话作用域过滤（取代客户端对 GET /history/{sid} 的
+            调用）。next_before 仅在 has_more=true 时给出。oldest_ts/oldest_id 与
+            before_ts/before_id 为兼容窗口字段（旧客户端），新客户端不再读取/发送。
+
+            错误与边界：空日志 → 冻结空信封；before/before_ts 非法 → 400（显式拒绝
+            不猜）；limit 非数字 → 400、超限钳制 200；session_id 空串 → 400。
+            before_ts 缺席 = 无游标（before_id 单独出现被忽略）；before 与 before_ts
+            同时出现以 before 为准。GET /history/{session_id} 保留为 deprecated
+            兼容面（旧客户端），本路由先注册表意精确面优先。"""
             limit_value = _GLOBAL_LIMIT_DEFAULT
             if limit is not None:
                 if not _LIMIT_DIGITS_RE.fullmatch(limit):
@@ -1997,7 +2028,15 @@ class WebAdapter:
                         {"error": "limit 必须为非负整数"}, status_code=400
                     )
                 limit_value = min(int(limit), _GLOBAL_LIMIT_MAX)
-            if before_ts is not None:
+            cursor: tuple[str, str] | None = None
+            if before is not None:
+                cursor = _parse_history_cursor(before)
+                if cursor is None:
+                    return JSONResponse(
+                        {"error": "before 非法（须为上页返回的 next_before）"},
+                        status_code=400,
+                    )
+            elif before_ts is not None:
                 try:
                     datetime.datetime.fromisoformat(before_ts)
                 except ValueError:
@@ -2005,20 +2044,36 @@ class WebAdapter:
                         {"error": "before_ts 非法（须为 ISO 8601 时间戳）"},
                         status_code=400,
                     )
+                cursor = (before_ts, before_id if before_id is not None else "")
+            scope_sid: str | None = None
+            if session_id is not None:
+                scope_sid = session_id.strip()
+                if not scope_sid:
+                    return JSONResponse(
+                        {"error": "session_id 不能为空"}, status_code=400
+                    )
             messages = self._global_timeline_messages()
-            if before_ts is not None:
-                cursor_id = before_id if before_id is not None else ""
+            if scope_sid is not None:
+                messages = [event for event in messages if event.session_id == scope_sid]
+            if cursor is not None:
+                cursor_ts, cursor_id = cursor
                 messages = [
                     event
                     for event in messages
-                    if event.ts < before_ts
-                    or (event.ts == before_ts and event.event_id < cursor_id)
+                    if event.ts < cursor_ts
+                    or (event.ts == cursor_ts and event.event_id < cursor_id)
                 ]
             page = messages[:limit_value]
+            has_more = len(messages) > limit_value
             return JSONResponse(
                 {
                     "messages": [self._message_view(event) for event in page],
-                    "has_more": len(messages) > limit_value,
+                    "has_more": has_more,
+                    "next_before": (
+                        _history_cursor(page[-1].ts, page[-1].event_id)
+                        if page and has_more else None
+                    ),
+                    # 兼容窗口字段（deprecated）：旧客户端仍读；下一个发布周期后移除
                     "oldest_ts": page[-1].ts if page else None,
                     "oldest_id": page[-1].event_id if page else None,
                 }
@@ -2035,27 +2090,31 @@ class WebAdapter:
             路由必须先于 /history/{session_id} 字面注册（精确段优先）。"""
             return JSONResponse({"messages": self._delivery_media_map()})
 
-        @app.get("/history/{session_id}")
+        @app.get("/history/{session_id}", deprecated=True)
         async def history(session_id: str) -> JSONResponse:
-            """GET /history/{sid}：PG 直查会话投影（按落账顺序的 message 视图列表）。"""
+            """GET /history/{sid}：**deprecated 兼容面**（旧客户端）。
+
+            新客户端统一走 GET /history?session_id={sid} 的同一游标契约；本端点
+            只为已安装的旧版桌面/安卓保留，至少一个发布周期后评估移除。
+            语义不变：PG 直查会话投影（按落账顺序的 message 视图列表）。"""
             return JSONResponse(self._storage.history(session_id))
 
-        @app.get("/sessions")
+        @app.get("/sessions", deprecated=True)
         async def sessions() -> JSONResponse:
             """GET /sessions：会话列表（PG 直查投影，按最近一条消息的时间升序）。
 
-            内部接口：产品是单窗口全局时间线，客户端不提供会话列表/切换——
-            桌面端与安卓端都不调用本端点（客户端时间线只走 GET /history）。
-            保留供运维排查、诊断脚本与内部工具使用；不承诺长期稳定，客户端
-            不得依赖。"""
+            **内部/运维接口（OpenAPI deprecated）**：产品是单窗口全局时间线，
+            客户端不提供会话列表/切换——桌面端与安卓端都不调用本端点（客户端
+            时间线只走 GET /history）。保留供运维排查、诊断脚本与内部工具使用；
+            不承诺长期稳定，客户端不得依赖。"""
             return JSONResponse(self._storage.session_summaries())
 
-        @app.delete("/sessions/{session_id}")
+        @app.delete("/sessions/{session_id}", deprecated=True)
         async def end_session(
             session_id: str, payload: dict | None = None, reason: str = ""
         ) -> JSONResponse:
-            """DELETE /sessions/{sid}（结束动作面，内部接口）：
-            用户显式结束会话 → session_ended 事件落 T0 → 入队（kernel 消费 →
+            """DELETE /sessions/{sid}（结束动作面，内部接口；OpenAPI deprecated）：
+            显式结束会话 → session_ended 事件落 T0 → 入队（kernel 消费 →
             kb_drop 临时知识失效）。reason 透传：请求携带值原样入
             payload.reason（body JSON 的 reason 键优先，query 形态兜底，均缺省
             用默认事由）；会话存在性不校验——空会话结束（ended 先于任何消息）
@@ -2065,7 +2124,7 @@ class WebAdapter:
 
             客户端面：单窗口产品的客户端不提供「结束会话」按钮，两端均不调用；
             本端点保留为内部/运维面（清理临时知识、脚本化收尾），语义与失败
-            方向不变。"""
+            方向不变。生命周期结论见 docs/design/conversation-history.md。"""
             reason_value = (
                 str((payload or {}).get("reason") or reason or "").strip()
                 or "web 显式结束"

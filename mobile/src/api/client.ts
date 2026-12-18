@@ -167,22 +167,28 @@ export function getServerVersion(base?: string, token?: string): Promise<ServerV
   })
 }
 
-/** 全局时间线信封：GET /history?limit=&before_ts=&before_id=（新→旧）。 */
+/** 统一历史信封：GET /history?limit=&before=&session_id=（新→旧）。
+ *  next_before 为唯一游标；oldest_ts/oldest_id 仅兼容旧服务端。 */
 export interface GlobalHistoryPage {
   messages?: unknown
   has_more?: boolean
+  next_before?: string | null
   oldest_ts?: string | null
   oldest_id?: string | null
 }
 
-/** 跨会话全局时间线：对话窗唯一历史来源（分页游标 = 本页最旧条目）。 */
+/** 跨会话全局时间线：对话窗唯一历史来源（分页游标 = 上页 next_before）。
+ *  before 为空时保留 before_ts/before_id 旧参数（兼容窗口）。 */
 export function getGlobalHistory(
   limit: number,
   beforeTs = '',
   beforeId = '',
+  before = '',
 ): Promise<GlobalHistoryPage> {
   let path = `history?limit=${limit}`
-  if (beforeTs) {
+  if (before) {
+    path += `&before=${encodeURIComponent(before)}`
+  } else if (beforeTs) {
     path += `&before_ts=${encodeURIComponent(beforeTs)}&before_id=${encodeURIComponent(beforeId)}`
   }
   return apiRequest<GlobalHistoryPage>('GET', path)
@@ -196,9 +202,17 @@ export async function createSession(): Promise<string> {
   return sid
 }
 
-/** 单会话历史：GET /history/{sid}（全量升序；event_id 为合并键）。 */
-export function getHistoryRaw(sessionId: string): Promise<unknown> {
-  return apiRequest<unknown>('GET', `history/${encodeURIComponent(sessionId)}`)
+/** 单会话快照：统一走 GET /history?session_id=+limit（不再调用 /history/{sid}）。
+ *  返回升序消息（API 降序反转；event_id 为合并键）。上限取服务端允许的最大页。 */
+const SESSION_HISTORY_LIMIT = 200
+
+export async function getHistoryRaw(sessionId: string): Promise<unknown> {
+  const page = await apiRequest<GlobalHistoryPage>(
+    'GET',
+    `history?limit=${SESSION_HISTORY_LIMIT}&session_id=${encodeURIComponent(sessionId)}`,
+  )
+  const messages = Array.isArray(page?.messages) ? page.messages : []
+  return { messages: messages.slice().reverse() }
 }
 
 export interface ChatSubmitResult {

@@ -16,7 +16,10 @@
   * 高危操作确认闭环：确认流登记提案后向发起会话推送 WebSocket `confirm_request` 帧（`id` / `question` / `options`，与桌面端确认卡既有解析面一致），客户端经 `POST /chat` 的 `interactive_action` 回传确认或拒绝；确认后执行、拒绝/超时零执行，重复确认幂等无效。确认终态另推增量帧 `confirm_result`。`POST /chat` 的交互响应体新增 `consumed` 键。
   * `GET /assets/{ast_id}` 在保留 `Authorization: Bearer` 的同时，允许该读路径用 `?token=` 查询参数认证（桌面端 `<img>` / `<a>` 无法附加请求头）；其余端点仍只认请求头。
   * 接口盘点：`GET /sessions`、`DELETE /sessions/{sid}` 在单窗口产品下保留为内部/运维接口（客户端不使用，不承诺稳定）；`POST /files`、`GET /files/{kb_id}`、`DELETE /files/{kb_id}` 在 OpenAPI 标记 `deprecated`（客户端改走 `/knowledge/*`），`POST /files/{kb_id}/promote` 仍是会话临时件转长期的唯一入口，未废弃；`/config/capabilities`、`/memory/sensitive/*` 为内部管理/诊断面（客户端不调用），`/accounting/meta` 为安卓端账本在用的客户端接口。
-* 是否不兼容：否。全部为增量键/增量帧/增补认证通道；旧客户端不传 `X-Client-*` 头、不解析新帧时行为不变。知识资料列表不再包含日记条目、日记库在资料面改为 403 属修正（此前会产生“删了又回来”的错误数据），日记原文与索引不受影响。
+  * 会话历史收口（契约见 `docs/design/conversation-history.md`）：`GET /history` 成为唯一历史主路径，新增可选 `session_id`（会话作用域过滤，取代客户端对 `GET /history/{sid}` 的调用）与 `before`（不透明游标，取上页 `next_before`）；响应新增 `next_before`（仅 `has_more=true` 时给出）。`before_ts`/`before_id`/`oldest_ts`/`oldest_id` 保留为兼容窗口字段，行为不变。
+  * 旧会话接口退场标记：`GET /history/{session_id}`、`GET /sessions`、`DELETE /sessions/{session_id}` 在 OpenAPI 标记 `deprecated`，保留至少一个发布周期；`GET /sessions`、`DELETE /sessions/{sid}` 仍是内部/运维面（第一方客户端无调用）。桌面端删除无入口的 `/history/:sessionId` 路由与 `HistoryView.vue`；两端会话快照改走 `GET /history?session_id=`。
+  * 临时资料生命周期明确（无接口变化）：显式结束会话（内部 `DELETE /sessions/{sid}`）→ `session_ended` → `kb_drop` 删除会话知识集合与待注入态；服务重启保留 PG 会话集合，进程内存待注入态丢失且不重建；客户端切换服务器不清理旧服务器数据。未新增用户可见的删除行为。
+* 是否不兼容：否。全部为增量键/增量帧/增补认证通道；旧客户端不传 `X-Client-*` 头、不解析新帧时行为不变；旧客户端继续使用 `GET /history/{sid}` / `before_ts` / `oldest_ts` 也照常工作。知识资料列表不再包含日记条目、日记库在资料面改为 403 属修正（此前会产生“删了又回来”的错误数据），日记原文与索引不受影响。注意：新客户端 + 旧服务端时 `session_id` / `before` 会被旧服务端忽略，跨大版本升级应先升级服务端。
 * 用户操作：无需操作。如需声明客户端最低版本，在 `.env` 中设置 `ASSISTANT_MIN_PC_VERSION` / `ASSISTANT_MIN_ANDROID_VERSION` 后重启后端。
 
 ## 0.10.0

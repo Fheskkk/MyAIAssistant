@@ -95,7 +95,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 ## 接口面说明（客户端 / 内部）
 
-- **客户端功能接口**：桌面端与安卓端实际使用的接口（`/chat`、`/history`、`/knowledge/*`、`/accounting/*` 等）。高危操作的确认请求经 WebSocket `confirm_request` 帧下发，客户端以 `POST /chat` 的 `interactive_action` 回传确认或拒绝。
-- **内部 / 运维接口**：`GET /sessions`、`DELETE /sessions/{sid}`（单窗口产品不向客户端暴露会话列表与结束入口）、`GET /config/capabilities`、`/memory/sensitive/*`（治理与诊断面）。保留给排查脚本与内部工具使用，不承诺长期稳定，客户端不得依赖。
-- **已废弃接口**：`POST /files`、`GET /files/{kb_id}`、`DELETE /files/{kb_id}` 在 `/openapi.json` 中标记为 `deprecated`，资料管理请改用 `/knowledge/files`；`POST /files/{kb_id}/promote`（会话临时件转长期）仍在使用，未废弃。
+- **客户端功能接口**：桌面端与安卓端实际使用的接口（`/chat`、`/history`、`/knowledge/*`、`/accounting/*` 等）。`GET /history` 是唯一历史主路径（`session_id` 作用域 + `before`/`next_before` 游标，契约见 `docs/design/conversation-history.md`）。高危操作的确认请求经 WebSocket `confirm_request` 帧下发，客户端以 `POST /chat` 的 `interactive_action` 回传确认或拒绝。
+- **内部 / 运维接口**：`GET /sessions`、`DELETE /sessions/{sid}`（单窗口产品不向客户端暴露会话列表与结束入口）、`GET /config/capabilities`、`/memory/sensitive/*`（治理与诊断面）。保留给排查脚本与内部工具使用，不承诺长期稳定，客户端不得依赖；`GET /sessions` 与 `DELETE /sessions/{sid}` 已在 OpenAPI 标记 `deprecated`。
+- **已废弃接口**：`POST /files`、`GET /files/{kb_id}`、`DELETE /files/{kb_id}` 在 `/openapi.json` 中标记为 `deprecated`，资料管理请改用 `/knowledge/files`；`POST /files/{kb_id}/promote`（会话临时件转长期）仍在使用，未废弃。`GET /history/{session_id}` 同样标记 `deprecated`，新客户端改用 `GET /history?session_id=`，旧端点保留至少一个发布周期。
 - **资产读取**：`GET /assets/{ast_id}` 支持 `Authorization: Bearer <token>`；桌面端 `<img>` / `<a>` 等无法附加请求头的场景可用 `?token=<token>`（仅该读路径生效，其余接口仍只认请求头）。

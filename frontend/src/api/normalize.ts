@@ -1,7 +1,8 @@
 /**
  * api/normalize ——当前后端契约响应归一。
  *
- * GET /history/{sid} 返回裸数组，全局 GET /history 返回 {messages:[...]}；
+ * GET /history 统一返回 {messages:[...]} 信封（A3：会话窗走 session_id 过滤）；
+ * 归一层仍容忍裸数组，仅用于旧服务端/测试桩，生产路径不再产生该形状；
  * GET /history/voice 返回 {messages:{...}}；
  * GET /config 返回 {roles:{chat}, providers:string[]} 等当前字段。
  */

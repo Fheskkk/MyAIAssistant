@@ -328,6 +328,7 @@ describe('移动端对话状态机', () => {
     const added = await loadOlderTimeline()
 
     expect(added).toBe(true)
+    // 首屏没有 next_before（旧服务端形状）→ 回落 before_ts/before_id 翻页
     expect(mocks.getGlobalHistory).toHaveBeenLastCalledWith(
       50,
       '2026-12-04T09:00:02Z',

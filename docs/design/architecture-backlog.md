@@ -171,7 +171,7 @@
 
 - **编号**：A3
 - **名称**：统一 `GET /history` 游标；删除或明确旧会话接口；明确临时资料清理语义；清死代码
-- **当前状态**：未开始（现状：`GET /history` 全局时间线与 `GET /sessions` + `GET /history/{sid}` + `DELETE /sessions/{sid}` 并存；`DELETE /sessions` 零调用；待注入态是进程内存；桌面 `/history/:sessionId` 路由与 `normalizeSessionList` 无入口）
+- **当前状态**：已完成（A2 基线上实施：`GET /history` 新增 `session_id` 作用域与 `before`/`next_before` 不透明游标，成为两端唯一历史主路径；`GET /history/{sid}`、`GET /sessions`、`DELETE /sessions/{sid}` 标记 deprecated 并保留一个发布周期（后两者为内部/运维面，第一方客户端零调用）；桌面删除无入口 `/history/:sessionId` 路由与 `HistoryView.vue`，会话窗改走 `?session_id=`；两端翻页改用 `next_before`（旧服务端回落 `oldest_ts|oldest_id`）；临时资料生命周期写入 `docs/design/conversation-history.md`：显式结束会话 → `kb_drop`，重启保留 PG 会话集合、进程内存待注入态丢失，切服务器不清理旧服务器数据；消息查找仅冻结契约，A8 实现）
 - **优先级**：P0
 - **开始前依赖**：
   - A0 基线绿（历史接口在合并分支里被改过，先合并再动）
