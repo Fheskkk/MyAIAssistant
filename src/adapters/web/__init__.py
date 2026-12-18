@@ -120,9 +120,10 @@ brand.ai_name > 中性「AI助手」）。记录缺席/损坏时 read_names 内�
 改名走 PUT /config/brand/names（_brand_admin.py），灵魂文本不承载名字。
 
  记忆与灵魂只读面：
-GET /memory/status + GET /soul 两只读端点——全族零写入零新事件类型。
-/memory/status 只报 conversation_index（对话原文索引状态；数据源缺席/读取失败 = 键缺席、
-body 为 {}），不读任何记忆表，PG 里没有记忆表也照常 200。/memory、/soul 在前门清单
+GET /recall/status + GET /soul 两只读端点——全族零写入零新事件类型。
+/recall/status 只报 conversation_index（对话原文索引状态；数据源缺席/读取失败 = 键缺席、
+body 为 {}），不读任何记忆表，PG 里没有记忆表也照常 200；/memory/status 为 A7 起的
+deprecated 兼容路径（同一实现，弃用窗口见 docs/design/observability.md）。/recall、/memory、/soul 在前门清单
 （_API_FIRST_SEGMENTS）里，未命中的路径答 JSON 404，不回 SPA 壳。/soul：三文件查询期直读
 零缓存（缺席/IO 错 = 条目整体缺席 + 日志不连坐；wire path = data/soul/... 部署布局
 冻结字面）+ 状态卡（iter_events 扫 soul_rewritten 派生 rewrite_count/last_rewrite_ts，
@@ -402,7 +403,7 @@ _CLIENT_HEADER_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 _API_FIRST_SEGMENTS = (
     "/chat", "/session", "/sessions", "/tasks", "/stream", "/history", "/config",
     "/files", "/knowledge", "/assets", "/audio", "/images", "/mcp", "/memory", "/soul",
-    "/monitor", "/companion", "/identity", "/version", "/diary", "/accounting",
+    "/monitor", "/companion", "/identity", "/version", "/diary", "/accounting", "/recall",
 )
 # 目录形象模型文件是静态投递面（Live2D 渲染库直接 fetch，不带
 # Authorization）——只豁免 GET/HEAD 文件子路径，列表/预览/切换仍走认证。
@@ -1065,8 +1066,8 @@ class WebAdapter:
         # （装配根按 llm/capabilities 三层判定实现——本包不 import llm），
         # None = 判定非视觉。两者共同决定 /images 503 双缺面与半面。
         self._vision_client = vision_client
-        # /memory/status conversation_index 键的零参数据源（装配根注入
-        # RecallService.status；None = 不出该键，对话原文库）
+        # /recall/status（旧 /memory/status 兼容面）conversation_index 键的
+        # 零参数据源（装配根注入 RecallService.status；None = 不出该键，对话原文库）
         self.conversation_index_source = None
         # 库级 AI 访问授权：src.knowledge.access.LibraryAccess
         # 鸭子面注入；None = /knowledge/access 返回 unavailable 视图，
@@ -3668,7 +3669,7 @@ class WebAdapter:
     # ------------------------------------------- 记忆/灵魂只读读面
 
     def _conversation_index(self) -> dict | None:
-        """对话原文库索引状态（/memory/status 的 conversation_index 可选键）：
+        """对话原文库索引状态（/recall/status 的 conversation_index 可选键）：
         数据源缺席/返回非映射/异常 → None（端点不出该键；异常留日志不炸端点）。"""
         source = getattr(self, "conversation_index_source", None)
         if source is None:
@@ -3676,7 +3677,7 @@ class WebAdapter:
         try:
             value = source()
         except Exception as exc:  # noqa: BLE001 — 状态面故障不拖垮只读端点
-            logger.warning("/memory/status 对话原文索引状态读取失败（不出该键）：{!r}", exc)
+            logger.warning("/recall/status 对话原文索引状态读取失败（不出该键）：{!r}", exc)
             return None
         return value if isinstance(value, dict) else None
 

@@ -128,13 +128,17 @@
 
 #### embedding / 向量空间 / 精排
 
+> A7 命名收口：规范路径为 `/knowledge/embeddings/*`；下表旧 `/memory/embedding/*`
+> 为 deprecated 兼容面（同一实现、同一错误码，保留一个发布周期），映射见
+> `docs/design/observability.md`。
+
 | 方法 路径 | 请求 | 响应 | 错误码 |
 |---|---|---|---|
-| `GET /memory/embedding/spaces` | — | `{spaces:[…], active, …}`（`EmbeddingSpaceService.list_spaces`） | 503 |
-| `POST /memory/embedding/spaces` | `{model, provider?, dimensions?, batch_size?, metric?, normalization?, preprocess_version?}` | 作业 + 空间 | 400 `invalid_model`/`embedder_unavailable`/`dimensions_unavailable`/`invalid_dimensions`/`invalid_batch_size`/`space_archived`/`job_running`/`space_identity_mismatch`；503 |
-| `GET /memory/embedding/jobs/{job_id}` | — | 作业状态 | 404；503 |
-| `POST /memory/embedding/spaces/{space_id}/switch` | — | 切换结果 | 404；400；503 |
-| `POST /memory/embedding/jobs/{job_id}/retry` | — | 作业 | 404；400；503 |
+| `GET /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | — | `{spaces:[…], active, …}`（`EmbeddingSpaceService.list_spaces`） | 503 |
+| `POST /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | `{model, provider?, dimensions?, batch_size?, metric?, normalization?, preprocess_version?}` | 作业 + 空间 | 400 `invalid_model`/`embedder_unavailable`/`dimensions_unavailable`/`invalid_dimensions`/`invalid_batch_size`/`space_archived`/`job_running`/`space_identity_mismatch`；503 |
+| `GET /knowledge/embeddings/jobs/{job_id}`（旧 `/memory/embedding/jobs/{job_id}`） | — | 作业状态 | 404；503 |
+| `POST /knowledge/embeddings/spaces/{space_id}/switch`（旧 `/memory/embedding/spaces/{space_id}/switch`） | — | 切换结果 | 404；400；503 |
+| `POST /knowledge/embeddings/jobs/{job_id}/retry`（旧 `/memory/embedding/jobs/{job_id}/retry`） | — | 作业 | 404；400；503 |
 | `GET/PUT /config/rerank` | `{enabled}` | 开关视图 | 400；503 |
 
 证据：[_quality_admin.py:54-137](file:///workspace/MyAIAssistant-f3giek6p/src/adapters/web/_quality_admin.py#L54-L137)、[pg_embedding_spaces.py:310-365](file:///workspace/MyAIAssistant-f3giek6p/src/storage/pg_embedding_spaces.py#L310-L365)。
@@ -197,7 +201,7 @@ state/library_access.json                      LibraryReadGate.snapshot()
 
 - 单库查询用该库 `LibraryPlan`；多库方案一致时复用，否则回退全局默认（[retrieve_pg.py:210-223](file:///workspace/MyAIAssistant-f3giek6p/src/knowledge/retrieve_pg.py#L210-L223)）。
 - 向量空间按 `domain` 隔离：知识 `knowledge`，对话 `conversation`（[pg_vector_store.py:130-152](file:///workspace/MyAIAssistant-f3giek6p/src/storage/pg_vector_store.py#L130-L152)）。
-- **重建粒度只有「全局空间」**：`POST /memory/embedding/spaces` 建/重建整个空间；库级只有 `library_policy_applied` 事件触发该库整库重建（[index.py:513-570](file:///workspace/MyAIAssistant-f3giek6p/src/knowledge/index.py#L513-L570)）。
+- **重建粒度只有「全局空间」**：`POST /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`）建/重建整个空间；库级只有 `library_policy_applied` 事件触发该库整库重建（[index.py:513-570](file:///workspace/MyAIAssistant-f3giek6p/src/knowledge/index.py#L513-L570)）。
 - 启动期会跑一次增量 `reindex()`（[main.py:494-498](file:///workspace/MyAIAssistant-f3giek6p/src/main.py#L494-L498)）。
 
 ### 1.9 embedding 配置
@@ -220,7 +224,7 @@ flowchart TB
     R2["/knowledge/files<br/>/knowledge/libraries"]
     R3["/knowledge/access"]
     R4["/diary/*"]
-    R5["/memory/embedding/*<br/>/config/rerank"]
+    R5["/knowledge/embeddings/*<br/>/config/rerank"]
   end
 
   subgraph Domain["知识域"]

@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router'
 
 import { connectionState, type ConnectionState } from '../stores/connection'
 
-export type AppSection = 'chat' | 'memory' | 'diary' | 'accounting' | 'soul' | 'observability' | 'settings' | 'companion'
+export type AppSection = 'chat' | 'memory' | 'diary' | 'accounting' | 'soul' | 'settings' | 'companion'
 
 defineProps<{ active: AppSection }>()
 defineEmits<{ select: [section: AppSection] }>()
@@ -15,8 +15,10 @@ const navItems: Array<{ id: AppSection; label: string; icon: string; section: st
   { id: 'diary', label: '日记', icon: '📔', section: '日常' },
   { id: 'accounting', label: '账本', icon: '💰', section: '日常' },
   { id: 'soul', label: '灵魂', icon: '🌙', section: '日常' },
-  { id: 'observability', label: '观测看板', icon: '📊', section: '系统' },
 ]
+/** A7 起观测只有一个入口（设置 → 监测），侧栏「观测看板」退场；空分组不渲染。 */
+const sections = computed(() =>
+  ['日常', '系统'].filter((section) => navItems.some((item) => item.section === section)))
 
 /** 后端连接状态文案（悬停提示与读屏共用；状态面见 stores/connection）。 */
 const STATUS_LABELS: Record<ConnectionState, string> = {
@@ -50,7 +52,7 @@ const statusClass = computed(() => {
 
 <template>
   <div class="sidebar app-side">
-    <template v-for="section in ['日常', '系统']" :key="section">
+    <template v-for="section in sections" :key="section">
       <div class="nav-section-label nav-group">{{ section }}</div>
       <div
         v-for="item in navItems.filter((n) => n.section === section)"

@@ -65,6 +65,7 @@ function response(path: string): unknown {
       },
     }
   }
+  if (path === 'monitor/tasks') return { total: 0, runs: [], source_present: false }
   throw new Error(`unexpected path ${path}`)
 }
 

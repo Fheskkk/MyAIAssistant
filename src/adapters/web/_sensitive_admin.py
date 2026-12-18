@@ -10,6 +10,10 @@ Authentication/front-door stays in WebAdapter (`/memory` 首段已在前门清�
 客户端面说明：`/memory/sensitive/*` 是内部治理/运维控制面，桌面端与安卓端
 当前均不调用（设置页无对应入口）。保留为内部使用——写面需要治理服务装配，
 未装配时 503 声明式缺席；不是客户端功能承诺。
+
+A7 标记（docs/design/observability.md §4）：本组端点保留为**内部诊断/运维面**，
+不新增用户入口、不发明新的删除/擦除行为；产品决定是否给用户入口之前，路径与
+错误码保持不变。物理擦除未启用 → `/memory/sensitive/erase` 始终 409。
 """
 from __future__ import annotations
 

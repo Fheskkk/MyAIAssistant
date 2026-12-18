@@ -103,7 +103,7 @@ afterEach(() => {
 
 function mockBackend(overrides?: { spacesStatus?: number; payload?: unknown }): void {
   mockedRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
-    if (method === 'GET' && path === 'memory/embedding/spaces') {
+    if (method === 'GET' && path === 'knowledge/embeddings/spaces') {
       if (overrides?.spacesStatus === 503) {
         throw Object.assign(new Error('请求失败（HTTP 503）'), { status: 503 })
       }
@@ -112,7 +112,7 @@ function mockBackend(overrides?: { spacesStatus?: number; payload?: unknown }): 
     if (method === 'GET' && path === 'config/rerank') {
       return { enabled: true }
     }
-    if (method === 'POST' && path === 'memory/embedding/spaces') {
+    if (method === 'POST' && path === 'knowledge/embeddings/spaces') {
       return {
         job_id: 'job_new',
         space_id: 'vsp_new',
@@ -123,10 +123,10 @@ function mockBackend(overrides?: { spacesStatus?: number; payload?: unknown }): 
         requested: body,
       }
     }
-    if (method === 'POST' && path === 'memory/embedding/spaces/vsp_d/switch') {
+    if (method === 'POST' && path === 'knowledge/embeddings/spaces/vsp_d/switch') {
       return { active_space_id: 'vsp_d', space: spacesPayload.spaces[3], embedded: 0 }
     }
-    if (method === 'POST' && path === 'memory/embedding/jobs/job_c/retry') {
+    if (method === 'POST' && path === 'knowledge/embeddings/jobs/job_c/retry') {
       return { job_id: 'job_c', space_id: 'vsp_c', status: 'queued', processed: 0, total: 4, error: null }
     }
     if (method === 'PUT' && path === 'config/rerank') {
@@ -142,7 +142,7 @@ describe('EmbeddingSpacesCard', () => {
     const { host } = mountCard()
     await flush()
 
-    expect(mockedRequest).toHaveBeenCalledWith('GET', 'memory/embedding/spaces')
+    expect(mockedRequest).toHaveBeenCalledWith('GET', 'knowledge/embeddings/spaces')
     expect(mockedRequest).toHaveBeenCalledWith('GET', 'config/rerank')
     const text = host.textContent ?? ''
     expect(text).toContain('当前激活')
@@ -207,7 +207,7 @@ describe('EmbeddingSpacesCard', () => {
     await flush()
 
     const buildCall = mockedRequest.mock.calls.find(
-      (call) => call[0] === 'POST' && call[1] === 'memory/embedding/spaces',
+      (call) => call[0] === 'POST' && call[1] === 'knowledge/embeddings/spaces',
     )
     expect(buildCall?.[2]).toEqual(expect.objectContaining({
       provider: 'fake',
@@ -222,7 +222,7 @@ describe('EmbeddingSpacesCard', () => {
     await flush()
     expect(mockedRequest).toHaveBeenCalledWith(
       'POST',
-      'memory/embedding/spaces/vsp_d/switch',
+      'knowledge/embeddings/spaces/vsp_d/switch',
     )
 
     const retryButton = host.querySelector(
@@ -232,7 +232,7 @@ describe('EmbeddingSpacesCard', () => {
     await flush()
     expect(mockedRequest).toHaveBeenCalledWith(
       'POST',
-      'memory/embedding/jobs/job_c/retry',
+      'knowledge/embeddings/jobs/job_c/retry',
     )
   })
 
@@ -249,7 +249,7 @@ describe('EmbeddingSpacesCard', () => {
     expect(mockedRequest).toHaveBeenCalledWith('PUT', 'config/rerank', { enabled: false })
     expect(
       mockedRequest.mock.calls.some(
-        (call) => call[0] === 'POST' && call[1] === 'memory/embedding/spaces',
+        (call) => call[0] === 'POST' && call[1] === 'knowledge/embeddings/spaces',
       ),
     ).toBe(false)
   })

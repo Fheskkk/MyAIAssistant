@@ -1,16 +1,20 @@
 <script setup lang="ts">
 /**
- * SettingsMonitorPage（settings/monitor）——后台监测页。
+ * SettingsMonitorPage（settings/monitor）——唯一的观测入口（A7 合并后）。
  *
- * 五块只读面板，各自独立三态（约定：loading-skeleton 骨架 / empty-state 空态 /
- * ErrorBanner 错误条——单块失败不连坐其余块）：
- * - 事件流统计：GET /monitor/eventstream（按天分桶条形图 + 类型分布表 + 体积）；
- * - 投影状态：GET /monitor/projections（位点/落后水位/快照物化/意图水位/节流最近放行）；
- * - 提炼健康度：GET /monitor/refine（各管道最近落账/产出量/未销账意图/任务裁决分布）；
- * - LLM 计量：GET /monitor/llm?window=24h|7d（按角色/模型表 + 时延分桶图）；
- * - 主动性：GET /monitor/proactive（reason code 分布图 + 判定时间线；未开启 = 诚实标注）。
- * - 语音：GET /monitor/speech（speech_calls.jsonl 最近 N 条：TTS/ASR
- *   首响 p50/p90、降级率、按 mode 计数）。失败只在块内弱提示（观测增强面，不计入五块错误条）。
+ * 原侧栏「观测看板」与「设置 → 后台监测」合并到这里：/observability 重定向到本页，
+ * 「定时任务最近运行」区块并入。全部区块只读、只发 GET，各自独立三态
+ * （loading-skeleton 骨架 / empty-state 空态 / ErrorBanner 错误条——单块失败不连坐其余块）：
+ * - 存储服务：GET /monitor/storage（连接信息与资产目录）；
+ * - 事件记录：GET /monitor/eventstream（按天分桶条形图 + 类型分布表 + 体积）；
+ * - 后台同步进度：GET /monitor/projections（位点/落后水位/快照物化/意图水位/节流最近放行）；
+ * - 提炼进度：GET /monitor/refine/status（自动同步的运行状态镜像）；
+ * - 提炼产出：GET /monitor/refine（各管道最近落账/产出量/未销账意图/任务裁决分布）；
+ * - 定时任务最近运行：GET /monitor/tasks（触发时间/状态/预算/模型/结果引用）；
+ * - 模型调用：GET /monitor/llm?window=24h|7d（按角色/模型表 + 时延分桶图）；
+ * - 主动关怀：GET /monitor/proactive（reason code 分布图 + 判定时间线；未开启 = 诚实标注）；
+ * - 语音质量：GET /monitor/speech（speech_calls.jsonl 最近 N 条：首响 p50/p90、降级率、按 mode 计数）。
+ * 失败只在块内弱提示（观测增强面）。
  * 刷新 = 进页拉取 + 手动「刷新」钮（v1 不轮询——实时推送）。图表 = MiniBarChart
  * 零依赖自绘。本页零写面：只发 GET。
  */
@@ -130,7 +134,27 @@ interface CancelView {
   last_generation: number | null
 }
 
-type BlockKey = 'eventstream' | 'projections' | 'refine' | 'llm' | 'proactive' | 'speech'
+interface TaskRun {
+  ts: string
+  triggered_at?: string | null
+  fire_at?: string | null
+  intention_ref?: string | null
+  state?: string | null
+  verdict?: string | null
+  rounds_used?: number | null
+  max_rounds?: number | null
+  model?: string | null
+  result_ref?: string | null
+  duration_ms?: number | null
+  reason?: string | null
+}
+interface TasksBody {
+  total: number
+  runs: TaskRun[]
+  source_present?: boolean
+}
+
+type BlockKey = 'eventstream' | 'projections' | 'refine' | 'tasks' | 'llm' | 'proactive' | 'speech'
 
 interface BlockState<T> {
   loading: boolean
@@ -145,6 +169,7 @@ function block<T>(): BlockState<T> {
 const es = block<EventstreamBody>()
 const pj = block<ProjectionsBody>()
 const rf = block<RefineBody>()
+const tk = block<TasksBody>()
 const lm = block<LlmBody>()
 const pa = block<ProactiveBody>()
 const sp = block<SpeechBody>()
@@ -168,6 +193,7 @@ const LOADERS: Record<BlockKey, () => Promise<void>> = {
   eventstream: () => load(es, 'monitor/eventstream'),
   projections: () => load(pj, 'monitor/projections'),
   refine: () => load(rf, 'monitor/refine'),
+  tasks: () => load(tk, 'monitor/tasks'),
   llm: () => load(lm, `monitor/llm?window=${llmWindow.value}`),
   proactive: () => load(pa, 'monitor/proactive'),
   speech: () => load(sp, 'monitor/speech'),
@@ -242,6 +268,23 @@ const refineEmpty = computed(
   () => rf.data !== null && pipelineRows.value.every(([, p]) => p.outputs_total === 0),
 )
 
+// ── 定时任务最近运行（原观测看板块，A7 并入） ──
+const TASK_STATE_LABELS: Record<string, string> = {
+  running: '运行中',
+  completed: '已完成',
+  skipped: '已跳过',
+  degraded: '降级',
+}
+const taskRuns = computed(() => tk.data?.runs ?? [])
+function taskStateLabel(run: TaskRun): string {
+  const key = run.state ?? run.verdict ?? ''
+  return TASK_STATE_LABELS[key] ?? (key || '未知')
+}
+function taskBudgetLabel(run: TaskRun): string {
+  const used = run.rounds_used ?? 0
+  return run.max_rounds == null ? `${used}/—` : `${used}/${run.max_rounds}`
+}
+
 // ── 提炼运行状态（自动同步，与顶栏徽标共享单例轮询） ──
 const RUNTIME_LABELS: Record<string, string> = {
   soul: '灵魂提炼',
@@ -290,7 +333,7 @@ onUnmounted(unsubscribeRefineStatus)
   <div class="settings-page-body monitor-page" data-testid="monitor-page">
     <div class="settings-section">
       <div class="flex items-center justify-between mb-3">
-        <div class="text-xs text-slate-500">只读投影 · 提炼运行状态自动同步 · 其余由事件流/状态位点/遥测日志现算，手动刷新</div>
+        <div class="text-xs text-slate-500">这里都是本机的真实运行数据（只读）：提炼状态自动同步，其余点「刷新」更新。</div>
         <button
           type="button"
           class="send-btn"
@@ -307,7 +350,7 @@ onUnmounted(unsubscribeRefineStatus)
 
       <!-- ── 事件流统计 ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-eventstream">
-        <div class="text-sm font-semibold text-slate-200 mb-2">事件流统计</div>
+        <div class="text-sm font-semibold text-slate-200 mb-2">事件记录</div>
         <ErrorBanner :message="es.error" />
         <div v-if="es.loading && !es.data" class="loading-skeleton" aria-hidden="true">
           <div class="loading-skeleton-bar"></div>
@@ -336,7 +379,7 @@ onUnmounted(unsubscribeRefineStatus)
 
       <!-- ── 投影状态 ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-projections">
-        <div class="text-sm font-semibold text-slate-200 mb-2">投影状态</div>
+        <div class="text-sm font-semibold text-slate-200 mb-2">后台同步进度</div>
         <ErrorBanner :message="pj.error" />
         <div v-if="pj.loading && !pj.data" class="loading-skeleton" aria-hidden="true">
           <div class="loading-skeleton-line"></div>
@@ -381,7 +424,7 @@ onUnmounted(unsubscribeRefineStatus)
       <!-- ── 提炼运行状态（自动同步） ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-refine-runtime">
         <div class="flex items-center justify-between mb-2">
-          <div class="text-sm font-semibold text-slate-200">提炼运行状态</div>
+          <div class="text-sm font-semibold text-slate-200">提炼进度</div>
           <div class="text-xs text-slate-500">
             自动同步<span v-if="refineStatus?.nightly_at"> · 夜间 {{ refineStatus.nightly_at }}</span>
           </div>
@@ -420,7 +463,7 @@ onUnmounted(unsubscribeRefineStatus)
 
       <!-- ── 提炼健康度 ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-refine">
-        <div class="text-sm font-semibold text-slate-200 mb-2">提炼健康度</div>
+        <div class="text-sm font-semibold text-slate-200 mb-2">提炼产出</div>
         <ErrorBanner :message="rf.error" />
         <div v-if="rf.loading && !rf.data" class="loading-skeleton" aria-hidden="true">
           <div class="loading-skeleton-line"></div>
@@ -448,10 +491,56 @@ onUnmounted(unsubscribeRefineStatus)
         <div v-else-if="rf.data" class="empty-state" data-testid="monitor-rf-empty">提炼链尚无落账——夜间提炼跑过之后这里会有记录。</div>
       </section>
 
+      <!-- ── 定时任务最近运行（原观测看板块，A7 并入） ── -->
+      <section class="memory-card mb-3" data-testid="tasks-section">
+        <div class="text-sm font-semibold text-slate-200 mb-2">定时任务最近运行</div>
+        <ErrorBanner :message="tk.error" />
+        <div v-if="tk.loading && !tk.data" class="loading-skeleton" data-testid="tasks-loading" aria-hidden="true">
+          <div class="loading-skeleton-line"></div>
+          <div class="loading-skeleton-line"></div>
+        </div>
+        <template v-else-if="taskRuns.length">
+          <div
+            class="session-row header"
+            style="grid-template-columns: 150px 1.2fr 80px 70px 110px 1.3fr 80px"
+          >
+            <div>触发时间</div>
+            <div>意图</div>
+            <div>状态</div>
+            <div>轮次/预算</div>
+            <div>模型</div>
+            <div>结果引用</div>
+            <div>耗时</div>
+          </div>
+          <div
+            v-for="(run, index) in taskRuns"
+            :key="`${run.intention_ref ?? 'run'}-${run.ts}-${index}`"
+            class="session-row"
+            data-testid="task-run-row"
+            style="grid-template-columns: 150px 1.2fr 80px 70px 110px 1.3fr 80px"
+          >
+            <div data-testid="task-run-time">{{ fmtTs(run.triggered_at || run.ts) }}</div>
+            <div>{{ run.intention_ref || '—' }}</div>
+            <div data-testid="task-run-state">
+              {{ taskStateLabel(run) }}
+              <div v-if="run.reason" class="text-xs text-slate-500">理由：{{ run.reason }}</div>
+            </div>
+            <div>{{ taskBudgetLabel(run) }}</div>
+            <div>{{ run.model || '—' }}</div>
+            <div data-testid="task-run-result">{{ run.result_ref || '—' }}</div>
+            <div>{{ run.duration_ms == null ? '—' : `${run.duration_ms}ms` }}</div>
+          </div>
+          <div class="text-xs text-slate-500 mt-2">共 {{ tk.data?.total ?? taskRuns.length }} 次裁决（最近优先）</div>
+        </template>
+        <div v-else-if="tk.data" class="empty-state" data-testid="tasks-empty">
+          还没有定时任务运行记录——任务到点执行后，这里会显示触发时间、状态、预算与结果。
+        </div>
+      </section>
+
       <!-- ── LLM 计量 ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-llm">
         <div class="flex items-center justify-between mb-2">
-          <div class="text-sm font-semibold text-slate-200">LLM 计量</div>
+          <div class="text-sm font-semibold text-slate-200">模型调用</div>
           <div class="flex gap-2">
             <button
               v-for="w in (['24h', '7d'] as const)"
@@ -514,7 +603,7 @@ onUnmounted(unsubscribeRefineStatus)
 
       <!-- ── 语音── -->
       <section class="memory-card mb-3" data-testid="monitor-block-speech">
-        <div class="text-sm font-semibold text-slate-200 mb-2">语音</div>
+        <div class="text-sm font-semibold text-slate-200 mb-2">语音质量</div>
         <div v-if="sp.error" class="text-xs monitor-warn mb-2" role="status" data-testid="monitor-speech-error">
           语音遥测暂不可用：{{ sp.error }}
         </div>
@@ -570,7 +659,7 @@ onUnmounted(unsubscribeRefineStatus)
 
       <!-- ── 主动性 ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-proactive">
-        <div class="text-sm font-semibold text-slate-200 mb-2">主动性</div>
+        <div class="text-sm font-semibold text-slate-200 mb-2">主动关怀</div>
         <ErrorBanner :message="pa.error" />
         <div v-if="pa.loading && !pa.data" class="loading-skeleton" aria-hidden="true">
           <div class="loading-skeleton-line"></div>

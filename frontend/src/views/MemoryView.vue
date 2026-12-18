@@ -3,7 +3,7 @@
  * MemoryView（memory）——记忆页。
  *
  * 普通提炼记忆已退场，本页只做状态与授权，不做对话原文搜索：
- * - 对话原文库说明（收录什么/不收录什么）+ GET /memory/status 的
+ * - 对话原文库说明（收录什么/不收录什么）+ GET /recall/status 的
  *   conversation_index 索引状态（键缺席时明确显示「状态不可用」，不展示 0）；
  * - 知识库 AI 访问授权卡（KnowledgeLibraryAccessCard）；
  * - 知识资料页签（KnowledgeFilesCard：上传、处理状态、摘要与删除）。
@@ -30,7 +30,7 @@ const conversationIndexLoaded = ref(false)
 async function loadConversationIndex(): Promise<void> {
   try {
     const body = await apiRequest<{ conversation_index?: ConversationIndexStatus }>(
-      'GET', 'memory/status')
+      'GET', 'recall/status')
     conversationIndex.value = body?.conversation_index ?? null
   } catch {
     conversationIndex.value = null

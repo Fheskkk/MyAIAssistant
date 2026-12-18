@@ -55,7 +55,7 @@ beforeEach(() => {
       return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
     }
     if (path === 'knowledge/access') return ACCESS_VIEW
-    if (path === 'memory/status') {
+    if (path === 'recall/status') {
       return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
     }
     return { documents: [readyDoc] }
@@ -76,7 +76,7 @@ describe('记忆页', () => {
     expect(host.textContent).toContain('已就绪')
   })
 
-  it('展示对话原文库说明与索引状态（来自 GET /memory/status 的 conversation_index）', async () => {
+  it('展示对话原文库说明与索引状态（来自 GET /recall/status 的 conversation_index）', async () => {
     const host = mountPage()
     await flush()
 
@@ -90,7 +90,7 @@ describe('记忆页', () => {
         return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
       }
       if (path === 'knowledge/access') return ACCESS_VIEW
-      if (path === 'memory/status') return {}
+      if (path === 'recall/status') return {}
       return { documents: [readyDoc] }
     })
     const host = mountPage()
@@ -118,7 +118,7 @@ describe('记忆页', () => {
         return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
       }
       if (path === 'knowledge/access') return ACCESS_VIEW
-      if (path === 'memory/status') {
+      if (path === 'recall/status') {
         return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
       }
       return { documents: [readyDoc] }
@@ -146,7 +146,7 @@ describe('记忆页', () => {
         return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
       }
       if (path === 'knowledge/access') return ACCESS_VIEW
-      if (path === 'memory/status') {
+      if (path === 'recall/status') {
         return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
       }
       return { documents: [readyDoc] }
@@ -173,7 +173,7 @@ describe('记忆页', () => {
         return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
       }
       if (path === 'knowledge/access') return ACCESS_VIEW
-      if (path === 'memory/status') {
+      if (path === 'recall/status') {
         return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
       }
       return { documents: [readyDoc] }

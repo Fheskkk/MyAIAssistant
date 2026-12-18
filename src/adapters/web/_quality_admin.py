@@ -8,6 +8,10 @@ knowledge/llm——只做请求校验 + 结果信封。
 客户端面说明：本组端点是内部管理/诊断面（`GET /config/capabilities` 等），
 桌面端与安卓端当前均不调用；设置页的向量空间与精排管理走 `/config/*` 顶层
 端点。保留供运维排查与内部工具使用，不是客户端功能承诺。
+
+A7 命名收口（docs/design/observability.md）：知识向量空间端点的规范路径是
+`/knowledge/embeddings/*`；`/memory/embedding/*` 保留为 deprecated 兼容面
+（同一实现、同一响应形状），至少一个发布周期。
 """
 from __future__ import annotations
 
@@ -55,8 +59,10 @@ def register(app, adapter):
             return JSONResponse({'error': 'probe_failed'}, status_code=503)
 
     # ------------------------------------------- 向量空间生命周期 / 构建作业
-    @app.get('/memory/embedding/spaces')
-    async def embedding_spaces():
+    # A7 命名收口：/knowledge/embeddings/* 是规范路径；/memory/embedding/* 保留为
+    # deprecated 兼容面（同一实现、同一响应形状、同一错误码），至少一个发布周期。
+    # 映射与弃用窗口见 docs/design/observability.md。
+    def spaces_body() -> JSONResponse:
         runner = source('embedding_spaces_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
@@ -65,8 +71,7 @@ def register(app, adapter):
         except Exception:
             return JSONResponse({'error': 'state_unreadable'}, status_code=503)
 
-    @app.post('/memory/embedding/spaces')
-    async def embedding_build(request: Request):
+    async def build_body(request: Request) -> JSONResponse:
         runner = source('embedding_build_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
@@ -77,8 +82,7 @@ def register(app, adapter):
         except Exception:
             return JSONResponse({'error': 'build_failed'}, status_code=503)
 
-    @app.get('/memory/embedding/jobs/{job_id}')
-    async def embedding_job(job_id: str):
+    def job_body(job_id: str) -> JSONResponse:
         runner = source('embedding_job_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
@@ -89,8 +93,7 @@ def register(app, adapter):
         except Exception:
             return JSONResponse({'error': 'state_unreadable'}, status_code=503)
 
-    @app.post('/memory/embedding/spaces/{space_id}/switch')
-    async def embedding_switch(space_id: str):
+    def switch_body(space_id: str) -> JSONResponse:
         runner = source('embedding_switch_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
@@ -103,8 +106,7 @@ def register(app, adapter):
         except Exception:
             return JSONResponse({'error': 'switch_failed'}, status_code=503)
 
-    @app.post('/memory/embedding/jobs/{job_id}/retry')
-    async def embedding_retry(job_id: str):
+    def retry_body(job_id: str) -> JSONResponse:
         runner = source('embedding_retry_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
@@ -116,6 +118,57 @@ def register(app, adapter):
             return JSONResponse({'error': str(exc) or 'not_retryable'}, status_code=400)
         except Exception:
             return JSONResponse({'error': 'retry_failed'}, status_code=503)
+
+    @app.get('/knowledge/embeddings/spaces')
+    async def knowledge_embedding_spaces():
+        """GET /knowledge/embeddings/spaces：向量空间清单（规范路径，A7 起）。"""
+        return spaces_body()
+
+    @app.post('/knowledge/embeddings/spaces')
+    async def knowledge_embedding_build(request: Request):
+        """POST /knowledge/embeddings/spaces：登记/启动向量空间构建作业。"""
+        return await build_body(request)
+
+    @app.get('/knowledge/embeddings/jobs/{job_id}')
+    async def knowledge_embedding_job(job_id: str):
+        """GET /knowledge/embeddings/jobs/{job_id}：构建作业状态。"""
+        return job_body(job_id)
+
+    @app.post('/knowledge/embeddings/spaces/{space_id}/switch')
+    async def knowledge_embedding_switch(space_id: str):
+        """POST /knowledge/embeddings/spaces/{space_id}/switch：切换活动空间。"""
+        return switch_body(space_id)
+
+    @app.post('/knowledge/embeddings/jobs/{job_id}/retry')
+    async def knowledge_embedding_retry(job_id: str):
+        """POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建作业。"""
+        return retry_body(job_id)
+
+    @app.get('/memory/embedding/spaces', deprecated=True)
+    async def embedding_spaces():
+        """GET /memory/embedding/spaces（**deprecated**，A7 起改用
+        /knowledge/embeddings/spaces；同一实现）。"""
+        return spaces_body()
+
+    @app.post('/memory/embedding/spaces', deprecated=True)
+    async def embedding_build(request: Request):
+        """POST /memory/embedding/spaces（**deprecated**，同上）。"""
+        return await build_body(request)
+
+    @app.get('/memory/embedding/jobs/{job_id}', deprecated=True)
+    async def embedding_job(job_id: str):
+        """GET /memory/embedding/jobs/{job_id}（**deprecated**，同上）。"""
+        return job_body(job_id)
+
+    @app.post('/memory/embedding/spaces/{space_id}/switch', deprecated=True)
+    async def embedding_switch(space_id: str):
+        """POST /memory/embedding/spaces/{space_id}/switch（**deprecated**，同上）。"""
+        return switch_body(space_id)
+
+    @app.post('/memory/embedding/jobs/{job_id}/retry', deprecated=True)
+    async def embedding_retry(job_id: str):
+        """POST /memory/embedding/jobs/{job_id}/retry（**deprecated**，同上）。"""
+        return retry_body(job_id)
 
     # ------------------------------------------- 精排独立开关（不触发重嵌）
     @app.get('/config/rerank')

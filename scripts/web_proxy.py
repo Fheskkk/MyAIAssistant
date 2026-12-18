@@ -43,7 +43,7 @@ CORS_HEADERS = "Authorization, Content-Type"
 # /session（会话分配）与 /sessions 互不为前缀，需分别登记。
 API_PREFIXES = ("/chat", "/history", "/session", "/sessions", "/config", "/files", "/mcp", "/stream", "/ws",
                 "/companion", "/audio", "/images", "/assets", "/memory", "/soul", "/monitor",
-                "/tasks", "/identity", "/knowledge")
+                "/tasks", "/identity", "/knowledge", "/recall")
 
 MIME = {".html": "text/html", ".js": "text/javascript", ".css": "text/css",
         ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json"}

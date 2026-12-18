@@ -130,7 +130,7 @@ async function load(): Promise<void> {
   unavailable.value = false
   error.value = ''
   try {
-    const data = await apiRequest<SpacesPayload>('GET', 'memory/embedding/spaces')
+    const data = await apiRequest<SpacesPayload>('GET', 'knowledge/embeddings/spaces')
     payload.value = data
     if (data.rerank) rerank.value = data.rerank
     if (data.remote_egress?.notice) remoteNotice.value = data.remote_egress.notice
@@ -199,7 +199,7 @@ async function startBuild(): Promise<void> {
   busy.value = 'build'
   try {
     // 维度随模型固定：由后端探测，前端不提交 dimensions。
-    const job = await apiRequest<SpaceJob>('POST', 'memory/embedding/spaces', {
+    const job = await apiRequest<SpaceJob>('POST', 'knowledge/embeddings/spaces', {
       provider,
       model,
       batch_size: Number.isInteger(batchSize) && batchSize > 0 ? batchSize : undefined,
@@ -218,7 +218,7 @@ async function switchSpace(spaceId: string): Promise<void> {
   actionError.value = ''
   busy.value = `switch:${spaceId}`
   try {
-    await apiRequest('POST', `memory/embedding/spaces/${encodeURIComponent(spaceId)}/switch`)
+    await apiRequest('POST', `knowledge/embeddings/spaces/${encodeURIComponent(spaceId)}/switch`)
     await load()
   } catch (e) {
     actionError.value = errText(e)
@@ -233,7 +233,7 @@ async function retryJob(jobId: string): Promise<void> {
   busy.value = `retry:${jobId}`
   try {
     const job = await apiRequest<SpaceJob>(
-      'POST', `memory/embedding/jobs/${encodeURIComponent(jobId)}/retry`,
+      'POST', `knowledge/embeddings/jobs/${encodeURIComponent(jobId)}/retry`,
     )
     await load()
     if (job.status === 'queued' || job.status === 'running') schedulePoll()

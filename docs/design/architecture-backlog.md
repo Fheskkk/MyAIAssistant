@@ -41,7 +41,7 @@
 | 4 | 拆 web 适配器 | 未开始 | P1 | 2、3 | 7 |
 | 5 | 拆 kernel | 已完成 | P1 | 4 | 7 |
 | 6 | 时钟拆分与工具家族统一 | 已完成 | P1 | 1、5 | 7、8（部分） |
-| 7 | 观测与 `/memory/*` 收口 | 未开始 | P2 | 4 | 1、3、5、6、8 |
+| 7 | 观测与 `/memory/*` 收口 | 已完成 | P2 | 4 | 1、3、5、6、8 |
 | 8 | AI 自主性改进 | 未开始 | P1 | 3、5、6 | 9、7 |
 | 9 | 知识库/图库产品化 | 未开始 | P2 | 2、8 | 10 |
 | 10 | 四页签/形象页/模型管理 | 未开始 | P2 | 9、7 | 9（部分） |
@@ -318,7 +318,7 @@
 
 - **编号**：A7
 - **名称**：合并观测页面；拆分 `/memory/*` 命名；半成品端点接界面或下线
-- **当前状态**：未开始（现状：观测看板多为占位且与设置→后台监测重复；`/memory/*` 前缀混装对话原文索引、知识向量空间、来源擦除三类；`/memory/sensitive/*` 无界面无文档；`/version` 无客户端消费）
+- **当前状态**：已完成（观测合并为单一入口「设置 → 监测」：原侧栏「观测看板」与 `ObservabilityView.vue` 退场，`/observability` 重定向到 `/settings/monitor`，「定时任务最近运行」并入；区块只保留真实数据，空状态改为用户语言。`/memory/*` 三类能力拆分命名：`GET /recall/status`（对话原文索引）与 `/knowledge/embeddings/*`（知识向量空间）为规范路径，旧 `/memory/status`、`/memory/embedding/*` 在 OpenAPI 标 `deprecated` 并保留一个发布周期；`/memory/sensitive/*` 与 `/config/capabilities*` 标记为内部诊断/运维面，不新增用户入口、不发明删除行为。反代与 SPA 回壳前缀清单同步加入 `/recall`。版本握手已由桌面端消费 `/version`（低于门槛时给出可操作提示）。契约见 `docs/design/observability.md`，路由清单见 `docs/design/api-inventory.md`）
 - **优先级**：P2
 - **开始前依赖**：
   - A4（端点迁移到新 router 后再改名，避免二次搬迁）

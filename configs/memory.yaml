@@ -1,5 +1,9 @@
 # configs/memory.yaml ——共享检索配置出厂默认（精排开关与预算、embedding 批量上限）。
 #
+# 命名说明（A7）：文件名里的 memory 指“共享检索/embedding 配置家族”，与 HTTP 前缀
+# `/memory/*` 无关；A7 已把对话原文索引端点改为 `/recall/status`、知识向量空间端点
+# 改为 `/knowledge/embeddings/*`（旧路径 deprecated 兼容），本配置文件与键名不变。
+#
 # 家族名与文件名均为 memory。本机差异只进覆盖层 memory.local.yaml（gitignored；
 # config_version: 1 的部分覆盖层，retrieval: 段逐键继承本文件）。全部键带出厂默认——
 # 文件缺席/键缺席/值非法一律回落代码内同值默认。

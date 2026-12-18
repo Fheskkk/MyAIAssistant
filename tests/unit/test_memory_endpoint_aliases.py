@@ -1,0 +1,142 @@
+"""A7 命名收口：新旧路径等价、deprecated 标记与内部诊断面行为。
+
+契约见 docs/design/observability.md：
+- `GET /recall/status` 为规范路径，`GET /memory/status` 保留为 deprecated 兼容面；
+- `/knowledge/embeddings/*` 为规范路径，`/memory/embedding/*` 保留为 deprecated 兼容面；
+- `/memory/sensitive/*` 保留为内部诊断/运维面（不新增用户入口、不发明删除行为）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from src.adapters.web import WebAdapter
+
+
+def _client(tmp_path, monkeypatch) -> tuple[WebAdapter, TestClient]:
+    # 无 PG 的事件存储配置：与生产缺省一致（端点照常 200/503，不连库）
+    monkeypatch.setattr("src.storage.pg_event_store.postgres_config", lambda: None)
+    adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue())
+    return adapter, TestClient(adapter.app)
+
+
+# ---------------------------------------------------------------- 对话原文索引
+
+
+def test_recall_status_matches_deprecated_memory_status(tmp_path, monkeypatch):
+    adapter, client = _client(tmp_path, monkeypatch)
+
+    # 未装配数据源：两条路径都返回 {}（键缺席，不伪造 0）
+    assert client.get("/recall/status").json() == {}
+    assert client.get("/memory/status").json() == {}
+
+    status = {"messages": 3, "chunks": 4, "vectors": 4, "pending_messages": False}
+    adapter.conversation_index_source = lambda: dict(status)
+    assert client.get("/recall/status").json() == {"conversation_index": status}
+    assert client.get("/memory/status").json() == client.get("/recall/status").json()
+
+
+def test_recall_status_source_failure_does_not_break_the_endpoint(tmp_path, monkeypatch):
+    adapter, client = _client(tmp_path, monkeypatch)
+
+    def broken():
+        raise RuntimeError("pg down")
+
+    adapter.conversation_index_source = broken
+    for path in ("/recall/status", "/memory/status"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.json() == {}
+
+
+# ---------------------------------------------------------------- 知识向量空间
+
+
+def test_knowledge_embeddings_match_deprecated_memory_embedding_paths(tmp_path, monkeypatch):
+    adapter, client = _client(tmp_path, monkeypatch)
+
+    # 数据源缺席：新旧路径都是声明式 503，错误码一致
+    for old, new in (
+        ("/memory/embedding/spaces", "/knowledge/embeddings/spaces"),
+        ("/memory/embedding/jobs/job_1", "/knowledge/embeddings/jobs/job_1"),
+    ):
+        old_response = client.get(old)
+        new_response = client.get(new)
+        assert old_response.status_code == new_response.status_code == 503
+        assert old_response.json() == new_response.json()
+
+    adapter.embedding_spaces_source = lambda: {"spaces": [{"space_id": "sp_1"}]}
+    adapter.embedding_build_source = lambda payload: {"job_id": "job_1", "payload": payload}
+    adapter.embedding_job_source = lambda job_id: {"job_id": job_id, "status": "done"}
+    adapter.embedding_switch_source = lambda space_id: {"space_id": space_id}
+    adapter.embedding_retry_source = lambda job_id: {"job_id": job_id, "status": "queued"}
+
+    assert client.get("/knowledge/embeddings/spaces").json() == client.get(
+        "/memory/embedding/spaces").json() == {"spaces": [{"space_id": "sp_1"}]}
+    assert client.post("/knowledge/embeddings/spaces", json={"model": "m"}).json() == {
+        "job_id": "job_1", "payload": {"model": "m"}}
+    assert client.get("/knowledge/embeddings/jobs/job_1").json() == {
+        "job_id": "job_1", "status": "done"}
+    assert client.post("/knowledge/embeddings/spaces/sp_1/switch").json() == {
+        "space_id": "sp_1"}
+    assert client.post("/knowledge/embeddings/jobs/job_1/retry").json() == {
+        "job_id": "job_1", "status": "queued"}
+    # 旧路径仍打到同一实现（同一份响应）
+    assert client.get("/memory/embedding/jobs/job_1").json() == {
+        "job_id": "job_1", "status": "done"}
+    assert client.post("/memory/embedding/spaces/sp_1/switch").json() == {
+        "space_id": "sp_1"}
+
+
+# ---------------------------------------------------------------- OpenAPI 标记
+
+
+def test_only_legacy_paths_are_marked_deprecated(tmp_path, monkeypatch):
+    _adapter, client = _client(tmp_path, monkeypatch)
+    paths = client.get("/openapi.json").json()["paths"]
+
+    legacy_ops = [
+        ("/memory/status", "get"),
+        ("/memory/embedding/spaces", "get"),
+        ("/memory/embedding/spaces", "post"),
+        ("/memory/embedding/jobs/{job_id}", "get"),
+        ("/memory/embedding/spaces/{space_id}/switch", "post"),
+        ("/memory/embedding/jobs/{job_id}/retry", "post"),
+    ]
+    for path, method in legacy_ops:
+        assert paths[path][method].get("deprecated") is True, (path, method)
+
+    canonical_ops = [
+        ("/recall/status", "get"),
+        ("/knowledge/embeddings/spaces", "get"),
+        ("/knowledge/embeddings/spaces", "post"),
+        ("/knowledge/embeddings/jobs/{job_id}", "get"),
+        ("/knowledge/embeddings/spaces/{space_id}/switch", "post"),
+        ("/knowledge/embeddings/jobs/{job_id}/retry", "post"),
+    ]
+    for path, method in canonical_ops:
+        assert not paths[path][method].get("deprecated"), (path, method)
+
+
+# ---------------------------------------------------------------- 内部诊断面
+
+
+def test_sensitive_endpoints_stay_internal_without_inventing_deletion(tmp_path, monkeypatch):
+    _adapter, client = _client(tmp_path, monkeypatch)
+
+    # 治理服务未装配：声明式 503，不伪造成功
+    assert client.get("/memory/sensitive/assets").status_code == 503
+    assert client.post("/memory/sensitive/preview", json={}).status_code == 503
+
+    # 物理擦除未启用：始终 409，不冒充已彻底删除
+    erase = client.post("/memory/sensitive/erase", json={})
+    assert erase.status_code == 409
+    assert erase.json() == {"error": "hard_delete_unavailable"}
+
+    # 内部面保留：没有改路径，也没有新增用户入口
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "/memory/sensitive/assets" in paths
+    assert "/privacy/sources/assets" not in paths

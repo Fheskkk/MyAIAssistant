@@ -20,7 +20,6 @@ import CompanionPartsPanelView from '../views/CompanionPartsPanelView.vue'
 import DiaryView from '../views/DiaryView.vue'
 import AccountingView from '../views/AccountingView.vue'
 import MemoryView from '../views/MemoryView.vue'
-import ObservabilityView from '../views/ObservabilityView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import SoulView from '../views/SoulView.vue'
 import SettingsAppearancePage from '../views/settings/SettingsAppearancePage.vue'
@@ -41,7 +40,8 @@ export function createAppRouter() {
       { path: '/diary', name: 'diary', component: DiaryView },
       { path: '/accounting', name: 'accounting', component: AccountingView },
       { path: '/soul', name: 'soul', component: SoulView },
-      { path: '/observability', name: 'observability', component: ObservabilityView },
+      // A7：观测只有一个入口（设置 → 监测）。旧 /observability 深链接重定向过去。
+      { path: '/observability', redirect: '/settings/monitor' },
       // 设置中枢：嵌套 children；子路由名 = settings- 前缀族
       // （App.vue SECTION_BY_ROUTE 名前缀归并的解析面——页签 active 态必须随
       // 路由名解析）。hash 路由冻结面不动。

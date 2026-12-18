@@ -12,6 +12,12 @@
 - handler 只做协议转换：解析请求 → 调用注入的域服务/适配器方法 → 映射成响应。
 - 依赖一律由装配根 `src/main.py` 注入；web 侧不再自装知识面、MCP 桥或灵魂管理服务
   （缺席 = 按表内说明声明式 503）。
+- 新增顶层路由前缀时必须同步两处清单，否则自部署反代/SPA 回壳会把 API 当静态页：
+  `scripts/web_proxy.py` 的 `API_PREFIXES` 与 `src/adapters/web/__init__.py` 的
+  `_API_FIRST_SEGMENTS`（A7 新增 `/recall`）。
+- A7 命名收口：`/recall/status` 与 `/knowledge/embeddings/*` 是规范路径；
+  `/memory/status`、`/memory/embedding/*` 在 OpenAPI 标 `deprecated`，保留一个发布周期，
+  映射见 `docs/design/observability.md`。`/memory/sensitive/*` 为内部诊断/运维面。
 - `GET /openapi.json`、`/docs`、`/redoc` 是 FastAPI 自带面，不在表内。
 
 
@@ -160,26 +166,32 @@
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
-| GET | `/memory/status` | `memory_status` |
+| GET | `/recall/status` | `recall_status` |
+| GET | `/memory/status`（deprecated） | `memory_status` |
 | GET | `/soul/operations/{request_id}` | `status` |
 | GET | `/soul/history` | `history` |
 | GET | `/soul/history/{version}` | `version` |
 | GET | `/config/capabilities` | `capability_status` |
 | POST | `/config/capabilities/probe` | `capability_probe` |
-| GET | `/memory/embedding/spaces` | `embedding_spaces` |
-| POST | `/memory/embedding/spaces` | `embedding_build` |
-| GET | `/memory/embedding/jobs/{job_id}` | `embedding_job` |
-| POST | `/memory/embedding/spaces/{space_id}/switch` | `embedding_switch` |
-| POST | `/memory/embedding/jobs/{job_id}/retry` | `embedding_retry` |
+| GET | `/knowledge/embeddings/spaces` | `knowledge_embedding_spaces` |
+| POST | `/knowledge/embeddings/spaces` | `knowledge_embedding_build` |
+| GET | `/knowledge/embeddings/jobs/{job_id}` | `knowledge_embedding_job` |
+| POST | `/knowledge/embeddings/spaces/{space_id}/switch` | `knowledge_embedding_switch` |
+| POST | `/knowledge/embeddings/jobs/{job_id}/retry` | `knowledge_embedding_retry` |
+| GET | `/memory/embedding/spaces`（deprecated） | `embedding_spaces` |
+| POST | `/memory/embedding/spaces`（deprecated） | `embedding_build` |
+| GET | `/memory/embedding/jobs/{job_id}`（deprecated） | `embedding_job` |
+| POST | `/memory/embedding/spaces/{space_id}/switch`（deprecated） | `embedding_switch` |
+| POST | `/memory/embedding/jobs/{job_id}/retry`（deprecated） | `embedding_retry` |
 | GET | `/config/rerank` | `rerank_status` |
 | PUT | `/config/rerank` | `rerank_update` |
-| POST | `/memory/sensitive/preview` | `preview` |
-| POST | `/memory/sensitive/requests` | `submit` |
-| GET | `/memory/sensitive/requests/{request_id}` | `status` |
-| POST | `/memory/sensitive/requests/{request_id}/retry` | `retry` |
-| POST | `/memory/sensitive/requests/{request_id}/undo` | `undo` |
-| GET | `/memory/sensitive/assets` | `assets` |
-| POST | `/memory/sensitive/erase` | `erase` |
+| POST | `/memory/sensitive/preview`（内部诊断） | `preview` |
+| POST | `/memory/sensitive/requests`（内部诊断） | `submit` |
+| GET | `/memory/sensitive/requests/{request_id}`（内部诊断） | `status` |
+| POST | `/memory/sensitive/requests/{request_id}/retry`（内部诊断） | `retry` |
+| POST | `/memory/sensitive/requests/{request_id}/undo`（内部诊断） | `undo` |
+| GET | `/memory/sensitive/assets`（内部诊断） | `assets` |
+| POST | `/memory/sensitive/erase`（内部诊断，始终 409） | `erase` |
 | PUT | `/config/brand/names` | `put_brand_names` |
 | GET | `/knowledge/access` | `get_knowledge_access` |
 | PUT | `/knowledge/access/{library_id}` | `put_knowledge_access` |
