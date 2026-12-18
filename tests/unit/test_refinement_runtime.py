@@ -30,7 +30,7 @@ def test_refinement_runtime_only_carries_the_soul_pipeline(tmp_path):
         now_fn=lambda: datetime(2026, 12, 13, 9, 0, tzinfo=SHANGHAI))
 
     assert set(vars(runtime)) == {"soul_refiner", "soul_operations", "clock"}
-    assert runtime.clock._soul_refiner is runtime.soul_refiner
+    assert runtime.clock.soul_refiner is runtime.soul_refiner
 
 
 def test_refine_now_runs_the_soul_pipeline_then_the_snapshot_and_nothing_else(

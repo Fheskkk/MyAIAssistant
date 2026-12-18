@@ -1080,15 +1080,11 @@ def test_in_flight_question_stays_in_context_across_many_large_recall_results(
 def _clock(recall_sync=None):
     from src.adapters.clock import Clock
 
-    clock = Clock(
-        SimpleNamespace(root="/nonexistent/recall-clock"), asyncio.Queue(), SimpleNamespace(),
+    # 12:00 不在夜间/周报判定窗；intention_view 缺席 = 提醒驱动零动作。
+    # 原文索引同步是独立驱动，本组用例只关心它的 tick 行为。
+    return Clock(
+        SimpleNamespace(root="/nonexistent/recall-clock"), asyncio.Queue(), None,
         now=lambda: datetime(2026, 12, 13, 12, 0, tzinfo=SHANGHAI), recall_sync=recall_sync)
-
-    async def no_beat():  # 滴答里的 03:33 判定与视图扫描不是本组用例的对象
-        return None
-
-    clock._beat = no_beat
-    return clock
 
 
 def test_clock_runs_recall_sync_in_a_worker_thread_without_blocking_the_heartbeat():
@@ -1106,10 +1102,10 @@ def test_clock_runs_recall_sync_in_a_worker_thread_without_blocking_the_heartbea
         try:
             await asyncio.wait_for(clock.tick(), timeout=2)  # 心跳不等同步完成
             assert await asyncio.to_thread(started.wait, 2)
-            still_running = not clock._recall_task.done()
+            still_running = not clock._recall.task.done()
         finally:
             release.set()
-        await clock._recall_task
+        await clock._recall.task
         return seen, still_running
 
     seen, still_running = asyncio.run(scenario())
@@ -1138,9 +1134,9 @@ def test_clock_does_not_reenter_recall_sync_while_the_previous_run_is_unfinished
             during = len(calls)
         finally:
             release.set()
-        await clock._recall_task
+        await clock._recall.task
         await clock.tick()
-        await clock._recall_task
+        await clock._recall.task
         return during, len(calls)
 
     during, total = asyncio.run(scenario())
@@ -1159,10 +1155,10 @@ def test_clock_recall_sync_failure_is_only_logged_and_retried_on_the_next_tick()
 
         clock = _clock(sync)
         await clock.tick()
-        await clock._recall_task
-        handled = clock._recall_task.exception() is None  # 异常在任务内消化，不外溢
+        await clock._recall.task
+        handled = clock._recall.task.exception() is None  # 异常在任务内消化，不外溢
         await clock.tick()  # 心跳存活，下一滴答重试
-        await clock._recall_task
+        await clock._recall.task
         return handled, len(calls)
 
     messages = []
@@ -1186,10 +1182,10 @@ def test_clock_without_recall_sync_does_nothing_until_the_assembly_root_injects_
 
         clock = _clock(None)
         await clock.tick()
-        untouched = clock._recall_task is None
+        untouched = clock._recall.task is None
         clock.recall_sync = sync  # Clock 由 assembly 构造，装配根在构造后注入
         await clock.tick()
-        await clock._recall_task
+        await clock._recall.task
         return untouched, threads
 
     untouched, threads = asyncio.run(scenario())

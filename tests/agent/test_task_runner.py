@@ -138,10 +138,8 @@ async def _declare_reminder(tmp_path, **intention):
     queue = asyncio.Queue()
     clock = Clock(writer, queue, view, now=lambda: now)
     await clock.tick()
-    if clock._maintenance_task is not None:
-        await clock._maintenance_task
-    if clock._soul_task is not None:
-        await clock._soul_task
+    if clock._soul.task is not None:
+        await clock._soul.task
     reminder = queue.get_nowait()
     return root, writer, view, queue, reminder
 

@@ -6,7 +6,7 @@
 注入 Kernel（工具环）与 ContextBuilder（schema 注入面）；`import src.tools.builtin`
 即完成内置工具注册（@tool 描述与实现同文件）。IntentionView 启动重放重建
 并注入 Kernel，工具往返落账后 rebuild 刷新视图。
-双常驻循环装配——Clock（时钟感官）
+双常驻循环装配——Clock（时钟感官：五个独立驱动循环）
 与 Kernel 共用信箱，03:33 旁路直调灵魂演化管道（soul_refiner 只注入 Clock）；
 EOF 停机哨兵——任一常驻任务退场（stdin
 EOF/异常）即全员收尾，演示前干净停机；事件/对话原文/知识运行时统一使用
@@ -86,7 +86,8 @@ task_llm·guard 缝 / soul_refiner 私有位）+ PUT /config 内存覆盖重放�
 对话原文库接线——_build_recall_runtime 在 embedding 与存储
 配置就绪后装配 store → indexer → retriever → service，并把服务绑给 conversation_search /
 conversation_read 工具；两个工具名随 _dialogue_tool_whitelist 进入主对话执行器白名单。
-索引追平由 clock 心跳后台调用 indexer.sync（clock.recall_sync 注入，非阻塞不重入），
+索引追平由 clock 的原文索引同步驱动调用 indexer.sync（clock.recall_sync 注入，独立
+循环、工作线程执行、非阻塞不重入），
 embedding 热载经 pa_cells["recall_indexer"] 同步换入；/memory/status 经 web 适配器的
 conversation_index_source 出可选键。装配失败只降级（工具返回未接入文案、状态键缺席），
 不阻断启动与对话主链路。`main --reindex-conversations` 手动全量重建索引。
@@ -2894,7 +2895,11 @@ async def _amain() -> None:
         return asyncio.create_task(instance.run(), name="kernel")
 
     def clock_factory(*_mailbox) -> asyncio.Task:
-        """clock 位工厂：共享唯一 IntentionView，提醒只声明 intention_ref。"""
+        """clock 位工厂：共享唯一 IntentionView，提醒只声明 intention_ref。
+
+        时钟由五个独立驱动组成（提醒 / 周日复盘 / 03:33 夜间摄取 / 灵魂演化 /
+        原文索引同步），`Clock.run()` 为每个驱动起一个命名任务；本工厂只负责注入
+        夜间摄取与原文索引同步两个鸭子面并交出组合任务。"""
         clock = refinement_runtime.clock
 
         async def _nightly_ingest_and_diary():
@@ -2917,7 +2922,7 @@ async def _amain() -> None:
                 except Exception as exc:  # noqa: BLE001 — 对账失败不连坐夜间灵魂演化
                     logger.warning("夜间日记索引对账失败（下轮重试）：{!r}", exc)
 
-        clock._ingest_runner = _nightly_ingest_and_diary
+        clock.ingest_runner = _nightly_ingest_and_diary
         if recall_indexer is not None:
             # 对话原文索引后台追平：每个滴答一次（Clock 内部丢线程池、上一轮未完则跳过、
             # 失败只记日志），绝不占用心跳。原文库装配降级 = 不挂。
@@ -3045,7 +3050,7 @@ async def _refine_once() -> None:
     灵魂演化失败原样上抛——维护动作失败要人看见。
     同款收尾（手动档与 03:33 旁路同为唯一合法物化点）：
     演化完成后顺带 write_snapshot（共享 ReplayScanner 收集恢复态；写失败捕获
-    + 日志，不连坐演化管道——快照是顺带产物，与 clock._write_snapshot 同口径）。
+    + 日志，不连坐演化管道——快照是顺带产物，与 `NightlyDriver._write_snapshot` 同口径）。
     """
     _check_runtime_profile()
     _preflight_config_versions()

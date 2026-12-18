@@ -117,8 +117,8 @@ tools）。
 reminder 消费分道（ProactiveConsumer——direct 沿既有链零改动；exec_mode=llm
 **受限 agent 循环**：复用 agent_runner.AgentRunner（budget_unit=
 tool_rounds 独立预算、persist_reply=False 不落 chat 轮），系统提示词代码常量
-冻结（task_runner 模块）、五只读工具白名单（ToolExecutor 自主白名单注入缝，
-写类工具 ok=false 硬拒零触达）、预算三段式
+冻结（task_runner 模块）、只读工具白名单（基础只读 + 知识家族，与主对话同源；
+ToolExecutor 自主白名单注入缝，写类工具 ok=false 硬拒零触达）、预算三段式
 （max_rounds 钳 [2,16] 缺省 8 → 工具轮机械计数 → 达上限注入终态通告收尾）、
 终态契约（首行 "SKIP:" → skip / 全文 = message / 收尾轮非法 → 机械降级推送
 永不静默）。消费终态后 append task_decision（幂等键 = (intention_ref,

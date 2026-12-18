@@ -56,6 +56,7 @@ from src.events import (
 )
 from src.storage import extension as _extension
 from src.storage.reader import iter_events
+from src.tools import families
 from src.tools import registry as registry_unit
 from src.tools import websearch
 from src.tools.registry import (
@@ -796,8 +797,9 @@ _extension.set_file_search_activator(activate_file_search)
 # - "files"：已入库大文件资料域（等价原 file_search，可用 doc_id 限定单文件）。
 # 命中带库/文档定位（doc_id#seq），可直接交给 knowledge_read 续读。
 
-# 两个知识工具名：主对话白名单与接力执行环共用（main._dialogue_tool_whitelist）。
-KNOWLEDGE_TOOL_NAMES = frozenset({"knowledge_search", "knowledge_read"})
+# 两个知识工具名：主对话白名单与任务执行体白名单共用（单一来源
+# src/tools/families.py；file_search 兼容别名见该模块 KNOWLEDGE_COMPAT_ALIAS_NAMES）。
+KNOWLEDGE_TOOL_NAMES = families.KNOWLEDGE_TOOL_NAMES
 
 # knowledge_search 的检索域（schema enum 与判定的单一来源）
 KNOWLEDGE_SEARCH_SCOPES = ("libraries", "files")

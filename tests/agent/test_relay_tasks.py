@@ -885,8 +885,13 @@ def test_scheduled_task_ring_tool_surface_is_exactly_the_autonomous_whitelist(
 
     kernel, _storage = _real_relay_kernel()
 
+    # 接口契约：基础只读四件 + 知识家族（与主对话同源同形，差异只在是否直调）。
+    assert task_runner.AUTONOMOUS_BASE_TOOL_NAMES == frozenset({
+        "web_search", "read_file", "list_files", "intention_list",
+    })
     assert task_runner.AUTONOMOUS_TOOL_WHITELIST == frozenset({
-        "web_search", "read_file", "list_files", "file_search", "intention_list",
+        "web_search", "read_file", "list_files", "intention_list",
+        "knowledge_search", "knowledge_read", "file_search",
     })
     exposed = {schema.name for schema in kernel._task_tools().render_schemas()}
     assert exposed == task_runner.AUTONOMOUS_TOOL_WHITELIST

@@ -94,6 +94,6 @@ proactive 编排 ──判定在编排位──► ProactiveConsumer.deliver(dec
 ## 6. 不在 A5 范围
 
 - 时钟拆分（提醒、夜间摄取、灵魂演化、原文索引同步各自独立）与工具家族统一 →
-  A6；
+  A6（已完成，见 `docs/design/schedulers.md`）；
 - 主动消息回流用户会话、直调预算自适应 → A8；
 - 不改接口契约、不改数据库、不改用户可见行为。

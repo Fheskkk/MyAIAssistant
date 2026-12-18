@@ -116,9 +116,10 @@ class TaskRing:
         return None
 
     def tools(self):
-        """自主白名单 ToolExecutor（懒建单例）：whitelist=五只读工具硬编码冻结
-        （红线——写类工具零放行）；缺省面（对话轮 executor）零行为差。
-        白名单外调用在 execute 内 ok=false 硬拒（结果回模型并留 tool_result）。
+        """自主白名单 ToolExecutor（懒建单例）：whitelist=只读白名单（基础只读 +
+        知识家族，来源 task_runner.AUTONOMOUS_TOOL_WHITELIST；红线——写类工具零放行）。
+        缺省面（对话轮 executor）零行为差。白名单外调用在 execute 内 ok=false 硬拒
+        （结果回模型并留 tool_result）。
 
         roots/base/access_policy 必须继承主执行器（对话轮 executor）：每个执行器
         在 execute() 期间读自己构造时记下的文件作用域（registry.current_file_scope），
