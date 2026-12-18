@@ -160,7 +160,11 @@ class Handler(BaseHTTPRequestHandler):
             if scenario == "long":
                 rows = documents(count=120)
                 return self._json({"documents": rows, "count": len(rows)})
-            return self._json({"documents": documents(), "count": len(documents())})
+            rows = documents()
+            if scenario == "old-server":
+                # 模拟旧服务端：不带 updated_at（桌面应只在此时提示字段缺失）
+                rows = [{k: v for k, v in row.items() if k != "updated_at"} for row in rows]
+            return self._json({"documents": rows, "count": len(rows)})
         if path == "/knowledge/libraries/gallery/storage":
             if scenario == "partial":
                 return self._json({"error": "pg_failed", "detail": "假后端：图库占用失败"}, 503)

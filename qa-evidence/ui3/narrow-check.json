@@ -1,0 +1,5 @@
+{
+  "confirmAt940": "{\"wrapLeft\":257,\"wrapRight\":899,\"wrapClient\":640,\"wrapScroll\":640,\"buttons\":[{\"text\":\"详情\",\"left\":791,\"right\":833,\"top\":1023},{\"text\":\"确认删除\",\"left\":791,\"right\":857,\"top\":1055},{\"text\":\"取消\",\"left\":791,\"right\":833,\"top\":1087}],\"allInside\":true,\"rowHeight\":107}",
+  "oldServerAt940": "{\"note\":\"当前服务端未返回更新时间，列内显示「—」；列表按入库时间倒序。\",\"firstTimeCell\":\"—\"}",
+  "newServerAt940": "{\"note\":null,\"firstTimeCell\":\"2026-12-18 21:00\"}"
+}

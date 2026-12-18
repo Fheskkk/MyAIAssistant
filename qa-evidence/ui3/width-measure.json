@@ -1,0 +1,6 @@
+{
+  "940": "{\"viewport\":940,\"wrapClient\":640,\"wrapScroll\":640,\"overflowX\":\"auto\",\"wrapRight\":899,\"buttonRight\":879,\"buttonWidth\":42,\"buttonFullyVisible\":true,\"headX\":258,\"bodyX\":258,\"headW\":154,\"bodyW\":154,\"rows\":6,\"docLabel\":\"知识文档（已入库） | 6件 | 只统计已就绪的资料（失败的不计入）；不含日记与图库\",\"updatedNote\":null}",
+  "1024": "{\"viewport\":1024,\"wrapClient\":724,\"wrapScroll\":724,\"overflowX\":\"auto\",\"wrapRight\":983,\"buttonRight\":948,\"buttonWidth\":42,\"buttonFullyVisible\":true,\"headX\":258,\"bodyX\":258,\"headW\":174,\"bodyW\":174,\"rows\":6,\"docLabel\":\"知识文档（已入库） | 6件 | 只统计已就绪的资料（失败的不计入）；不含日记与图库\",\"updatedNote\":null}",
+  "1280": "{\"viewport\":1280,\"wrapClient\":980,\"wrapScroll\":980,\"overflowX\":\"auto\",\"wrapRight\":1239,\"buttonRight\":1217,\"buttonWidth\":46,\"buttonFullyVisible\":true,\"headX\":258,\"bodyX\":258,\"headW\":294,\"bodyW\":294,\"rows\":6,\"docLabel\":\"知识文档（已入库） | 6件 | 只统计已就绪的资料（失败的不计入）；不含日记与图库\",\"updatedNote\":null}",
+  "1440": "{\"viewport\":1440,\"wrapClient\":1140,\"wrapScroll\":1140,\"overflowX\":\"auto\",\"wrapRight\":1399,\"buttonRight\":1356,\"buttonWidth\":46,\"buttonFullyVisible\":true,\"headX\":258,\"bodyX\":258,\"headW\":342,\"bodyW\":342,\"rows\":6,\"docLabel\":\"知识文档（已入库） | 6件 | 只统计已就绪的资料（失败的不计入）；不含日记与图库\",\"updatedNote\":null}"
+}

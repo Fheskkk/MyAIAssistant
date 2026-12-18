@@ -310,12 +310,12 @@ onMounted(() => {
           </article>
 
           <article class="stat-card" data-testid="stat-documents">
-            <div class="stat-label">知识文档</div>
+            <div class="stat-label">知识文档（已入库）</div>
             <div v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</div>
             <div v-else class="stat-value">
               {{ formatNumber(aggregate.documents) }}<span class="stat-unit">件</span>
             </div>
-            <div class="stat-sub">不含日记与图库</div>
+            <div class="stat-sub">只统计已就绪的资料（失败的不计入）；不含日记与图库</div>
           </article>
 
           <article class="stat-card" data-testid="stat-chunks">

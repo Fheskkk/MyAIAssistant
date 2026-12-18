@@ -141,9 +141,11 @@ describe('记忆页数字卡', () => {
     expect(host.querySelectorAll('[data-testid="memory-overview"] .stat-card')).toHaveLength(5)
     // 对话原文：messages=42（不是切块数）
     expect(statValue(host, 'conversation-index-stats')).toContain('42')
-    // 知识文档：只汇总普通库 2+3，不含日记 100 与图库 40
+    // 知识文档：只汇总普通库 2+3，不含日记 100 与图库 40；标明是「已入库」口径
     expect(statValue(host, 'stat-documents')).toContain('5')
     expect(statValue(host, 'stat-documents')).not.toContain('105')
+    expect(statValue(host, 'stat-documents')).toContain('已入库')
+    expect(statValue(host, 'stat-documents')).toContain('只统计已就绪的资料')
     // 片段/向量：9+7 / 8+7
     expect(statValue(host, 'stat-chunks')).toContain('16')
     expect(statValue(host, 'stat-chunks')).toContain('15')

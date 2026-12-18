@@ -86,6 +86,39 @@ describe('KnowledgeFilesTable', () => {
     // 接口未提供 updated_at：如实显示「—」，不拿入库时间冒充。
     expect(row.textContent).toContain('—')
     expect(row.textContent).toContain('已就绪')
+    // 只在真的有缺失时提示（旧服务端），不写死一句旧文案。
+    expect(host.querySelector('[data-testid="files-updated-note"]')?.textContent)
+      .toContain('当前服务端未返回更新时间')
+  })
+
+  it('服务端返回 updated_at 时显示真实时间，且不再提示字段缺失', async () => {
+    mockedRequest.mockImplementation(async () => ({
+      documents: [doc({
+        updated_at: '2026-12-02T09:30:00+08:00',
+        created_at: '2026-11-24T00:00:00+08:00',
+      })],
+    }))
+    const { host } = mountTable()
+    await flush()
+
+    const row = rows(host)[0]
+    expect(row.textContent).toContain('2026-12-02')
+    expect(row.textContent).not.toContain('—')
+    expect(host.querySelector('[data-testid="files-updated-note"]')).toBeNull()
+  })
+
+  it('部分资料缺 updated_at 时只提示缺失的条数', async () => {
+    mockedRequest.mockImplementation(async () => ({
+      documents: [
+        doc({ doc_id: 'k1', filename: 'a.md', updated_at: '2026-12-02T09:30:00+08:00' }),
+        doc({ doc_id: 'k2', filename: 'b.md' }),
+      ],
+    }))
+    const { host } = mountTable()
+    await flush()
+
+    expect(host.querySelector('[data-testid="files-updated-note"]')?.textContent)
+      .toContain('有 1 件资料没有更新时间')
   })
 
   it('日记与图库条目永远不进普通资料表（服务端漏过滤时前端双保险）', async () => {

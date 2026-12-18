@@ -85,16 +85,17 @@ index 80680ff..a40d852 100644
  
  * 变更内容：首次发布。安卓客户端提供对话、语音通话、账本与基础设置，支持应用锁、桌面小部件与应用内更新。
 diff --git a/docs/changelogs/pc.md b/docs/changelogs/pc.md
-index 1afa316..ab162fd 100644
+index 1afa316..cd5482b 100644
 --- a/docs/changelogs/pc.md
 +++ b/docs/changelogs/pc.md
-@@ -1,5 +1,56 @@
+@@ -1,5 +1,57 @@
  # PC 桌面端发布说明
  
 +## 未发布（0.10.0 之后）
 +
-+* 变更内容（UI3）：记忆页改为「数字卡 + 资料表格」——顶部五张数字卡：对话原文条数（`GET /recall/status` 的 `conversation_index.messages`，附切块/向量与「有新消息待处理」）、知识文档件数、片段/向量数、待补/失败数（逐库 `index` 汇总，口径不含日记与图库）、存储占用（知识资料原件大小 + 图库在架与最近删除）。接口不可用或字段缺席一律显示「状态不可用」，不用 0 冒充；只有一部分来源失败时显示「部分数据暂时不可用」横幅并可重试，全部失败时给出整页失败态与重试。
-+* 变更内容（UI3）：知识资料改为表格——列：文件名、所属库、类型、大小、更新时间、索引状态（附 chunk 段数）；支持按库筛选；内置日记与图库条目永不进表；超过 50 条只显示前 50 条并写明「共 N 条」，可继续展开；空、加载中、失败可重试、部分失败（有资料处理失败）、无筛选结果五种状态都有明确文案，不用假数据。
++* 变更内容（UI3）：记忆页改为「数字卡 + 资料表格」——顶部五张数字卡：对话原文条数（`GET /recall/status` 的 `conversation_index.messages`，附切块/向量与「有新消息待处理」）、知识文档（已入库）件数（只统计已就绪资料，索引失败的不计入，避免与资料表条数对不上）、片段/向量数、待补/失败数（逐库 `index` 汇总，口径不含日记与图库）、存储占用（知识资料原件大小 + 图库在架与最近删除）。接口不可用或字段缺席一律显示「状态不可用」，不用 0 冒充；只有一部分来源失败时显示「部分数据暂时不可用」横幅并可重试，全部失败时给出整页失败态与重试。
++* 变更内容（UI3）：知识资料改为表格——列：文件名、所属库、类型、大小、更新时间、索引状态（附 chunk 段数）；支持按库筛选；内置日记与图库条目永不进表；超过 50 条只显示前 50 条并写明「共 N 条」，可继续展开；空、加载中、失败可重试、部分失败（有资料处理失败）、无筛选结果五种状态都有明确文案，不用假数据。窗口收窄（940/1024）时操作列按钮自动换行、表格容器可横向滚动兜底，操作按钮不会被裁切；表头与内容列宽一致。
++* 变更内容（UI3）：表尾的更新时间说明只在资料确实缺 `updated_at` 时出现（旧的「服务端暂未返回该字段」固定文案已移除），连新服务端时不再前后矛盾。
 +* 变更内容（UI3）：图库与日记作为独立入口卡链到既有页面（`/gallery`、`/diary`），不重做一套；知识库管理卡与知识库 AI 访问授权卡保留。
 +* 变更内容（UI3）：旧「知识资料」卡的上传/摘要/删除并入新表格——上传仍可选归属库，行内提供「详情（摘要）」「删除（二次确认）」，功能不减少。
 +* 是否不兼容：否。只增不改 HTTP 契约；服务端资料列表新增 `updated_at`（只增键），旧客户端忽略该键。图库、知识库管理、日记、设置→模型、搜索、消息操作行、侧栏导航全部保留。
@@ -10680,7 +10681,7 @@ index b40dfd1..0000000
 -  </section>
 -</template>
 diff --git a/frontend/src/views/MemoryView.vue b/frontend/src/views/MemoryView.vue
-index ca6b52b..509bcf0 100644
+index ca6b52b..5906220 100644
 --- a/frontend/src/views/MemoryView.vue
 +++ b/frontend/src/views/MemoryView.vue
 @@ -1,18 +1,29 @@
@@ -11032,12 +11033,12 @@ index ca6b52b..509bcf0 100644
 +          </article>
 +
 +          <article class="stat-card" data-testid="stat-documents">
-+            <div class="stat-label">知识文档</div>
++            <div class="stat-label">知识文档（已入库）</div>
 +            <div v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</div>
 +            <div v-else class="stat-value">
 +              {{ formatNumber(aggregate.documents) }}<span class="stat-unit">件</span>
 +            </div>
-+            <div class="stat-sub">不含日记与图库</div>
++            <div class="stat-sub">只统计已就绪的资料（失败的不计入）；不含日记与图库</div>
 +          </article>
 +
 +          <article class="stat-card" data-testid="stat-chunks">
@@ -12039,10 +12040,10 @@ index ed9d199..0000000
 -</style>
 diff --git a/frontend/src/views/settings/KnowledgeFilesTable.vue b/frontend/src/views/settings/KnowledgeFilesTable.vue
 new file mode 100644
-index 0000000..9e474c6
+index 0000000..90062c3
 --- /dev/null
 +++ b/frontend/src/views/settings/KnowledgeFilesTable.vue
-@@ -0,0 +1,641 @@
+@@ -0,0 +1,679 @@
 +<script setup lang="ts">
 +/**
 + * KnowledgeFilesTable —— 记忆页的「知识资料」表格。
@@ -12143,6 +12144,11 @@ index 0000000..9e474c6
 +const failedCount = computed(
 +  () => visibleDocuments.value.filter((doc) => doc.status === 'failed').length)
 +const truncated = computed(() => visibleDocuments.value.length > shownDocuments.value.length)
++/** 更新时间缺失只可能来自旧服务端：只有真的有「—」时才提示，不写死一句旧文案。 */
++const missingUpdatedAt = computed(() =>
++  visibleDocuments.value.filter((doc) => !doc.updated_at).length)
++const allUpdatedAtMissing = computed(() =>
++  visibleDocuments.value.length > 0 && missingUpdatedAt.value === visibleDocuments.value.length)
 +
 +const isEmpty = computed(
 +  () => loaded.value && !listError.value && documents.value.length === 0)
@@ -12475,28 +12481,30 @@ index 0000000..9e474c6
 +                <span v-if="doc.chunk_count != null" class="chunk-hint">{{ doc.chunk_count }} 段</span>
 +              </td>
 +              <td class="col-act">
-+                <button type="button" class="btn-sm" @click="openSummary(doc.doc_id)">详情</button>
-+                <template v-if="pendingDelete === doc.doc_id">
++                <div class="row-actions">
++                  <button type="button" class="btn-sm" @click="openSummary(doc.doc_id)">详情</button>
++                  <template v-if="pendingDelete === doc.doc_id">
++                    <button
++                      type="button"
++                      class="btn-sm"
++                      data-testid="knowledge-delete-confirm"
++                      :disabled="deleting === doc.doc_id"
++                      @click="confirmDelete"
++                    >
++                      {{ deleting === doc.doc_id ? '删除中…' : '确认删除' }}
++                    </button>
++                    <button type="button" class="btn-sm" @click="cancelDelete">取消</button>
++                  </template>
 +                  <button
++                    v-else
 +                    type="button"
 +                    class="btn-sm"
-+                    data-testid="knowledge-delete-confirm"
-+                    :disabled="deleting === doc.doc_id"
-+                    @click="confirmDelete"
++                    data-testid="knowledge-delete-request"
++                    @click="requestDelete(doc.doc_id)"
 +                  >
-+                    {{ deleting === doc.doc_id ? '删除中…' : '确认删除' }}
++                    删除
 +                  </button>
-+                  <button type="button" class="btn-sm" @click="cancelDelete">取消</button>
-+                </template>
-+                <button
-+                  v-else
-+                  type="button"
-+                  class="btn-sm"
-+                  data-testid="knowledge-delete-request"
-+                  @click="requestDelete(doc.doc_id)"
-+                >
-+                  删除
-+                </button>
++                </div>
 +              </td>
 +            </tr>
 +          </tbody>
@@ -12508,8 +12516,18 @@ index 0000000..9e474c6
 +          再显示 {{ PAGE_SIZE }} 条
 +        </button>
 +      </div>
-+      <div class="files-foot-note">
-+        更新时间：服务端资料接口暂未返回该字段，列内显示「—」；列表按入库时间倒序。
++      <div
++        v-if="missingUpdatedAt"
++        class="files-foot-note"
++        data-testid="files-updated-note"
++      >
++        <template v-if="allUpdatedAtMissing">
++          当前服务端未返回更新时间，列内显示「—」；列表按入库时间倒序。
++        </template>
++        <template v-else>
++          有 {{ missingUpdatedAt }} 件资料没有更新时间（服务端未返回该字段），列内显示「—」；
++          列表按入库时间倒序。
++        </template>
 +      </div>
 +    </template>
 +
@@ -12597,10 +12615,13 @@ index 0000000..9e474c6
 +.files-table-wrap {
 +  border: 1px solid var(--border-soft);
 +  border-radius: 8px;
-+  overflow: hidden;
++  /* 窄窗兜底：表格有最小宽度，容器可横向滚动；正常宽度下不出现滚动条。 */
++  overflow-x: auto;
++  overflow-y: hidden;
 +}
 +.files-table {
 +  width: 100%;
++  min-width: 560px;
 +  border-collapse: collapse;
 +  font-size: 12px;
 +  table-layout: fixed;
@@ -12647,8 +12668,13 @@ index 0000000..9e474c6
 +  white-space: nowrap;
 +}
 +.chunk-hint { margin-left: 6px; font-size: 11px; color: var(--text-dim); }
-+.col-act { white-space: nowrap; }
-+.col-act .btn-sm { margin-right: 4px; }
++/* 操作列：窄窗下按钮换行，不撑破表格（此前 white-space:nowrap 会把最右侧裁掉）。 */
++.col-act { white-space: normal; }
++.row-actions {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 4px;
++}
 +.files-more {
 +  display: flex;
 +  align-items: center;
@@ -12680,8 +12706,21 @@ index 0000000..9e474c6
 +  overflow: auto;
 +}
 +@media (max-width: 1180px) {
-+  .col-time { width: 15%; }
 +  .col-name { width: 26%; }
++  .col-time { width: 15%; }
++}
++/* 940 / 1024 这类窄窗：收紧内边距、给操作列留够宽度，按钮放得下且不裁切。 */
++@media (max-width: 1024px) {
++  .files-table th,
++  .files-table td { padding: 7px 8px; }
++  .files-table .btn-sm { padding: 4px 8px; }
++  .col-name { width: 24%; }
++  .col-lib { width: 13%; }
++  .col-type { width: 8%; }
++  .col-size { width: 9%; }
++  .col-time { width: 14%; }
++  .col-status { width: 14%; }
++  .col-act { width: 18%; }
 +}
 +</style>
 diff --git a/frontend/src/views/settings/KnowledgeLibrariesCard.vue b/frontend/src/views/settings/KnowledgeLibrariesCard.vue
@@ -15646,10 +15685,10 @@ index 2d7563d..0000000
 -})
 diff --git a/frontend/tests/knowledge-files-table.test.ts b/frontend/tests/knowledge-files-table.test.ts
 new file mode 100644
-index 0000000..cdefa9d
+index 0000000..dd6971a
 --- /dev/null
 +++ b/frontend/tests/knowledge-files-table.test.ts
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,291 @@
 +import { createApp } from 'vue'
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 +
@@ -15738,6 +15777,39 @@ index 0000000..cdefa9d
 +    // 接口未提供 updated_at：如实显示「—」，不拿入库时间冒充。
 +    expect(row.textContent).toContain('—')
 +    expect(row.textContent).toContain('已就绪')
++    // 只在真的有缺失时提示（旧服务端），不写死一句旧文案。
++    expect(host.querySelector('[data-testid="files-updated-note"]')?.textContent)
++      .toContain('当前服务端未返回更新时间')
++  })
++
++  it('服务端返回 updated_at 时显示真实时间，且不再提示字段缺失', async () => {
++    mockedRequest.mockImplementation(async () => ({
++      documents: [doc({
++        updated_at: '2026-12-02T09:30:00+08:00',
++        created_at: '2026-11-24T00:00:00+08:00',
++      })],
++    }))
++    const { host } = mountTable()
++    await flush()
++
++    const row = rows(host)[0]
++    expect(row.textContent).toContain('2026-12-02')
++    expect(row.textContent).not.toContain('—')
++    expect(host.querySelector('[data-testid="files-updated-note"]')).toBeNull()
++  })
++
++  it('部分资料缺 updated_at 时只提示缺失的条数', async () => {
++    mockedRequest.mockImplementation(async () => ({
++      documents: [
++        doc({ doc_id: 'k1', filename: 'a.md', updated_at: '2026-12-02T09:30:00+08:00' }),
++        doc({ doc_id: 'k2', filename: 'b.md' }),
++      ],
++    }))
++    const { host } = mountTable()
++    await flush()
++
++    expect(host.querySelector('[data-testid="files-updated-note"]')?.textContent)
++      .toContain('有 1 件资料没有更新时间')
 +  })
 +
 +  it('日记与图库条目永远不进普通资料表（服务端漏过滤时前端双保险）', async () => {
@@ -16208,7 +16280,7 @@ index 0000000..5a7a012
 +  })
 +})
 diff --git a/frontend/tests/memory-view.test.ts b/frontend/tests/memory-view.test.ts
-index 15d10ac..7507146 100644
+index 15d10ac..422ebc6 100644
 --- a/frontend/tests/memory-view.test.ts
 +++ b/frontend/tests/memory-view.test.ts
 @@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16323,7 +16395,7 @@ index 15d10ac..7507146 100644
  }
  
  function mountPage(): HTMLElement {
-@@ -37,68 +117,142 @@ function mountPage(): HTMLElement {
+@@ -37,68 +117,144 @@ function mountPage(): HTMLElement {
  }
  
  async function flush(): Promise<void> {
@@ -16373,9 +16445,11 @@ index 15d10ac..7507146 100644
 +    expect(host.querySelectorAll('[data-testid="memory-overview"] .stat-card')).toHaveLength(5)
 +    // 对话原文：messages=42（不是切块数）
 +    expect(statValue(host, 'conversation-index-stats')).toContain('42')
-+    // 知识文档：只汇总普通库 2+3，不含日记 100 与图库 40
++    // 知识文档：只汇总普通库 2+3，不含日记 100 与图库 40；标明是「已入库」口径
 +    expect(statValue(host, 'stat-documents')).toContain('5')
 +    expect(statValue(host, 'stat-documents')).not.toContain('105')
++    expect(statValue(host, 'stat-documents')).toContain('已入库')
++    expect(statValue(host, 'stat-documents')).toContain('只统计已就绪的资料')
 +    // 片段/向量：9+7 / 8+7
 +    expect(statValue(host, 'stat-chunks')).toContain('16')
 +    expect(statValue(host, 'stat-chunks')).toContain('15')
@@ -16500,7 +16574,7 @@ index 15d10ac..7507146 100644
    it('知识库授权卡：渲染开关并带 expected_revision 切换', async () => {
      const host = mountPage()
      await flush()
-@@ -107,22 +261,6 @@ describe('记忆页', () => {
+@@ -107,22 +263,6 @@ describe('记忆页', () => {
      expect(toggle).not.toBeNull()
      expect(toggle.getAttribute('aria-checked')).toBe('false')
  
@@ -16523,7 +16597,7 @@ index 15d10ac..7507146 100644
      toggle.dispatchEvent(new Event('click'))
      await flush()
  
-@@ -133,24 +271,15 @@ describe('记忆页', () => {
+@@ -133,24 +273,15 @@ describe('记忆页', () => {
    })
  
    it('知识库授权卡：409 冲突后重新拉取列表并提示重试', async () => {
@@ -16554,7 +16628,7 @@ index 15d10ac..7507146 100644
      const toggle = host.querySelector('[data-testid="knowledge-access-toggle-notes"]') as HTMLButtonElement
      toggle.dispatchEvent(new Event('click'))
      await flush()
-@@ -162,22 +291,10 @@ describe('记忆页', () => {
+@@ -162,22 +293,10 @@ describe('记忆页', () => {
      [400, 'invalid_content', '请求格式有误，请刷新后重试。'],
      [503, 'library_access_unavailable', '授权记录暂不可写，请稍后重试。'],
    ])('知识库授权卡：%i %s 显示简短中文提示，不露出原始错误码', async (status, code, message) => {

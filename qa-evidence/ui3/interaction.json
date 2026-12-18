@@ -1,5 +1,5 @@
 {
-  "rich": "{\"statMessages\":\"1,284条\",\"statDocs\":\"知识文档\\n6件\\n不含日记与图库\",\"statStorage\":\"1.6 MB\",\"rows\":6,\"hasDiaryDoc\":false,\"hasGalleryEntry\":true,\"hasDiaryEntry\":true}",
+  "rich": "{\"statMessages\":\"1,284条\",\"statDocs\":\"知识文档（已入库）\\n6件\\n只统计已就绪的资料（失败的不计入）；不含日记与图库\",\"statStorage\":\"1.6 MB\",\"rows\":6,\"hasDiaryDoc\":false,\"hasGalleryEntry\":true,\"hasDiaryEntry\":true}",
   "filter": "selected",
   "filtered": "{\"rows\":2,\"libraries\":[\"笔记\"],\"names\":[\"会议纪要-1218.md\",\"读书笔记.md\"]}",
   "galleryClick": "clicked",

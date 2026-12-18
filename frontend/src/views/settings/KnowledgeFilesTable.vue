@@ -98,6 +98,11 @@ const shownDocuments = computed(() => visibleDocuments.value.slice(0, visibleCou
 const failedCount = computed(
   () => visibleDocuments.value.filter((doc) => doc.status === 'failed').length)
 const truncated = computed(() => visibleDocuments.value.length > shownDocuments.value.length)
+/** 更新时间缺失只可能来自旧服务端：只有真的有「—」时才提示，不写死一句旧文案。 */
+const missingUpdatedAt = computed(() =>
+  visibleDocuments.value.filter((doc) => !doc.updated_at).length)
+const allUpdatedAtMissing = computed(() =>
+  visibleDocuments.value.length > 0 && missingUpdatedAt.value === visibleDocuments.value.length)
 
 const isEmpty = computed(
   () => loaded.value && !listError.value && documents.value.length === 0)
@@ -430,28 +435,30 @@ defineExpose({
                 <span v-if="doc.chunk_count != null" class="chunk-hint">{{ doc.chunk_count }} 段</span>
               </td>
               <td class="col-act">
-                <button type="button" class="btn-sm" @click="openSummary(doc.doc_id)">详情</button>
-                <template v-if="pendingDelete === doc.doc_id">
+                <div class="row-actions">
+                  <button type="button" class="btn-sm" @click="openSummary(doc.doc_id)">详情</button>
+                  <template v-if="pendingDelete === doc.doc_id">
+                    <button
+                      type="button"
+                      class="btn-sm"
+                      data-testid="knowledge-delete-confirm"
+                      :disabled="deleting === doc.doc_id"
+                      @click="confirmDelete"
+                    >
+                      {{ deleting === doc.doc_id ? '删除中…' : '确认删除' }}
+                    </button>
+                    <button type="button" class="btn-sm" @click="cancelDelete">取消</button>
+                  </template>
                   <button
+                    v-else
                     type="button"
                     class="btn-sm"
-                    data-testid="knowledge-delete-confirm"
-                    :disabled="deleting === doc.doc_id"
-                    @click="confirmDelete"
+                    data-testid="knowledge-delete-request"
+                    @click="requestDelete(doc.doc_id)"
                   >
-                    {{ deleting === doc.doc_id ? '删除中…' : '确认删除' }}
+                    删除
                   </button>
-                  <button type="button" class="btn-sm" @click="cancelDelete">取消</button>
-                </template>
-                <button
-                  v-else
-                  type="button"
-                  class="btn-sm"
-                  data-testid="knowledge-delete-request"
-                  @click="requestDelete(doc.doc_id)"
-                >
-                  删除
-                </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -463,8 +470,18 @@ defineExpose({
           再显示 {{ PAGE_SIZE }} 条
         </button>
       </div>
-      <div class="files-foot-note">
-        更新时间：服务端资料接口暂未返回该字段，列内显示「—」；列表按入库时间倒序。
+      <div
+        v-if="missingUpdatedAt"
+        class="files-foot-note"
+        data-testid="files-updated-note"
+      >
+        <template v-if="allUpdatedAtMissing">
+          当前服务端未返回更新时间，列内显示「—」；列表按入库时间倒序。
+        </template>
+        <template v-else>
+          有 {{ missingUpdatedAt }} 件资料没有更新时间（服务端未返回该字段），列内显示「—」；
+          列表按入库时间倒序。
+        </template>
       </div>
     </template>
 
@@ -552,10 +569,13 @@ defineExpose({
 .files-table-wrap {
   border: 1px solid var(--border-soft);
   border-radius: 8px;
-  overflow: hidden;
+  /* 窄窗兜底：表格有最小宽度，容器可横向滚动；正常宽度下不出现滚动条。 */
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 .files-table {
   width: 100%;
+  min-width: 560px;
   border-collapse: collapse;
   font-size: 12px;
   table-layout: fixed;
@@ -602,8 +622,13 @@ defineExpose({
   white-space: nowrap;
 }
 .chunk-hint { margin-left: 6px; font-size: 11px; color: var(--text-dim); }
-.col-act { white-space: nowrap; }
-.col-act .btn-sm { margin-right: 4px; }
+/* 操作列：窄窗下按钮换行，不撑破表格（此前 white-space:nowrap 会把最右侧裁掉）。 */
+.col-act { white-space: normal; }
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
 .files-more {
   display: flex;
   align-items: center;
@@ -635,7 +660,20 @@ defineExpose({
   overflow: auto;
 }
 @media (max-width: 1180px) {
-  .col-time { width: 15%; }
   .col-name { width: 26%; }
+  .col-time { width: 15%; }
+}
+/* 940 / 1024 这类窄窗：收紧内边距、给操作列留够宽度，按钮放得下且不裁切。 */
+@media (max-width: 1024px) {
+  .files-table th,
+  .files-table td { padding: 7px 8px; }
+  .files-table .btn-sm { padding: 4px 8px; }
+  .col-name { width: 24%; }
+  .col-lib { width: 13%; }
+  .col-type { width: 8%; }
+  .col-size { width: 9%; }
+  .col-time { width: 14%; }
+  .col-status { width: 14%; }
+  .col-act { width: 18%; }
 }
 </style>
