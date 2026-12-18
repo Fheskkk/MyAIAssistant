@@ -1,0 +1,97 @@
+{
+  "recallFail": {
+    "stats": [
+      "对话原文 | 状态不可用 | GET /recall/status 未返回 conversation_index",
+      "知识文档（已入库） | 8件 | 只统计已就绪的资料；不含日记与图库",
+      "片段 / 向量 | 8段 | 0个向量 | 已切块 / 已生成向量",
+      "待补 / 失败 | 8待补 | 0失败 | 缺向量的片段 / 处理失败的资料",
+      "存储占用 | 379 B | 知识资料原件（不含日记与图库；图库占用在图库页查看）"
+    ],
+    "conversationUnavailable": true,
+    "filesUnavailable": false,
+    "loadFailure": false,
+    "partial": true,
+    "bannerText": "部分数据暂时不可用：对话原文索引，对应数字已显示「状态不可用」。\n重试",
+    "fileCount": 8,
+    "refresh": true
+  },
+  "recallFailRetry": {
+    "stats": [
+      "对话原文 | 状态不可用 | GET /recall/status 未返回 conversation_index",
+      "知识文档（已入库） | 8件 | 只统计已就绪的资料；不含日记与图库",
+      "片段 / 向量 | 8段 | 0个向量 | 已切块 / 已生成向量",
+      "待补 / 失败 | 8待补 | 0失败 | 缺向量的片段 / 处理失败的资料",
+      "存储占用 | 379 B | 知识资料原件（不含日记与图库；图库占用在图库页查看）"
+    ],
+    "conversationUnavailable": true,
+    "filesUnavailable": false,
+    "loadFailure": false,
+    "partial": true,
+    "bannerText": "部分数据暂时不可用：对话原文索引，对应数字已显示「状态不可用」。\n重试",
+    "fileCount": 8,
+    "refresh": true
+  },
+  "emptyRecall": {
+    "stats": [
+      "对话原文 | 状态不可用 | GET /recall/status 未返回 conversation_index",
+      "知识文档（已入库） | 8件 | 只统计已就绪的资料；不含日记与图库",
+      "片段 / 向量 | 8段 | 0个向量 | 已切块 / 已生成向量",
+      "待补 / 失败 | 8待补 | 0失败 | 缺向量的片段 / 处理失败的资料",
+      "存储占用 | 379 B | 知识资料原件（不含日记与图库；图库占用在图库页查看）"
+    ],
+    "conversationUnavailable": true,
+    "filesUnavailable": false,
+    "loadFailure": false,
+    "partial": true,
+    "bannerText": "部分数据暂时不可用：对话原文索引，对应数字已显示「状态不可用」。\n重试",
+    "fileCount": 8,
+    "refresh": true
+  },
+  "filesFail": {
+    "stats": [
+      "对话原文 | 8条 | 切块 8 段 · 向量 8 个 | 有新消息待处理",
+      "知识文档（已入库） | 8件 | 只统计已就绪的资料；不含日记与图库",
+      "片段 / 向量 | 8段 | 0个向量 | 已切块 / 已生成向量",
+      "待补 / 失败 | 8待补 | 0失败 | 缺向量的片段 / 处理失败的资料",
+      "存储占用 | 状态不可用 | 知识资料原件（不含日记与图库；图库占用在图库页查看）"
+    ],
+    "conversationUnavailable": false,
+    "filesUnavailable": true,
+    "loadFailure": false,
+    "partial": true,
+    "bannerText": "部分数据暂时不可用：知识资料列表，对应数字已显示「状态不可用」。\n重试",
+    "fileCount": 0,
+    "refresh": true
+  },
+  "allFail": {
+    "stats": [
+      "对话原文 | 状态不可用 | GET /recall/status 未返回 conversation_index",
+      "知识文档（已入库） | 状态不可用 | 只统计已就绪的资料；不含日记与图库",
+      "片段 / 向量 | 状态不可用 | 已切块 / 已生成向量",
+      "待补 / 失败 | 状态不可用 | 缺向量的片段 / 处理失败的资料",
+      "存储占用 | 状态不可用 | 知识资料原件（不含日记与图库；图库占用在图库页查看）"
+    ],
+    "conversationUnavailable": true,
+    "filesUnavailable": true,
+    "loadFailure": true,
+    "partial": false,
+    "bannerText": "记忆状态读取失败：请确认后端可达后重试（不会用 0 冒充数据）。\n重试",
+    "fileCount": 0,
+    "refresh": true
+  },
+  "recovered": {
+    "stats": [
+      "对话原文 | 8条 | 切块 8 段 · 向量 8 个 | 有新消息待处理",
+      "知识文档（已入库） | 8件 | 只统计已就绪的资料；不含日记与图库",
+      "片段 / 向量 | 8段 | 0个向量 | 已切块 / 已生成向量",
+      "待补 / 失败 | 8待补 | 0失败 | 缺向量的片段 / 处理失败的资料",
+      "存储占用 | 379 B | 知识资料原件（不含日记与图库；图库占用在图库页查看）"
+    ],
+    "conversationUnavailable": false,
+    "filesUnavailable": false,
+    "loadFailure": false,
+    "partial": false,
+    "fileCount": 8,
+    "refresh": true
+  }
+}

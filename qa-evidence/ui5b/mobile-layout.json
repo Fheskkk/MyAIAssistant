@@ -1,0 +1,336 @@
+{
+  "320": {
+    "chat": {
+      "scrollWidth": 320,
+      "innerWidth": 320,
+      "rows": 6,
+      "rowHeight": 26,
+      "hasCopy": true,
+      "hasTime": true,
+      "timeText": "02:38",
+      "rowColor": "rgb(138, 111, 126)",
+      "rowFontSize": "11px",
+      "copyColor": "rgb(138, 111, 126)",
+      "copySize": 21,
+      "lastRowBottom": 512,
+      "tabbarTop": 584,
+      "tabbarHeight": 56,
+      "obscured": false
+    },
+    "tabs": {
+      "height": 56,
+      "cssHeight": "56px",
+      "paddingBottom": "0px",
+      "zIndex": "60",
+      "safeBottom": "0px",
+      "tabs": [
+        {
+          "label": "对话",
+          "icon": true,
+          "iconCount": 1,
+          "width": 80,
+          "height": 55,
+          "color": "rgb(236, 127, 107)",
+          "active": true
+        },
+        {
+          "label": "记账",
+          "icon": true,
+          "iconCount": 1,
+          "width": 80,
+          "height": 55,
+          "color": "rgb(176, 146, 161)",
+          "active": false
+        },
+        {
+          "label": "形象",
+          "icon": true,
+          "iconCount": 1,
+          "width": 80,
+          "height": 55,
+          "color": "rgb(176, 146, 161)",
+          "active": false
+        },
+        {
+          "label": "我的",
+          "icon": true,
+          "iconCount": 1,
+          "width": 80,
+          "height": 55,
+          "color": "rgb(176, 146, 161)",
+          "active": false
+        }
+      ]
+    },
+    "theme": {
+      "bodyBg": "rgb(42, 31, 40)",
+      "bodyColor": "rgb(246, 234, 241)",
+      "bg": "#2a1f28",
+      "surface": "",
+      "accent": "#ec7f6b",
+      "primary": ""
+    },
+    "acct": {
+      "hasMain": true,
+      "hasSub": true,
+      "mainTop": 584,
+      "subTop": 535,
+      "subBottom": 584,
+      "subHeight": 49,
+      "overlap": false,
+      "fabText": "记一笔",
+      "fabRect": {
+        "top": 315,
+        "bottom": 357,
+        "left": 119
+      },
+      "fabCovered": false,
+      "scrollWidth": 320,
+      "bodyBg": "rgb(42, 31, 40)",
+      "accent": ""
+    },
+    "acctStats": {
+      "subTop": 535,
+      "mainTop": 584,
+      "overlap": false,
+      "scrollWidth": 320
+    },
+    "mine": {
+      "text": "我的\nzero\n127.0.0.1:5180\n内容\n图库\n照片、相册、标签与最近删除\n›\n记忆与知识\n对话原文索引、知识资料、日记与图库状态\n›\n知识库\n知识库存放在服务器，建库、改设置与按库重建在电脑端管理\n应用\n设置\n服务器连接、访问令牌、图标与更新\n›\n关于\n版本说明与数据存放位置\n›\n对话\n记账\n形象\n我的",
+      "hasMemory": true,
+      "hasGallery": true,
+      "scrollWidth": 320
+    },
+    "memory": {
+      "stats": [
+        "对话原文 | 6条 | 切块 6 段 · 向量 6 个",
+        "知识文档（已入库） | 8件 | 只统计已就绪的资料；不含日记与图库",
+        "片段 / 向量 | 8段 | 0个向量 | 已切块 / 已生成向量",
+        "待补 / 失败 | 8待补 | 0失败 | 缺向量的片段 / 处理失败的资料",
+        "存储占用 | 379 B | 知识资料原件（不含日记与图库；图库占用在图库页查看）"
+      ],
+      "filters": [
+        {
+          "id": "memory-filter-default",
+          "text": "默认知识库"
+        },
+        {
+          "id": "memory-filter-lib_47f25fd1",
+          "text": "QA 空库"
+        },
+        {
+          "id": "memory-filter-lib_2309e2ed",
+          "text": "QA 资料二"
+        }
+      ],
+      "files": [
+        "qa-ui5-二库-丙.md\nQA 资料二 · 34 B · 2026-12-1",
+        "qa-ui5-二库-乙.md\nQA 资料二 · 34 B · 2026-12-1",
+        "qa-ui5-二库-甲.md\nQA 资料二 · 31 B · 2026-12-1",
+        "qa-ui5-默认库-戊.md\n默认知识库 · 37 B · 2026-12-1",
+        "qa-ui5-默认库-丁.md\n默认知识库 · 37 B · 2026-12-1",
+        "qa-ui5-默认库-丙.md\n默认知识库 · 37 B · 2026-12-1",
+        "qa-ui5-默认库-乙.md\n默认知识库 · 84 B · 2026-12-1",
+        "qa-ui5-默认库-甲.md\n默认知识库 · 85 B · 2026-12-1"
+      ],
+      "fileCount": 8,
+      "hasGalleryEntry": true,
+      "hasDiaryEntry": true,
+      "loading": false,
+      "partial": false,
+      "scrollWidth": 320,
+      "innerWidth": 320
+    },
+    "filtered": {
+      "filters": [
+        "默认知识库",
+        "QA 空库",
+        "QA 资料二"
+      ],
+      "files": [
+        "qa-ui5-二库-丙.md",
+        "qa-ui5-二库-乙.md",
+        "qa-ui5-二库-甲.md"
+      ]
+    },
+    "emptyState": {
+      "empty": true,
+      "text": "这个知识库里还没有资料。"
+    },
+    "settings": {
+      "hasLaunchCard": true,
+      "launchText": "启动与导航\n冷启动首页\n对话\n记账\n形象\n我的\n\n只影响冷启动（彻底退出后重新打开）；从后台切回会保持当前页、滚动位置和未发送草稿。 从账本图标或桌面小部件启动时仍直接进入记账。",
+      "options": [
+        "冷启动首页对话记账形象我的"
+      ],
+      "scrollWidth": 320
+    }
+  },
+  "360": {
+    "chat": {
+      "scrollWidth": 360,
+      "innerWidth": 360,
+      "rows": 6,
+      "rowHeight": 26,
+      "hasCopy": true,
+      "hasTime": true,
+      "timeText": "02:38",
+      "rowColor": "rgb(138, 111, 126)",
+      "rowFontSize": "11px",
+      "copyColor": "rgb(138, 111, 126)",
+      "copySize": 21,
+      "lastRowBottom": 612,
+      "tabbarTop": 684,
+      "tabbarHeight": 56,
+      "obscured": false
+    },
+    "tabs": {
+      "height": 56,
+      "cssHeight": "56px",
+      "paddingBottom": "0px",
+      "zIndex": "60",
+      "safeBottom": "0px",
+      "tabs": [
+        {
+          "label": "对话",
+          "icon": true,
+          "iconCount": 1,
+          "width": 90,
+          "height": 55,
+          "color": "rgb(236, 127, 107)",
+          "active": true
+        },
+        {
+          "label": "记账",
+          "icon": true,
+          "iconCount": 1,
+          "width": 90,
+          "height": 55,
+          "color": "rgb(176, 146, 161)",
+          "active": false
+        },
+        {
+          "label": "形象",
+          "icon": true,
+          "iconCount": 1,
+          "width": 90,
+          "height": 55,
+          "color": "rgb(176, 146, 161)",
+          "active": false
+        },
+        {
+          "label": "我的",
+          "icon": true,
+          "iconCount": 1,
+          "width": 90,
+          "height": 55,
+          "color": "rgb(176, 146, 161)",
+          "active": false
+        }
+      ]
+    },
+    "theme": {
+      "bodyBg": "rgb(42, 31, 40)",
+      "bodyColor": "rgb(246, 234, 241)",
+      "bg": "#2a1f28",
+      "surface": "",
+      "accent": "#ec7f6b",
+      "primary": ""
+    },
+    "acct": {
+      "hasMain": true,
+      "hasSub": true,
+      "mainTop": 684,
+      "subTop": 635,
+      "subBottom": 684,
+      "subHeight": 49,
+      "overlap": false,
+      "fabText": "记一笔",
+      "fabRect": {
+        "top": 315,
+        "bottom": 357,
+        "left": 139
+      },
+      "fabCovered": false,
+      "scrollWidth": 360,
+      "bodyBg": "rgb(42, 31, 40)",
+      "accent": ""
+    },
+    "acctStats": {
+      "subTop": 635,
+      "mainTop": 684,
+      "overlap": false,
+      "scrollWidth": 360
+    },
+    "mine": {
+      "text": "我的\nzero\n127.0.0.1:5180\n内容\n图库\n照片、相册、标签与最近删除\n›\n记忆与知识\n对话原文索引、知识资料、日记与图库状态\n›\n知识库\n知识库存放在服务器，建库、改设置与按库重建在电脑端管理\n应用\n设置\n服务器连接、访问令牌、图标与更新\n›\n关于\n版本说明与数据存放位置\n›\n对话\n记账\n形象\n我的",
+      "hasMemory": true,
+      "hasGallery": true,
+      "scrollWidth": 360
+    },
+    "memory": {
+      "stats": [
+        "对话原文 | 6条 | 切块 6 段 · 向量 6 个",
+        "知识文档（已入库） | 8件 | 只统计已就绪的资料；不含日记与图库",
+        "片段 / 向量 | 8段 | 0个向量 | 已切块 / 已生成向量",
+        "待补 / 失败 | 8待补 | 0失败 | 缺向量的片段 / 处理失败的资料",
+        "存储占用 | 379 B | 知识资料原件（不含日记与图库；图库占用在图库页查看）"
+      ],
+      "filters": [
+        {
+          "id": "memory-filter-default",
+          "text": "默认知识库"
+        },
+        {
+          "id": "memory-filter-lib_47f25fd1",
+          "text": "QA 空库"
+        },
+        {
+          "id": "memory-filter-lib_2309e2ed",
+          "text": "QA 资料二"
+        }
+      ],
+      "files": [
+        "qa-ui5-二库-丙.md\nQA 资料二 · 34 B · 2026-12-1",
+        "qa-ui5-二库-乙.md\nQA 资料二 · 34 B · 2026-12-1",
+        "qa-ui5-二库-甲.md\nQA 资料二 · 31 B · 2026-12-1",
+        "qa-ui5-默认库-戊.md\n默认知识库 · 37 B · 2026-12-1",
+        "qa-ui5-默认库-丁.md\n默认知识库 · 37 B · 2026-12-1",
+        "qa-ui5-默认库-丙.md\n默认知识库 · 37 B · 2026-12-1",
+        "qa-ui5-默认库-乙.md\n默认知识库 · 84 B · 2026-12-1",
+        "qa-ui5-默认库-甲.md\n默认知识库 · 85 B · 2026-12-1"
+      ],
+      "fileCount": 8,
+      "hasGalleryEntry": true,
+      "hasDiaryEntry": true,
+      "loading": false,
+      "partial": false,
+      "scrollWidth": 360,
+      "innerWidth": 360
+    },
+    "filtered": {
+      "filters": [
+        "默认知识库",
+        "QA 空库",
+        "QA 资料二"
+      ],
+      "files": [
+        "qa-ui5-二库-丙.md",
+        "qa-ui5-二库-乙.md",
+        "qa-ui5-二库-甲.md"
+      ]
+    },
+    "emptyState": {
+      "empty": true,
+      "text": "这个知识库里还没有资料。"
+    },
+    "settings": {
+      "hasLaunchCard": true,
+      "launchText": "启动与导航\n冷启动首页\n对话\n记账\n形象\n我的\n\n只影响冷启动（彻底退出后重新打开）；从后台切回会保持当前页、滚动位置和未发送草稿。 从账本图标或桌面小部件启动时仍直接进入记账。",
+      "options": [
+        "冷启动首页对话记账形象我的"
+      ],
+      "scrollWidth": 360
+    }
+  }
+}

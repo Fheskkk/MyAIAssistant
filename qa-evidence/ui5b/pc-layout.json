@@ -1,0 +1,407 @@
+{
+  "940": {
+    "general": {
+      "hasBoard": true,
+      "columns": "500px",
+      "cardCount": 2,
+      "cardsPerRow": [
+        1,
+        1
+      ],
+      "cardWidths": [
+        500,
+        500
+      ],
+      "pageWidth": 940,
+      "innerWidth": 940,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "appearance": {
+      "hasBoard": true,
+      "columns": "496px",
+      "cardCount": 4,
+      "cardsPerRow": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "cardWidths": [
+        496,
+        496,
+        496,
+        496
+      ],
+      "pageWidth": 940,
+      "innerWidth": 940,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "model": {
+      "hasBoard": false,
+      "columns": null,
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 940,
+      "innerWidth": 940,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "mcp": {
+      "hasBoard": true,
+      "columns": "500px",
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 940,
+      "innerWidth": 940,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "monitor": {
+      "hasBoard": true,
+      "columns": "496px",
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 940,
+      "innerWidth": 940,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "connection": {
+      "hasBoard": true,
+      "columns": "496px",
+      "cardCount": 2,
+      "cardsPerRow": [
+        1,
+        1
+      ],
+      "cardWidths": [
+        496,
+        496
+      ],
+      "pageWidth": 940,
+      "innerWidth": 940,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "topbarModelMenu": {
+      "clicked": true,
+      "groups": [],
+      "body": "zero\nzero\n模型\nopenai/gpt-4o\n▾\n灵魂提炼异常\n已连接\n☀\n日常\n💬\n对话\n🧠\n记忆\n📔\n日记\n🖼\n图库\n💰\n账本\n🌙\n灵魂\n🔍\n查找消息\n共 12 条消息\n⚙\n接力任务\n刷新\n\n暂无接力任务\n\n——已经到最早的消息了 ——\n用户 🌐Web\nQA 第五批：第一条消息，用于检查操作行与时间。\n02:38\n复制\n用户 🌐Web\nQA 第五批：第二条消息，用于滚动位置保持。\n02:38\n复制\n用户 🌐Web\nQA 第五批：第三条消息，用于页签切换保活。\n02:38\n复制\nzero 🌐Web\n这是本地预览用的模拟回复，不是真实模型输出。\n\n我收到了你的消息"
+    }
+  },
+  "1280": {
+    "general": {
+      "hasBoard": true,
+      "columns": "386px 386px",
+      "cardCount": 2,
+      "cardsPerRow": [
+        2
+      ],
+      "cardWidths": [
+        386,
+        386
+      ],
+      "pageWidth": 1280,
+      "innerWidth": 1280,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "appearance": {
+      "hasBoard": true,
+      "columns": "386px 386px",
+      "cardCount": 4,
+      "cardsPerRow": [
+        2,
+        1,
+        1
+      ],
+      "cardWidths": [
+        386,
+        386,
+        788,
+        788
+      ],
+      "pageWidth": 1280,
+      "innerWidth": 1280,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "model": {
+      "hasBoard": false,
+      "columns": null,
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 1280,
+      "innerWidth": 1280,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "mcp": {
+      "hasBoard": true,
+      "columns": "386px 386px",
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 1280,
+      "innerWidth": 1280,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "monitor": {
+      "hasBoard": true,
+      "columns": "384px 384px",
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 1280,
+      "innerWidth": 1280,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "connection": {
+      "hasBoard": true,
+      "columns": "386px 386px",
+      "cardCount": 2,
+      "cardsPerRow": [
+        2
+      ],
+      "cardWidths": [
+        386,
+        386
+      ],
+      "pageWidth": 1280,
+      "innerWidth": 1280,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "topbarModelMenu": {
+      "clicked": true,
+      "groups": [],
+      "body": "zero\nzero\n模型\nopenai/gpt-4o\n▾\n灵魂提炼异常\n已连接\n☀\n日常\n💬\n对话\n🧠\n记忆\n📔\n日记\n🖼\n图库\n💰\n账本\n🌙\n灵魂\n🔍\n查找消息\n共 12 条消息\n⚙\n接力任务\n刷新\n\n暂无接力任务\n\n——已经到最早的消息了 ——\n用户 🌐Web\nQA 第五批：第一条消息，用于检查操作行与时间。\n02:38\n复制\n用户 🌐Web\nQA 第五批：第二条消息，用于滚动位置保持。\n02:38\n复制\n用户 🌐Web\nQA 第五批：第三条消息，用于页签切换保活。\n02:38\n复制\nzero 🌐Web\n这是本地预览用的模拟回复，不是真实模型输出。\n\n我收到了你的消息"
+    }
+  },
+  "1440": {
+    "general": {
+      "hasBoard": true,
+      "columns": "466px 466px",
+      "cardCount": 2,
+      "cardsPerRow": [
+        2
+      ],
+      "cardWidths": [
+        466,
+        466
+      ],
+      "pageWidth": 1440,
+      "innerWidth": 1440,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "appearance": {
+      "hasBoard": true,
+      "columns": "466px 466px",
+      "cardCount": 4,
+      "cardsPerRow": [
+        2,
+        1,
+        1
+      ],
+      "cardWidths": [
+        466,
+        466,
+        948,
+        948
+      ],
+      "pageWidth": 1440,
+      "innerWidth": 1440,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "model": {
+      "hasBoard": false,
+      "columns": null,
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 1440,
+      "innerWidth": 1440,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "mcp": {
+      "hasBoard": true,
+      "columns": "466px 466px",
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 1440,
+      "innerWidth": 1440,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "monitor": {
+      "hasBoard": true,
+      "columns": "464px 464px",
+      "cardCount": 0,
+      "cardsPerRow": [],
+      "cardWidths": [],
+      "pageWidth": 1440,
+      "innerWidth": 1440,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "connection": {
+      "hasBoard": true,
+      "columns": "466px 466px",
+      "cardCount": 2,
+      "cardsPerRow": [
+        2
+      ],
+      "cardWidths": [
+        466,
+        466
+      ],
+      "pageWidth": 1440,
+      "innerWidth": 1440,
+      "overflowX": false,
+      "tabs": [
+        "常规",
+        "外观",
+        "模型设置2",
+        "MCP",
+        "监测",
+        "连接"
+      ]
+    },
+    "topbarModelMenu": {
+      "clicked": true,
+      "groups": [],
+      "body": "zero\nzero\n模型\nopenai/gpt-4o\n▾\n灵魂提炼异常\n已连接\n☀\n日常\n💬\n对话\n🧠\n记忆\n📔\n日记\n🖼\n图库\n💰\n账本\n🌙\n灵魂\n🔍\n查找消息\n共 12 条消息\n⚙\n接力任务\n刷新\n\n暂无接力任务\n\n——已经到最早的消息了 ——\n用户 🌐Web\nQA 第五批：第一条消息，用于检查操作行与时间。\n02:38\n复制\n用户 🌐Web\nQA 第五批：第二条消息，用于滚动位置保持。\n02:38\n复制\n用户 🌐Web\nQA 第五批：第三条消息，用于页签切换保活。\n02:38\n复制\nzero 🌐Web\n这是本地预览用的模拟回复，不是真实模型输出。\n\n我收到了你的消息"
+    }
+  }
+}
