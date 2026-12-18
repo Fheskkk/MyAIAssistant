@@ -25,6 +25,7 @@ import {
   ApiError,
   createSession,
   getGlobalHistory,
+  getHistoryAtAnchor,
   getHistoryRaw,
   getServerVersion,
   postChat,
@@ -79,6 +80,8 @@ export interface ChatState {
   /** 服务端要求的最低客户端版本高于本机时非空：阻断发送并提示升级。 */
   compatBlock: { requiredVersion: string; currentVersion: string } | null
   imageUploading: boolean
+  /** 窗口被搜索结果跳到旧消息（显示「回到最新」；回最新后复位）。 */
+  jumpedAway: boolean
 }
 
 export interface CommandNotice {
@@ -111,6 +114,7 @@ export const chat = reactive<ChatState>({
   outbox: [],
   compatBlock: null,
   imageUploading: false,
+  jumpedAway: false,
 })
 
 export const transcript = computed<DisplayEntry[]>(() =>
@@ -217,6 +221,7 @@ export async function reloadAll(): Promise<void> {
   chat.commandNotices = []
   chat.compatBlock = null
   chat.imageUploading = false
+  chat.jumpedAway = false
   chat.authError = false
   chat.banner = ''
   chat.running = false
@@ -337,6 +342,36 @@ function applyTimelineCursor(page: GlobalHistoryPage, oldestAscending: WireMessa
     typeof page.oldest_ts === 'string' ? page.oldest_ts : (oldest?.ts ?? '')
   chat.timelineCursorId =
     typeof page.oldest_id === 'string' ? page.oldest_id : (oldest?.eventId ?? '')
+}
+
+/** 搜索跳转：以锚点为页最新端替换时间线（锚点及其更旧），旧消息往上仍可继续翻。
+ *  返回是否成功（失败保留原窗口并给横幅，不留空白）。 */
+export async function jumpToAnchor(anchor: string): Promise<boolean> {
+  if (!settings.serverBase || !anchor) return false
+  const generation = timelineGeneration
+  try {
+    const page = await getHistoryAtAnchor(anchor, TIMELINE_PAGE_SIZE)
+    if (generation !== timelineGeneration) return false
+    const ascending = normalizeHistory(page).slice().reverse()
+    chat.timeline = ascending
+    chat.timelineHasMore = page.has_more === true
+    applyTimelineCursor(page, ascending)
+    timelineInitialized = true
+    chat.jumpedAway = true
+    return true
+  } catch (error) {
+    handleApiError(error)
+    return false
+  }
+}
+
+/** 回到最新：清掉锚点视图，重拉最新一页（替换而非合并）。 */
+export async function backToLatest(): Promise<void> {
+  chat.jumpedAway = false
+  timelineInitialized = false
+  chat.timeline = []
+  chat.timelineHasMore = false
+  await refreshTimeline()
 }
 
 // ── 当前会话快照（对账/收口，不直接展示） ──

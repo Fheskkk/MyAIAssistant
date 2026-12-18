@@ -32,18 +32,13 @@
  * - 思考中三点呼吸（role=status + aria-live=polite）；消息动作条（hover/focus-within
  *   视觉显隐、DOM 恒在、复制对勾反馈 1.2s）；键盘语义（Enter/Shift+Enter/IME）零漂移。
  *
- * 全局时间线按会话聚合——数据面/端点/滚动面零改动：
- * - 归一层 session_id 条件透传（normalize.ts）→ ChatEntry.sessionId 承载；
- * - 分组仅作用于无 ?session 的全局窗（routeSession 空——裸发后仍属全局窗语义）；
- *   单会话分支模板保持不变；
- * - 活流条目（乐观 user/WS assistant）零归属 → 「未知会话」兜底组承拦，零回填；
- * - 块头 = session_id 原文（等宽小字）+ 块内最新活动时间（复用 formatTime）；
- *   兜底组标签固定为「未知会话」、无 sid、非交互；
- * - 块头点击 → router.push('/chat?session=' + encodeURIComponent(sid))
- *   （既有切窗形态，经 routeSession watcher → resetForSession）；
- * - 块内 ts 升序（防御性稳排）；块间最新块在窗底，
- * 同 latestTs 平局保持窗内首现序；滚动/翻页机械零触碰（纯 computed 派生）；
- * - 分组输入 = 既有 visibleEntries（先过滤后分组——滤光块不渲染机械成立）。
+ * 单窗口连续消息流（UI2）——数据面/端点/滚动面零改动：
+ * - 全局窗与单会话窗共用同一套平铺消息流：没有日期分隔、没有会话分组、没有
+ *   会话编号、没有「新建对话」入口；历史只在同一窗口往上翻，顶端只有一行轻提示；
+ * - 会话归属（ChatEntry.sessionId）仍是数据字段（跨端对账/快照合并用），不再参与展示；
+ * - 搜索跳转：`/?anchor=<event_id>` → 以锚点为页最新端拉一页，定位滚动 + 短暂高亮，
+ *   浮钮文案变「回到最新」（清掉锚点参数 → 重拉首页并回底）；
+ * - 发送失败：原消息保留并标 sendFailed，操作行给「重试」（同一幂等键，不新插气泡）。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -69,6 +64,7 @@ import { assetPreviewUrl, closeAssetPreview, openAssetPreview } from '../composa
 import { avatars, brand } from '../stores/brand'
 // 连接档案代次 + 按 profile_id:server_id 隔离的草稿
 import { connectionEpoch } from '../stores/connection'
+import { setTimelineTotal } from '../stores/messageSearch'
 import { readScopedState, writeScopedState } from '../stores/scopedState'
 // 形象状态联动：connectStream 包裹 + 发送/失败回调（不改动既有回调体与分支结构）
 import { notifyCompanionFailed, notifyCompanionSent, withCompanionHooks } from '../stores/companion'
@@ -181,6 +177,9 @@ interface ChatEntry {
   /**停止/中断后等待服务端快照对账的占位气泡（不再流式、不显示光标，但仍是权威
    *  回复原地升级的目标）；值 = 标记时刻的快照序号，见 refreshSessionHistory。 */
   awaitingReconcile?: number
+  /**发送失败标记（用户条）：非空 = 该条没发出去，操作行给「重试」，
+   *  值即失败原因（悬停可看完整信息）。重试沿用同一条消息与幂等键。 */
+  sendFailed?: string
 }
 
 const route = useRoute()
@@ -273,6 +272,10 @@ interface GlobalHistoryPage {
   next_before?: string | null
   oldest_ts?: string | null
   oldest_id?: string | null
+  /** 作用域内 message 总数（UI2 增量字段；旧服务端缺席 = 不更新侧栏计数） */
+  total?: number
+  /** 本页之上是否还有更新的消息（锚点跳转/翻页为 true；首页 false） */
+  has_newer?: boolean
 }
 
 function pageCursor(page: GlobalHistoryPage): HistoryCursor {
@@ -343,6 +346,13 @@ const routeSession = computed(() => {
   return typeof sid === 'string' && sid ? sid : ''
 })
 
+/** 搜索跳转锚点（`/?anchor=<event_id>`）：存在时窗口以该页定位并高亮 */
+const routeAnchor = computed(() => {
+  const value = route.query.anchor
+  const anchor = Array.isArray(value) ? value[0] : value
+  return typeof anchor === 'string' ? anchor.trim() : ''
+})
+
 const statusNotice = computed(() => {
   switch (streamStatus.value) {
     case 'connecting':
@@ -374,80 +384,20 @@ const visibleEntries = computed(() =>
   ),
 )
 
-// ── ：全局时间线按会话聚合（纯展示派生 computed——数据面/滚动面零改动）──
+// ── 单窗口连续消息流（UI2）──
+// 全局时间线窗与单会话窗渲染同一套平铺消息流：没有日期分隔、没有会话分组、
+// 没有会话编号——历史只在同一窗口往上翻。会话归属（sessionId）仍是数据面
+// 字段（跨端同步/对账用），但不再参与展示分组。
 
-/** 兜底组标签（session_id 缺席/空串条目归此组） */
-const UNKNOWN_SESSION_LABEL = '未知会话'
-
-/** 会话块（窗口内分组——跨页不合并：翻页后整窗重派生，同 sid 条目自然同块续现） */
-interface SessionBlock {
-  /** v-for key（ses: 前缀与兜底键互斥，不与真实 sid 碰撞） */
-  key: string
-  /** 会话归属原文；'' = 兜底组 */
-  sessionId: string
-  /** 块内最新活动时间原串（块头 formatTime 消费） */
-  latestTs: string
-  /** 块内条目（ts 升序） */
-  entries: ChatEntry[]
-}
-
-/** ts 解析（不可解析按最旧沉底——normalize.compareTsDesc 同款 NaN 口径） */
-function blockTsValue(ts: string): number {
-  const parsed = Date.parse(ts)
-  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
-}
-
-/**
- * 全局窗会话分组块（仅全局窗模板消费）：
- * - 输入 = 既有 visibleEntries（先过滤后分组——空消息滤光块不渲染机械成立）；
- * - 块内 ts 升序（防御性稳排，同 ts 平局保窗内首现序）；
- * - 块间 DOM 序 = 块内最新条较旧者在前、最新块在窗底（与全局窗「顶部最旧、最新在底」
- *   呈现方向一致；latestTs 倒序按派生结构/API 朝向理解，同 API 降序→窗内升序）；
- *   同 latestTs 平局 = 稳定序。
- */
-const sessionBlocks = computed<SessionBlock[]>(() => {
-  const order: string[] = []
-  const grouped = new Map<string, ChatEntry[]>()
-  for (const entry of visibleEntries.value) {
-    const sid = typeof entry.sessionId === 'string' && entry.sessionId ? entry.sessionId : ''
-    let bucket = grouped.get(sid)
-    if (!bucket) {
-      bucket = []
-      grouped.set(sid, bucket)
-      order.push(sid)
-    }
-    bucket.push(entry)
-  }
-  const blocks = order.map((sid) => {
-    const entries = grouped
-      .get(sid)!
-      .slice()
-      .sort((a, b) => blockTsValue(a.timestamp) - blockTsValue(b.timestamp))
-    return {
-      key: sid ? `ses:${sid}` : 'unknown',
-      sessionId: sid,
-      latestTs: entries.length ? entries[entries.length - 1].timestamp : '',
-      entries,
-    }
-  })
-  return blocks.sort((a, b) => blockTsValue(a.latestTs) - blockTsValue(b.latestTs))
-})
-
-/** 块头点击 → 既有切窗导航（/chat?session={sid} push 目标串，
- *  经既有 routeSession watcher → resetForSession；零新路由零新导航机制）。
- *  发起推迟到当前事件派发收尾（nextTick）之后：click 冒泡的同步链内 push 会与
- *  vue-router 的异步 finalizeNavigation 争跑——「切窗调用已发生」同步可见而
- *  route.query 尚未落定；推迟一拍使「调用发生」与「路由落定」原子完成。
- *  导航目标串/守卫链/切窗复位语义零改动。 */
-function openSessionBlock(sid: string): void {
-  void nextTick().then(() => {
-    void router.push(`/chat?session=${encodeURIComponent(sid)}`)
-  })
-}
+/** 搜索跳转过的窗（浮钮文案切换为「回到最新」；回到最新页后复位） */
+const jumpedAway = ref(false)
+/** 短暂高亮的目标消息（搜索跳转后约 2s 自动去掉） */
+const highlightEventId = ref('')
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
+const HIGHLIGHT_MS = 2200
 
 // ── 斜杠命令（执行面按数据面原则收缩——缺席端点只提示不调用）──
 const slashCommands = [
-  { cmd: '/new', desc: '结束当前 session，开始新对话', example: '/new' },
   { cmd: '/continue', desc: '回到当前对话时间线', example: '/continue' },
   { cmd: '/remember', desc: '添加长期偏好（暂未开放）', example: '/remember 安全 > 效率' },
   { cmd: '/ingest-status', desc: '查看摄取状态与最近一轮报告', example: '/ingest-status' },
@@ -479,18 +429,6 @@ function renderMarkdown(text: string): string {
     .replace(/\n/g, '<br>')
 }
 
-function formatTime(ts?: string | null): string {
-  if (!ts) return ''
-  const d = new Date(ts)
-  if (isNaN(d.getTime())) return ''
-  const p = (n: number): string => String(n).padStart(2, '0')
-  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
-  const now = new Date()
-  const sameDay =
-    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
-  return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
-}
-
 /** 完整日期（消息操作行时间的悬停提示；含年月日与时分） */
 function formatFullDate(ts?: string | null): string {
   if (!ts) return ''
@@ -515,9 +453,6 @@ function nowISO(): string {
   const p = (n: number): string => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
-
-const totalChars = computed(() => transcript.value.reduce((sum, m) => sum + m.content.length, 0))
-const messageCount = computed(() => transcript.value.filter((m) => m.content).length)
 
 // ── 转写维护 ──
 
@@ -1261,11 +1196,105 @@ async function loadGlobalFirstPage(): Promise<void> {
     transcript.value = messages.slice().reverse().map(toEntry)
     noMore.value = data.has_more !== true
     globalCursor.value = pageCursor(data)
+    setTimelineTotal(data.total)
+    jumpedAway.value = false
     void scrollToBottom()
     void loadHistoryVoiceAssets()
   } catch (e) {
     historyError.value = e instanceof Error ? e.message : String(e)
   }
+}
+
+/** 侧栏总消息数：只取计数（limit=0 的同一端点，零消息载荷），失败静默。 */
+async function refreshGlobalTotal(): Promise<void> {
+  try {
+    const data = await apiRequest<GlobalHistoryPage>('GET', 'history?limit=0')
+    if (!routeSession.value) setTimelineTotal(data.total)
+  } catch {
+    /* 计数是点缀：失败保持上一次的值，不打扰用户 */
+  }
+}
+
+// ── 消息查找 → 跳转锚点（GET /history?anchor=）──
+
+/** 清掉短暂高亮定时器 */
+function clearHighlight(): void {
+  if (highlightTimer !== null) {
+    clearTimeout(highlightTimer)
+    highlightTimer = null
+  }
+}
+
+/** 把目标消息滚到视口中间并短暂高亮（找不到元素 = 数据未渲染，静默）。 */
+async function revealAnchor(eventId: string): Promise<void> {
+  await nextTick()
+  const el = transcriptEl.value
+  if (!el) return
+  // 不依赖 CSS.escape（jsdom 面未必有）：按属性遍历比对
+  const target = [...el.querySelectorAll<HTMLElement>('[data-event-id]')]
+    .find((node) => node.dataset.eventId === eventId)
+  if (!target) return
+  // jsdom 无布局面（scrollIntoView 可能缺席）：真实浏览器才有滚动，测试只验高亮
+  if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center' })
+  highlightEventId.value = eventId
+  clearHighlight()
+  highlightTimer = setTimeout(() => {
+    highlightEventId.value = ''
+    highlightTimer = null
+  }, HIGHLIGHT_MS)
+}
+
+/**
+ * 搜索跳转：以锚点为页最新端拉一页（GET /history?anchor=），整窗替换为该页，
+ * 滚动定位到目标消息并短暂高亮。失败退回最新页——不让窗口变空。
+ * 这条路径只读：不改会话、不写事件；「回到最新」清掉锚点参数重新拉首页回底。
+ */
+async function jumpToAnchor(anchor: string): Promise<void> {
+  historyError.value = ''
+  clearHighlight()
+  highlightEventId.value = ''
+  transcript.value = []
+  sessionCursor.value = emptyCursor()
+  globalCursor.value = emptyCursor()
+  noMore.value = false
+  // 跳到旧消息后不在底部：浮钮显形（文案切换为「回到最新」）
+  following.value = false
+  newMsgCount.value = 0
+  jumpedAway.value = true
+  try {
+    const data = await apiRequest<GlobalHistoryPage>(
+      'GET',
+      `history?limit=${HISTORY_PAGE_SIZE}&anchor=${encodeURIComponent(anchor)}`,
+    )
+    if (routeAnchor.value !== anchor) return // 迟到的锚点页：已切走，丢弃
+    const messages = normalizeMessageList(data)
+    transcript.value = messages.slice().reverse().map(toEntry)
+    noMore.value = data.has_more !== true
+    globalCursor.value = pageCursor(data)
+    setTimelineTotal(data.total)
+    void loadHistoryVoiceAssets()
+    await revealAnchor(anchor)
+  } catch (e) {
+    // 先退回最新页（loadGlobalFirstPage 会清 historyError），再把原因写回
+    await loadGlobalFirstPage()
+    historyError.value = `无法定位这条消息：${e instanceof Error ? e.message : String(e)}`
+  }
+}
+
+/** 浮钮：跳转态 = 回到最新一页并回底（清掉锚点参数 → 路由 watcher 重拉首页）；
+ *  普通态 = 滚底 + 恢复跟随。 */
+function onScrollBottomClick(): void {
+  if (jumpedAway.value) {
+    jumpedAway.value = false
+    clearHighlight()
+    highlightEventId.value = ''
+    restoreFollow()
+    void router.replace({ path: '/' })
+    return
+  }
+  restoreFollow()
+  const el = transcriptEl.value
+  if (el) el.scrollTop = el.scrollHeight
 }
 
 function canLoadOlderGlobal(): boolean {
@@ -1337,14 +1366,9 @@ function onTranscriptScroll(): void {
   else void loadOlderGlobal()
 }
 
-/** 「回到底部」浮钮点击：恢复跟随 + 计数归零 + 滚底消隐。
+/** 「回到底部 / 回到最新」浮钮：文案与行为见上方 onScrollBottomClick。
  *  直写 scrollTop（jsdom 同步落底 = 测试桩写入面；真实浏览器经暂停期容器上的
  *  scroll-behavior 平滑类承担平滑动画，见模板 .chat-follow-smooth 绑定） */
-function onScrollBottomClick(): void {
-  restoreFollow()
-  const el = transcriptEl.value
-  if (el) el.scrollTop = el.scrollHeight
-}
 
 // ── 发送与确认卡 ──
 
@@ -1356,14 +1380,15 @@ function newClientMessageId(): string {
   return `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
 }
 
-async function sendText(text: string): Promise<void> {
+async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
   voiceStreamPending = false //：文字轮的回复不得补「(语音)」条目
   // 自己发言必跟随：暂停态发送 → 强制 following=true 并滚底
   restoreFollow()
   awaitingReply.value = true
   notifyCompanionSent() // 发送 → thinking（error 定时器作废）
-  const clientMessageId = newClientMessageId()
-  const optimistic: ChatEntry = {
+  // 重试沿用原幂等键：万一上一次其实已落账（响应丢失），服务端去重不会产生第二条
+  const clientMessageId = retryOf?.clientMessageId || newClientMessageId()
+  const optimistic: ChatEntry = retryOf ?? {
     id: nextEntryId(),
     role: 'user',
     content: text,
@@ -1371,7 +1396,13 @@ async function sendText(text: string): Promise<void> {
     channel: 'web',
     clientMessageId,
   }
-  transcript.value.push(optimistic)
+  if (retryOf) {
+    // 原消息上重试：清失败态，时间按本次重试刷新（不新插一条）
+    retryOf.sendFailed = ''
+    retryOf.timestamp = nowISO()
+  } else {
+    transcript.value.push(optimistic)
+  }
   void scrollToBottom()
   sending.value = true
   try {
@@ -1385,18 +1416,28 @@ async function sendText(text: string): Promise<void> {
     const data = await apiRequest<{ turn_ref?: string }>('POST', 'chat', payload)
     // 发送落定：拉取快照把乐观条升级为已提交条目（补 event_id；跨端一致）
     requestHistoryRefresh()
+    void refreshGlobalTotal()
     // 运行态从 POST accepted 起算；停止按钮只在此后出现
     beginRun(data?.turn_ref || '')
   } catch (e) {
-    // POST 失败：助手不会应答，等待窗与思考中态随之关闭（错误横幅承托反馈）
+    // POST 失败：助手不会应答，等待窗与思考中态随之关闭（错误横幅 + 原消息重试承托反馈）
     awaitingReply.value = false
     resetRun()
-    error.value = e instanceof Error ? e.message : String(e)
+    const message = e instanceof Error ? e.message : String(e)
+    error.value = message
+    optimistic.sendFailed = message
     notifyCompanionFailed() // 失败支：error + 3s 回落 idle
   } finally {
     sending.value = false
     scheduleSendRefocus()
   }
+}
+
+/** 原消息上重试发送失败的一轮（同一条消息、同一幂等键，不新插气泡）。 */
+function retrySend(entry: ChatEntry): void {
+  if (sending.value || !entry.sendFailed) return
+  error.value = ''
+  void sendText(entry.content, entry)
 }
 
 /** 发送落定（POST /chat 无论成败）焦点回输入框——延后约两帧，
@@ -1506,21 +1547,7 @@ async function handleSlashCommand(text: string): Promise<void> {
   const echo = (content: string): void => {
     transcript.value.push({ id: nextEntryId(), role: 'assistant', content, timestamp: nowISO(), channel: 'web' })
   }
-  if (cmd === '/new') {
-    // 新对话 = 换新会话 id（下次发送时 ensureSession 重新建会话），时间线保留
-    sessionId.value = ''
-    // 时间线保留，旧会话里待对账的占位气泡也留在窗口里，但它的会话已经换掉，再没有
-    // 对应的快照：收口为普通气泡，免得被新会话的回复当作认领目标顶替
-    for (const entry of transcript.value) {
-      if (entry.awaitingReconcile !== undefined) entry.awaitingReconcile = undefined
-    }
-    // 同步清空会话桥：下一轮 overlay 语音另起会话，不继承旧上下文
-    publishCurrentSessionId('')
-    connection?.dispose()
-    connection = null
-    streamStatus.value = 'closed'
-    echo('已开始新对话。')
-  } else if (cmd === '/soul') {
+  if (cmd === '/soul') {
     void router.push('/soul')
   } else if (cmd === '/session') {
     echo(`当前 session：${sessionId.value || '（新会话）'}\n消息数：${transcript.value.length}`)
@@ -1666,9 +1693,14 @@ watch(connectionEpoch, () => {
 
 onMounted(() => {
   void loadKnowledgeLibraries()
-  const sid = routeSession.value
-  if (sid) resetForSession(sid)
-  else resetForGlobal()
+  // 搜索跳转：`/?anchor=<event_id>` 挂载即定位（路由参数是唯一真相，可刷新）
+  if (routeAnchor.value) {
+    void jumpToAnchor(routeAnchor.value)
+  } else {
+    const sid = routeSession.value
+    if (sid) resetForSession(sid)
+    else resetForGlobal()
+  }
   void subscribeOverlayConversationChanged(() => onOverlayConversationChanged()).then((off) => {
     if (!off) return
     if (!overlaySubscriptionActive) {
@@ -1691,8 +1723,23 @@ onMounted(() => {
 
 watch(routeSession, (sid, prev) => {
   if (sid === prev) return
+  // 锚点优先：搜索跳转同时会离开会话窗（?session= → `/?anchor=`）
+  if (routeAnchor.value) {
+    void jumpToAnchor(routeAnchor.value)
+    return
+  }
   if (sid) resetForSession(sid)
   else resetForGlobal()
+})
+
+// 搜索跳转锚点变化（同一路由页内从搜索结果进入）：带锚点 = 定位；锚点清空 = 回最新页
+watch(routeAnchor, (anchor, prev) => {
+  if (anchor === prev) return
+  if (anchor) {
+    void jumpToAnchor(anchor)
+    return
+  }
+  if (!routeSession.value) resetForGlobal()
 })
 
 // 切换连接档案 = 旧 WS/语音/在途会话状态全部作废，草稿按新作用域重载。
@@ -1724,6 +1771,7 @@ onUnmounted(() => {
   connection = null
   if (copyFeedbackTimer !== null) clearTimeout(copyFeedbackTimer)
   if (sendRefocusTimer !== null) clearTimeout(sendRefocusTimer)
+  clearHighlight()
   overlaySubscriptionActive = false
   unsubscribeOverlayConversation?.()
   unsubscribeOverlayConversation = null
@@ -1743,12 +1791,6 @@ onUnmounted(() => {
 <template>
   <div class="chat-layout">
     <div class="chat-main">
-      <!-- 会话条 -->
-      <div class="chat-topbar">
-        <span class="text-xs text-slate-500">Session</span>
-        <span class="text-xs text-slate-600 ml-auto font-mono">{{ sessionId || '（新会话）' }}</span>
-      </div>
-
       <!-- 后台任务面板：真实状态查询/取消；结果由主对话统一交付 -->
       <BackgroundTaskPanel :session-id="sessionId" />
 
@@ -1765,231 +1807,16 @@ onUnmounted(() => {
         <!-- 向上翻页状态条 -->
         <div v-if="loadingMore" class="history-edge">正在加载更早的消息…</div>
         <div v-else-if="noMore" class="history-edge">——已经到最早的消息了 ——</div>
-        <!-- 全局窗（无 ?session）会话分组分支（作用域）：块头 =
-             session_id 原文 + 块内最新活动时间（复用 formatTime），点击 →
-             router.push 既有切窗形态；兜底组标签「未知会话」非交互。
-             块内条目循环复用既有消息 DOM 结构（逐字）——仅块头为新增面 -->
-        <template v-if="!routeSession">
-          <template v-for="block in sessionBlocks" :key="block.key">
-            <button
-              v-if="block.sessionId"
-              type="button"
-              class="session-block-head"
-              @click="openSessionBlock(block.sessionId)"
-            >
-              <span class="session-block-sid">{{ block.sessionId }}</span>
-              <span class="session-block-time">{{ formatTime(block.latestTs) }}</span>
-            </button>
-            <div v-else class="session-block-head session-block-head-static">
-              <span class="session-block-sid">{{ UNKNOWN_SESSION_LABEL }}</span>
-              <span class="session-block-time">{{ formatTime(block.latestTs) }}</span>
-            </div>
-            <template v-for="msg in block.entries" :key="msg.id">
-              <div class="msg" :class="msg.role === 'user' ? 'msg-user' : 'msg-ai'" data-testid="chat-message">
-                <div class="msg-avatar" :class="msg.role === 'user' ? 'user' : 'ai'">
-                  <AuthedImage v-if="avatarFor(msg.role)" :src="avatarFor(msg.role)" alt="" />
-                  <span v-else-if="msg.role === 'assistant'">{{ brand.ai_name }}</span>
-                  <span v-else-if="msg.role === 'system'">系统</span>
-                  <span v-else>{{ brand.user_name }}</span>
-                </div>
-                <div class="msg-content">
-                  <div class="msg-name">
-                    {{ msg.role === 'user' ? brand.user_name : msg.role === 'system' ? '系统' : brand.ai_name }}
-                    <span v-if="msg.channel === 'feishu'" class="channel-badge feishu">📱飞书</span>
-                    <span v-else class="channel-badge web">🌐Web</span>
-                    <span v-if="msg.incomplete" class="incomplete-badge" data-testid="incomplete-badge">未完成</span>
-                  </div>
-                  <!-- eslint-disable-next-line vue/no-v-html ——内容经 renderMarkdown 转义 -->
-                  <div class="msg-body" v-html="renderMarkdown(msg.content)"></div>
-                  <p v-if="msg.streaming && msg.content" class="stream-caret">▍</p>
-
-              <!-- 知识引用条：来源档 + 文件名 + 定位（音频含时间坐标）；
-                   双源合并条目仍是一条，摘录正文只显示一份；裸 event_id/version_hash 不渲染 -->
-              <div
-                v-if="msg.citations && msg.citations.length"
-                class="answer-citations"
-                data-testid="answer-citations"
-              >
-                <div
-                  v-for="(citation, ci) in msg.citations"
-                  :key="ci"
-                  class="citation-item"
-                  data-testid="citation-item"
-                >
-                  <span class="citation-source">{{ citation.source_type }}</span>
-                  <span v-if="citation.filename" class="citation-file">{{ citation.filename }}</span>
-                  <span v-if="citation.location" class="citation-location">{{ citation.location }}</span>
-                  <span v-if="citation.excerpt" class="citation-excerpt">{{ citation.excerpt }}</span>
-                </div>
-              </div>
-
-                  <!-- 工具调用内联卡（点击头部/卡片展开收起参数） -->
-                  <div v-if="msg.toolCalls && msg.toolCalls.length" class="mt-2 space-y-1">
-                    <div
-                      v-for="tc in msg.toolCalls"
-                      :key="tc.id"
-                      class="tool-call-card"
-                      :class="{ expanded: tc.open }"
-                      :aria-expanded="tc.open ? 'true' : 'false'"
-                      @click="tc.open = !tc.open"
-                    >
-                      <div class="tool-call-header">
-                        <span>🔧 {{ tc.tool_name }}</span>
-                        <span class="tool-expand-icon">{{ tc.open ? '▴' : '▾' }}</span>
-                      </div>
-                      <!-- ：生成资产缩略图（点击新窗口看原图；不随参数区收起） -->
-                      <div v-if="tc.assets && tc.assets.length" class="tool-assets" data-testid="tool-assets">
-                        <button
-                          v-for="assetId in tc.assets"
-                          :key="assetId"
-                          type="button"
-                          class="tool-asset-link"
-                          :aria-label="`查看生成的图片（${assetId}）`"
-                          @click.stop="openAssetPreview(assetSrc(assetId))"
-                        >
-                          <AuthedImage class="tool-asset-thumb" :src="assetSrc(assetId)" alt="生成的图片" loading="lazy" />
-                        </button>
-                      </div>
-                      <div v-if="tc.open" class="tool-call-body">
-                        <div class="tool-section-label">参数</div>
-                        <pre class="tool-pre">{{ tc.args }}</pre>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- 统一确认卡（独立操作面板，与普通回复视觉隔离） -->
-                  <div v-if="msg.interactive" class="confirm-card" :class="`cc-${msg.interactive.status || 'pending'}`">
-                    <div class="cc-head">
-                      <span class="cc-icon">{{ msg.interactive.status ? '✓' : '!' }}</span>
-                      <span class="cc-title">{{ msg.interactive.title }}</span>
-                      <span class="cc-badge"><i class="cc-dot"></i>{{ msg.interactive.status ? '已响应' : '待确认' }}</span>
-                    </div>
-                    <div class="cc-body">{{ msg.interactive.body }}</div>
-                    <div v-if="msg.interactive.status" class="cc-result">{{ msg.interactive.resultText }}</div>
-                    <div v-else class="cc-actions">
-                      <button
-                        v-for="opt in msg.interactive.options"
-                        :key="opt"
-                        type="button"
-                        class="cc-btn"
-                        :class="opt === '确认' ? 'primary' : ''"
-                        :disabled="msg.interactive.busy"
-                        @click="respondCard(msg, opt)"
-                      >
-                        {{ opt }}
-                      </button>
-                      <button
-                        v-if="!msg.interactive.options.includes('取消')"
-                        type="button"
-                        class="cc-btn ghost"
-                        :disabled="msg.interactive.busy"
-                        @click="respondCard(msg, '取消')"
-                      >
-                        取消
-                      </button>
-                    </div>
-                  </div>
-
-                  <!-- 语音回放组（live audio 帧 / 历史映射共用；一句一资产，按轮次
-                       聚合为一个组。自动播放仅首个未流式播放过的资产；history 恒
-                       不自动播放——刷新后由用户点击回放） -->
-                  <div
-                    v-if="msg.audioAssets && msg.audioAssets.length"
-                    class="audio-playback mt-2"
-                    data-testid="audio-playback"
-                    role="group"
-                    aria-label="语音消息"
-                    :data-asset-id="msg.audioAssets[0].assetId"
-                  >
-                    <button
-                      type="button"
-                      class="voice-replay-btn"
-                      :aria-label="`播放语音回复（${msg.audioAssets.length} 句）`"
-                      @click="replayEntryAudio(msg)"
-                    >
-                      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">
-                        <path d="M4 9v6h4l5 4V5L8 9H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-                        <path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-                      </svg>
-                      <span>播放语音</span>
-                      <span v-if="msg.audioAssets.length > 1" class="voice-replay-count">{{ msg.audioAssets.length }} 句</span>
-                    </button>
-                    <audio
-                      :ref="(el) => onAudioEl(el, msg.audioAssets![0], msg.audioAutoplay !== false)"
-                      :src="assetSrc(msg.audioAssets[0].assetId)"
-                      :title="msg.audioAssets[0].assetId"
-                      :aria-label="`语音回复（${msg.audioAssets[0].format}）`"
-                      preload="none"
-                      class="voice-replay-audio"
-                    ></audio>
-                  </div>
-
-                  <!-- 语音占位条（消息携 assets → 「🎤 语音」占位条，点击经
-                       GET /assets/{ast_id} 回听；文本气泡不受影响——文本始终第一交付；
-                       assets 缺席 = 本分支零渲染，现状逐字不变） -->
-                  <!-- 图片气泡（assetKind=image → assets 逐条缩略图；
-                       缺省走下方语音占位条） -->
-                  <div v-if="msg.assetKind === 'image'" class="tool-assets chat-image-assets">
-                    <div
-                      v-for="astId in msg.assets || []"
-                      :key="astId"
-                      class="chat-image-cell"
-                    >
-                      <button
-                        type="button"
-                        class="tool-asset-link"
-                        data-testid="chat-image-asset"
-                        :data-asset-id="astId"
-                        :aria-label="`查看图片（${astId}）`"
-                        @click="openAssetPreview(assetSrc(astId))"
-                      >
-                        <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
-                      </button>
-                      <!-- A9b：聊天图片不自动进图库；这里是唯一显式入口（长期保存 vs 仅本轮） -->
-                      <SaveToGalleryButton :asset-id="astId" />
-                    </div>
-                  </div>
-                  <template v-else>
-                  <button
-                    v-for="astId in msg.assets || []"
-                    :key="astId"
-                    type="button"
-                    class="voice-clip mt-2"
-                    data-testid="voice-clip"
-                    :data-asset-id="astId"
-                    :aria-label="`语音消息，点击回听（${astId}）`"
-                    @click="playVoiceAsset(astId)"
-                  >
-                    🎤 语音
-                  </button>
-                  </template>
-
-                  <!-- 消息操作行（A10b：常显固定一行，时间 HH:MM + 复制；时间悬停
-                       显示完整日期；行高固定不推动布局；只放已实现的按钮） -->
-                  <div class="msg-actions">
-                    <span class="msg-time" :title="formatFullDate(msg.timestamp)" :aria-label="`发送时间 ${formatFullDate(msg.timestamp)}`">
-                      {{ formatClock(msg.timestamp) }}
-                    </span>
-                    <button
-                      v-if="msg.content"
-                      type="button"
-                      class="msg-action-btn"
-                      :class="{ 'is-copied': copiedId === msg.id }"
-                      @click="copyContent(msg)"
-                    >
-                      {{ copiedId === msg.id ? '✓ 已复制' : '复制' }}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </template>
-          </template>
-        </template>
-
-        <!-- 单会话窗（?session=）平铺分支 -->
-        <template v-else>
         <template v-for="msg in visibleEntries" :key="msg.id">
-          <div class="msg" :class="msg.role === 'user' ? 'msg-user' : 'msg-ai'" data-testid="chat-message">
+          <div
+            class="msg"
+            :class="[
+              msg.role === 'user' ? 'msg-user' : 'msg-ai',
+              { 'msg-flash': highlightEventId && msg.eventId === highlightEventId },
+            ]"
+            :data-event-id="msg.eventId || undefined"
+            data-testid="chat-message"
+          >
             <div class="msg-avatar" :class="msg.role === 'user' ? 'user' : 'ai'">
               <AuthedImage v-if="avatarFor(msg.role)" :src="avatarFor(msg.role)" alt="" />
               <span v-else-if="msg.role === 'assistant'">{{ brand.ai_name }}</span>
@@ -2167,8 +1994,9 @@ onUnmounted(() => {
               </button>
               </template>
 
-              <!-- 消息操作行（A10b：常显固定一行，时间 HH:MM + 复制；时间悬停
-                   显示完整日期；行高固定不推动布局；只放已实现的按钮） -->
+              <!-- 消息操作行（A10b 定形，UI2 补重试）：常显固定一行，时间 HH:MM +
+                   复制（+ 发送失败时的「重试」）；时间悬停给完整日期；行高固定不推动
+                   布局；只放已实现的按钮 -->
               <div class="msg-actions">
                 <span class="msg-time" :title="formatFullDate(msg.timestamp)" :aria-label="`发送时间 ${formatFullDate(msg.timestamp)}`">
                   {{ formatClock(msg.timestamp) }}
@@ -2182,10 +2010,23 @@ onUnmounted(() => {
                 >
                   {{ copiedId === msg.id ? '✓ 已复制' : '复制' }}
                 </button>
+                <button
+                  v-if="msg.sendFailed"
+                  type="button"
+                  class="msg-action-btn is-retry"
+                  data-testid="msg-retry"
+                  :title="msg.sendFailed"
+                  :disabled="sending"
+                  @click="retrySend(msg)"
+                >
+                  重试
+                </button>
+                <span v-if="msg.sendFailed" class="msg-failed" :title="msg.sendFailed">
+                  发送失败
+                </span>
               </div>
             </div>
           </div>
-        </template>
         </template>
 
         <!-- 思考中（现行文案保留 + role=status/aria-live=polite 读屏
@@ -2225,18 +2066,18 @@ onUnmounted(() => {
 
       <!-- 输入区 -->
       <div class="chat-input-area">
-        <!-- 回到底部浮钮（following=false 显形——固定输入区上方右侧，
-             圆胶囊 + 向下箭头 + 新消息计数点（暂停期 assistant delta 首帧计数）；
-             点击 → 滚底 + 恢复跟随 + 计数归零消隐；零后端请求） -->
+        <!-- 浮钮（following=false 显形——固定输入区上方右侧，圆胶囊 + 向下箭头 +
+             新消息计数点（暂停期 assistant delta 首帧计数）。两种语义：跳转看旧消息后
+             是「回到最新」（重拉首页并回底），普通上滚是「回到底部」（滚底 + 恢复跟随） -->
         <button
           v-if="!following"
           type="button"
           class="scroll-bottom-btn"
-          aria-label="回到底部"
+          :aria-label="jumpedAway ? '回到最新' : '回到底部'"
           @click="onScrollBottomClick"
         >
           <span aria-hidden="true">↓</span>
-          <span>回到底部</span>
+          <span>{{ jumpedAway ? '回到最新' : '回到底部' }}</span>
           <span v-if="newMsgCount > 0" class="scroll-bottom-count">{{ newMsgCount }}</span>
         </button>
         <ErrorBanner :message="error" />
@@ -2452,15 +2293,6 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-
-      <!-- 会话信息条（仅真实存在的本地计数） -->
-      <div class="chat-token-bar">
-        <span class="text-xs text-slate-600">Session</span>
-        <span class="text-xs text-slate-700 mx-2">·</span>
-        <span class="text-xs text-slate-600">{{ messageCount }} 条消息</span>
-        <span class="text-xs text-slate-700 mx-2">·</span>
-        <span class="text-xs text-slate-600">{{ totalChars }} 字</span>
-      </div>
     </div>
 
     <!-- 原图预览（Blob 地址，与缩略图走同一条认证取图路径） -->
@@ -2490,33 +2322,6 @@ onUnmounted(() => {
   padding: 6px 0 10px;
   user-select: none;
 }
-/* 会话分组块头（sid 原文等宽小字 + 块内最新活动时间；视觉层级低于
- * 消息本体——dim 弱化小字零底色，色值/节奏全走既有 token 面，零字面量）。
- * 兜底组（.session-block-head-static）同形非交互（无 sid 无导航目标） */
-.session-block-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin: 18px 0 2px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  font: inherit;
-  font-size: 11px;
-  color: var(--text-dim);
-  text-align: left;
-  cursor: pointer;
-}
-.chat-messages > .session-block-head:first-child { margin-top: 0; }
-.session-block-sid {
-  font-family: var(--font-mono);
-  word-break: break-all;
-  transition: color var(--dur-fast) var(--ease-soft);
-}
-.session-block-head:not(.session-block-head-static):hover .session-block-sid { color: var(--text-soft); }
-.session-block-head-static { cursor: default; }
-.session-block-head:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
-.session-block-time { flex-shrink: 0; }
 /* 浮钮定位锚（.scroll-bottom-btn 本体样式在 style.css，absolute
  * 相对本区 → 固定输入区上方右侧，与 statusNotice 错层不遮挡） */
 .chat-input-area { position: relative; }
@@ -2557,17 +2362,6 @@ onUnmounted(() => {
  * scroll-behavior，浮钮点击的 scrollTop 直写即平滑动画；jsdom 无布局面即时落底。
  * 恢复跟随后的流式滚底/历史翻页锚定直写不经本类，保持即时语义 */
 .chat-follow-smooth { scroll-behavior: smooth; }
-.chat-topbar {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 8px 24px;
-  border-bottom: 1px solid var(--border);
-  background: var(--glass-bg);
-  backdrop-filter: blur(28px) saturate(1.18);
-  -webkit-backdrop-filter: blur(28px) saturate(1.18);
-}
 .chat-empty {
   flex: 1;
   display: flex;

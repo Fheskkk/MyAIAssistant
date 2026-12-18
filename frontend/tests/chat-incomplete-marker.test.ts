@@ -715,42 +715,103 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(host.textContent).not.toContain('很久以前')
   })
 
-  // ── /new 换会话：时间线保留，旧会话待对账的占位气泡不能留着去认领新会话的回复 ──
+  // ── UI2 单窗口连续流：没有会话分组/会话编号/新建对话入口 ──
 
-  it.each(VIEWS)('/new 换会话：旧会话里待对账的占位气泡收口，不被新会话的快照认领顶替（%s）', async (_view, query) => {
+  it.each(VIEWS)('单窗口连续消息流：不渲染会话分组、会话条与新建对话入口（%s）', async (_view, query) => {
     routeState.query = { ...query }
+    const timeline = [
+      {
+        event_id: 'evt_a', ts: '2026-01-01T10:00:05+08:00', role: 'assistant',
+        content: '跨会话第二条', session_id: 'sess_2',
+      },
+      {
+        event_id: 'evt_u', ts: '2026-01-01T10:00:00+08:00', role: 'user',
+        content: '跨会话第一条', session_id: 'sess_1',
+      },
+    ]
+    mocks.apiRequest.mockImplementation(async (_method: string, path: string) => {
+      if (path.startsWith('history/voice')) return { messages: {} }
+      return { messages: timeline, has_more: false, next_before: null, total: 2 }
+    })
     const host = mount()
-    await flush()
-    await sendAndStream(host)
-
-    // 停止后的对账失败：旧会话的占位气泡仍待对账
-    server.modes.push('fail')
-    stopTurn()
     await settle()
-    expect(assistantMessages(host)).toHaveLength(1)
 
-    // 新对话（时间线保留），新会话完成一轮：本地气泡是流式拼出来的，没有 eventId
+    expect(host.querySelectorAll('[data-testid="chat-message"]')).toHaveLength(2)
+    expect(host.querySelector('.session-block-head'), '不应再有会话块头').toBeNull()
+    expect(host.querySelector('.chat-topbar'), '不应再有会话条').toBeNull()
+    expect(host.querySelector('.chat-token-bar'), '不应再有底部会话信息条').toBeNull()
+    expect(host.textContent).not.toContain('新建对话')
+
+    // /new 已随「新建对话入口」一起退场：走未知命令提示，不再换会话
     await enterCommand(host, '/new')
-    mocks.createSession.mockResolvedValueOnce('sess_2')
-    await submit(host, '换个话题')
-    streamHandlers.current?.onDelta?.('新话题的回答')
-    await flush()
-    streamHandlers.current?.onRunState?.({ state: 'completed', sessionId: 'sess_2', turnRef: 'turn_1' })
-    streamHandlers.current?.onDone?.()
+    expect(host.textContent).toContain('未知命令：/new')
+  })
+})
+
+/**
+ * UI2 消息查找跳转：`/?anchor=<event_id>` 进入对话页 → 以锚点为页最新端拉一页，
+ * 整窗替换为该页并短暂高亮目标消息；「回到最新」清掉锚点参数重拉首页。
+ */
+describe('ChatView 消息查找跳转', () => {
+  function isolateJumpServer(): void {
+    mocks.apiRequest.mockImplementation(async (_method: string, path: string) => {
+      if (path.includes('anchor=')) {
+        return {
+          messages: [
+            {
+              event_id: 'evt_c', ts: '2026-01-02T10:00:00+08:00', role: 'assistant',
+              content: '更新的消息', session_id: 'sess_2',
+            },
+            {
+              event_id: 'evt_b', ts: '2026-01-01T10:00:00+08:00', role: 'user',
+              content: '目标消息', session_id: 'sess_1',
+            },
+          ],
+          has_more: false,
+          next_before: null,
+          total: 9,
+        }
+      }
+      if (path.startsWith('history/voice')) return { messages: {} }
+      return { messages: [], has_more: false, next_before: null, total: 9 }
+    })
+  }
+
+  it('带 anchor 参数进入：窗口替换为锚点页并短暂高亮目标消息', async () => {
+    isolateJumpServer()
+    routeState.query = { anchor: 'evt_b' }
+    const host = mount()
     await settle()
-    server.persisted = [{
-      event_id: 'evt_new', ts: new Date(Date.now() + 60_000).toISOString(), role: 'assistant',
-      content: '新话题的回答', session_id: 'sess_2',
-    }]
 
-    await laterRefresh()
+    expect(host.textContent).toContain('目标消息')
+    const flashed = host.querySelector('.msg-flash')
+    expect(flashed, '目标消息应短暂高亮').not.toBeNull()
+    expect(flashed?.getAttribute('data-event-id')).toBe('evt_b')
+    // 跳转看的是旧消息：浮钮显形且文案是「回到最新」
+    const floater = [...host.querySelectorAll('.scroll-bottom-btn')].pop()
+    expect(floater?.textContent ?? '').toContain('回到最新')
+  })
 
-    // 旧会话的残片原样保留一份（没有被新会话的回复顶替掉）；新会话的回复照常显示。
-    // 单会话窗里本地流式拼出的完成气泡没有 eventId，通用刷新会再追加服务端那份：
-    // 那是既有行为，这里不断言新回复的份数。
-    const texts = assistantMessages(host).map((bubble) => bubble.textContent ?? '')
-    expect(texts.filter((text) => text.includes('刚才说到一半'))).toHaveLength(1)
-    expect(texts.some((text) => text.includes('新话题的回答'))).toBe(true)
+  it('跳转失败时退回最新页，不把窗口留空', async () => {
+    mocks.apiRequest.mockImplementation(async (_method: string, path: string) => {
+      if (path.includes('anchor=')) throw new Error('anchor 不存在')
+      if (path.startsWith('history/voice')) return { messages: {} }
+      return {
+        messages: [{
+          event_id: 'evt_new', ts: '2026-01-03T10:00:00+08:00', role: 'assistant',
+          content: '最新一条', session_id: 'sess_1',
+        }],
+        has_more: false,
+        next_before: null,
+        total: 1,
+      }
+    })
+    routeState.query = { anchor: 'evt_gone' }
+    const host = mount()
+    await settle()
+
+    expect(host.textContent).toContain('无法定位这条消息')
+    expect(host.textContent).toContain('最新一条')
   })
 })
 
@@ -791,6 +852,41 @@ describe('ChatView 无会话首发先建会话', () => {
     expect(chatPosts(), '建会话失败时不应发出 POST /chat').toHaveLength(0)
     expect(host.querySelectorAll('[data-testid="chat-message"].msg-user'), '用户发的消息仍留在窗里').toHaveLength(1)
     expect(host.querySelector('.thinking-dots'), '发送失败后不应一直显示思考中').toBeNull()
+  })
+
+  it('发送失败可在原消息上重试：不新插气泡，重试沿用同一幂等键并清掉失败态', async () => {
+    const original = mocks.apiRequest.getMockImplementation()
+    let failNext = true
+    mocks.apiRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
+      if (failNext && method === 'POST' && path === 'chat') {
+        failNext = false
+        throw new Error('网络不可用')
+      }
+      return original!(method, path, body)
+    })
+    const host = mount()
+    await flush()
+
+    await submit(host, '再试一次')
+    const failedRow = host.querySelector('[data-testid="chat-message"].msg-user .msg-actions') as HTMLElement
+    expect(failedRow.textContent).toContain('发送失败')
+    const retry = failedRow.querySelector('[data-testid="msg-retry"]') as HTMLButtonElement
+    expect(retry, '失败消息的操作行应给重试').not.toBeNull()
+    expect(chatPosts(), '第一次发送失败').toHaveLength(1)
+
+    retry.dispatchEvent(new Event('click'))
+    await settle()
+
+    // 原消息仍在原位（不多出一条），失败态清掉
+    const bubbles = host.querySelectorAll('[data-testid="chat-message"].msg-user')
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0].textContent).toContain('再试一次')
+    expect(bubbles[0].textContent).not.toContain('发送失败')
+    const posts = chatPosts()
+    expect(posts, '重试应重新发一次').toHaveLength(2)
+    // 重试沿用同一条消息的幂等键（服务端去重兜底），不会变成两条用户消息
+    const ids = posts.map((post) => (post[2] as { client_message_id?: string }).client_message_id)
+    expect(ids[1]).toBe(ids[0])
   })
 
   it('A10b 消息操作行：常显 HH:MM + 复制，悬停时间给完整日期，消息头不再重复时间', async () => {

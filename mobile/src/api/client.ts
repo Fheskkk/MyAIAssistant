@@ -220,6 +220,10 @@ export interface GlobalHistoryPage {
   next_before?: string | null
   oldest_ts?: string | null
   oldest_id?: string | null
+  /** 作用域内 message 总数（UI2 增量字段；旧服务端缺席） */
+  total?: number
+  /** 本页之上是否还有更新的消息（锚点页/翻页为 true） */
+  has_newer?: boolean
 }
 
 /** 跨会话全局时间线：对话窗唯一历史来源（分页游标 = 上页 next_before）。
@@ -237,6 +241,38 @@ export function getGlobalHistory(
     path += `&before_ts=${encodeURIComponent(beforeTs)}&before_id=${encodeURIComponent(beforeId)}`
   }
   return apiRequest<GlobalHistoryPage>('GET', path)
+}
+
+/** 跳转锚点页：以 event_id 为页最新端取 limit 条（锚点及其更旧）。 */
+export function getHistoryAtAnchor(anchor: string, limit = 50): Promise<GlobalHistoryPage> {
+  return apiRequest<GlobalHistoryPage>(
+    'GET',
+    `history?limit=${limit}&anchor=${encodeURIComponent(anchor)}`,
+  )
+}
+
+/** 消息查找命中（服务端覆盖全部历史；event_id 即跳转锚点）。 */
+export interface HistorySearchHit {
+  event_id: string
+  ts: string
+  session_id?: string
+  role?: string
+  excerpt: string
+  before?: Array<{ event_id?: string; role?: string; content?: string }>
+  after?: Array<{ event_id?: string; role?: string; content?: string }>
+}
+
+/** 消息查找：GET /history/search（q 必填；无命中 = 空 items，不是 404）。 */
+export async function searchHistory(
+  q: string,
+  limit = 30,
+): Promise<{ items: HistorySearchHit[]; total: number }> {
+  const data = await apiRequest<{ items?: HistorySearchHit[]; total?: number }>(
+    'GET',
+    `history/search?limit=${limit}&q=${encodeURIComponent(q)}`,
+  )
+  const items = Array.isArray(data?.items) ? data.items : []
+  return { items, total: typeof data?.total === 'number' ? data.total : items.length }
 }
 
 /** 分配会话 id：POST /session（零事件零入队；首条消息前固定 sid）。 */

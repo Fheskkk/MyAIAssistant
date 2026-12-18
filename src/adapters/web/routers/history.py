@@ -33,6 +33,29 @@ from src.adapters.web import (
 )
 
 
+# 消息查找（UI2）：limit 缺省 20、上限 50 钳制；q 上限 200 字符（显式 400，不截断猜测）。
+_SEARCH_LIMIT_DEFAULT = 20
+_SEARCH_LIMIT_MAX = 50
+_SEARCH_QUERY_MAX = 200
+# 每条结果带前后各 2 条上下文（同一全局时间线内的相邻 message）。
+_SEARCH_CONTEXT = 2
+# 摘要窗口：命中处前 40 / 后 120 字符，越界加省略号。
+_EXCERPT_BEFORE = 40
+_EXCERPT_AFTER = 120
+
+
+def _search_excerpt(content: str, needle: str) -> str:
+    """命中摘要：围绕首个命中位置的窗口切片（大小写不敏感，索引按 lower 对齐）。"""
+    index = content.lower().find(needle)
+    if index < 0:
+        return content[:_EXCERPT_BEFORE + _EXCERPT_AFTER]
+    start = max(0, index - _EXCERPT_BEFORE)
+    end = min(len(content), index + len(needle) + _EXCERPT_AFTER)
+    head = "…" if start > 0 else ""
+    tail = "…" if end < len(content) else ""
+    return f"{head}{content[start:end]}{tail}"
+
+
 def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册全局历史时间线与已废弃的会话作用域面。"""
     @app.get("/history")
@@ -42,6 +65,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         before_id: str | None = None,
         before: str | None = None,
         session_id: str | None = None,
+        anchor: str | None = None,
     ) -> JSONResponse:
         """GET /history：唯一历史主路径（只读分页）。
 
@@ -58,6 +82,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         `session_id` = 可选会话作用域过滤（取代客户端对 GET /history/{sid} 的
         调用）。next_before 仅在 has_more=true 时给出。oldest_ts/oldest_id 与
         before_ts/before_id 为兼容窗口字段（旧客户端），新客户端不再读取/发送。
+
+        UI2 追加（向旧客户端兼容，纯增量键）：
+        - `total`：作用域内（会话过滤后、游标之前）的 message 总数——侧栏总消息数。
+        - `anchor`：跳转锚点 event_id。给出时忽略 before/before_ts，返回以锚点为
+          最新端的 limit 条（锚点及其更旧），供「搜索 → 跳到对应消息」定位。
+          锚点不在作用域内 → 404（消息可能属于其他会话或已不存在）。
+        - `has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此
+          显形；普通首页恒 false）。
 
         错误与边界：空日志 → 冻结空信封；before/before_ts 非法 → 400（显式拒绝
         不猜）；limit 非数字 → 400、超限钳制 200；session_id 空串 → 400。
@@ -98,6 +130,36 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         messages = web._global_timeline_messages()
         if scope_sid is not None:
             messages = [event for event in messages if event.session_id == scope_sid]
+        # 作用域内总数（游标之前）——侧栏「总消息数」，与分页无关
+        total = len(messages)
+        anchor_id = (anchor or "").strip()
+        if anchor_id:
+            anchor_index = next(
+                (index for index, event in enumerate(messages)
+                 if event.event_id == anchor_id),
+                None,
+            )
+            if anchor_index is None:
+                return JSONResponse(
+                    {"error": "anchor 不存在（消息可能属于其他会话或已不存在）"},
+                    status_code=404,
+                )
+            page = messages[anchor_index:anchor_index + limit_value]
+            has_more = len(messages) > anchor_index + limit_value
+            return JSONResponse(
+                {
+                    "messages": [web._message_view(event) for event in page],
+                    "has_more": has_more,
+                    "next_before": (
+                        _history_cursor(page[-1].ts, page[-1].event_id)
+                        if page and has_more else None
+                    ),
+                    "oldest_ts": page[-1].ts if page else None,
+                    "oldest_id": page[-1].event_id if page else None,
+                    "total": total,
+                    "has_newer": anchor_index > 0,
+                }
+            )
         if cursor is not None:
             cursor_ts, cursor_id = cursor
             messages = [
@@ -119,6 +181,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 # 兼容窗口字段（deprecated）：旧客户端仍读；下一个发布周期后移除
                 "oldest_ts": page[-1].ts if page else None,
                 "oldest_id": page[-1].event_id if page else None,
+                "total": total,
+                "has_newer": cursor is not None,
             }
         )
 
@@ -132,6 +196,81 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         无数据 = 空映射 200；非法条目跳过。既有 /history* 条目字段集零改动。
         路由必须先于 /history/{session_id} 字面注册（精确段优先）。"""
         return JSONResponse({"messages": web._delivery_media_map()})
+
+    @app.get("/history/search")
+    async def history_search(
+        q: str | None = None,
+        limit: str | None = None,
+        session_id: str | None = None,
+    ) -> JSONResponse:
+        """GET /history/search：全局历史关键词查找（只读，覆盖全部历史）。
+
+        口径：对 `_global_timeline_messages()`（与 GET /history 同一读面、同一
+        降序）逐条做大小写不敏感的内容子串匹配——复用内存时间线，零新表、零
+        新索引、零写入（CQRS 读旁路）。`session_id` 给出时先按会话过滤再匹配。
+
+        命中返回 `{"items": [...], "total": n}`，`items` 与时间线同序（新→旧）；
+        每条 = `{event_id, ts, session_id, role, excerpt, before, after}`：
+        - `event_id` 是跳转锚点（客户端用 `GET /history?anchor=<event_id>` 定位）；
+        - `excerpt` = 命中处前 40 / 后 120 字符窗口（越界补省略号）；
+        - `before` / `after` = 同一作用域内更旧 / 更新各至多 2 条 message_view
+          （均按时间升序，便于原样渲染为前后文）。
+        `total` = 命中总数（未受 limit 影响），供「共 N 条」展示。
+
+        错误与边界：`q` 缺席/空白 → 400；`q` 超 200 字符 → 400（显式拒绝不截断）；
+        `limit` 非数字 → 400、缺省 20、超 50 钳制；`session_id` 空串 → 400；
+        无命中 → 200 + 空 items（不是 404）。本路由须先于 /history/{session_id}
+        字面注册（精确段优先）。"""
+        query = (q or "").strip()
+        if not query:
+            return JSONResponse({"error": "q 不能为空"}, status_code=400)
+        if len(query) > _SEARCH_QUERY_MAX:
+            return JSONResponse(
+                {"error": f"q 不能超过 {_SEARCH_QUERY_MAX} 个字符"},
+                status_code=400,
+            )
+        limit_value = _SEARCH_LIMIT_DEFAULT
+        if limit is not None:
+            if not _LIMIT_DIGITS_RE.fullmatch(limit):
+                return JSONResponse(
+                    {"error": "limit 必须为非负整数"}, status_code=400
+                )
+            limit_value = min(int(limit), _SEARCH_LIMIT_MAX)
+        scope_sid: str | None = None
+        if session_id is not None:
+            scope_sid = session_id.strip()
+            if not scope_sid:
+                return JSONResponse(
+                    {"error": "session_id 不能为空"}, status_code=400
+                )
+        messages = web._global_timeline_messages()
+        if scope_sid is not None:
+            messages = [event for event in messages if event.session_id == scope_sid]
+        needle = query.lower()
+        hits: list[tuple[int, object]] = []
+        for index, event in enumerate(messages):
+            content = event.payload.get("content")
+            if isinstance(content, str) and needle in content.lower():
+                hits.append((index, event))
+        items = []
+        for index, event in hits[:limit_value]:
+            older = messages[index + 1:index + 1 + _SEARCH_CONTEXT]
+            newer = messages[max(0, index - _SEARCH_CONTEXT):index]
+            items.append({
+                "event_id": event.event_id,
+                "ts": event.ts,
+                "session_id": event.session_id,
+                "role": event.payload.get("role"),
+                "excerpt": _search_excerpt(
+                    event.payload.get("content") or "", needle),
+                "before": [
+                    web._message_view(item) for item in reversed(older)
+                ],
+                "after": [
+                    web._message_view(item) for item in reversed(newer)
+                ],
+            })
+        return JSONResponse({"items": items, "total": len(hits)})
 
     @app.get("/history/{session_id}", deprecated=True)
     async def history(session_id: str) -> JSONResponse:

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { connectionState, type ConnectionState } from '../stores/connection'
+import { openMessageSearch, timelineTotal } from '../stores/messageSearch'
 
 export type AppSection = 'chat' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'soul' | 'settings' | 'companion'
 
@@ -66,6 +67,23 @@ const statusClass = computed(() => {
         <span class="nav-icon">{{ item.icon }}</span><span class="nav-label">{{ item.label }}</span>
       </div>
     </template>
+
+    <!-- 单窗口单时间线：侧栏不列会话，只给总消息数与查找入口（不按日期分组） -->
+    <div class="side-search">
+      <button
+        type="button"
+        class="nav-item side-search-btn"
+        data-testid="sidebar-search"
+        title="查找历史消息"
+        aria-label="查找历史消息"
+        @click="openMessageSearch"
+      >
+        <span class="nav-icon">🔍</span><span class="nav-label">查找消息</span>
+      </button>
+      <div v-if="timelineTotal > 0" class="side-total" data-testid="sidebar-total">
+        共 {{ timelineTotal }} 条消息
+      </div>
+    </div>
 
     <div class="side-status" data-testid="backend-status">
       <span

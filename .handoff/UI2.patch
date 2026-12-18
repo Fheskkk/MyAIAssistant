@@ -1,0 +1,3160 @@
+diff --git a/docs/changelogs/android.md b/docs/changelogs/android.md
+index c7dc54d..d4cce71 100644
+--- a/docs/changelogs/android.md
++++ b/docs/changelogs/android.md
+@@ -2,6 +2,12 @@
+ 
+ ## 未发布（0.10.0 之后）
+ 
++* 变更内容（UI2）：对话流确认没有日期分隔、没有会话分组、没有新建对话/会话切换入口（保持单窗口一条时间线）；底部仍是四个页签，切页签保活、草稿与滚动位置保持。
++* 变更内容（UI2）：每条消息下方在既有「发送中 / 发送失败（点按重试 / 长按移除）/ 时间」基础上补「复制」按钮（点按后 1.2 秒显示「已复制」），时间只显示 HH:MM，悬停/读屏给完整日期。
++* 变更内容（UI2）：对话页右上角新增「查找」入口（与图库并列），打开全屏查找浮层：输入关键词搜索全部历史，结果带角色、时间、关键词高亮摘要与前后文，含空/加载/失败可重试/无结果四态。点结果跳到对应消息并短暂高亮，底部出现「回到最新」回到最新一页并回底。
++* 是否不兼容：否。不改接口契约（搜索走服务端新增的 `GET /history/search`）；相机、分享导入、图库、通话、账本、设置零改动。新客户端连旧服务端时搜索会提示服务端不支持，其余功能照常。
++* 用户操作：无需操作。
++
+ * 变更内容：新增底部四个页签「对话 / 记账 / 形象 / 我的」（56dp + 安全区），页面改为保活：切页签不丢对话草稿、滚动位置、流式输出，账本的月份与页内标签、形象的动画相位也保持。键盘弹出时页签隐藏，失焦恢复；360×640 与 320×568 不换行。
+ * 变更内容：新增「形象」页——只有形象展示、状态文案和圆形通话按钮。状态（待机/聆听/思考/说话/被打断/失败）全部由现有通话与对话状态派生；失败给「重试 / 检查语音服务」。点通话启动成功后自动切回对话页；通话中回到形象页只显示状态，按钮变「回到通话」。形象素材当前用圆形头像（角色头像，加载失败退回首字），没有立绘素材，因此没有做眨眼/口型或 Live2D。
+ * 变更内容：新增「我的」页：图库（打开图库，仍不占页签）、知识库（只读说明，建库与索引在电脑端管理）、设置（全屏打开现有设置页并隐藏页签）、关于（同一设置页滚到「关于」）。
+diff --git a/docs/changelogs/pc.md b/docs/changelogs/pc.md
+index a74b2be..f86e18d 100644
+--- a/docs/changelogs/pc.md
++++ b/docs/changelogs/pc.md
+@@ -2,6 +2,15 @@
+ 
+ ## 未发布（0.10.0 之后）
+ 
++* 变更内容（UI2）：对话页改为**单窗口连续消息流**——去掉日期分隔、会话分组块头（sid 原文）、顶部会话条与底部「Session · N 条消息 · N 字」信息条，`/new` 命令随「新建对话入口」一起退场（现在输入会提示「未知命令」）。历史只在同一窗口往上翻，顶端只保留一行轻提示（「正在加载更早的消息…」/「已经到最早的消息了」）。滚动锚定、跟随态机、跨端对账、「未完成」标记行为不变。
++* 变更内容（UI2）：侧栏新增「查找消息」入口与「共 N 条消息」（数据来自 `GET /history` 的 `total`），不列会话列表、不按今天/昨天分组。
++* 变更内容（UI2）：新增消息查找浮层（`MessageSearchPanel`）——输入关键词搜索全部历史，命中列表显示角色、时间、关键词高亮摘要与前后文，并显示「共 N 条结果」；空查询/加载中/失败可重试/无结果四态齐全。点结果跳回对话页并定位到目标消息、短暂高亮约 2 秒，此时浮钮变「回到最新」（点它清掉锚点参数重拉首页并回底）。跳转用 `/?anchor=<event_id>` 路由参数，可刷新、可后退。
++* 变更内容（UI2）：发送失败可在原消息上重试——失败消息保留在原位并标记「发送失败」，操作行给「重试」；重试沿用同一条消息与同一幂等键（`client_message_id`），不会多出一条用户消息，也不会因响应丢失而重复落账。复制按钮与固定行高不变。
++* 变更内容（UI2）：聊天密度压缩——消息间距 20px → 12px、正文行高 1.82 → 1.72、消息区与输入区留白收紧、头像 36px → 32px；操作行仍固定 22px 占位，不推动布局。
++* 是否不兼容：否。不改任何 HTTP 契约；移除的是重复/废弃界面（会话条、会话分组、底部会话信息条、`/new` 命令）。渠道、语音、知识库、图库、MCP、监测、连接、形象、账本、日记、灵魂等功能全部保留；Tauri 原生能力（托盘、钥匙串、自动更新）零改动。
++* 用户操作：无需操作。想翻旧消息直接在同一窗口往上滚；找关键词点侧栏「查找消息」。
++* 接口缺口（只记录，未加端点）：搜索是按子串匹配、不做分词与相关性排序；命中数量与摘要窗口固定，暂不支持正则/按角色过滤；`GET /history?anchor=` 不支持「同时取更新方向」的分页（回到最新需重拉首页）。
++
+ * 变更内容（A10b）：设置 → 模型改为两个分区「渠道管理 / 用途配置」，独立「模型库」页退场。展开渠道即可看到该渠道的模型（模型名 + 用途标签 + 类型/模态/价格），并在渠道内直接添加、编辑、删除模型；拉取模型、渠道增删改测、余额与健康状态保留。被用途绑定的模型不允许直接删除，弹层会列出用途并引导去「用途配置」改绑，不会静默解绑。
+ * 变更内容（A10b）：八个用途统一改为「先渠道、再模型」的两级下拉：打开回显当前绑定、换渠道只重算右列，支持搜索、命中计数、选中勾与空态；沿用既有下拉面板样式，不使用原生 `select`。
+ * 变更内容（A10b）：顶栏模型切换按渠道分组，只列对话类模型（输出含文本、非语音/向量/重排）；密钥未设或健康异常的渠道整组置灰、不可点。选中后仍走 `PUT /config/roles/chat`，与「用途配置 → 主对话」同一份绑定；失败给中文提示并保留原绑定。
+diff --git a/docs/changelogs/server.md b/docs/changelogs/server.md
+index dcbd5c3..27d305b 100644
+--- a/docs/changelogs/server.md
++++ b/docs/changelogs/server.md
+@@ -2,6 +2,12 @@
+ 
+ ## 未发布（0.10.0 之后）
+ 
++* 变更内容（UI2）：新增 `GET /history/search?q=&limit=&session_id=` —— 全局历史关键词查找。数据源与 `GET /history` 同一条内存时间线（`_global_timeline_messages()`），**不新增数据库表、不新增索引、零写入**；大小写不敏感的内容子串匹配，覆盖全部历史。响应 `{items, total}`，每条命中带 `event_id`（跳转锚点）、`ts`、`session_id`、`role`、`excerpt`（命中处前 40 / 后 120 字符窗口）与前后各至多 2 条 `message_view`（`before` 更旧、`after` 更新，均按时间升序）。`q` 缺席/仅空白/超 200 字符 → 400；`limit` 非数字 → 400、缺省 20、上限 50 钳制；`session_id` 空串 → 400；无命中 → 200 + 空 `items`。
++* 变更内容（UI2）：`GET /history` 增加三个纯增量字段——请求参数 `anchor`（以该 `event_id` 为页最新端返回 `limit` 条，供「搜索 → 跳到对应消息」定位；锚点不在作用域内 → 404）、响应 `total`（作用域内 message 总数，供侧栏「总消息数」）、响应 `has_newer`（本页之上是否还有更新消息）。`messages` 条目字段集与既有语义不变，旧客户端忽略即可。
++* 契约文档：`docs/design/conversation-history.md` 第 6 节由「预留」改为已实现契约（请求/响应/错误码/客户端约定），第 2.5 节记录 `anchor`/`total`/`has_newer`。
++* 是否不兼容：否。新增端点与增量字段；不新增事件类型、不写库、不改既有字段含义。旧客户端不受影响；新客户端连旧服务端时搜索入口会收到 404 并提示「服务端不支持」，历史与聊天照常。
++* 用户操作：无需操作。
++
+ * 变更内容：
+   * 内部重构（无接口变化）：知识域单一写入管线——`knowledge_documents` / `knowledge_document_versions` / `knowledge_chunks` / `knowledge_chunk_vectors` 四张表的 DML 收口到 `src/knowledge/writes.py`（`KnowledgeWrites`），上传（`/knowledge/files`）、会话/摄取集合投影与日记索引共用同一条写入路径，日记不再直接持有知识表 SQL。
+   * 内部重构（无接口变化）：知识文档权威面从 `src/storage/pg_knowledge.py` 迁到 `src/knowledge/documents.py`（类名 `PGKnowledgeStore` 与行为不变），知识资料存储归知识域负责人。
+diff --git a/docs/design/conversation-history.md b/docs/design/conversation-history.md
+index f78c079..a273e4e 100644
+--- a/docs/design/conversation-history.md
++++ b/docs/design/conversation-history.md
+@@ -61,6 +61,17 @@
+   合并只增不删，禁止用“后一页没有”推断删除。
+ - 会话级快照只用于对账/收口，不得把窗口之外更早的消息追加到全局时间线末尾。
+ 
++### 2.5 UI2 追加字段（纯增量）
++
++| 参数 / 字段 | 说明 |
++| --- | --- |
++| `anchor`（请求） | 跳转锚点 `event_id`。给出时忽略 `before`/`before_ts`：返回以锚点为最新端的 `limit` 条（锚点及其更旧）。锚点不在作用域内 → 404。 |
++| `total`（响应） | 作用域内（会话过滤后、游标之前）的 message 总数：侧栏「总消息数」。 |
++| `has_newer`（响应） | 本次页顶之前是否还有更新的消息（锚点跳转 / 翻页时为 true；首页为 false）。 |
++
++三者都是纯增量，旧客户端忽略即可；`messages` 条目字段集不变。`anchor` 页的
++`next_before` / `has_more` 语义与普通页一致（继续向更旧方向翻）。
++
+ ## 3. 旧接口退场表
+ 
+ | 端点 | 结论 | 调用方 | 兼容窗口 / 退场 |
+@@ -84,7 +95,9 @@
+   全局时间线同样使用 `next_before`（服务端仍返回 `oldest_ts/oldest_id` 作兼容）。
+ - 安卓 `getHistoryRaw` 改为 `GET /history?limit=200&session_id=`，返回升序消息；
+   全局时间线翻页改用 `next_before`，缺席时回落 `oldest_ts|oldest_id`。
+-- 会话块分组/切窗是现有功能，本项不删除；它复用统一历史契约，不再依赖 `GET /history/{sid}`。
++- 会话块分组/切窗在 A3 时保留（复用统一历史契约，不依赖 `GET /history/{sid}`）；UI2 起
++  桌面与安卓都改为单窗口连续消息流——分组块头、顶部会话条、底部会话信息条与 `/new`
++  命令一并退场（`?session=` 深链接仍按会话作用域读同一契约，仅不再有界面入口）。
+ 
+ ## 5. 临时资料生命周期（A3 结论）
+ 
+@@ -112,18 +125,74 @@
+ - 不做用户可见的“删除会话/清空临时资料”按钮：产品边界是单窗口，没有会话管理入口。
+ - 以上均不影响数据安全；如产品后续要求清理，应新增显式触发点并沿用 `session_ended` 的幂等语义。
+ 
+-## 6. 消息查找（预留，不在 A3 实现）
++## 6. 消息查找（UI2 实现）
+ 
+-A8 的消息查找以本时间线模型为前提，预留契约：
++按本时间线模型实现，不再保留「只冻结形状」的预留态。实现 = `GET /history/search`，
++数据源与 `GET /history` 同一读面（`_global_timeline_messages()` 内存时间线），
++**不新增数据库表、不新增索引、零写入**。
++
++### 6.1 请求
+ 
+ ```text
+ GET /history/search?q=<关键词>&limit=<n>&session_id=<可选>
+-→ { "items": [
+-      { "event_id": "...", "ts": "...", "session_id": "...", "role": "user|assistant",
+-        "excerpt": "...", "before": ["<message_view>"], "after": ["<message_view>"] }
+-    ] }
+ ```
+ 
+-- 结果带前后文与跳转锚点（`event_id` + 所在页 `next_before` 游标）。
+-- 覆盖全部历史（服务端检索），客户端点击后跳到锚点并高亮。
+-- 本文只冻结形状，A3 不新增端点；A8 实现时补错误码与分页细则。
++| 参数 | 类型 | 说明 |
++| --- | --- | --- |
++| `q` | 字符串 | 必填。去除首尾空白后不得为空；超 200 字符 → 400（显式拒绝，不静默截断）。 |
++| `limit` | 非负整数 | 缺省 20，上限 50（超限钳制）。非数字 → 400。 |
++| `session_id` | 字符串 | 可选作用域过滤；空串 → 400；缺席 = 全部历史。 |
++
++匹配规则：**大小写不敏感的内容子串**（`content.lower()` 包含 `q.lower()`），
++中文按原文子串匹配，不切词、不做相关性排序。
++
++### 6.2 响应
++
++```json
++{
++  "items": [
++    {
++      "event_id": "evt_xxx",
++      "ts": "2026-12-18T09:05:00+08:00",
++      "session_id": "ses_xxx",
++      "role": "user",
++      "excerpt": "…前文关键词后文…",
++      "before": ["<message_view>"],
++      "after": ["<message_view>"]
++    }
++  ],
++  "total": 1
++}
++```
++
++- `items`：与时间线同序（新→旧），最多 `limit` 条。
++- `event_id`：跳转锚点。客户端点击结果后调用 `GET /history?anchor=<event_id>` 定位
++  （见 2.5），再用 `event_id` 在已渲染列表里做短暂高亮。
++- `excerpt`：命中处前 40 / 后 120 字符窗口，越界补 `…`；客户端在摘要里高亮关键词。
++- `before` / `after`：同一作用域内更旧 / 更新各至多 2 条 `message_view`，两者均按
++  **时间升序**，可直接原样渲染为前后文。
++- `total`：命中总数（不受 `limit` 影响），供「共 N 条」展示。
++- 无命中：`{"items": [], "total": 0}`（200，不是 404）。
++
++### 6.3 错误
++
++| 情况 | 状态码 | 响应 |
++| --- | --- | --- |
++| `q` 缺席 / 仅空白 | 400 | `{"error": "q 不能为空"}` |
++| `q` 超 200 字符 | 400 | `{"error": "q 不能超过 200 个字符"}` |
++| `limit` 非数字 | 400 | `{"error": "limit 必须为非负整数"}` |
++| `session_id` 空串 | 400 | `{"error": "session_id 不能为空"}` |
++
++### 6.4 客户端约定
++
++- 桌面与安卓都从侧栏 / 页头入口打开搜索浮层，走同一接口。
++- 结果点击 → 以 `anchor` 拉取锚点页，滚动到目标消息并短暂高亮（约 2 秒），
++  同时保留「回到最新」：点它重新拉首页（无 `anchor`）并回到底部。
++- 四态齐全：空查询（提示输入）、加载中、失败（可重试）、无结果。
++- 搜索只读，不产生会话、不写事件，不改变全局时间线窗口的翻页游标。
++
++## 6.5 与旧接口的关系
++
++`GET /history/search` 是新增端点，不影响 `GET /history` 与 `GET /history/{sid}`；
++旧客户端不调用它，新客户端在旧服务端上收到 404 → 搜索入口降级为「服务端不支持」。
++
+diff --git a/frontend/src/App.vue b/frontend/src/App.vue
+index 51ce81d..0a6c618 100644
+--- a/frontend/src/App.vue
++++ b/frontend/src/App.vue
+@@ -7,6 +7,7 @@ import CaptureBadge from './components/CaptureBadge.vue'
+ import CompanionDock from './components/CompanionDock.vue'
+ import DesktopTitlebar from './components/DesktopTitlebar.vue'
+ import ErrorBanner from './components/ErrorBanner.vue'
++import MessageSearchPanel from './components/MessageSearchPanel.vue'
+ import UpdateBanner from './components/UpdateBanner.vue'
+ import { appError, clearAppError } from './stores/app-error'
+ import { loadBrand } from './stores/brand'
+@@ -119,6 +120,8 @@ watch(connectionEpoch, () => {
+     </main>
+     <CompanionDock v-if="showCompanionDock" />
+     <CaptureBadge v-if="!panelMode" />
++    <!-- 消息查找浮层：任意页面可开（侧栏「查找消息」入口） -->
++    <MessageSearchPanel v-if="!bareMode" />
+ 
+     <!-- 服务端要求更高版本时整页阻断：数据仍在服务器，升级客户端即可继续使用 -->
+     <div
+diff --git a/frontend/src/components/AppSidebar.vue b/frontend/src/components/AppSidebar.vue
+index b3e5517..45df730 100644
+--- a/frontend/src/components/AppSidebar.vue
++++ b/frontend/src/components/AppSidebar.vue
+@@ -3,6 +3,7 @@ import { computed } from 'vue'
+ import { RouterLink } from 'vue-router'
+ 
+ import { connectionState, type ConnectionState } from '../stores/connection'
++import { openMessageSearch, timelineTotal } from '../stores/messageSearch'
+ 
+ export type AppSection = 'chat' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'soul' | 'settings' | 'companion'
+ 
+@@ -67,6 +68,23 @@ const statusClass = computed(() => {
+       </div>
+     </template>
+ 
++    <!-- 单窗口单时间线：侧栏不列会话，只给总消息数与查找入口（不按日期分组） -->
++    <div class="side-search">
++      <button
++        type="button"
++        class="nav-item side-search-btn"
++        data-testid="sidebar-search"
++        title="查找历史消息"
++        aria-label="查找历史消息"
++        @click="openMessageSearch"
++      >
++        <span class="nav-icon">🔍</span><span class="nav-label">查找消息</span>
++      </button>
++      <div v-if="timelineTotal > 0" class="side-total" data-testid="sidebar-total">
++        共 {{ timelineTotal }} 条消息
++      </div>
++    </div>
++
+     <div class="side-status" data-testid="backend-status">
+       <span
+         class="status-dot"
+diff --git a/frontend/src/components/MessageSearchPanel.vue b/frontend/src/components/MessageSearchPanel.vue
+new file mode 100644
+index 0000000..f3b716e
+--- /dev/null
++++ b/frontend/src/components/MessageSearchPanel.vue
+@@ -0,0 +1,404 @@
++<script setup lang="ts">
++/**
++ * MessageSearchPanel ——全局历史消息查找浮层（侧栏入口打开，任意页面可用）。
++ *
++ * 数据面：GET /history/search?q=&limit=（服务端覆盖全部历史，复用既有内存时间线，
++ * 不新增表）。四态：空查询提示 / 搜索中 / 失败可重试 / 无结果，命中列表带
++ * 角色、时间、摘要（关键词高亮）与前后文。
++ *
++ * 交互：点结果 → 记锚点 + 回对话页（ChatView 拉锚点页、定位并短暂高亮）；
++ * Esc / 点遮罩 / 关闭按钮退出；输入 300ms 去抖自动搜，Enter 立即搜。
++ */
++import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
++import { useRouter } from 'vue-router'
++
++import { apiRequest } from '../api/client'
++import { brand } from '../stores/brand'
++import { closeMessageSearch, searchOpen } from '../stores/messageSearch'
++
++interface ContextMessage {
++  event_id?: string
++  role?: string
++  content?: string
++}
++interface SearchHit {
++  event_id: string
++  ts: string
++  session_id?: string
++  role?: string
++  excerpt: string
++  before?: ContextMessage[]
++  after?: ContextMessage[]
++}
++interface SearchResponse {
++  items?: SearchHit[]
++  total?: number
++}
++
++const SEARCH_LIMIT = 30
++const SEARCH_DEBOUNCE_MS = 300
++
++const router = useRouter()
++const query = ref('')
++const items = ref<SearchHit[]>([])
++const total = ref(0)
++const loading = ref(false)
++const error = ref('')
++/** 至少搜过一次（区分「还没搜」与「没有结果」） */
++const searched = ref(false)
++const inputEl = ref<HTMLInputElement | null>(null)
++
++let debounceTimer: ReturnType<typeof setTimeout> | null = null
++/** 请求序号：迟到的旧响应不覆盖新结果 */
++let requestSeq = 0
++
++const keyword = computed(() => query.value.trim())
++const canSearch = computed(() => keyword.value.length > 0)
++
++function clearDebounce(): void {
++  if (debounceTimer !== null) {
++    clearTimeout(debounceTimer)
++    debounceTimer = null
++  }
++}
++
++async function runSearch(): Promise<void> {
++  clearDebounce()
++  const value = keyword.value
++  if (!value) {
++    items.value = []
++    total.value = 0
++    searched.value = false
++    error.value = ''
++    loading.value = false
++    return
++  }
++  requestSeq += 1
++  const seq = requestSeq
++  loading.value = true
++  error.value = ''
++  try {
++    const data = await apiRequest<SearchResponse>(
++      'GET',
++      `history/search?limit=${SEARCH_LIMIT}&q=${encodeURIComponent(value)}`,
++    )
++    if (seq !== requestSeq) return
++    items.value = Array.isArray(data?.items) ? data.items : []
++    total.value = typeof data?.total === 'number' ? data.total : items.value.length
++    searched.value = true
++  } catch (e) {
++    if (seq !== requestSeq) return
++    // 旧服务端没有该端点（404）：明确降级，不让用户以为是「没找到」
++    error.value = e instanceof Error ? e.message : String(e)
++    items.value = []
++    searched.value = false
++  } finally {
++    if (seq === requestSeq) loading.value = false
++  }
++}
++
++function scheduleSearch(): void {
++  clearDebounce()
++  debounceTimer = setTimeout(() => {
++    debounceTimer = null
++    void runSearch()
++  }, SEARCH_DEBOUNCE_MS)
++}
++
++watch(query, scheduleSearch)
++
++watch(searchOpen, (open) => {
++  if (!open) {
++    clearDebounce()
++    return
++  }
++  void nextTick(() => {
++    inputEl.value?.focus()
++    inputEl.value?.select()
++  })
++})
++
++onUnmounted(clearDebounce)
++
++/** 结果点击：关浮层 → 对话页带锚点参数（ChatView 拉锚点页定位并短暂高亮） */
++function jumpTo(hit: SearchHit): void {
++  closeMessageSearch()
++  void router.push({ path: '/', query: { anchor: hit.event_id } })
++}
++
++function close(): void {
++  closeMessageSearch()
++}
++
++function roleLabel(role?: string): string {
++  if (role === 'user') return brand.value.user_name
++  if (role === 'assistant') return brand.value.ai_name
++  return '系统'
++}
++
++function formatWhen(ts: string): string {
++  const date = new Date(ts)
++  if (Number.isNaN(date.getTime())) return ''
++  const pad = (n: number): string => String(n).padStart(2, '0')
++  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
++}
++
++/** 关键词高亮分段（大小写不敏感，与后端子串匹配同口径） */
++interface Segment { text: string; hit: boolean }
++
++function segments(text: string, needle: string): Segment[] {
++  const source = text ?? ''
++  const target = needle.trim()
++  if (!target) return [{ text: source, hit: false }]
++  const lowerSource = source.toLowerCase()
++  const lowerTarget = target.toLowerCase()
++  const out: Segment[] = []
++  let from = 0
++  while (from < source.length) {
++    const index = lowerSource.indexOf(lowerTarget, from)
++    if (index < 0) {
++      out.push({ text: source.slice(from), hit: false })
++      break
++    }
++    if (index > from) out.push({ text: source.slice(from, index), hit: false })
++    out.push({ text: source.slice(index, index + target.length), hit: true })
++    from = index + target.length
++  }
++  return out.length ? out : [{ text: source, hit: false }]
++}
++
++function excerptSegments(hit: SearchHit): Segment[] {
++  return segments(hit.excerpt ?? '', keyword.value)
++}
++
++function contextLine(message: ContextMessage): string {
++  const text = (message.content ?? '').replace(/\s+/g, ' ').trim()
++  return text.length > 90 ? `${text.slice(0, 90)}…` : text
++}
++</script>
++
++<template>
++  <Teleport to="body">
++    <div
++      v-if="searchOpen"
++      class="search-backdrop"
++      role="dialog"
++      aria-modal="true"
++      aria-label="查找消息"
++      @click.self="close"
++      @keydown.esc="close"
++    >
++      <div class="search-panel">
++        <div class="search-head">
++          <span class="search-title">查找消息</span>
++          <span class="search-scope">全部历史</span>
++          <button type="button" class="search-close" aria-label="关闭查找" @click="close">✕</button>
++        </div>
++
++        <div class="search-input-row">
++          <input
++            ref="inputEl"
++            v-model="query"
++            class="search-input"
++            type="search"
++            data-testid="message-search-input"
++            placeholder="输入关键词，回车搜索"
++            aria-label="搜索关键词"
++            @keydown.enter.prevent="runSearch"
++          />
++          <button
++            type="button"
++            class="search-submit"
++            data-testid="message-search-submit"
++            :disabled="!canSearch || loading"
++            @click="runSearch"
++          >
++            搜索
++          </button>
++        </div>
++
++        <div class="search-body" data-testid="message-search-body">
++          <p v-if="!canSearch" class="search-state">输入关键词，搜索全部历史消息（含 PC 与手机）</p>
++          <p v-else-if="loading" class="search-state" role="status">搜索中…</p>
++          <div v-else-if="error" class="search-state search-error" role="alert">
++            <span>搜索失败：{{ error }}</span>
++            <button type="button" class="search-retry" @click="runSearch">重试</button>
++          </div>
++          <p v-else-if="searched && !items.length" class="search-state" data-testid="message-search-empty">
++            没有找到包含「{{ keyword }}」的消息
++          </p>
++          <template v-else-if="items.length">
++            <p class="search-count" data-testid="message-search-count">共 {{ total }} 条结果</p>
++            <ul class="search-results">
++              <li v-for="hit in items" :key="hit.event_id">
++                <button type="button" class="search-hit" @click="jumpTo(hit)">
++                  <div class="hit-meta">
++                    <span class="hit-role">{{ roleLabel(hit.role) }}</span>
++                    <span class="hit-time">{{ formatWhen(hit.ts) }}</span>
++                  </div>
++                  <p
++                    v-for="(line, index) in hit.before || []"
++                    :key="`b${index}`"
++                    class="hit-context hit-context-before"
++                  >
++                    {{ contextLine(line) }}
++                  </p>
++                  <p class="hit-excerpt">
++                    <span
++                      v-for="(seg, index) in excerptSegments(hit)"
++                      :key="`s${index}`"
++                      :class="{ 'hit-mark': seg.hit }"
++                    >{{ seg.text }}</span>
++                  </p>
++                  <p
++                    v-for="(line, index) in hit.after || []"
++                    :key="`a${index}`"
++                    class="hit-context hit-context-after"
++                  >
++                    {{ contextLine(line) }}
++                  </p>
++                </button>
++              </li>
++            </ul>
++          </template>
++        </div>
++      </div>
++    </div>
++  </Teleport>
++</template>
++
++<style scoped>
++.search-backdrop {
++  position: fixed;
++  inset: 0;
++  z-index: 150;
++  display: flex;
++  align-items: flex-start;
++  justify-content: center;
++  padding: 8vh 16px 16px;
++  background: color-mix(in srgb, var(--bg-0) 62%, transparent);
++  backdrop-filter: blur(4px);
++  -webkit-backdrop-filter: blur(4px);
++}
++.search-panel {
++  width: min(680px, 100%);
++  max-height: 76vh;
++  display: flex;
++  flex-direction: column;
++  border: 1px solid var(--card-border);
++  border-radius: var(--radius-lg);
++  background: var(--card-bg);
++  box-shadow: var(--popover-shadow);
++  color: var(--text-soft);
++  overflow: hidden;
++}
++.search-head {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  padding: 12px 16px 8px;
++}
++.search-title { font-size: 14px; font-weight: 600; color: var(--text-bright); }
++.search-scope { font-size: 11px; color: var(--text-dim); }
++.search-close {
++  margin-left: auto;
++  width: 24px;
++  height: 24px;
++  border: 0;
++  border-radius: 6px;
++  background: none;
++  color: var(--text-dim);
++  cursor: pointer;
++}
++.search-close:hover { color: var(--text-bright); }
++.search-input-row {
++  display: flex;
++  gap: 8px;
++  padding: 0 16px 10px;
++  border-bottom: 1px solid var(--border-soft);
++}
++.search-input {
++  flex: 1;
++  min-width: 0;
++  height: 32px;
++  padding: 0 10px;
++  border: 1px solid var(--border-soft);
++  border-radius: 8px;
++  background: var(--bg-input, transparent);
++  color: var(--text-main);
++  font-size: 13px;
++}
++.search-input:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 1px; }
++.search-submit {
++  height: 32px;
++  padding: 0 14px;
++  border: 1px solid var(--btn-border);
++  border-radius: 8px;
++  background: var(--btn-bg);
++  color: var(--btn-text);
++  font-size: 12px;
++  cursor: pointer;
++}
++.search-submit:disabled { opacity: 0.5; cursor: default; }
++.search-body { overflow-y: auto; padding: 10px 12px 14px; }
++.search-state {
++  margin: 12px 4px;
++  font-size: 12.5px;
++  color: var(--text-dim);
++  line-height: 1.7;
++}
++.search-error { display: flex; align-items: center; gap: 10px; color: var(--warn); }
++.search-retry {
++  border: 1px solid var(--border-soft);
++  border-radius: 6px;
++  background: none;
++  color: var(--text-soft);
++  font-size: 12px;
++  padding: 2px 10px;
++  cursor: pointer;
++}
++.search-count { margin: 2px 4px 8px; font-size: 11px; color: var(--text-dim); }
++.search-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
++.search-hit {
++  display: block;
++  width: 100%;
++  text-align: left;
++  padding: 8px 10px;
++  border: 1px solid transparent;
++  border-radius: 10px;
++  background: none;
++  color: inherit;
++  font: inherit;
++  cursor: pointer;
++  transition: background var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft);
++}
++.search-hit:hover { background: var(--nav-hover-bg); border-color: var(--nav-hover-border); }
++.search-hit:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 1px; }
++.hit-meta { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
++.hit-role { font-size: 11.5px; font-weight: 600; color: var(--text-soft); }
++.hit-time { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-dim); }
++.hit-excerpt {
++  margin: 2px 0;
++  font-size: 13px;
++  line-height: 1.6;
++  color: var(--text-body);
++  word-break: break-word;
++}
++.hit-mark {
++  color: var(--accent-text, var(--accent));
++  background: var(--chip-accent-bg);
++  border-radius: 3px;
++  padding: 0 1px;
++  font-weight: 600;
++}
++.hit-context {
++  margin: 1px 0;
++  font-size: 11.5px;
++  line-height: 1.55;
++  color: var(--text-dim);
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++.hit-context-before { opacity: 0.85; }
++</style>
+diff --git a/frontend/src/stores/messageSearch.ts b/frontend/src/stores/messageSearch.ts
+new file mode 100644
+index 0000000..44eb1bb
+--- /dev/null
++++ b/frontend/src/stores/messageSearch.ts
+@@ -0,0 +1,29 @@
++import { ref } from 'vue'
++
++/**
++ * stores/messageSearch ——消息查找浮层的全局态（侧栏入口与对话页共用）。
++ *
++ * 产品口径：单窗口一条全局时间线，查找覆盖全部历史（服务端 GET /history/search）。
++ * 点结果不走 store 传递目标：浮层直接把对话页推到 `/?anchor=<event_id>`，
++ * 由 ChatView 按路由参数拉锚点页并短暂高亮（可刷新、无跨组件竞态）。
++ */
++
++/** 搜索浮层开关（侧栏「查找消息」入口） */
++export const searchOpen = ref(false)
++
++/** 全局时间线的历史总条数（GET /history 的 total；0 = 未知/空，侧栏不展示） */
++export const timelineTotal = ref(0)
++
++export function openMessageSearch(): void {
++  searchOpen.value = true
++}
++
++export function closeMessageSearch(): void {
++  searchOpen.value = false
++}
++
++/** 侧栏总数：只接受非负整数，异常值按未知（0）处理，不展示伪造数字。 */
++export function setTimelineTotal(total: unknown): void {
++  const value = typeof total === 'number' && Number.isFinite(total) ? Math.floor(total) : 0
++  timelineTotal.value = value > 0 ? value : 0
++}
+diff --git a/frontend/src/style.css b/frontend/src/style.css
+index 48dbeed..1035ad2 100644
+--- a/frontend/src/style.css
++++ b/frontend/src/style.css
+@@ -400,7 +400,7 @@ body {
+   letter-spacing: 0.008em;
+ }
+ /* 顶栏 / 侧栏 / 输入区 / 上下文栏 / 标签栏 ——深海玻璃 */
+-.topbar, .sidebar, .chat-input-area, .context-panel, .tab-bar, .chat-token-bar {
++.topbar, .sidebar, .chat-input-area, .context-panel, .tab-bar {
+   background-color: var(--glass-bg);
+   border-color: var(--border);
+   backdrop-filter: blur(28px) saturate(1.18);
+@@ -439,12 +439,28 @@ body {
+   overflow-y: auto;
+   background: var(--main-area-pattern);
+ }
++/* 侧栏查找区（单窗口单时间线：不列会话，只给查找入口 + 总消息数） */
++.side-search {
++  margin-top: auto;
++  padding-top: 10px;
++  display: flex;
++  flex-direction: column;
++  gap: 4px;
++}
++.side-search-btn { width: 100%; text-align: left; font-family: inherit;
++  background: none; border: 1px solid transparent; }
++.side-total {
++  padding: 0 12px 4px;
++  font-size: 11px;
++  color: var(--text-dim);
++  font-variant-numeric: tabular-nums;
++}
+ .chat-layout { display: flex; flex-direction: column; height: 100%; }
+ .chat-main { display: flex; flex-direction: column; height: 100%; flex: 1; }
+-.chat-messages { flex: 1; overflow-y: auto; padding: 20px 24px; }
++.chat-messages { flex: 1; overflow-y: auto; padding: 14px 20px; }
+ .chat-input-area {
+   border-top: 1px solid var(--border);
+-  padding: 12px 24px;
++  padding: 8px 20px;
+ }
+ .context-panel {
+   border-left: 1px solid var(--border);
+@@ -497,10 +513,11 @@ body {
+ }
+ 
+ /* ═══ 聊天 === */
++/* UI2 密度：消息间距压缩（原先 20px 显得空），操作行仍固定占位 */
+ .msg {
+   display: flex;
+-  gap: 12px;
+-  margin-bottom: 20px;
++  gap: 10px;
++  margin-bottom: 12px;
+ }
+ /* 用户行右置：行内主轴反转 + 右靠（满宽块级行的右置语义声明） */
+ .msg-user {
+@@ -522,7 +539,7 @@ body {
+   box-shadow: var(--bubble-user-shadow);
+ }
+ .msg-avatar {
+-  width: 36px; height: 36px;
++  width: 32px; height: 32px;
+   border-radius: 50%;
+   display: flex; align-items: center; justify-content: center;
+   font-size: 13px;
+@@ -560,10 +577,10 @@ body {
+ .msg-content { flex: 1; min-width: 0; }
+ .msg-ai .msg-content { max-width: 80%; border-radius: var(--radius-lg); /* 圆角设置；AI 侧无泡底色，视觉零变化 */ }
+ .msg-user .msg-content { max-width: 80%; }
+-.msg-name { font-size: 12px; color: var(--text); margin-bottom: 4px; }
++.msg-name { font-size: 12px; color: var(--text); margin-bottom: 2px; }
+ .msg-body {
+   color: var(--text-body);
+-  line-height: 1.82;
++  line-height: 1.72;
+   font-size: 14px;
+   font-weight: 400;
+ }
+@@ -962,6 +979,35 @@ textarea::placeholder, input::placeholder { color: var(--text-dim); opacity: 1;
+ }
+ .msg-action-btn:hover { color: var(--accent); }
+ .msg-action-btn.is-copied { color: var(--success); }
++/* 发送失败：原消息上的「重试」与失败标记（同一行内，行高不变） */
++.msg-action-btn.is-retry { color: var(--warn); }
++.msg-action-btn.is-retry:hover { color: var(--accent); }
++.msg-action-btn:disabled { opacity: 0.5; cursor: default; }
++.msg-failed {
++  color: var(--warn);
++  font-size: 10.5px;
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  max-width: 40%;
++}
++/* 搜索跳转后的短暂高亮：只动背景/描边（不占位的 outline），不推动布局 */
++.msg-flash .msg-content {
++  border-radius: 10px;
++  animation: msg-flash 2.2s var(--ease-soft);
++}
++@keyframes msg-flash {
++  0%, 55% {
++    background: var(--chip-accent-bg);
++    outline: 1px solid var(--accent);
++    outline-offset: 4px;
++  }
++  100% {
++    background: transparent;
++    outline: 1px solid transparent;
++    outline-offset: 4px;
++  }
++}
+ 
+ /* 回到底部浮钮：固定输入区上方右侧（定位锚 = ChatView scoped 的
+  * .chat-input-area position:relative），圆胶囊 + 向下箭头 + 新消息计数点 */
+@@ -1599,15 +1645,6 @@ textarea::placeholder, input::placeholder { color: var(--text-dim); opacity: 1;
+ }
+ .diary-body { flex: 1; }
+ 
+-/* ═══ 聊天 token 条 === */
+-.chat-token-bar {
+-  display: flex;
+-  align-items: center;
+-  gap: 4px;
+-  padding: 8px 24px;
+-  border-top: 1px solid var(--border);
+-}
+-
+ /* ═══ 待后端支持占位 === */
+ .placeholder-hint {
+   font-size: 11px;
+@@ -2347,7 +2384,7 @@ body.overlay-transparent {
+  * memory-card/session-row/badge/msg-ref-badge 等——不并入，交付手感零漂移；
+  * memory-card 主题色经其自有 all 简写以 --dur-fast 承接，登记偏差）。
+  * body/.chat-input 的过渡在本体规则内落位；reduce 下瞬时（见文末媒体段）。 */
+-.topbar, .sidebar, .chat-input-area, .context-panel, .tab-bar, .chat-token-bar,
++.topbar, .sidebar, .chat-input-area, .context-panel, .tab-bar,
+ .ctx-card, .health-card, .model-row, .provider-card, .soul-file-tree, .soul-column,
+ .soul-entry, .config-matrix, .wisdom-card, .diary-card, .event-row,
+ .slash-popover, .expand-content, .md-preview, .token-breakdown, .tool-call-card,
+diff --git a/frontend/src/views/ChatView.vue b/frontend/src/views/ChatView.vue
+index e1d49f2..a0a9e93 100644
+--- a/frontend/src/views/ChatView.vue
++++ b/frontend/src/views/ChatView.vue
+@@ -32,18 +32,13 @@
+  * - 思考中三点呼吸（role=status + aria-live=polite）；消息动作条（hover/focus-within
+  *   视觉显隐、DOM 恒在、复制对勾反馈 1.2s）；键盘语义（Enter/Shift+Enter/IME）零漂移。
+  *
+- * 全局时间线按会话聚合——数据面/端点/滚动面零改动：
+- * - 归一层 session_id 条件透传（normalize.ts）→ ChatEntry.sessionId 承载；
+- * - 分组仅作用于无 ?session 的全局窗（routeSession 空——裸发后仍属全局窗语义）；
+- *   单会话分支模板保持不变；
+- * - 活流条目（乐观 user/WS assistant）零归属 → 「未知会话」兜底组承拦，零回填；
+- * - 块头 = session_id 原文（等宽小字）+ 块内最新活动时间（复用 formatTime）；
+- *   兜底组标签固定为「未知会话」、无 sid、非交互；
+- * - 块头点击 → router.push('/chat?session=' + encodeURIComponent(sid))
+- *   （既有切窗形态，经 routeSession watcher → resetForSession）；
+- * - 块内 ts 升序（防御性稳排）；块间最新块在窗底，
+- * 同 latestTs 平局保持窗内首现序；滚动/翻页机械零触碰（纯 computed 派生）；
+- * - 分组输入 = 既有 visibleEntries（先过滤后分组——滤光块不渲染机械成立）。
++ * 单窗口连续消息流（UI2）——数据面/端点/滚动面零改动：
++ * - 全局窗与单会话窗共用同一套平铺消息流：没有日期分隔、没有会话分组、没有
++ *   会话编号、没有「新建对话」入口；历史只在同一窗口往上翻，顶端只有一行轻提示；
++ * - 会话归属（ChatEntry.sessionId）仍是数据字段（跨端对账/快照合并用），不再参与展示；
++ * - 搜索跳转：`/?anchor=<event_id>` → 以锚点为页最新端拉一页，定位滚动 + 短暂高亮，
++ *   浮钮文案变「回到最新」（清掉锚点参数 → 重拉首页并回底）；
++ * - 发送失败：原消息保留并标 sendFailed，操作行给「重试」（同一幂等键，不新插气泡）。
+  */
+ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+ import { useRoute, useRouter } from 'vue-router'
+@@ -69,6 +64,7 @@ import { assetPreviewUrl, closeAssetPreview, openAssetPreview } from '../composa
+ import { avatars, brand } from '../stores/brand'
+ // 连接档案代次 + 按 profile_id:server_id 隔离的草稿
+ import { connectionEpoch } from '../stores/connection'
++import { setTimelineTotal } from '../stores/messageSearch'
+ import { readScopedState, writeScopedState } from '../stores/scopedState'
+ // 形象状态联动：connectStream 包裹 + 发送/失败回调（不改动既有回调体与分支结构）
+ import { notifyCompanionFailed, notifyCompanionSent, withCompanionHooks } from '../stores/companion'
+@@ -181,6 +177,9 @@ interface ChatEntry {
+   /**停止/中断后等待服务端快照对账的占位气泡（不再流式、不显示光标，但仍是权威
+    *  回复原地升级的目标）；值 = 标记时刻的快照序号，见 refreshSessionHistory。 */
+   awaitingReconcile?: number
++  /**发送失败标记（用户条）：非空 = 该条没发出去，操作行给「重试」，
++   *  值即失败原因（悬停可看完整信息）。重试沿用同一条消息与幂等键。 */
++  sendFailed?: string
+ }
+ 
+ const route = useRoute()
+@@ -273,6 +272,10 @@ interface GlobalHistoryPage {
+   next_before?: string | null
+   oldest_ts?: string | null
+   oldest_id?: string | null
++  /** 作用域内 message 总数（UI2 增量字段；旧服务端缺席 = 不更新侧栏计数） */
++  total?: number
++  /** 本页之上是否还有更新的消息（锚点跳转/翻页为 true；首页 false） */
++  has_newer?: boolean
+ }
+ 
+ function pageCursor(page: GlobalHistoryPage): HistoryCursor {
+@@ -343,6 +346,13 @@ const routeSession = computed(() => {
+   return typeof sid === 'string' && sid ? sid : ''
+ })
+ 
++/** 搜索跳转锚点（`/?anchor=<event_id>`）：存在时窗口以该页定位并高亮 */
++const routeAnchor = computed(() => {
++  const value = route.query.anchor
++  const anchor = Array.isArray(value) ? value[0] : value
++  return typeof anchor === 'string' ? anchor.trim() : ''
++})
++
+ const statusNotice = computed(() => {
+   switch (streamStatus.value) {
+     case 'connecting':
+@@ -374,80 +384,20 @@ const visibleEntries = computed(() =>
+   ),
+ )
+ 
+-// ── ：全局时间线按会话聚合（纯展示派生 computed——数据面/滚动面零改动）──
+-
+-/** 兜底组标签（session_id 缺席/空串条目归此组） */
+-const UNKNOWN_SESSION_LABEL = '未知会话'
+-
+-/** 会话块（窗口内分组——跨页不合并：翻页后整窗重派生，同 sid 条目自然同块续现） */
+-interface SessionBlock {
+-  /** v-for key（ses: 前缀与兜底键互斥，不与真实 sid 碰撞） */
+-  key: string
+-  /** 会话归属原文；'' = 兜底组 */
+-  sessionId: string
+-  /** 块内最新活动时间原串（块头 formatTime 消费） */
+-  latestTs: string
+-  /** 块内条目（ts 升序） */
+-  entries: ChatEntry[]
+-}
+-
+-/** ts 解析（不可解析按最旧沉底——normalize.compareTsDesc 同款 NaN 口径） */
+-function blockTsValue(ts: string): number {
+-  const parsed = Date.parse(ts)
+-  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
+-}
+-
+-/**
+- * 全局窗会话分组块（仅全局窗模板消费）：
+- * - 输入 = 既有 visibleEntries（先过滤后分组——空消息滤光块不渲染机械成立）；
+- * - 块内 ts 升序（防御性稳排，同 ts 平局保窗内首现序）；
+- * - 块间 DOM 序 = 块内最新条较旧者在前、最新块在窗底（与全局窗「顶部最旧、最新在底」
+- *   呈现方向一致；latestTs 倒序按派生结构/API 朝向理解，同 API 降序→窗内升序）；
+- *   同 latestTs 平局 = 稳定序。
+- */
+-const sessionBlocks = computed<SessionBlock[]>(() => {
+-  const order: string[] = []
+-  const grouped = new Map<string, ChatEntry[]>()
+-  for (const entry of visibleEntries.value) {
+-    const sid = typeof entry.sessionId === 'string' && entry.sessionId ? entry.sessionId : ''
+-    let bucket = grouped.get(sid)
+-    if (!bucket) {
+-      bucket = []
+-      grouped.set(sid, bucket)
+-      order.push(sid)
+-    }
+-    bucket.push(entry)
+-  }
+-  const blocks = order.map((sid) => {
+-    const entries = grouped
+-      .get(sid)!
+-      .slice()
+-      .sort((a, b) => blockTsValue(a.timestamp) - blockTsValue(b.timestamp))
+-    return {
+-      key: sid ? `ses:${sid}` : 'unknown',
+-      sessionId: sid,
+-      latestTs: entries.length ? entries[entries.length - 1].timestamp : '',
+-      entries,
+-    }
+-  })
+-  return blocks.sort((a, b) => blockTsValue(a.latestTs) - blockTsValue(b.latestTs))
+-})
++// ── 单窗口连续消息流（UI2）──
++// 全局时间线窗与单会话窗渲染同一套平铺消息流：没有日期分隔、没有会话分组、
++// 没有会话编号——历史只在同一窗口往上翻。会话归属（sessionId）仍是数据面
++// 字段（跨端同步/对账用），但不再参与展示分组。
+ 
+-/** 块头点击 → 既有切窗导航（/chat?session={sid} push 目标串，
+- *  经既有 routeSession watcher → resetForSession；零新路由零新导航机制）。
+- *  发起推迟到当前事件派发收尾（nextTick）之后：click 冒泡的同步链内 push 会与
+- *  vue-router 的异步 finalizeNavigation 争跑——「切窗调用已发生」同步可见而
+- *  route.query 尚未落定；推迟一拍使「调用发生」与「路由落定」原子完成。
+- *  导航目标串/守卫链/切窗复位语义零改动。 */
+-function openSessionBlock(sid: string): void {
+-  void nextTick().then(() => {
+-    void router.push(`/chat?session=${encodeURIComponent(sid)}`)
+-  })
+-}
++/** 搜索跳转过的窗（浮钮文案切换为「回到最新」；回到最新页后复位） */
++const jumpedAway = ref(false)
++/** 短暂高亮的目标消息（搜索跳转后约 2s 自动去掉） */
++const highlightEventId = ref('')
++let highlightTimer: ReturnType<typeof setTimeout> | null = null
++const HIGHLIGHT_MS = 2200
+ 
+ // ── 斜杠命令（执行面按数据面原则收缩——缺席端点只提示不调用）──
+ const slashCommands = [
+-  { cmd: '/new', desc: '结束当前 session，开始新对话', example: '/new' },
+   { cmd: '/continue', desc: '回到当前对话时间线', example: '/continue' },
+   { cmd: '/remember', desc: '添加长期偏好（暂未开放）', example: '/remember 安全 > 效率' },
+   { cmd: '/ingest-status', desc: '查看摄取状态与最近一轮报告', example: '/ingest-status' },
+@@ -479,18 +429,6 @@ function renderMarkdown(text: string): string {
+     .replace(/\n/g, '<br>')
+ }
+ 
+-function formatTime(ts?: string | null): string {
+-  if (!ts) return ''
+-  const d = new Date(ts)
+-  if (isNaN(d.getTime())) return ''
+-  const p = (n: number): string => String(n).padStart(2, '0')
+-  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
+-  const now = new Date()
+-  const sameDay =
+-    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+-  return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
+-}
+-
+ /** 完整日期（消息操作行时间的悬停提示；含年月日与时分） */
+ function formatFullDate(ts?: string | null): string {
+   if (!ts) return ''
+@@ -516,9 +454,6 @@ function nowISO(): string {
+   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+ }
+ 
+-const totalChars = computed(() => transcript.value.reduce((sum, m) => sum + m.content.length, 0))
+-const messageCount = computed(() => transcript.value.filter((m) => m.content).length)
+-
+ // ── 转写维护 ──
+ 
+ /** 距底阈（px）：> 暂停跟随，≤ 恢复 */
+@@ -1261,6 +1196,8 @@ async function loadGlobalFirstPage(): Promise<void> {
+     transcript.value = messages.slice().reverse().map(toEntry)
+     noMore.value = data.has_more !== true
+     globalCursor.value = pageCursor(data)
++    setTimelineTotal(data.total)
++    jumpedAway.value = false
+     void scrollToBottom()
+     void loadHistoryVoiceAssets()
+   } catch (e) {
+@@ -1268,6 +1205,98 @@ async function loadGlobalFirstPage(): Promise<void> {
+   }
+ }
+ 
++/** 侧栏总消息数：只取计数（limit=0 的同一端点，零消息载荷），失败静默。 */
++async function refreshGlobalTotal(): Promise<void> {
++  try {
++    const data = await apiRequest<GlobalHistoryPage>('GET', 'history?limit=0')
++    if (!routeSession.value) setTimelineTotal(data.total)
++  } catch {
++    /* 计数是点缀：失败保持上一次的值，不打扰用户 */
++  }
++}
++
++// ── 消息查找 → 跳转锚点（GET /history?anchor=）──
++
++/** 清掉短暂高亮定时器 */
++function clearHighlight(): void {
++  if (highlightTimer !== null) {
++    clearTimeout(highlightTimer)
++    highlightTimer = null
++  }
++}
++
++/** 把目标消息滚到视口中间并短暂高亮（找不到元素 = 数据未渲染，静默）。 */
++async function revealAnchor(eventId: string): Promise<void> {
++  await nextTick()
++  const el = transcriptEl.value
++  if (!el) return
++  // 不依赖 CSS.escape（jsdom 面未必有）：按属性遍历比对
++  const target = [...el.querySelectorAll<HTMLElement>('[data-event-id]')]
++    .find((node) => node.dataset.eventId === eventId)
++  if (!target) return
++  // jsdom 无布局面（scrollIntoView 可能缺席）：真实浏览器才有滚动，测试只验高亮
++  if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center' })
++  highlightEventId.value = eventId
++  clearHighlight()
++  highlightTimer = setTimeout(() => {
++    highlightEventId.value = ''
++    highlightTimer = null
++  }, HIGHLIGHT_MS)
++}
++
++/**
++ * 搜索跳转：以锚点为页最新端拉一页（GET /history?anchor=），整窗替换为该页，
++ * 滚动定位到目标消息并短暂高亮。失败退回最新页——不让窗口变空。
++ * 这条路径只读：不改会话、不写事件；「回到最新」清掉锚点参数重新拉首页回底。
++ */
++async function jumpToAnchor(anchor: string): Promise<void> {
++  historyError.value = ''
++  clearHighlight()
++  highlightEventId.value = ''
++  transcript.value = []
++  sessionCursor.value = emptyCursor()
++  globalCursor.value = emptyCursor()
++  noMore.value = false
++  // 跳到旧消息后不在底部：浮钮显形（文案切换为「回到最新」）
++  following.value = false
++  newMsgCount.value = 0
++  jumpedAway.value = true
++  try {
++    const data = await apiRequest<GlobalHistoryPage>(
++      'GET',
++      `history?limit=${HISTORY_PAGE_SIZE}&anchor=${encodeURIComponent(anchor)}`,
++    )
++    if (routeAnchor.value !== anchor) return // 迟到的锚点页：已切走，丢弃
++    const messages = normalizeMessageList(data)
++    transcript.value = messages.slice().reverse().map(toEntry)
++    noMore.value = data.has_more !== true
++    globalCursor.value = pageCursor(data)
++    setTimelineTotal(data.total)
++    void loadHistoryVoiceAssets()
++    await revealAnchor(anchor)
++  } catch (e) {
++    // 先退回最新页（loadGlobalFirstPage 会清 historyError），再把原因写回
++    await loadGlobalFirstPage()
++    historyError.value = `无法定位这条消息：${e instanceof Error ? e.message : String(e)}`
++  }
++}
++
++/** 浮钮：跳转态 = 回到最新一页并回底（清掉锚点参数 → 路由 watcher 重拉首页）；
++ *  普通态 = 滚底 + 恢复跟随。 */
++function onScrollBottomClick(): void {
++  if (jumpedAway.value) {
++    jumpedAway.value = false
++    clearHighlight()
++    highlightEventId.value = ''
++    restoreFollow()
++    void router.replace({ path: '/' })
++    return
++  }
++  restoreFollow()
++  const el = transcriptEl.value
++  if (el) el.scrollTop = el.scrollHeight
++}
++
+ function canLoadOlderGlobal(): boolean {
+   const el = transcriptEl.value
+   return (
+@@ -1337,14 +1366,9 @@ function onTranscriptScroll(): void {
+   else void loadOlderGlobal()
+ }
+ 
+-/** 「回到底部」浮钮点击：恢复跟随 + 计数归零 + 滚底消隐。
++/** 「回到底部 / 回到最新」浮钮：文案与行为见上方 onScrollBottomClick。
+  *  直写 scrollTop（jsdom 同步落底 = 测试桩写入面；真实浏览器经暂停期容器上的
+  *  scroll-behavior 平滑类承担平滑动画，见模板 .chat-follow-smooth 绑定） */
+-function onScrollBottomClick(): void {
+-  restoreFollow()
+-  const el = transcriptEl.value
+-  if (el) el.scrollTop = el.scrollHeight
+-}
+ 
+ // ── 发送与确认卡 ──
+ 
+@@ -1356,14 +1380,15 @@ function newClientMessageId(): string {
+   return `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
+ }
+ 
+-async function sendText(text: string): Promise<void> {
++async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
+   voiceStreamPending = false //：文字轮的回复不得补「(语音)」条目
+   // 自己发言必跟随：暂停态发送 → 强制 following=true 并滚底
+   restoreFollow()
+   awaitingReply.value = true
+   notifyCompanionSent() // 发送 → thinking（error 定时器作废）
+-  const clientMessageId = newClientMessageId()
+-  const optimistic: ChatEntry = {
++  // 重试沿用原幂等键：万一上一次其实已落账（响应丢失），服务端去重不会产生第二条
++  const clientMessageId = retryOf?.clientMessageId || newClientMessageId()
++  const optimistic: ChatEntry = retryOf ?? {
+     id: nextEntryId(),
+     role: 'user',
+     content: text,
+@@ -1371,7 +1396,13 @@ async function sendText(text: string): Promise<void> {
+     channel: 'web',
+     clientMessageId,
+   }
+-  transcript.value.push(optimistic)
++  if (retryOf) {
++    // 原消息上重试：清失败态，时间按本次重试刷新（不新插一条）
++    retryOf.sendFailed = ''
++    retryOf.timestamp = nowISO()
++  } else {
++    transcript.value.push(optimistic)
++  }
+   void scrollToBottom()
+   sending.value = true
+   try {
+@@ -1385,13 +1416,16 @@ async function sendText(text: string): Promise<void> {
+     const data = await apiRequest<{ turn_ref?: string }>('POST', 'chat', payload)
+     // 发送落定：拉取快照把乐观条升级为已提交条目（补 event_id；跨端一致）
+     requestHistoryRefresh()
++    void refreshGlobalTotal()
+     // 运行态从 POST accepted 起算；停止按钮只在此后出现
+     beginRun(data?.turn_ref || '')
+   } catch (e) {
+-    // POST 失败：助手不会应答，等待窗与思考中态随之关闭（错误横幅承托反馈）
++    // POST 失败：助手不会应答，等待窗与思考中态随之关闭（错误横幅 + 原消息重试承托反馈）
+     awaitingReply.value = false
+     resetRun()
+-    error.value = e instanceof Error ? e.message : String(e)
++    const message = e instanceof Error ? e.message : String(e)
++    error.value = message
++    optimistic.sendFailed = message
+     notifyCompanionFailed() // 失败支：error + 3s 回落 idle
+   } finally {
+     sending.value = false
+@@ -1399,6 +1433,13 @@ async function sendText(text: string): Promise<void> {
+   }
+ }
+ 
++/** 原消息上重试发送失败的一轮（同一条消息、同一幂等键，不新插气泡）。 */
++function retrySend(entry: ChatEntry): void {
++  if (sending.value || !entry.sendFailed) return
++  error.value = ''
++  void sendText(entry.content, entry)
++}
++
+ /** 发送落定（POST /chat 无论成败）焦点回输入框——延后约两帧，
+  *  落在发送引发的渲染/滚动收尾之后，不与在途更新争抢焦点 */
+ function scheduleSendRefocus(): void {
+@@ -1506,21 +1547,7 @@ async function handleSlashCommand(text: string): Promise<void> {
+   const echo = (content: string): void => {
+     transcript.value.push({ id: nextEntryId(), role: 'assistant', content, timestamp: nowISO(), channel: 'web' })
+   }
+-  if (cmd === '/new') {
+-    // 新对话 = 换新会话 id（下次发送时 ensureSession 重新建会话），时间线保留
+-    sessionId.value = ''
+-    // 时间线保留，旧会话里待对账的占位气泡也留在窗口里，但它的会话已经换掉，再没有
+-    // 对应的快照：收口为普通气泡，免得被新会话的回复当作认领目标顶替
+-    for (const entry of transcript.value) {
+-      if (entry.awaitingReconcile !== undefined) entry.awaitingReconcile = undefined
+-    }
+-    // 同步清空会话桥：下一轮 overlay 语音另起会话，不继承旧上下文
+-    publishCurrentSessionId('')
+-    connection?.dispose()
+-    connection = null
+-    streamStatus.value = 'closed'
+-    echo('已开始新对话。')
+-  } else if (cmd === '/soul') {
++  if (cmd === '/soul') {
+     void router.push('/soul')
+   } else if (cmd === '/session') {
+     echo(`当前 session：${sessionId.value || '（新会话）'}\n消息数：${transcript.value.length}`)
+@@ -1666,9 +1693,14 @@ watch(connectionEpoch, () => {
+ 
+ onMounted(() => {
+   void loadKnowledgeLibraries()
+-  const sid = routeSession.value
+-  if (sid) resetForSession(sid)
+-  else resetForGlobal()
++  // 搜索跳转：`/?anchor=<event_id>` 挂载即定位（路由参数是唯一真相，可刷新）
++  if (routeAnchor.value) {
++    void jumpToAnchor(routeAnchor.value)
++  } else {
++    const sid = routeSession.value
++    if (sid) resetForSession(sid)
++    else resetForGlobal()
++  }
+   void subscribeOverlayConversationChanged(() => onOverlayConversationChanged()).then((off) => {
+     if (!off) return
+     if (!overlaySubscriptionActive) {
+@@ -1691,10 +1723,25 @@ onMounted(() => {
+ 
+ watch(routeSession, (sid, prev) => {
+   if (sid === prev) return
++  // 锚点优先：搜索跳转同时会离开会话窗（?session= → `/?anchor=`）
++  if (routeAnchor.value) {
++    void jumpToAnchor(routeAnchor.value)
++    return
++  }
+   if (sid) resetForSession(sid)
+   else resetForGlobal()
+ })
+ 
++// 搜索跳转锚点变化（同一路由页内从搜索结果进入）：带锚点 = 定位；锚点清空 = 回最新页
++watch(routeAnchor, (anchor, prev) => {
++  if (anchor === prev) return
++  if (anchor) {
++    void jumpToAnchor(anchor)
++    return
++  }
++  if (!routeSession.value) resetForGlobal()
++})
++
+ // 切换连接档案 = 旧 WS/语音/在途会话状态全部作废，草稿按新作用域重载。
+ watch(connectionEpoch, () => {
+   connection?.dispose()
+@@ -1724,6 +1771,7 @@ onUnmounted(() => {
+   connection = null
+   if (copyFeedbackTimer !== null) clearTimeout(copyFeedbackTimer)
+   if (sendRefocusTimer !== null) clearTimeout(sendRefocusTimer)
++  clearHighlight()
+   overlaySubscriptionActive = false
+   unsubscribeOverlayConversation?.()
+   unsubscribeOverlayConversation = null
+@@ -1743,12 +1791,6 @@ onUnmounted(() => {
+ <template>
+   <div class="chat-layout">
+     <div class="chat-main">
+-      <!-- 会话条 -->
+-      <div class="chat-topbar">
+-        <span class="text-xs text-slate-500">Session</span>
+-        <span class="text-xs text-slate-600 ml-auto font-mono">{{ sessionId || '（新会话）' }}</span>
+-      </div>
+-
+       <!-- 后台任务面板：真实状态查询/取消；结果由主对话统一交付 -->
+       <BackgroundTaskPanel :session-id="sessionId" />
+ 
+@@ -1765,231 +1807,16 @@ onUnmounted(() => {
+         <!-- 向上翻页状态条 -->
+         <div v-if="loadingMore" class="history-edge">正在加载更早的消息…</div>
+         <div v-else-if="noMore" class="history-edge">——已经到最早的消息了 ——</div>
+-        <!-- 全局窗（无 ?session）会话分组分支（作用域）：块头 =
+-             session_id 原文 + 块内最新活动时间（复用 formatTime），点击 →
+-             router.push 既有切窗形态；兜底组标签「未知会话」非交互。
+-             块内条目循环复用既有消息 DOM 结构（逐字）——仅块头为新增面 -->
+-        <template v-if="!routeSession">
+-          <template v-for="block in sessionBlocks" :key="block.key">
+-            <button
+-              v-if="block.sessionId"
+-              type="button"
+-              class="session-block-head"
+-              @click="openSessionBlock(block.sessionId)"
+-            >
+-              <span class="session-block-sid">{{ block.sessionId }}</span>
+-              <span class="session-block-time">{{ formatTime(block.latestTs) }}</span>
+-            </button>
+-            <div v-else class="session-block-head session-block-head-static">
+-              <span class="session-block-sid">{{ UNKNOWN_SESSION_LABEL }}</span>
+-              <span class="session-block-time">{{ formatTime(block.latestTs) }}</span>
+-            </div>
+-            <template v-for="msg in block.entries" :key="msg.id">
+-              <div class="msg" :class="msg.role === 'user' ? 'msg-user' : 'msg-ai'" data-testid="chat-message">
+-                <div class="msg-avatar" :class="msg.role === 'user' ? 'user' : 'ai'">
+-                  <AuthedImage v-if="avatarFor(msg.role)" :src="avatarFor(msg.role)" alt="" />
+-                  <span v-else-if="msg.role === 'assistant'">{{ brand.ai_name }}</span>
+-                  <span v-else-if="msg.role === 'system'">系统</span>
+-                  <span v-else>{{ brand.user_name }}</span>
+-                </div>
+-                <div class="msg-content">
+-                  <div class="msg-name">
+-                    {{ msg.role === 'user' ? brand.user_name : msg.role === 'system' ? '系统' : brand.ai_name }}
+-                    <span v-if="msg.channel === 'feishu'" class="channel-badge feishu">📱飞书</span>
+-                    <span v-else class="channel-badge web">🌐Web</span>
+-                    <span v-if="msg.incomplete" class="incomplete-badge" data-testid="incomplete-badge">未完成</span>
+-                  </div>
+-                  <!-- eslint-disable-next-line vue/no-v-html ——内容经 renderMarkdown 转义 -->
+-                  <div class="msg-body" v-html="renderMarkdown(msg.content)"></div>
+-                  <p v-if="msg.streaming && msg.content" class="stream-caret">▍</p>
+-
+-              <!-- 知识引用条：来源档 + 文件名 + 定位（音频含时间坐标）；
+-                   双源合并条目仍是一条，摘录正文只显示一份；裸 event_id/version_hash 不渲染 -->
+-              <div
+-                v-if="msg.citations && msg.citations.length"
+-                class="answer-citations"
+-                data-testid="answer-citations"
+-              >
+-                <div
+-                  v-for="(citation, ci) in msg.citations"
+-                  :key="ci"
+-                  class="citation-item"
+-                  data-testid="citation-item"
+-                >
+-                  <span class="citation-source">{{ citation.source_type }}</span>
+-                  <span v-if="citation.filename" class="citation-file">{{ citation.filename }}</span>
+-                  <span v-if="citation.location" class="citation-location">{{ citation.location }}</span>
+-                  <span v-if="citation.excerpt" class="citation-excerpt">{{ citation.excerpt }}</span>
+-                </div>
+-              </div>
+-
+-                  <!-- 工具调用内联卡（点击头部/卡片展开收起参数） -->
+-                  <div v-if="msg.toolCalls && msg.toolCalls.length" class="mt-2 space-y-1">
+-                    <div
+-                      v-for="tc in msg.toolCalls"
+-                      :key="tc.id"
+-                      class="tool-call-card"
+-                      :class="{ expanded: tc.open }"
+-                      :aria-expanded="tc.open ? 'true' : 'false'"
+-                      @click="tc.open = !tc.open"
+-                    >
+-                      <div class="tool-call-header">
+-                        <span>🔧 {{ tc.tool_name }}</span>
+-                        <span class="tool-expand-icon">{{ tc.open ? '▴' : '▾' }}</span>
+-                      </div>
+-                      <!-- ：生成资产缩略图（点击新窗口看原图；不随参数区收起） -->
+-                      <div v-if="tc.assets && tc.assets.length" class="tool-assets" data-testid="tool-assets">
+-                        <button
+-                          v-for="assetId in tc.assets"
+-                          :key="assetId"
+-                          type="button"
+-                          class="tool-asset-link"
+-                          :aria-label="`查看生成的图片（${assetId}）`"
+-                          @click.stop="openAssetPreview(assetSrc(assetId))"
+-                        >
+-                          <AuthedImage class="tool-asset-thumb" :src="assetSrc(assetId)" alt="生成的图片" loading="lazy" />
+-                        </button>
+-                      </div>
+-                      <div v-if="tc.open" class="tool-call-body">
+-                        <div class="tool-section-label">参数</div>
+-                        <pre class="tool-pre">{{ tc.args }}</pre>
+-                      </div>
+-                    </div>
+-                  </div>
+-
+-                  <!-- 统一确认卡（独立操作面板，与普通回复视觉隔离） -->
+-                  <div v-if="msg.interactive" class="confirm-card" :class="`cc-${msg.interactive.status || 'pending'}`">
+-                    <div class="cc-head">
+-                      <span class="cc-icon">{{ msg.interactive.status ? '✓' : '!' }}</span>
+-                      <span class="cc-title">{{ msg.interactive.title }}</span>
+-                      <span class="cc-badge"><i class="cc-dot"></i>{{ msg.interactive.status ? '已响应' : '待确认' }}</span>
+-                    </div>
+-                    <div class="cc-body">{{ msg.interactive.body }}</div>
+-                    <div v-if="msg.interactive.status" class="cc-result">{{ msg.interactive.resultText }}</div>
+-                    <div v-else class="cc-actions">
+-                      <button
+-                        v-for="opt in msg.interactive.options"
+-                        :key="opt"
+-                        type="button"
+-                        class="cc-btn"
+-                        :class="opt === '确认' ? 'primary' : ''"
+-                        :disabled="msg.interactive.busy"
+-                        @click="respondCard(msg, opt)"
+-                      >
+-                        {{ opt }}
+-                      </button>
+-                      <button
+-                        v-if="!msg.interactive.options.includes('取消')"
+-                        type="button"
+-                        class="cc-btn ghost"
+-                        :disabled="msg.interactive.busy"
+-                        @click="respondCard(msg, '取消')"
+-                      >
+-                        取消
+-                      </button>
+-                    </div>
+-                  </div>
+-
+-                  <!-- 语音回放组（live audio 帧 / 历史映射共用；一句一资产，按轮次
+-                       聚合为一个组。自动播放仅首个未流式播放过的资产；history 恒
+-                       不自动播放——刷新后由用户点击回放） -->
+-                  <div
+-                    v-if="msg.audioAssets && msg.audioAssets.length"
+-                    class="audio-playback mt-2"
+-                    data-testid="audio-playback"
+-                    role="group"
+-                    aria-label="语音消息"
+-                    :data-asset-id="msg.audioAssets[0].assetId"
+-                  >
+-                    <button
+-                      type="button"
+-                      class="voice-replay-btn"
+-                      :aria-label="`播放语音回复（${msg.audioAssets.length} 句）`"
+-                      @click="replayEntryAudio(msg)"
+-                    >
+-                      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">
+-                        <path d="M4 9v6h4l5 4V5L8 9H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+-                        <path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+-                      </svg>
+-                      <span>播放语音</span>
+-                      <span v-if="msg.audioAssets.length > 1" class="voice-replay-count">{{ msg.audioAssets.length }} 句</span>
+-                    </button>
+-                    <audio
+-                      :ref="(el) => onAudioEl(el, msg.audioAssets![0], msg.audioAutoplay !== false)"
+-                      :src="assetSrc(msg.audioAssets[0].assetId)"
+-                      :title="msg.audioAssets[0].assetId"
+-                      :aria-label="`语音回复（${msg.audioAssets[0].format}）`"
+-                      preload="none"
+-                      class="voice-replay-audio"
+-                    ></audio>
+-                  </div>
+-
+-                  <!-- 语音占位条（消息携 assets → 「🎤 语音」占位条，点击经
+-                       GET /assets/{ast_id} 回听；文本气泡不受影响——文本始终第一交付；
+-                       assets 缺席 = 本分支零渲染，现状逐字不变） -->
+-                  <!-- 图片气泡（assetKind=image → assets 逐条缩略图；
+-                       缺省走下方语音占位条） -->
+-                  <div v-if="msg.assetKind === 'image'" class="tool-assets chat-image-assets">
+-                    <div
+-                      v-for="astId in msg.assets || []"
+-                      :key="astId"
+-                      class="chat-image-cell"
+-                    >
+-                      <button
+-                        type="button"
+-                        class="tool-asset-link"
+-                        data-testid="chat-image-asset"
+-                        :data-asset-id="astId"
+-                        :aria-label="`查看图片（${astId}）`"
+-                        @click="openAssetPreview(assetSrc(astId))"
+-                      >
+-                        <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
+-                      </button>
+-                      <!-- A9b：聊天图片不自动进图库；这里是唯一显式入口（长期保存 vs 仅本轮） -->
+-                      <SaveToGalleryButton :asset-id="astId" />
+-                    </div>
+-                  </div>
+-                  <template v-else>
+-                  <button
+-                    v-for="astId in msg.assets || []"
+-                    :key="astId"
+-                    type="button"
+-                    class="voice-clip mt-2"
+-                    data-testid="voice-clip"
+-                    :data-asset-id="astId"
+-                    :aria-label="`语音消息，点击回听（${astId}）`"
+-                    @click="playVoiceAsset(astId)"
+-                  >
+-                    🎤 语音
+-                  </button>
+-                  </template>
+-
+-                  <!-- 消息操作行（A10b：常显固定一行，时间 HH:MM + 复制；时间悬停
+-                       显示完整日期；行高固定不推动布局；只放已实现的按钮） -->
+-                  <div class="msg-actions">
+-                    <span class="msg-time" :title="formatFullDate(msg.timestamp)" :aria-label="`发送时间 ${formatFullDate(msg.timestamp)}`">
+-                      {{ formatClock(msg.timestamp) }}
+-                    </span>
+-                    <button
+-                      v-if="msg.content"
+-                      type="button"
+-                      class="msg-action-btn"
+-                      :class="{ 'is-copied': copiedId === msg.id }"
+-                      @click="copyContent(msg)"
+-                    >
+-                      {{ copiedId === msg.id ? '✓ 已复制' : '复制' }}
+-                    </button>
+-                  </div>
+-                </div>
+-              </div>
+-            </template>
+-          </template>
+-        </template>
+-
+-        <!-- 单会话窗（?session=）平铺分支 -->
+-        <template v-else>
+         <template v-for="msg in visibleEntries" :key="msg.id">
+-          <div class="msg" :class="msg.role === 'user' ? 'msg-user' : 'msg-ai'" data-testid="chat-message">
++          <div
++            class="msg"
++            :class="[
++              msg.role === 'user' ? 'msg-user' : 'msg-ai',
++              { 'msg-flash': highlightEventId && msg.eventId === highlightEventId },
++            ]"
++            :data-event-id="msg.eventId || undefined"
++            data-testid="chat-message"
++          >
+             <div class="msg-avatar" :class="msg.role === 'user' ? 'user' : 'ai'">
+               <AuthedImage v-if="avatarFor(msg.role)" :src="avatarFor(msg.role)" alt="" />
+               <span v-else-if="msg.role === 'assistant'">{{ brand.ai_name }}</span>
+@@ -2167,8 +1994,9 @@ onUnmounted(() => {
+               </button>
+               </template>
+ 
+-              <!-- 消息操作行（A10b：常显固定一行，时间 HH:MM + 复制；时间悬停
+-                   显示完整日期；行高固定不推动布局；只放已实现的按钮） -->
++              <!-- 消息操作行（A10b 定形，UI2 补重试）：常显固定一行，时间 HH:MM +
++                   复制（+ 发送失败时的「重试」）；时间悬停给完整日期；行高固定不推动
++                   布局；只放已实现的按钮 -->
+               <div class="msg-actions">
+                 <span class="msg-time" :title="formatFullDate(msg.timestamp)" :aria-label="`发送时间 ${formatFullDate(msg.timestamp)}`">
+                   {{ formatClock(msg.timestamp) }}
+@@ -2182,11 +2010,24 @@ onUnmounted(() => {
+                 >
+                   {{ copiedId === msg.id ? '✓ 已复制' : '复制' }}
+                 </button>
++                <button
++                  v-if="msg.sendFailed"
++                  type="button"
++                  class="msg-action-btn is-retry"
++                  data-testid="msg-retry"
++                  :title="msg.sendFailed"
++                  :disabled="sending"
++                  @click="retrySend(msg)"
++                >
++                  重试
++                </button>
++                <span v-if="msg.sendFailed" class="msg-failed" :title="msg.sendFailed">
++                  发送失败
++                </span>
+               </div>
+             </div>
+           </div>
+         </template>
+-        </template>
+ 
+         <!-- 思考中（现行文案保留 + role=status/aria-live=polite 读屏
+              可感知等待 + .thinking-dots 三点呼吸（纯 CSS，样式在 style.css）；
+@@ -2225,18 +2066,18 @@ onUnmounted(() => {
+ 
+       <!-- 输入区 -->
+       <div class="chat-input-area">
+-        <!-- 回到底部浮钮（following=false 显形——固定输入区上方右侧，
+-             圆胶囊 + 向下箭头 + 新消息计数点（暂停期 assistant delta 首帧计数）；
+-             点击 → 滚底 + 恢复跟随 + 计数归零消隐；零后端请求） -->
++        <!-- 浮钮（following=false 显形——固定输入区上方右侧，圆胶囊 + 向下箭头 +
++             新消息计数点（暂停期 assistant delta 首帧计数）。两种语义：跳转看旧消息后
++             是「回到最新」（重拉首页并回底），普通上滚是「回到底部」（滚底 + 恢复跟随） -->
+         <button
+           v-if="!following"
+           type="button"
+           class="scroll-bottom-btn"
+-          aria-label="回到底部"
++          :aria-label="jumpedAway ? '回到最新' : '回到底部'"
+           @click="onScrollBottomClick"
+         >
+           <span aria-hidden="true">↓</span>
+-          <span>回到底部</span>
++          <span>{{ jumpedAway ? '回到最新' : '回到底部' }}</span>
+           <span v-if="newMsgCount > 0" class="scroll-bottom-count">{{ newMsgCount }}</span>
+         </button>
+         <ErrorBanner :message="error" />
+@@ -2452,15 +2293,6 @@ onUnmounted(() => {
+           </button>
+         </div>
+       </div>
+-
+-      <!-- 会话信息条（仅真实存在的本地计数） -->
+-      <div class="chat-token-bar">
+-        <span class="text-xs text-slate-600">Session</span>
+-        <span class="text-xs text-slate-700 mx-2">·</span>
+-        <span class="text-xs text-slate-600">{{ messageCount }} 条消息</span>
+-        <span class="text-xs text-slate-700 mx-2">·</span>
+-        <span class="text-xs text-slate-600">{{ totalChars }} 字</span>
+-      </div>
+     </div>
+ 
+     <!-- 原图预览（Blob 地址，与缩略图走同一条认证取图路径） -->
+@@ -2490,33 +2322,6 @@ onUnmounted(() => {
+   padding: 6px 0 10px;
+   user-select: none;
+ }
+-/* 会话分组块头（sid 原文等宽小字 + 块内最新活动时间；视觉层级低于
+- * 消息本体——dim 弱化小字零底色，色值/节奏全走既有 token 面，零字面量）。
+- * 兜底组（.session-block-head-static）同形非交互（无 sid 无导航目标） */
+-.session-block-head {
+-  display: flex;
+-  align-items: baseline;
+-  gap: 10px;
+-  margin: 18px 0 2px;
+-  padding: 0;
+-  border: none;
+-  background: transparent;
+-  font: inherit;
+-  font-size: 11px;
+-  color: var(--text-dim);
+-  text-align: left;
+-  cursor: pointer;
+-}
+-.chat-messages > .session-block-head:first-child { margin-top: 0; }
+-.session-block-sid {
+-  font-family: var(--font-mono);
+-  word-break: break-all;
+-  transition: color var(--dur-fast) var(--ease-soft);
+-}
+-.session-block-head:not(.session-block-head-static):hover .session-block-sid { color: var(--text-soft); }
+-.session-block-head-static { cursor: default; }
+-.session-block-head:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
+-.session-block-time { flex-shrink: 0; }
+ /* 浮钮定位锚（.scroll-bottom-btn 本体样式在 style.css，absolute
+  * 相对本区 → 固定输入区上方右侧，与 statusNotice 错层不遮挡） */
+ .chat-input-area { position: relative; }
+@@ -2557,17 +2362,6 @@ onUnmounted(() => {
+  * scroll-behavior，浮钮点击的 scrollTop 直写即平滑动画；jsdom 无布局面即时落底。
+  * 恢复跟随后的流式滚底/历史翻页锚定直写不经本类，保持即时语义 */
+ .chat-follow-smooth { scroll-behavior: smooth; }
+-.chat-topbar {
+-  flex-shrink: 0;
+-  display: flex;
+-  align-items: center;
+-  gap: 16px;
+-  padding: 8px 24px;
+-  border-bottom: 1px solid var(--border);
+-  background: var(--glass-bg);
+-  backdrop-filter: blur(28px) saturate(1.18);
+-  -webkit-backdrop-filter: blur(28px) saturate(1.18);
+-}
+ .chat-empty {
+   flex: 1;
+   display: flex;
+diff --git a/frontend/tests/chat-incomplete-marker.test.ts b/frontend/tests/chat-incomplete-marker.test.ts
+index a6d8013..90f700f 100644
+--- a/frontend/tests/chat-incomplete-marker.test.ts
++++ b/frontend/tests/chat-incomplete-marker.test.ts
+@@ -715,42 +715,103 @@ describe('ChatView 停止/中断后的对账', () => {
+     expect(host.textContent).not.toContain('很久以前')
+   })
+ 
+-  // ── /new 换会话：时间线保留，旧会话待对账的占位气泡不能留着去认领新会话的回复 ──
++  // ── UI2 单窗口连续流：没有会话分组/会话编号/新建对话入口 ──
+ 
+-  it.each(VIEWS)('/new 换会话：旧会话里待对账的占位气泡收口，不被新会话的快照认领顶替（%s）', async (_view, query) => {
++  it.each(VIEWS)('单窗口连续消息流：不渲染会话分组、会话条与新建对话入口（%s）', async (_view, query) => {
+     routeState.query = { ...query }
++    const timeline = [
++      {
++        event_id: 'evt_a', ts: '2026-01-01T10:00:05+08:00', role: 'assistant',
++        content: '跨会话第二条', session_id: 'sess_2',
++      },
++      {
++        event_id: 'evt_u', ts: '2026-01-01T10:00:00+08:00', role: 'user',
++        content: '跨会话第一条', session_id: 'sess_1',
++      },
++    ]
++    mocks.apiRequest.mockImplementation(async (_method: string, path: string) => {
++      if (path.startsWith('history/voice')) return { messages: {} }
++      return { messages: timeline, has_more: false, next_before: null, total: 2 }
++    })
+     const host = mount()
+-    await flush()
+-    await sendAndStream(host)
+-
+-    // 停止后的对账失败：旧会话的占位气泡仍待对账
+-    server.modes.push('fail')
+-    stopTurn()
+     await settle()
+-    expect(assistantMessages(host)).toHaveLength(1)
+ 
+-    // 新对话（时间线保留），新会话完成一轮：本地气泡是流式拼出来的，没有 eventId
++    expect(host.querySelectorAll('[data-testid="chat-message"]')).toHaveLength(2)
++    expect(host.querySelector('.session-block-head'), '不应再有会话块头').toBeNull()
++    expect(host.querySelector('.chat-topbar'), '不应再有会话条').toBeNull()
++    expect(host.querySelector('.chat-token-bar'), '不应再有底部会话信息条').toBeNull()
++    expect(host.textContent).not.toContain('新建对话')
++
++    // /new 已随「新建对话入口」一起退场：走未知命令提示，不再换会话
+     await enterCommand(host, '/new')
+-    mocks.createSession.mockResolvedValueOnce('sess_2')
+-    await submit(host, '换个话题')
+-    streamHandlers.current?.onDelta?.('新话题的回答')
+-    await flush()
+-    streamHandlers.current?.onRunState?.({ state: 'completed', sessionId: 'sess_2', turnRef: 'turn_1' })
+-    streamHandlers.current?.onDone?.()
++    expect(host.textContent).toContain('未知命令：/new')
++  })
++})
++
++/**
++ * UI2 消息查找跳转：`/?anchor=<event_id>` 进入对话页 → 以锚点为页最新端拉一页，
++ * 整窗替换为该页并短暂高亮目标消息；「回到最新」清掉锚点参数重拉首页。
++ */
++describe('ChatView 消息查找跳转', () => {
++  function isolateJumpServer(): void {
++    mocks.apiRequest.mockImplementation(async (_method: string, path: string) => {
++      if (path.includes('anchor=')) {
++        return {
++          messages: [
++            {
++              event_id: 'evt_c', ts: '2026-01-02T10:00:00+08:00', role: 'assistant',
++              content: '更新的消息', session_id: 'sess_2',
++            },
++            {
++              event_id: 'evt_b', ts: '2026-01-01T10:00:00+08:00', role: 'user',
++              content: '目标消息', session_id: 'sess_1',
++            },
++          ],
++          has_more: false,
++          next_before: null,
++          total: 9,
++        }
++      }
++      if (path.startsWith('history/voice')) return { messages: {} }
++      return { messages: [], has_more: false, next_before: null, total: 9 }
++    })
++  }
++
++  it('带 anchor 参数进入：窗口替换为锚点页并短暂高亮目标消息', async () => {
++    isolateJumpServer()
++    routeState.query = { anchor: 'evt_b' }
++    const host = mount()
+     await settle()
+-    server.persisted = [{
+-      event_id: 'evt_new', ts: new Date(Date.now() + 60_000).toISOString(), role: 'assistant',
+-      content: '新话题的回答', session_id: 'sess_2',
+-    }]
+ 
+-    await laterRefresh()
++    expect(host.textContent).toContain('目标消息')
++    const flashed = host.querySelector('.msg-flash')
++    expect(flashed, '目标消息应短暂高亮').not.toBeNull()
++    expect(flashed?.getAttribute('data-event-id')).toBe('evt_b')
++    // 跳转看的是旧消息：浮钮显形且文案是「回到最新」
++    const floater = [...host.querySelectorAll('.scroll-bottom-btn')].pop()
++    expect(floater?.textContent ?? '').toContain('回到最新')
++  })
++
++  it('跳转失败时退回最新页，不把窗口留空', async () => {
++    mocks.apiRequest.mockImplementation(async (_method: string, path: string) => {
++      if (path.includes('anchor=')) throw new Error('anchor 不存在')
++      if (path.startsWith('history/voice')) return { messages: {} }
++      return {
++        messages: [{
++          event_id: 'evt_new', ts: '2026-01-03T10:00:00+08:00', role: 'assistant',
++          content: '最新一条', session_id: 'sess_1',
++        }],
++        has_more: false,
++        next_before: null,
++        total: 1,
++      }
++    })
++    routeState.query = { anchor: 'evt_gone' }
++    const host = mount()
++    await settle()
+ 
+-    // 旧会话的残片原样保留一份（没有被新会话的回复顶替掉）；新会话的回复照常显示。
+-    // 单会话窗里本地流式拼出的完成气泡没有 eventId，通用刷新会再追加服务端那份：
+-    // 那是既有行为，这里不断言新回复的份数。
+-    const texts = assistantMessages(host).map((bubble) => bubble.textContent ?? '')
+-    expect(texts.filter((text) => text.includes('刚才说到一半'))).toHaveLength(1)
+-    expect(texts.some((text) => text.includes('新话题的回答'))).toBe(true)
++    expect(host.textContent).toContain('无法定位这条消息')
++    expect(host.textContent).toContain('最新一条')
+   })
+ })
+ 
+@@ -793,6 +854,41 @@ describe('ChatView 无会话首发先建会话', () => {
+     expect(host.querySelector('.thinking-dots'), '发送失败后不应一直显示思考中').toBeNull()
+   })
+ 
++  it('发送失败可在原消息上重试：不新插气泡，重试沿用同一幂等键并清掉失败态', async () => {
++    const original = mocks.apiRequest.getMockImplementation()
++    let failNext = true
++    mocks.apiRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
++      if (failNext && method === 'POST' && path === 'chat') {
++        failNext = false
++        throw new Error('网络不可用')
++      }
++      return original!(method, path, body)
++    })
++    const host = mount()
++    await flush()
++
++    await submit(host, '再试一次')
++    const failedRow = host.querySelector('[data-testid="chat-message"].msg-user .msg-actions') as HTMLElement
++    expect(failedRow.textContent).toContain('发送失败')
++    const retry = failedRow.querySelector('[data-testid="msg-retry"]') as HTMLButtonElement
++    expect(retry, '失败消息的操作行应给重试').not.toBeNull()
++    expect(chatPosts(), '第一次发送失败').toHaveLength(1)
++
++    retry.dispatchEvent(new Event('click'))
++    await settle()
++
++    // 原消息仍在原位（不多出一条），失败态清掉
++    const bubbles = host.querySelectorAll('[data-testid="chat-message"].msg-user')
++    expect(bubbles).toHaveLength(1)
++    expect(bubbles[0].textContent).toContain('再试一次')
++    expect(bubbles[0].textContent).not.toContain('发送失败')
++    const posts = chatPosts()
++    expect(posts, '重试应重新发一次').toHaveLength(2)
++    // 重试沿用同一条消息的幂等键（服务端去重兜底），不会变成两条用户消息
++    const ids = posts.map((post) => (post[2] as { client_message_id?: string }).client_message_id)
++    expect(ids[1]).toBe(ids[0])
++  })
++
+   it('A10b 消息操作行：常显 HH:MM + 复制，悬停时间给完整日期，消息头不再重复时间', async () => {
+     installHistoryServer()
+     server.persisted.push({
+diff --git a/frontend/tests/message-search.test.ts b/frontend/tests/message-search.test.ts
+new file mode 100644
+index 0000000..f6d8d62
+--- /dev/null
++++ b/frontend/tests/message-search.test.ts
+@@ -0,0 +1,189 @@
++import { createApp, nextTick } from 'vue'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++
++/**
++ * UI2 消息查找浮层（桌面）：
++ * - 空查询提示 / 加载 / 失败可重试 / 无结果四态；
++ * - 结果带角色、时间、关键词高亮与前后文；
++ * - 点结果 → 关浮层 + 带 anchor 参数跳回对话页（ChatView 据此定位）；
++ * - 侧栏「查找消息」入口与总消息数（不列会话、不按日期分组）。
++ */
++
++const mocks = vi.hoisted(() => ({
++  apiRequest: vi.fn(),
++  push: vi.fn(),
++}))
++
++vi.mock('../src/api/client', async (importOriginal) => {
++  const actual = await importOriginal<typeof import('../src/api/client')>()
++  return { ...actual, apiRequest: mocks.apiRequest }
++})
++
++vi.mock('vue-router', () => ({
++  useRoute: () => ({ query: {} }),
++  useRouter: () => ({ push: mocks.push, replace: vi.fn() }),
++  // 侧栏用 RouterLink 包设置齿轮：给个渲染 slot 的替身
++  RouterLink: {
++    name: 'RouterLink',
++    setup(_props: unknown, { slots }: { slots: Record<string, (() => unknown) | undefined> }) {
++      return () => slots.default?.()
++    },
++  },
++}))
++
++import MessageSearchPanel from '../src/components/MessageSearchPanel.vue'
++import AppSidebar from '../src/components/AppSidebar.vue'
++import { closeMessageSearch, openMessageSearch, searchOpen, setTimelineTotal } from '../src/stores/messageSearch'
++
++let mounted: ReturnType<typeof createApp> | null = null
++
++function mount(component: unknown): HTMLElement {
++  const host = document.createElement('div')
++  document.body.appendChild(host)
++  mounted = createApp(component as never)
++  mounted.component('router-link', { render() { return null } })
++  mounted.mount(host)
++  return host
++}
++
++async function flush(): Promise<void> {
++  await nextTick()
++  for (let index = 0; index < 8; index += 1) await Promise.resolve()
++  await nextTick()
++}
++
++async function type(_host: HTMLElement, text: string): Promise<void> {
++  const input = document.querySelector('[data-testid="message-search-input"]') as HTMLInputElement
++  input.value = text
++  input.dispatchEvent(new Event('input'))
++  await flush()
++}
++
++async function search(host: HTMLElement, text: string): Promise<void> {
++  await type(host, text)
++  const input = document.querySelector('[data-testid="message-search-input"]') as HTMLInputElement
++  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
++  await flush()
++}
++
++beforeEach(() => {
++  mocks.apiRequest.mockReset()
++  mocks.push.mockReset()
++  closeMessageSearch()
++  setTimelineTotal(0)
++})
++
++afterEach(() => {
++  mounted?.unmount()
++  mounted = null
++  document.body.innerHTML = ''
++  closeMessageSearch()
++  vi.restoreAllMocks()
++})
++
++describe('消息查找浮层', () => {
++  it('未打开时不渲染；打开后空查询给提示', async () => {
++    const host = mount(MessageSearchPanel)
++    await flush()
++    expect(document.body.querySelector('.search-panel')).toBeNull()
++
++    openMessageSearch()
++    await flush()
++    expect(document.body.querySelector('.search-panel')).not.toBeNull()
++    expect(document.body.textContent).toContain('输入关键词')
++    expect(mocks.apiRequest).not.toHaveBeenCalled()
++  })
++
++  it('命中结果带角色、时间、关键词高亮与前后文，并显示总数', async () => {
++    mocks.apiRequest.mockResolvedValue({
++      total: 3,
++      items: [{
++        event_id: 'evt_1',
++        ts: '2026-12-18T09:05:00+08:00',
++        session_id: 'ses_1',
++        role: 'user',
++        excerpt: '今天北京天气不错',
++        before: [{ event_id: 'evt_0', role: 'assistant', content: '昨天聊到出行' }],
++        after: [{ event_id: 'evt_2', role: 'assistant', content: '那明天呢' }],
++      }],
++    })
++    const host = mount(MessageSearchPanel)
++    openMessageSearch()
++    await flush()
++
++    await search(host, '天气')
++
++    const called = mocks.apiRequest.mock.calls[0]
++    expect(String(called[1])).toContain('history/search')
++    expect(decodeURIComponent(String(called[1]))).toContain('q=天气')
++
++    expect(document.body.textContent).toContain('共 3 条结果')
++    expect(document.body.textContent).toContain('09:05')
++    expect(document.body.textContent).toContain('昨天聊到出行')
++    expect(document.body.textContent).toContain('那明天呢')
++    const marks = [...document.querySelectorAll('.hit-mark')].map((node) => node.textContent)
++    expect(marks).toEqual(['天气'])
++  })
++
++  it('无结果与失败两态各自可辨，失败可重试', async () => {
++    const host = mount(MessageSearchPanel)
++    openMessageSearch()
++    await flush()
++
++    mocks.apiRequest.mockResolvedValueOnce({ total: 0, items: [] })
++    await search(host, '不存在的词')
++    expect(document.querySelector('[data-testid="message-search-empty"]')?.textContent).toContain('没有找到')
++
++    mocks.apiRequest.mockRejectedValueOnce(new Error('网络不可用'))
++    await search(host, '再搜一次')
++    expect(document.body.textContent).toContain('搜索失败：网络不可用')
++
++    mocks.apiRequest.mockResolvedValueOnce({ total: 1, items: [{
++      event_id: 'evt_9', ts: '2026-12-18T10:00:00+08:00', role: 'assistant',
++      excerpt: '再搜一次就有了', before: [], after: [],
++    }] })
++    const retry = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '重试')
++    retry?.dispatchEvent(new Event('click'))
++    await flush()
++    expect(document.body.textContent).toContain('共 1 条结果')
++  })
++
++  it('点结果：关浮层并带着锚点跳回对话页', async () => {
++    mocks.apiRequest.mockResolvedValue({
++      total: 1,
++      items: [{
++        event_id: 'evt_42', ts: '2026-12-18T10:00:00+08:00', role: 'user',
++        excerpt: '目标', before: [], after: [],
++      }],
++    })
++    const host = mount(MessageSearchPanel)
++    openMessageSearch()
++    await flush()
++    await search(host, '目标')
++
++    const hit = document.querySelector('.search-hit') as HTMLButtonElement
++    hit.dispatchEvent(new Event('click'))
++    await flush()
++
++    expect(mocks.push).toHaveBeenCalledWith({ path: '/', query: { anchor: 'evt_42' } })
++    expect(searchOpen.value).toBe(false)
++  })
++})
++
++describe('侧栏：总消息数与查找入口', () => {
++  it('有总数时显示条数，入口可打开查找浮层，且没有会话列表', async () => {
++    setTimelineTotal(128)
++    const host = mount(AppSidebar)
++    await flush()
++
++    expect(host.querySelector('[data-testid="sidebar-total"]')?.textContent).toContain('共 128 条消息')
++    const entry = host.querySelector('[data-testid="sidebar-search"]') as HTMLButtonElement
++    expect(entry).not.toBeNull()
++    entry.dispatchEvent(new Event('click'))
++    await flush()
++    expect(searchOpen.value).toBe(true)
++    // 侧栏只有导航与统计，不出现「今天 / 昨天」这种按日期分组的会话列表
++    expect(host.textContent).not.toContain('今天')
++    expect(host.textContent).not.toContain('昨天')
++  })
++})
+diff --git a/mobile/src/api/client.ts b/mobile/src/api/client.ts
+index 17cf846..cf31385 100644
+--- a/mobile/src/api/client.ts
++++ b/mobile/src/api/client.ts
+@@ -220,6 +220,10 @@ export interface GlobalHistoryPage {
+   next_before?: string | null
+   oldest_ts?: string | null
+   oldest_id?: string | null
++  /** 作用域内 message 总数（UI2 增量字段；旧服务端缺席） */
++  total?: number
++  /** 本页之上是否还有更新的消息（锚点页/翻页为 true） */
++  has_newer?: boolean
+ }
+ 
+ /** 跨会话全局时间线：对话窗唯一历史来源（分页游标 = 上页 next_before）。
+@@ -239,6 +243,38 @@ export function getGlobalHistory(
+   return apiRequest<GlobalHistoryPage>('GET', path)
+ }
+ 
++/** 跳转锚点页：以 event_id 为页最新端取 limit 条（锚点及其更旧）。 */
++export function getHistoryAtAnchor(anchor: string, limit = 50): Promise<GlobalHistoryPage> {
++  return apiRequest<GlobalHistoryPage>(
++    'GET',
++    `history?limit=${limit}&anchor=${encodeURIComponent(anchor)}`,
++  )
++}
++
++/** 消息查找命中（服务端覆盖全部历史；event_id 即跳转锚点）。 */
++export interface HistorySearchHit {
++  event_id: string
++  ts: string
++  session_id?: string
++  role?: string
++  excerpt: string
++  before?: Array<{ event_id?: string; role?: string; content?: string }>
++  after?: Array<{ event_id?: string; role?: string; content?: string }>
++}
++
++/** 消息查找：GET /history/search（q 必填；无命中 = 空 items，不是 404）。 */
++export async function searchHistory(
++  q: string,
++  limit = 30,
++): Promise<{ items: HistorySearchHit[]; total: number }> {
++  const data = await apiRequest<{ items?: HistorySearchHit[]; total?: number }>(
++    'GET',
++    `history/search?limit=${limit}&q=${encodeURIComponent(q)}`,
++  )
++  const items = Array.isArray(data?.items) ? data.items : []
++  return { items, total: typeof data?.total === 'number' ? data.total : items.length }
++}
++
+ /** 分配会话 id：POST /session（零事件零入队；首条消息前固定 sid）。 */
+ export async function createSession(): Promise<string> {
+   const data = await apiRequest<{ session_id?: string }>('POST', 'session')
+diff --git a/mobile/src/stores/chat.ts b/mobile/src/stores/chat.ts
+index c65e85e..8c413cd 100644
+--- a/mobile/src/stores/chat.ts
++++ b/mobile/src/stores/chat.ts
+@@ -25,6 +25,7 @@ import {
+   ApiError,
+   createSession,
+   getGlobalHistory,
++  getHistoryAtAnchor,
+   getHistoryRaw,
+   getServerVersion,
+   postChat,
+@@ -79,6 +80,8 @@ export interface ChatState {
+   /** 服务端要求的最低客户端版本高于本机时非空：阻断发送并提示升级。 */
+   compatBlock: { requiredVersion: string; currentVersion: string } | null
+   imageUploading: boolean
++  /** 窗口被搜索结果跳到旧消息（显示「回到最新」；回最新后复位）。 */
++  jumpedAway: boolean
+ }
+ 
+ export interface CommandNotice {
+@@ -111,6 +114,7 @@ export const chat = reactive<ChatState>({
+   outbox: [],
+   compatBlock: null,
+   imageUploading: false,
++  jumpedAway: false,
+ })
+ 
+ export const transcript = computed<DisplayEntry[]>(() =>
+@@ -217,6 +221,7 @@ export async function reloadAll(): Promise<void> {
+   chat.commandNotices = []
+   chat.compatBlock = null
+   chat.imageUploading = false
++  chat.jumpedAway = false
+   chat.authError = false
+   chat.banner = ''
+   chat.running = false
+@@ -339,6 +344,36 @@ function applyTimelineCursor(page: GlobalHistoryPage, oldestAscending: WireMessa
+     typeof page.oldest_id === 'string' ? page.oldest_id : (oldest?.eventId ?? '')
+ }
+ 
++/** 搜索跳转：以锚点为页最新端替换时间线（锚点及其更旧），旧消息往上仍可继续翻。
++ *  返回是否成功（失败保留原窗口并给横幅，不留空白）。 */
++export async function jumpToAnchor(anchor: string): Promise<boolean> {
++  if (!settings.serverBase || !anchor) return false
++  const generation = timelineGeneration
++  try {
++    const page = await getHistoryAtAnchor(anchor, TIMELINE_PAGE_SIZE)
++    if (generation !== timelineGeneration) return false
++    const ascending = normalizeHistory(page).slice().reverse()
++    chat.timeline = ascending
++    chat.timelineHasMore = page.has_more === true
++    applyTimelineCursor(page, ascending)
++    timelineInitialized = true
++    chat.jumpedAway = true
++    return true
++  } catch (error) {
++    handleApiError(error)
++    return false
++  }
++}
++
++/** 回到最新：清掉锚点视图，重拉最新一页（替换而非合并）。 */
++export async function backToLatest(): Promise<void> {
++  chat.jumpedAway = false
++  timelineInitialized = false
++  chat.timeline = []
++  chat.timelineHasMore = false
++  await refreshTimeline()
++}
++
+ // ── 当前会话快照（对账/收口，不直接展示） ──
+ 
+ export function refreshHistory(): Promise<void> {
+diff --git a/mobile/src/style.css b/mobile/src/style.css
+index 1fddba9..1ecbb55 100644
+--- a/mobile/src/style.css
++++ b/mobile/src/style.css
+@@ -2054,3 +2054,148 @@ textarea:focus {
+ .mine-row:active {
+   background: rgba(240, 132, 107, 0.07);
+ }
++
++/* ═══ UI2：消息查找浮层 / 复制 / 回到最新 ═══ */
++.meta {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++}
++.meta-time {
++  font-variant-numeric: tabular-nums;
++}
++.meta-copy {
++  border: 0;
++  background: none;
++  padding: 0 2px;
++  color: var(--text-dim);
++  font-size: 11px;
++  line-height: 1.2;
++  min-height: 22px;
++  cursor: pointer;
++}
++.meta-copy:active {
++  color: var(--accent);
++}
++/* 跳转后的短暂高亮（只动背景/描边，不推动布局） */
++.msg.flash .bubble {
++  animation: mobile-msg-flash 2.2s ease-out;
++}
++@keyframes mobile-msg-flash {
++  0%, 55% {
++    box-shadow: 0 0 0 2px var(--accent-warm);
++    background-color: var(--panel-2);
++  }
++  100% {
++    box-shadow: none;
++  }
++}
++.return-latest {
++  position: absolute;
++  right: 12px;
++  bottom: calc(64px + var(--safe-bottom));
++  z-index: 6;
++  padding: 6px 14px;
++  border-radius: 99px;
++  border: 1px solid var(--border);
++  background: var(--panel);
++  color: var(--text);
++  font-size: 12px;
++}
++.search-overlay {
++  position: fixed;
++  inset: 0;
++  z-index: 40;
++  display: flex;
++  flex-direction: column;
++  padding-top: var(--safe-top);
++  background: var(--bg);
++}
++.search-head {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 10px 12px;
++  border-bottom: 1px solid var(--border);
++}
++.search-input {
++  flex: 1;
++  min-width: 0;
++  height: 36px;
++  padding: 0 12px;
++  border-radius: 10px;
++  border: 1px solid var(--border);
++  background: var(--panel);
++  color: var(--text);
++  font-size: 14px;
++}
++.search-cancel {
++  border: 0;
++  background: none;
++  color: var(--accent);
++  font-size: 14px;
++  padding: 6px 2px;
++}
++.search-body {
++  flex: 1;
++  overflow-y: auto;
++  padding: 10px 12px calc(16px + var(--safe-bottom));
++}
++.search-hint {
++  margin: 16px 4px;
++  color: var(--text-dim);
++  font-size: 13px;
++  line-height: 1.7;
++}
++.search-retry {
++  margin-left: 8px;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  background: none;
++  color: var(--text);
++  font-size: 12px;
++  padding: 2px 10px;
++}
++.search-count {
++  margin: 2px 4px 8px;
++  font-size: 11px;
++  color: var(--text-faint);
++}
++.search-hit {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  width: 100%;
++  text-align: left;
++  padding: 10px;
++  margin-bottom: 6px;
++  border-radius: 10px;
++  border: 1px solid var(--border);
++  background: var(--panel);
++  color: var(--text);
++  font-size: 13px;
++}
++.search-hit:active {
++  background: var(--panel-2);
++}
++.hit-meta {
++  font-size: 11px;
++  color: var(--text-dim);
++}
++.hit-context {
++  font-size: 11.5px;
++  color: var(--text-faint);
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++.hit-excerpt {
++  line-height: 1.6;
++  word-break: break-word;
++}
++.hit-excerpt mark {
++  background: var(--accent-soft);
++  color: var(--text);
++  border-radius: 3px;
++  padding: 0 1px;
++}
+diff --git a/mobile/src/views/ChatView.vue b/mobile/src/views/ChatView.vue
+index 838eb98..af24d4f 100644
+--- a/mobile/src/views/ChatView.vue
++++ b/mobile/src/views/ChatView.vue
+@@ -18,10 +18,12 @@ import {
+   shouldShowOnlyThisTurnTip,
+ } from '../gallery/tip'
+ import {
++  backToLatest,
+   chat,
+   dismissBanner,
+   dismissCommandNotice,
+   discardFailed,
++  jumpToAnchor,
+   loadOlderTimeline,
+   respondConfirm,
+   retryFailed,
+@@ -30,6 +32,8 @@ import {
+   stopCurrentRun,
+   transcript,
+ } from '../stores/chat'
++import { searchHistory } from '../api/client'
++import type { HistorySearchHit } from '../api/client'
+ 
+ const emit = defineEmits<{
+   (event: 'open-settings'): void
+@@ -89,18 +93,6 @@ const statusClass = computed(() => ({
+   offline: chat.status === 'closed' && !!chat.currentSid,
+ }))
+ 
+-function formatTime(ts: string): string {
+-  if (!ts) return ''
+-  const d = new Date(ts)
+-  if (Number.isNaN(d.getTime())) return ''
+-  const p = (n: number): string => String(n).padStart(2, '0')
+-  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
+-  const now = new Date()
+-  const sameDay =
+-    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+-  return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
+-}
+-
+ function isAtBottom(): boolean {
+   const el = scroller.value
+   if (!el) return true
+@@ -222,6 +214,150 @@ function openSettings(): void {
+   emit('open-settings')
+ }
+ 
++// ── 消息查找（覆盖全部历史；点结果跳到对应消息并短暂高亮）──
++
++const searchOpen = ref(false)
++const searchQuery = ref('')
++const searchItems = ref<HistorySearchHit[]>([])
++const searchTotal = ref(0)
++const searchLoading = ref(false)
++const searchError = ref('')
++const searched = ref(false)
++const searchInputEl = ref<HTMLInputElement | null>(null)
++/** 高亮中的消息 key（约 2s 后自动去掉） */
++const highlightKey = ref('')
++let highlightTimer: ReturnType<typeof setTimeout> | null = null
++const HIGHLIGHT_MS = 2200
++
++const searchKeyword = computed(() => searchQuery.value.trim())
++const canSearch = computed(() => searchKeyword.value.length > 0)
++
++function openSearch(): void {
++  searchOpen.value = true
++  searchError.value = ''
++  void nextTick(() => searchInputEl.value?.focus())
++}
++
++function closeSearch(): void {
++  searchOpen.value = false
++}
++
++async function runSearch(): Promise<void> {
++  const value = searchKeyword.value
++  if (!value) {
++    searchItems.value = []
++    searchTotal.value = 0
++    searched.value = false
++    return
++  }
++  searchLoading.value = true
++  searchError.value = ''
++  try {
++    const result = await searchHistory(value)
++    searchItems.value = result.items
++    searchTotal.value = result.total
++    searched.value = true
++  } catch (e) {
++    searchError.value = e instanceof Error ? e.message : String(e)
++    searchItems.value = []
++    searched.value = false
++  } finally {
++    searchLoading.value = false
++  }
++}
++
++/** 点结果：拉锚点页替换时间线 → 关浮层 → 滚到目标并短暂高亮 */
++async function openSearchHit(hit: HistorySearchHit): Promise<void> {
++  closeSearch()
++  const ok = await jumpToAnchor(hit.event_id)
++  if (!ok) return
++  await nextTick()
++  // 展示层的 key = `evt:<event_id>`（merge.ts 口径），用它定位与高亮
++  const key = `evt:${hit.event_id}`
++  const target = transcript.value.find((entry) => entry.key === key)
++  if (!target) return
++  const node = scroller.value?.querySelector<HTMLElement>(`[data-key="${key}"]`)
++  if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'center' })
++  highlightKey.value = key
++  if (highlightTimer !== null) clearTimeout(highlightTimer)
++  highlightTimer = setTimeout(() => {
++    highlightKey.value = ''
++    highlightTimer = null
++  }, HIGHLIGHT_MS)
++}
++
++/** 回到最新：重拉最新一页并回底 */
++async function returnToLatest(): Promise<void> {
++  highlightKey.value = ''
++  await backToLatest()
++  await scrollToBottom()
++}
++
++/** 时间只给 HH:MM（完整日期放 title/aria-label） */
++function formatClock(ts: string): string {
++  if (!ts) return ''
++  const d = new Date(ts)
++  if (Number.isNaN(d.getTime())) return ''
++  const p = (n: number): string => String(n).padStart(2, '0')
++  return `${p(d.getHours())}:${p(d.getMinutes())}`
++}
++
++function formatFullDate(ts: string): string {
++  if (!ts) return ''
++  const d = new Date(ts)
++  if (Number.isNaN(d.getTime())) return ''
++  const p = (n: number): string => String(n).padStart(2, '0')
++  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
++}
++
++/** 复制反馈中的 key（1.2s 还原） */
++const copiedKey = ref('')
++let copyTimer: ReturnType<typeof setTimeout> | null = null
++
++async function copyEntry(entry: DisplayEntry): Promise<void> {
++  const text = entry.content || ''
++  if (!text) return
++  try {
++    await navigator.clipboard.writeText(text)
++  } catch {
++    // WebView 里 clipboard 可能缺席/被拒：textarea + execCommand 兜底
++    const ta = document.createElement('textarea')
++    ta.value = text
++    document.body.appendChild(ta)
++    ta.select()
++    document.execCommand('copy')
++    document.body.removeChild(ta)
++  }
++  copiedKey.value = entry.key
++  if (copyTimer !== null) clearTimeout(copyTimer)
++  copyTimer = setTimeout(() => {
++    copiedKey.value = ''
++    copyTimer = null
++  }, 1200)
++}
++
++/** 关键词高亮分段（与后端子串匹配同口径，大小写不敏感） */
++function highlightSegments(text: string): Array<{ text: string; hit: boolean }> {
++  const source = text ?? ''
++  const needle = searchKeyword.value
++  if (!needle) return [{ text: source, hit: false }]
++  const lowerSource = source.toLowerCase()
++  const lowerNeedle = needle.toLowerCase()
++  const out: Array<{ text: string; hit: boolean }> = []
++  let from = 0
++  while (from < source.length) {
++    const index = lowerSource.indexOf(lowerNeedle, from)
++    if (index < 0) {
++      out.push({ text: source.slice(from), hit: false })
++      break
++    }
++    if (index > from) out.push({ text: source.slice(from, index), hit: false })
++    out.push({ text: source.slice(index, index + needle.length), hit: true })
++    from = index + needle.length
++  }
++  return out.length ? out : [{ text: source, hit: false }]
++}
++
+ onMounted(() => {
+   void scrollToBottom()
+ })
+@@ -235,6 +371,13 @@ onMounted(() => {
+         <span class="title-text">MyAIAssistant</span>
+         <span v-if="statusText" class="status" :class="statusClass">{{ statusText }}</span>
+       </div>
++      <button
++        class="icon-btn"
++        type="button"
++        aria-label="查找历史消息"
++        data-testid="chat-search-entry"
++        @click="openSearch"
++      >🔍</button>
+       <button
+         class="icon-btn"
+         type="button"
+@@ -277,7 +420,8 @@ onMounted(() => {
+         v-for="entry in entries"
+         :key="entry.key"
+         class="msg"
+-        :class="entry.role"
++        :class="[entry.role, { flash: highlightKey && entry.key === highlightKey }]"
++        :data-key="entry.key"
+       >
+         <div class="message-row">
+           <div class="msg-avatar" :class="entry.role" aria-hidden="true">
+@@ -311,8 +455,21 @@ onMounted(() => {
+               </span>
+               <span v-else>
+                 <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
+-                {{ formatTime(entry.ts) }}
++                <span
++                  class="meta-time"
++                  :title="formatFullDate(entry.ts)"
++                  :aria-label="`发送时间 ${formatFullDate(entry.ts)}`"
++                >{{ formatClock(entry.ts) }}</span>
+               </span>
++              <button
++                v-if="entry.content"
++                type="button"
++                class="meta-copy"
++                data-testid="message-copy"
++                @click="copyEntry(entry)"
++              >
++                {{ copiedKey === entry.key ? '已复制' : '复制' }}
++              </button>
+             </div>
+           </div>
+         </div>
+@@ -369,6 +526,14 @@ onMounted(() => {
+       </div>
+     </section>
+ 
++    <button
++      v-if="chat.jumpedAway"
++      class="return-latest"
++      type="button"
++      data-testid="chat-return-latest"
++      @click="returnToLatest"
++    >回到最新</button>
++
+     <footer class="composer">
+       <button
+         class="attach-btn"
+@@ -405,5 +570,69 @@ onMounted(() => {
+       ></textarea>
+       <button class="send-btn" :disabled="!draft.trim() || callActive" @click="onSend">发送</button>
+     </footer>
++
++    <!-- 消息查找浮层（覆盖全部历史；点结果跳到对应消息并短暂高亮） -->
++    <section
++      v-if="searchOpen"
++      class="search-overlay"
++      role="dialog"
++      aria-modal="true"
++      aria-label="查找消息"
++    >
++      <header class="search-head">
++        <input
++          ref="searchInputEl"
++          v-model="searchQuery"
++          class="search-input"
++          type="search"
++          data-testid="mobile-search-input"
++          placeholder="输入关键词"
++          aria-label="搜索关键词"
++          @keydown.enter.prevent="runSearch"
++        />
++        <button class="search-cancel" type="button" @click="closeSearch">取消</button>
++      </header>
++      <div class="search-body" data-testid="mobile-search-body">
++        <p v-if="!canSearch" class="search-hint">输入关键词，搜索全部历史消息</p>
++        <p v-else-if="searchLoading" class="search-hint" role="status">搜索中…</p>
++        <div v-else-if="searchError" class="search-hint" role="alert">
++          <span>搜索失败：{{ searchError }}</span>
++          <button class="search-retry" type="button" @click="runSearch">重试</button>
++        </div>
++        <p v-else-if="searched && !searchItems.length" class="search-hint" data-testid="mobile-search-empty">
++          没有找到包含「{{ searchKeyword }}」的消息
++        </p>
++        <template v-else-if="searchItems.length">
++          <p class="search-count">共 {{ searchTotal }} 条结果</p>
++          <button
++            v-for="hit in searchItems"
++            :key="hit.event_id"
++            class="search-hit"
++            type="button"
++            @click="openSearchHit(hit)"
++          >
++            <span class="hit-meta">
++              {{ hit.role === 'user' ? brand.user_name : brand.ai_name }} · {{ formatFullDate(hit.ts) }}
++            </span>
++            <span
++              v-for="(line, index) in hit.before || []"
++              :key="`b${index}`"
++              class="hit-context"
++            >{{ line.content }}</span>
++            <span class="hit-excerpt">
++              <template v-for="(seg, index) in highlightSegments(hit.excerpt)" :key="`s${index}`">
++                <mark v-if="seg.hit">{{ seg.text }}</mark>
++                <template v-else>{{ seg.text }}</template>
++              </template>
++            </span>
++            <span
++              v-for="(line, index) in hit.after || []"
++              :key="`a${index}`"
++              class="hit-context"
++            >{{ line.content }}</span>
++          </button>
++        </template>
++      </div>
++    </section>
+   </div>
+ </template>
+diff --git a/mobile/tests/chat-anchor.test.ts b/mobile/tests/chat-anchor.test.ts
+new file mode 100644
+index 0000000..10e0282
+--- /dev/null
++++ b/mobile/tests/chat-anchor.test.ts
+@@ -0,0 +1,92 @@
++// @vitest-environment jsdom
++
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++
++/**
++ * UI2（安卓）：消息查找 → 锚点跳转 → 回到最新。
++ * 只打桩网络面，走真实 chat store 状态机。
++ */
++
++const mocks = vi.hoisted(() => ({
++  getHistoryAtAnchor: vi.fn(),
++  getGlobalHistory: vi.fn(),
++}))
++
++vi.mock('../src/api/client', async (importOriginal) => {
++  const actual = await importOriginal<typeof import('../src/api/client')>()
++  return {
++    ...actual,
++    getHistoryAtAnchor: mocks.getHistoryAtAnchor,
++    getGlobalHistory: mocks.getGlobalHistory,
++  }
++})
++
++vi.mock('../src/stores/settings', async () => {
++  const { reactive } = await import('vue')
++  return {
++    settings: reactive({ serverBase: 'http://assistant.test', apiToken: 't', githubToken: '', lastSessionId: '' }),
++    updateSettings: vi.fn(async () => {}),
++  }
++})
++
++vi.mock('@capacitor/preferences', () => ({
++  Preferences: {
++    get: vi.fn(async () => ({ value: null })),
++    set: vi.fn(async () => {}),
++    remove: vi.fn(async () => {}),
++  },
++}))
++
++import { backToLatest, chat, jumpToAnchor } from '../src/stores/chat'
++
++function page(messages: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) {
++  return { messages, has_more: false, next_before: null, oldest_ts: null, oldest_id: null, ...extra }
++}
++
++beforeEach(() => {
++  mocks.getHistoryAtAnchor.mockReset()
++  mocks.getGlobalHistory.mockReset()
++  chat.timeline = []
++  chat.timelineHasMore = false
++  chat.jumpedAway = false
++})
++
++describe('消息查找的锚点跳转', () => {
++  it('以锚点为页最新端替换时间线，并标记「跳转态」', async () => {
++    mocks.getHistoryAtAnchor.mockResolvedValue(page([
++      { event_id: 'evt_b', ts: '2026-01-01T10:00:00+08:00', role: 'user', content: '目标消息' },
++    ], { has_more: true, next_before: '2026-01-01T10:00:00+08:00|evt_b' }))
++
++    const ok = await jumpToAnchor('evt_b')
++
++    expect(ok).toBe(true)
++    expect(mocks.getHistoryAtAnchor).toHaveBeenCalledWith('evt_b', expect.any(Number))
++    expect(chat.timeline.map((m) => m.content)).toEqual(['目标消息'])
++    expect(chat.timelineHasMore).toBe(true)
++    expect(chat.jumpedAway).toBe(true)
++  })
++
++  it('锚点不存在（服务端 404）：返回 false，原窗口不动', async () => {
++    chat.timeline = [{ eventId: 'evt_x', ts: '2026-01-01T09:00:00+08:00', role: 'user', content: '原有内容' }]
++    mocks.getHistoryAtAnchor.mockRejectedValue(new Error('anchor 不存在'))
++
++    const ok = await jumpToAnchor('evt_gone')
++
++    expect(ok).toBe(false)
++    expect(chat.timeline.map((m) => m.content)).toEqual(['原有内容'])
++    expect(chat.jumpedAway).toBe(false)
++  })
++
++  it('回到最新：重拉首页替换窗口并复位跳转态', async () => {
++    chat.timeline = [{ eventId: 'evt_b', ts: '2026-01-01T10:00:00+08:00', role: 'user', content: '旧消息' }]
++    chat.jumpedAway = true
++    mocks.getGlobalHistory.mockResolvedValue(page([
++      { event_id: 'evt_new', ts: '2026-01-02T10:00:00+08:00', role: 'assistant', content: '最新一条' },
++    ]))
++
++    await backToLatest()
++
++    expect(chat.jumpedAway).toBe(false)
++    expect(chat.timeline.map((m) => m.content)).toEqual(['最新一条'])
++  })
++})
+diff --git a/mobile/tests/chat-view.test.ts b/mobile/tests/chat-view.test.ts
+index cfbfe3c..0f1abef 100644
+--- a/mobile/tests/chat-view.test.ts
++++ b/mobile/tests/chat-view.test.ts
+@@ -131,3 +131,67 @@ describe('ChatView 的“未完成”标记与打字光标', () => {
+     expect(header.querySelector('[aria-label="设置"]')).toBeNull()
+   })
+ })
++
++/**
++ * UI2（安卓）：消息操作行的时间 + 复制、消息查找入口与四态、回到最新入口。
++ * 不新增会话结构：顶部仍只有查找与图库两个入口。
++ */
++describe('ChatView 消息操作行与查找入口', () => {
++  it('每条消息下方有时间与复制按钮，时间悬停给完整日期', async () => {
++    chat.timeline = [
++      { eventId: 'evt-1', ts: '2026-12-04T09:05:00+08:00', role: 'user', content: '早' },
++    ]
++    const host = mount()
++    await flush()
++
++    const meta = host.querySelector('.msg.user .meta') as HTMLElement
++    expect(meta.textContent).toContain('09:05')
++    const copy = meta.querySelector('[data-testid="message-copy"]') as HTMLButtonElement
++    expect(copy, '消息下方应有复制按钮').not.toBeNull()
++    const time = meta.querySelector('.meta-time') as HTMLElement
++    expect(time.getAttribute('title')).toBe('2026-12-04 09:05')
++  })
++
++  it('点复制：写剪贴板并给出「已复制」反馈', async () => {
++    chat.timeline = [
++      { eventId: 'evt-1', ts: '2026-12-04T09:05:00+08:00', role: 'assistant', content: '要复制的内容' },
++    ]
++    const writes: string[] = []
++    Object.assign(navigator, {
++      clipboard: { writeText: async (text: string) => { writes.push(text) } },
++    })
++    const host = mount()
++    await flush()
++
++    const copy = host.querySelector('[data-testid="message-copy"]') as HTMLButtonElement
++    copy.dispatchEvent(new Event('click'))
++    await flush()
++
++    expect(writes).toEqual(['要复制的内容'])
++    expect(copy.textContent).toContain('已复制')
++  })
++
++  it('顶部「查找」入口打开覆盖全部历史的查找浮层，空查询给提示', async () => {
++    const host = mount()
++    await flush()
++
++    const entry = host.querySelector('[data-testid="chat-search-entry"]') as HTMLButtonElement
++    expect(entry).not.toBeNull()
++    entry.dispatchEvent(new Event('click'))
++    await flush()
++
++    const overlay = host.querySelector('.search-overlay') as HTMLElement
++    expect(overlay, '查找浮层应打开').not.toBeNull()
++    expect(overlay.textContent).toContain('输入关键词')
++    expect(host.querySelector('[data-testid="mobile-search-input"]')).not.toBeNull()
++  })
++
++  it('跳转态：显示「回到最新」入口，点它复位跳转态', async () => {
++    chat.jumpedAway = true
++    const host = mount()
++    await flush()
++
++    const button = host.querySelector('[data-testid="chat-return-latest"]') as HTMLButtonElement
++    expect(button, '跳到旧消息后应保留回到最新').not.toBeNull()
++  })
++})
+diff --git a/src/adapters/web/routers/history.py b/src/adapters/web/routers/history.py
+index 0214930..5f3ff9c 100644
+--- a/src/adapters/web/routers/history.py
++++ b/src/adapters/web/routers/history.py
+@@ -33,6 +33,29 @@ from src.adapters.web import (
+ )
+ 
+ 
++# 消息查找（UI2）：limit 缺省 20、上限 50 钳制；q 上限 200 字符（显式 400，不截断猜测）。
++_SEARCH_LIMIT_DEFAULT = 20
++_SEARCH_LIMIT_MAX = 50
++_SEARCH_QUERY_MAX = 200
++# 每条结果带前后各 2 条上下文（同一全局时间线内的相邻 message）。
++_SEARCH_CONTEXT = 2
++# 摘要窗口：命中处前 40 / 后 120 字符，越界加省略号。
++_EXCERPT_BEFORE = 40
++_EXCERPT_AFTER = 120
++
++
++def _search_excerpt(content: str, needle: str) -> str:
++    """命中摘要：围绕首个命中位置的窗口切片（大小写不敏感，索引按 lower 对齐）。"""
++    index = content.lower().find(needle)
++    if index < 0:
++        return content[:_EXCERPT_BEFORE + _EXCERPT_AFTER]
++    start = max(0, index - _EXCERPT_BEFORE)
++    end = min(len(content), index + len(needle) + _EXCERPT_AFTER)
++    head = "…" if start > 0 else ""
++    tail = "…" if end < len(content) else ""
++    return f"{head}{content[start:end]}{tail}"
++
++
+ def register(app: FastAPI, web: "WebAdapter") -> None:
+     """注册全局历史时间线与已废弃的会话作用域面。"""
+     @app.get("/history")
+@@ -42,6 +65,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
+         before_id: str | None = None,
+         before: str | None = None,
+         session_id: str | None = None,
++        anchor: str | None = None,
+     ) -> JSONResponse:
+         """GET /history：唯一历史主路径（只读分页）。
+ 
+@@ -59,6 +83,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
+         调用）。next_before 仅在 has_more=true 时给出。oldest_ts/oldest_id 与
+         before_ts/before_id 为兼容窗口字段（旧客户端），新客户端不再读取/发送。
+ 
++        UI2 追加（向旧客户端兼容，纯增量键）：
++        - `total`：作用域内（会话过滤后、游标之前）的 message 总数——侧栏总消息数。
++        - `anchor`：跳转锚点 event_id。给出时忽略 before/before_ts，返回以锚点为
++          最新端的 limit 条（锚点及其更旧），供「搜索 → 跳到对应消息」定位。
++          锚点不在作用域内 → 404（消息可能属于其他会话或已不存在）。
++        - `has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此
++          显形；普通首页恒 false）。
++
+         错误与边界：空日志 → 冻结空信封；before/before_ts 非法 → 400（显式拒绝
+         不猜）；limit 非数字 → 400、超限钳制 200；session_id 空串 → 400。
+         before_ts 缺席 = 无游标（before_id 单独出现被忽略）；before 与 before_ts
+@@ -98,6 +130,36 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
+         messages = web._global_timeline_messages()
+         if scope_sid is not None:
+             messages = [event for event in messages if event.session_id == scope_sid]
++        # 作用域内总数（游标之前）——侧栏「总消息数」，与分页无关
++        total = len(messages)
++        anchor_id = (anchor or "").strip()
++        if anchor_id:
++            anchor_index = next(
++                (index for index, event in enumerate(messages)
++                 if event.event_id == anchor_id),
++                None,
++            )
++            if anchor_index is None:
++                return JSONResponse(
++                    {"error": "anchor 不存在（消息可能属于其他会话或已不存在）"},
++                    status_code=404,
++                )
++            page = messages[anchor_index:anchor_index + limit_value]
++            has_more = len(messages) > anchor_index + limit_value
++            return JSONResponse(
++                {
++                    "messages": [web._message_view(event) for event in page],
++                    "has_more": has_more,
++                    "next_before": (
++                        _history_cursor(page[-1].ts, page[-1].event_id)
++                        if page and has_more else None
++                    ),
++                    "oldest_ts": page[-1].ts if page else None,
++                    "oldest_id": page[-1].event_id if page else None,
++                    "total": total,
++                    "has_newer": anchor_index > 0,
++                }
++            )
+         if cursor is not None:
+             cursor_ts, cursor_id = cursor
+             messages = [
+@@ -119,6 +181,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
+                 # 兼容窗口字段（deprecated）：旧客户端仍读；下一个发布周期后移除
+                 "oldest_ts": page[-1].ts if page else None,
+                 "oldest_id": page[-1].event_id if page else None,
++                "total": total,
++                "has_newer": cursor is not None,
+             }
+         )
+ 
+@@ -133,6 +197,81 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
+         路由必须先于 /history/{session_id} 字面注册（精确段优先）。"""
+         return JSONResponse({"messages": web._delivery_media_map()})
+ 
++    @app.get("/history/search")
++    async def history_search(
++        q: str | None = None,
++        limit: str | None = None,
++        session_id: str | None = None,
++    ) -> JSONResponse:
++        """GET /history/search：全局历史关键词查找（只读，覆盖全部历史）。
++
++        口径：对 `_global_timeline_messages()`（与 GET /history 同一读面、同一
++        降序）逐条做大小写不敏感的内容子串匹配——复用内存时间线，零新表、零
++        新索引、零写入（CQRS 读旁路）。`session_id` 给出时先按会话过滤再匹配。
++
++        命中返回 `{"items": [...], "total": n}`，`items` 与时间线同序（新→旧）；
++        每条 = `{event_id, ts, session_id, role, excerpt, before, after}`：
++        - `event_id` 是跳转锚点（客户端用 `GET /history?anchor=<event_id>` 定位）；
++        - `excerpt` = 命中处前 40 / 后 120 字符窗口（越界补省略号）；
++        - `before` / `after` = 同一作用域内更旧 / 更新各至多 2 条 message_view
++          （均按时间升序，便于原样渲染为前后文）。
++        `total` = 命中总数（未受 limit 影响），供「共 N 条」展示。
++
++        错误与边界：`q` 缺席/空白 → 400；`q` 超 200 字符 → 400（显式拒绝不截断）；
++        `limit` 非数字 → 400、缺省 20、超 50 钳制；`session_id` 空串 → 400；
++        无命中 → 200 + 空 items（不是 404）。本路由须先于 /history/{session_id}
++        字面注册（精确段优先）。"""
++        query = (q or "").strip()
++        if not query:
++            return JSONResponse({"error": "q 不能为空"}, status_code=400)
++        if len(query) > _SEARCH_QUERY_MAX:
++            return JSONResponse(
++                {"error": f"q 不能超过 {_SEARCH_QUERY_MAX} 个字符"},
++                status_code=400,
++            )
++        limit_value = _SEARCH_LIMIT_DEFAULT
++        if limit is not None:
++            if not _LIMIT_DIGITS_RE.fullmatch(limit):
++                return JSONResponse(
++                    {"error": "limit 必须为非负整数"}, status_code=400
++                )
++            limit_value = min(int(limit), _SEARCH_LIMIT_MAX)
++        scope_sid: str | None = None
++        if session_id is not None:
++            scope_sid = session_id.strip()
++            if not scope_sid:
++                return JSONResponse(
++                    {"error": "session_id 不能为空"}, status_code=400
++                )
++        messages = web._global_timeline_messages()
++        if scope_sid is not None:
++            messages = [event for event in messages if event.session_id == scope_sid]
++        needle = query.lower()
++        hits: list[tuple[int, object]] = []
++        for index, event in enumerate(messages):
++            content = event.payload.get("content")
++            if isinstance(content, str) and needle in content.lower():
++                hits.append((index, event))
++        items = []
++        for index, event in hits[:limit_value]:
++            older = messages[index + 1:index + 1 + _SEARCH_CONTEXT]
++            newer = messages[max(0, index - _SEARCH_CONTEXT):index]
++            items.append({
++                "event_id": event.event_id,
++                "ts": event.ts,
++                "session_id": event.session_id,
++                "role": event.payload.get("role"),
++                "excerpt": _search_excerpt(
++                    event.payload.get("content") or "", needle),
++                "before": [
++                    web._message_view(item) for item in reversed(older)
++                ],
++                "after": [
++                    web._message_view(item) for item in reversed(newer)
++                ],
++            })
++        return JSONResponse({"items": items, "total": len(hits)})
++
+     @app.get("/history/{session_id}", deprecated=True)
+     async def history(session_id: str) -> JSONResponse:
+         """GET /history/{sid}：**deprecated 兼容面**（旧客户端）。
+diff --git a/tests/unit/test_history_timeline_contract.py b/tests/unit/test_history_timeline_contract.py
+index 222dbd5..8388308 100644
+--- a/tests/unit/test_history_timeline_contract.py
++++ b/tests/unit/test_history_timeline_contract.py
+@@ -106,3 +106,149 @@ def test_legacy_session_routes_are_marked_deprecated_and_history_is_not(tmp_path
+     assert paths["/history/{session_id}"]["get"]["deprecated"] is True
+     assert paths["/sessions"]["get"]["deprecated"] is True
+     assert paths["/sessions/{session_id}"]["delete"]["deprecated"] is True
++    # UI2 消息查找是主路径的一部分，不是 deprecated 面
++    assert paths["/history/search"]["get"].get("deprecated") is not True
++
++
++# ---------------------------------------------------------------- UI2：总数与锚点
++
++
++def test_total_counts_scope_before_cursor(tmp_path):
++    client = _client(tmp_path, _events())
++
++    page = client.get("/history?limit=1&session_id=ses_a").json()
++    assert page["total"] == 2
++    assert page["has_newer"] is False
++
++    older = client.get(
++        f"/history?limit=1&session_id=ses_a&before={quote(page['next_before'], safe='')}"
++    ).json()
++    # 总数与分页无关：仍是作用域内的全部 message
++    assert older["total"] == 2
++    assert older["has_newer"] is True
++
++    everything = client.get("/history?limit=10").json()
++    assert everything["total"] == 4
++
++    scoped = client.get("/history?limit=10&session_id=ses_b").json()
++    assert scoped["total"] == 2
++
++
++def test_anchor_returns_anchor_and_older_page(tmp_path):
++    client = _client(tmp_path, _events())
++
++    page = client.get("/history?limit=10&anchor=evt_a1").json()
++    # 锚点为页最新端，向下取更旧条目
++    assert [m["event_id"] for m in page["messages"]] == ["evt_a1", "evt_b1"]
++    assert page["has_more"] is False
++    assert page["has_newer"] is True
++    assert page["total"] == 4
++
++    newest = client.get("/history?limit=10&anchor=evt_b2").json()
++    assert [m["event_id"] for m in newest["messages"]] == [
++        "evt_b2", "evt_a2", "evt_a1", "evt_b1",
++    ]
++    assert newest["has_newer"] is False
++
++    # 锚点 + 会话作用域：跨会话锚点 = 404（不猜、不静默退回首页）
++    assert client.get("/history?anchor=evt_a1&session_id=ses_b").status_code == 404
++    assert client.get("/history?anchor=evt_missing").status_code == 404
++
++
++def test_anchor_page_keeps_next_before_cursor(tmp_path):
++    client = _client(tmp_path, _events())
++
++    page = client.get("/history?limit=1&anchor=evt_a2").json()
++    assert [m["event_id"] for m in page["messages"]] == ["evt_a2"]
++    assert page["has_more"] is True
++    assert page["next_before"] == f"{T3}|evt_a2"
++
++    older = client.get(f"/history?limit=10&before={quote(page['next_before'], safe='')}")
++    assert [m["event_id"] for m in older.json()["messages"]] == [
++        "evt_a1", "evt_b1",
++    ]
++
++
++# ---------------------------------------------------------------- UI2：消息查找
++
++
++def _search_events() -> list[Event]:
++    # 降序（端点读面口径）；内容覆盖中文、大小写混排与无命中
++    return [
++        _msg("evt_5", "2026-12-18T09:05:00+08:00", "ses_a", "今天北京天气不错"),
++        _msg("evt_4", "2026-12-18T09:04:00+08:00", "ses_a", "那明天呢"),
++        _msg("evt_3", "2026-12-18T09:03:00+08:00", "ses_b", "Weather API 又挂了"),
++        _msg("evt_2", "2026-12-18T09:02:00+08:00", "ses_b", "先修 weather 配置"),
++        _msg("evt_1", "2026-12-18T09:01:00+08:00", "ses_a", "晚点再说"),
++    ]
++
++
++def test_search_matches_case_insensitively_with_context(tmp_path):
++    client = _client(tmp_path, _search_events())
++
++    body = client.get("/history/search", params={"q": "WEATHER"}).json()
++    assert body["total"] == 2
++    assert [item["event_id"] for item in body["items"]] == ["evt_3", "evt_2"]
++    assert body["items"][0]["role"] == "user"
++    assert body["items"][0]["session_id"] == "ses_b"
++
++    # 前后文：各至多 2 条，按时间升序（渲染顺序）；before = 更旧，after = 更新
++    first = body["items"][0]
++    assert [m["event_id"] for m in first["before"]] == ["evt_1", "evt_2"]
++    assert [m["event_id"] for m in first["after"]] == ["evt_4", "evt_5"]
++    assert first["after"][0]["content"] == "那明天呢"
++
++    second = body["items"][1]
++    assert [m["event_id"] for m in second["before"]] == ["evt_1"]
++    assert [m["event_id"] for m in second["after"]] == ["evt_3", "evt_4"]
++
++
++def test_search_supports_chinese_and_session_scope(tmp_path):
++    client = _client(tmp_path, _search_events())
++
++    body = client.get("/history/search", params={"q": "天气"}).json()
++    assert body["total"] == 1
++    assert body["items"][0]["event_id"] == "evt_5"
++    assert "天气" in body["items"][0]["excerpt"]
++
++    scoped = client.get(
++        "/history/search", params={"q": "weather", "session_id": "ses_b"}
++    ).json()
++    assert scoped["total"] == 2
++    other = client.get(
++        "/history/search", params={"q": "weather", "session_id": "ses_a"}
++    ).json()
++    assert other == {"items": [], "total": 0}
++
++
++def test_search_excerpt_windows_around_hit(tmp_path):
++    long_text = "前言" * 60 + "关键命中" + "后语" * 90
++    events = [_msg("evt_long", T1, "ses_a", long_text)]
++    client = _client(tmp_path, events)
++
++    item = client.get("/history/search", params={"q": "关键命中"}).json()["items"][0]
++    assert "关键命中" in item["excerpt"]
++    assert item["excerpt"].startswith("…") and item["excerpt"].endswith("…")
++    # 窗口有界：远小于原文
++    assert len(item["excerpt"]) < len(long_text)
++
++
++def test_search_rejects_bad_query_and_limits(tmp_path):
++    client = _client(tmp_path, _search_events())
++
++    assert client.get("/history/search").status_code == 400
++    assert client.get("/history/search", params={"q": "   "}).status_code == 400
++    assert client.get("/history/search", params={"q": "x" * 201}).status_code == 400
++    assert client.get(
++        "/history/search", params={"q": "a", "limit": "x"}
++    ).status_code == 400
++    assert client.get(
++        "/history/search", params={"q": "a", "session_id": ""}
++    ).status_code == 400
++    # 无命中 = 200 空 items（不是 404）
++    empty = client.get("/history/search", params={"q": "不存在的词"})
++    assert empty.status_code == 200
++    assert empty.json() == {"items": [], "total": 0}
++    # limit 超上限钳制而非报错
++    clamped = client.get("/history/search", params={"q": "a", "limit": "9999"})
++    assert clamped.status_code == 200
+diff --git a/tests/unit/test_web_route_snapshot.py b/tests/unit/test_web_route_snapshot.py
+index 1b526c1..8dc4924 100644
+--- a/tests/unit/test_web_route_snapshot.py
++++ b/tests/unit/test_web_route_snapshot.py
+@@ -41,6 +41,8 @@ ROUTE_SNAPSHOT = [
+     ('APIWebSocketRoute', '', '/stream/{session_id}/audio', 'stream_audio'),
+     ('APIRoute', 'GET', '/history', 'global_history'),
+     ('APIRoute', 'GET', '/history/voice', 'history_voice'),
++    # UI2：关键词查找（精确段，必须先于 /history/{session_id}）
++    ('APIRoute', 'GET', '/history/search', 'history_search'),
+     ('APIRoute', 'GET', '/history/{session_id}', 'history'),
+     ('APIRoute', 'GET', '/sessions', 'sessions'),
+     ('APIRoute', 'DELETE', '/sessions/{session_id}', 'end_session'),

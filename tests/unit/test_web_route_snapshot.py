@@ -41,6 +41,8 @@ ROUTE_SNAPSHOT = [
     ('APIWebSocketRoute', '', '/stream/{session_id}/audio', 'stream_audio'),
     ('APIRoute', 'GET', '/history', 'global_history'),
     ('APIRoute', 'GET', '/history/voice', 'history_voice'),
+    # UI2：关键词查找（精确段，必须先于 /history/{session_id}）
+    ('APIRoute', 'GET', '/history/search', 'history_search'),
     ('APIRoute', 'GET', '/history/{session_id}', 'history'),
     ('APIRoute', 'GET', '/sessions', 'sessions'),
     ('APIRoute', 'DELETE', '/sessions/{session_id}', 'end_session'),

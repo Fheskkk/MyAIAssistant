@@ -7,6 +7,7 @@ import CaptureBadge from './components/CaptureBadge.vue'
 import CompanionDock from './components/CompanionDock.vue'
 import DesktopTitlebar from './components/DesktopTitlebar.vue'
 import ErrorBanner from './components/ErrorBanner.vue'
+import MessageSearchPanel from './components/MessageSearchPanel.vue'
 import UpdateBanner from './components/UpdateBanner.vue'
 import { appError, clearAppError } from './stores/app-error'
 import { loadBrand } from './stores/brand'
@@ -119,6 +120,8 @@ watch(connectionEpoch, () => {
     </main>
     <CompanionDock v-if="showCompanionDock" />
     <CaptureBadge v-if="!panelMode" />
+    <!-- 消息查找浮层：任意页面可开（侧栏「查找消息」入口） -->
+    <MessageSearchPanel v-if="!bareMode" />
 
     <!-- 服务端要求更高版本时整页阻断：数据仍在服务器，升级客户端即可继续使用 -->
     <div

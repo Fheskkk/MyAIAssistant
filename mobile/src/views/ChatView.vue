@@ -18,10 +18,12 @@ import {
   shouldShowOnlyThisTurnTip,
 } from '../gallery/tip'
 import {
+  backToLatest,
   chat,
   dismissBanner,
   dismissCommandNotice,
   discardFailed,
+  jumpToAnchor,
   loadOlderTimeline,
   respondConfirm,
   retryFailed,
@@ -30,6 +32,8 @@ import {
   stopCurrentRun,
   transcript,
 } from '../stores/chat'
+import { searchHistory } from '../api/client'
+import type { HistorySearchHit } from '../api/client'
 
 const emit = defineEmits<{
   (event: 'open-settings'): void
@@ -88,18 +92,6 @@ const statusClass = computed(() => ({
   warn: chat.status === 'reconnecting' || chat.status === 'connecting',
   offline: chat.status === 'closed' && !!chat.currentSid,
 }))
-
-function formatTime(ts: string): string {
-  if (!ts) return ''
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return ''
-  const p = (n: number): string => String(n).padStart(2, '0')
-  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
-  const now = new Date()
-  const sameDay =
-    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
-  return sameDay ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
-}
 
 function isAtBottom(): boolean {
   const el = scroller.value
@@ -222,6 +214,150 @@ function openSettings(): void {
   emit('open-settings')
 }
 
+// ── 消息查找（覆盖全部历史；点结果跳到对应消息并短暂高亮）──
+
+const searchOpen = ref(false)
+const searchQuery = ref('')
+const searchItems = ref<HistorySearchHit[]>([])
+const searchTotal = ref(0)
+const searchLoading = ref(false)
+const searchError = ref('')
+const searched = ref(false)
+const searchInputEl = ref<HTMLInputElement | null>(null)
+/** 高亮中的消息 key（约 2s 后自动去掉） */
+const highlightKey = ref('')
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
+const HIGHLIGHT_MS = 2200
+
+const searchKeyword = computed(() => searchQuery.value.trim())
+const canSearch = computed(() => searchKeyword.value.length > 0)
+
+function openSearch(): void {
+  searchOpen.value = true
+  searchError.value = ''
+  void nextTick(() => searchInputEl.value?.focus())
+}
+
+function closeSearch(): void {
+  searchOpen.value = false
+}
+
+async function runSearch(): Promise<void> {
+  const value = searchKeyword.value
+  if (!value) {
+    searchItems.value = []
+    searchTotal.value = 0
+    searched.value = false
+    return
+  }
+  searchLoading.value = true
+  searchError.value = ''
+  try {
+    const result = await searchHistory(value)
+    searchItems.value = result.items
+    searchTotal.value = result.total
+    searched.value = true
+  } catch (e) {
+    searchError.value = e instanceof Error ? e.message : String(e)
+    searchItems.value = []
+    searched.value = false
+  } finally {
+    searchLoading.value = false
+  }
+}
+
+/** 点结果：拉锚点页替换时间线 → 关浮层 → 滚到目标并短暂高亮 */
+async function openSearchHit(hit: HistorySearchHit): Promise<void> {
+  closeSearch()
+  const ok = await jumpToAnchor(hit.event_id)
+  if (!ok) return
+  await nextTick()
+  // 展示层的 key = `evt:<event_id>`（merge.ts 口径），用它定位与高亮
+  const key = `evt:${hit.event_id}`
+  const target = transcript.value.find((entry) => entry.key === key)
+  if (!target) return
+  const node = scroller.value?.querySelector<HTMLElement>(`[data-key="${key}"]`)
+  if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'center' })
+  highlightKey.value = key
+  if (highlightTimer !== null) clearTimeout(highlightTimer)
+  highlightTimer = setTimeout(() => {
+    highlightKey.value = ''
+    highlightTimer = null
+  }, HIGHLIGHT_MS)
+}
+
+/** 回到最新：重拉最新一页并回底 */
+async function returnToLatest(): Promise<void> {
+  highlightKey.value = ''
+  await backToLatest()
+  await scrollToBottom()
+}
+
+/** 时间只给 HH:MM（完整日期放 title/aria-label） */
+function formatClock(ts: string): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+function formatFullDate(ts: string): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** 复制反馈中的 key（1.2s 还原） */
+const copiedKey = ref('')
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyEntry(entry: DisplayEntry): Promise<void> {
+  const text = entry.content || ''
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    // WebView 里 clipboard 可能缺席/被拒：textarea + execCommand 兜底
+    const ta = document.createElement('textarea')
+    ta.value = text
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    document.body.removeChild(ta)
+  }
+  copiedKey.value = entry.key
+  if (copyTimer !== null) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    copiedKey.value = ''
+    copyTimer = null
+  }, 1200)
+}
+
+/** 关键词高亮分段（与后端子串匹配同口径，大小写不敏感） */
+function highlightSegments(text: string): Array<{ text: string; hit: boolean }> {
+  const source = text ?? ''
+  const needle = searchKeyword.value
+  if (!needle) return [{ text: source, hit: false }]
+  const lowerSource = source.toLowerCase()
+  const lowerNeedle = needle.toLowerCase()
+  const out: Array<{ text: string; hit: boolean }> = []
+  let from = 0
+  while (from < source.length) {
+    const index = lowerSource.indexOf(lowerNeedle, from)
+    if (index < 0) {
+      out.push({ text: source.slice(from), hit: false })
+      break
+    }
+    if (index > from) out.push({ text: source.slice(from, index), hit: false })
+    out.push({ text: source.slice(index, index + needle.length), hit: true })
+    from = index + needle.length
+  }
+  return out.length ? out : [{ text: source, hit: false }]
+}
+
 onMounted(() => {
   void scrollToBottom()
 })
@@ -235,6 +371,13 @@ onMounted(() => {
         <span class="title-text">MyAIAssistant</span>
         <span v-if="statusText" class="status" :class="statusClass">{{ statusText }}</span>
       </div>
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label="查找历史消息"
+        data-testid="chat-search-entry"
+        @click="openSearch"
+      >🔍</button>
       <button
         class="icon-btn"
         type="button"
@@ -277,7 +420,8 @@ onMounted(() => {
         v-for="entry in entries"
         :key="entry.key"
         class="msg"
-        :class="entry.role"
+        :class="[entry.role, { flash: highlightKey && entry.key === highlightKey }]"
+        :data-key="entry.key"
       >
         <div class="message-row">
           <div class="msg-avatar" :class="entry.role" aria-hidden="true">
@@ -311,8 +455,21 @@ onMounted(() => {
               </span>
               <span v-else>
                 <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
-                {{ formatTime(entry.ts) }}
+                <span
+                  class="meta-time"
+                  :title="formatFullDate(entry.ts)"
+                  :aria-label="`发送时间 ${formatFullDate(entry.ts)}`"
+                >{{ formatClock(entry.ts) }}</span>
               </span>
+              <button
+                v-if="entry.content"
+                type="button"
+                class="meta-copy"
+                data-testid="message-copy"
+                @click="copyEntry(entry)"
+              >
+                {{ copiedKey === entry.key ? '已复制' : '复制' }}
+              </button>
             </div>
           </div>
         </div>
@@ -369,6 +526,14 @@ onMounted(() => {
       </div>
     </section>
 
+    <button
+      v-if="chat.jumpedAway"
+      class="return-latest"
+      type="button"
+      data-testid="chat-return-latest"
+      @click="returnToLatest"
+    >回到最新</button>
+
     <footer class="composer">
       <button
         class="attach-btn"
@@ -405,5 +570,69 @@ onMounted(() => {
       ></textarea>
       <button class="send-btn" :disabled="!draft.trim() || callActive" @click="onSend">发送</button>
     </footer>
+
+    <!-- 消息查找浮层（覆盖全部历史；点结果跳到对应消息并短暂高亮） -->
+    <section
+      v-if="searchOpen"
+      class="search-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="查找消息"
+    >
+      <header class="search-head">
+        <input
+          ref="searchInputEl"
+          v-model="searchQuery"
+          class="search-input"
+          type="search"
+          data-testid="mobile-search-input"
+          placeholder="输入关键词"
+          aria-label="搜索关键词"
+          @keydown.enter.prevent="runSearch"
+        />
+        <button class="search-cancel" type="button" @click="closeSearch">取消</button>
+      </header>
+      <div class="search-body" data-testid="mobile-search-body">
+        <p v-if="!canSearch" class="search-hint">输入关键词，搜索全部历史消息</p>
+        <p v-else-if="searchLoading" class="search-hint" role="status">搜索中…</p>
+        <div v-else-if="searchError" class="search-hint" role="alert">
+          <span>搜索失败：{{ searchError }}</span>
+          <button class="search-retry" type="button" @click="runSearch">重试</button>
+        </div>
+        <p v-else-if="searched && !searchItems.length" class="search-hint" data-testid="mobile-search-empty">
+          没有找到包含「{{ searchKeyword }}」的消息
+        </p>
+        <template v-else-if="searchItems.length">
+          <p class="search-count">共 {{ searchTotal }} 条结果</p>
+          <button
+            v-for="hit in searchItems"
+            :key="hit.event_id"
+            class="search-hit"
+            type="button"
+            @click="openSearchHit(hit)"
+          >
+            <span class="hit-meta">
+              {{ hit.role === 'user' ? brand.user_name : brand.ai_name }} · {{ formatFullDate(hit.ts) }}
+            </span>
+            <span
+              v-for="(line, index) in hit.before || []"
+              :key="`b${index}`"
+              class="hit-context"
+            >{{ line.content }}</span>
+            <span class="hit-excerpt">
+              <template v-for="(seg, index) in highlightSegments(hit.excerpt)" :key="`s${index}`">
+                <mark v-if="seg.hit">{{ seg.text }}</mark>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </span>
+            <span
+              v-for="(line, index) in hit.after || []"
+              :key="`a${index}`"
+              class="hit-context"
+            >{{ line.content }}</span>
+          </button>
+        </template>
+      </div>
+    </section>
   </div>
 </template>

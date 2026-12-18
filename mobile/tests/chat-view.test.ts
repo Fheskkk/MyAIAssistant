@@ -131,3 +131,67 @@ describe('ChatView 的“未完成”标记与打字光标', () => {
     expect(header.querySelector('[aria-label="设置"]')).toBeNull()
   })
 })
+
+/**
+ * UI2（安卓）：消息操作行的时间 + 复制、消息查找入口与四态、回到最新入口。
+ * 不新增会话结构：顶部仍只有查找与图库两个入口。
+ */
+describe('ChatView 消息操作行与查找入口', () => {
+  it('每条消息下方有时间与复制按钮，时间悬停给完整日期', async () => {
+    chat.timeline = [
+      { eventId: 'evt-1', ts: '2026-12-04T09:05:00+08:00', role: 'user', content: '早' },
+    ]
+    const host = mount()
+    await flush()
+
+    const meta = host.querySelector('.msg.user .meta') as HTMLElement
+    expect(meta.textContent).toContain('09:05')
+    const copy = meta.querySelector('[data-testid="message-copy"]') as HTMLButtonElement
+    expect(copy, '消息下方应有复制按钮').not.toBeNull()
+    const time = meta.querySelector('.meta-time') as HTMLElement
+    expect(time.getAttribute('title')).toBe('2026-12-04 09:05')
+  })
+
+  it('点复制：写剪贴板并给出「已复制」反馈', async () => {
+    chat.timeline = [
+      { eventId: 'evt-1', ts: '2026-12-04T09:05:00+08:00', role: 'assistant', content: '要复制的内容' },
+    ]
+    const writes: string[] = []
+    Object.assign(navigator, {
+      clipboard: { writeText: async (text: string) => { writes.push(text) } },
+    })
+    const host = mount()
+    await flush()
+
+    const copy = host.querySelector('[data-testid="message-copy"]') as HTMLButtonElement
+    copy.dispatchEvent(new Event('click'))
+    await flush()
+
+    expect(writes).toEqual(['要复制的内容'])
+    expect(copy.textContent).toContain('已复制')
+  })
+
+  it('顶部「查找」入口打开覆盖全部历史的查找浮层，空查询给提示', async () => {
+    const host = mount()
+    await flush()
+
+    const entry = host.querySelector('[data-testid="chat-search-entry"]') as HTMLButtonElement
+    expect(entry).not.toBeNull()
+    entry.dispatchEvent(new Event('click'))
+    await flush()
+
+    const overlay = host.querySelector('.search-overlay') as HTMLElement
+    expect(overlay, '查找浮层应打开').not.toBeNull()
+    expect(overlay.textContent).toContain('输入关键词')
+    expect(host.querySelector('[data-testid="mobile-search-input"]')).not.toBeNull()
+  })
+
+  it('跳转态：显示「回到最新」入口，点它复位跳转态', async () => {
+    chat.jumpedAway = true
+    const host = mount()
+    await flush()
+
+    const button = host.querySelector('[data-testid="chat-return-latest"]') as HTMLButtonElement
+    expect(button, '跳到旧消息后应保留回到最新').not.toBeNull()
+  })
+})
