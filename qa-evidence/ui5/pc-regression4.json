@@ -1,0 +1,50 @@
+{
+  "before": 140,
+  "memoryHash": "#/memory",
+  "after": 1069,
+  "modelMenu": {
+    "groups": [
+      "openai"
+    ],
+    "items": [
+      "gpt-4o ✓",
+      "gpt-4o-mini"
+    ],
+    "panel": true
+  },
+  "purposeRows": [
+    {
+      "role": "语音合成 tts 选择渠道… 保存 语音识别 asr 选择渠",
+      "value": "",
+      "options": [
+        "选择渠道…"
+      ],
+      "prevLabel": "语音合成 tts"
+    },
+    {
+      "role": "语音合成 tts 选择渠道… 保存 语音识别 asr 选择渠",
+      "value": "",
+      "options": [
+        "选择渠道…"
+      ],
+      "prevLabel": "语音识别 asr"
+    },
+    {
+      "role": "选择渠道 openai 选择模型 text-embeddin",
+      "value": "openai",
+      "options": [
+        "选择渠道",
+        "openai"
+      ]
+    },
+    {
+      "role": "选择渠道 openai 选择模型 text-embeddin",
+      "value": "text-embedding-3-small",
+      "options": [
+        "选择模型",
+        "text-embedding-3-small"
+      ],
+      "prevLabel": "选择渠道openai"
+    }
+  ]
+}

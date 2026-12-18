@@ -1,0 +1,51 @@
+{
+  "batch": "UI5（第四批 3 处 P3 跟随修复 + 安卓端对齐）",
+  "baseline": "e297934",
+  "patch": "A0-UI5.patch",
+  "patch_sha256": "28c1241a998f4381a9b1a0f835e755fb6849e5e5b30529411a4e24104c454da8",
+  "env": {
+    "backend": "http://127.0.0.1:8800",
+    "pc": "http://127.0.0.1:5173",
+    "mobile": "http://127.0.0.1:5180",
+    "mock": "http://127.0.0.1:8899",
+    "pg": "PostgreSQL 17.12 + pgvector 0.8.0 @127.0.0.1:55432",
+    "node": "22.23.4",
+    "python": "3.13.5"
+  },
+  "automation": {
+    "backend_compileall": "pass",
+    "backend_pytest": "1613 passed / 1 failed（Python 3.13 符号链接环用例，环境差异）/ 135 skipped",
+    "pc_typecheck": "pass",
+    "pc_test": "404 passed (60 files)",
+    "pc_build": "pass",
+    "mobile_typecheck": "pass",
+    "mobile_test": "222 passed (35 files)",
+    "mobile_build": "pass",
+    "mobile_cap_sync": "pass",
+    "gradle": "未验证（无 JDK / Android SDK）"
+  },
+  "verdict": "不通过：P1 交付补丁缺 2 个新文件；P2 代理档案停后端文案未按本批要求生效",
+  "findings": {
+    "P1": "A0-UI5.patch 缺 mobile/src/views/MemoryView.vue 与 mobile/tests/memory-view.test.ts（UI5.patch 内有），干净打补丁后安卓 build/cap sync/单测失败",
+    "P2": "代理档案停后端显示「后端返回错误（HTTP 500）：请检查网络与服务器地址」，未显示「后端不可达：代理未能连到后端」（Vite 代理 500 响应体为空，现有启发式不命中）",
+    "P3": "覆盖表第 16 项「刷新时自动重载」与实现不符：MCP 页无刷新控件，POST /mcp/reload 只在增删改后触发",
+    "P3": "账本空态主按钮「记一笔」文字对比度约 1.9:1（.ledger-root button 的 color:inherit 盖掉 --l-on-primary）"
+  },
+  "checks": {
+    "mobile_layout_360_320": "无横向溢出；四页签 56px、单图标+文字、选中暖珊瑚；操作行 26px；账本二级底栏 49px 与主页签零重叠；记忆页数字卡与资料列表口径一致",
+    "mobile_interactions": "左右滑 80px 生效、40px/纵向/900ms/输入框/按钮上均不触发；设置浮层内不切页；滚动与草稿保持；冷启动按设置进记账、后台切回不跳页",
+    "mobile_message_actions": "复制反馈不推动布局；网络失败保持「发送中…」并自动重试；400 拒绝显示按钮式「重试/移除」，重试后不重复",
+    "mobile_memory": "数字卡与接口一致（12 条 / 8 件 / 8 段 / 0 向量 / 379 B）；按库筛选 3 条、空库 0 条；日记图库零混入；recall 失败或字段缺席显示「状态不可用」+部分失败横幅+可重试",
+    "pc_probe": "代理正常→已连接 HTTP 200；带 detail 的 500→「后端返回错误（HTTP 500）：<detail>」；直连停后端→「后端不可达：网络错误」；全程未切换当前档案",
+    "pc_layout": "1440/1280 两列、940 单列，无横向溢出，跨列卡无半格空洞",
+    "pc_regression": "搜索命中 2 条、跳转带 anchor 且 .msg-flash=1、回到最新回底；记忆页筛选/空库/零混入；MCP 增删改后 POST /mcp/reload；用途配置渠道→模型两级下拉；顶栏菜单按渠道分组",
+    "palette": "移动端 --bg #2a1f28 / 主色 #e3a6c0 / 强调 #ec7f6b 与电脑端夜紫主题一致"
+  },
+  "evidence": {
+    "layout": ["mobile-layout.json", "pc-layout.json", "shots/"],
+    "interactions": ["mobile-interactions.json", "mobile-launch-failure.json", "mobile-failure.json", "mobile-degrade.json", "mobile-gallery.json", "mobile-brand.json"],
+    "probe": ["pc-probe.json", "pc-probe-stub.json"],
+    "regression": ["pc-regression.json", "pc-regression2.json", "pc-regression3.json", "pc-regression4.json", "pc-theme.json"],
+    "logs": ["logs/"]
+  }
+}

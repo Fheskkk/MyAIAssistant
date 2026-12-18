@@ -1,0 +1,16 @@
+{
+  "320": {
+    "header": "MyAIAssistant",
+    "title": "MyAIAssistant",
+    "scrollWidth": 320,
+    "bodyBg": "rgb(42, 31, 40)",
+    "settingsBg": "rgb(42, 31, 40)"
+  },
+  "360": {
+    "header": "MyAIAssistant",
+    "title": "MyAIAssistant",
+    "scrollWidth": 360,
+    "bodyBg": "rgb(42, 31, 40)",
+    "settingsBg": "rgb(42, 31, 40)"
+  }
+}

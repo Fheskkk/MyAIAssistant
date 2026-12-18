@@ -1,0 +1,115 @@
+{
+  "swipe": {
+    "start": "对话",
+    "left80": "记账",
+    "right80": "对话",
+    "left40": "对话",
+    "vertical": "对话",
+    "slow900ms": "对话",
+    "onInput": "对话",
+    "onButton": "对话",
+    "settingsStillOpen": true
+  },
+  "keepAlive": {
+    "beforeSwitch": {
+      "scroll": 582,
+      "draft": "冷启动前未发送草稿"
+    },
+    "afterSwitch": {
+      "scroll": 582,
+      "draft": "冷启动前未发送草稿"
+    },
+    "afterForeground": {
+      "tab": "对话",
+      "scroll": 582,
+      "draft": "冷启动前未发送草稿"
+    }
+  },
+  "launchSetting": {
+    "buttons": [],
+    "picked": false,
+    "stored": [
+      [
+        "CapacitorStorage.mobile.serverBase",
+        "http://127.0.0.1:5180"
+      ]
+    ],
+    "afterColdStart": "对话",
+    "afterWarmReturn": "对话"
+  },
+  "actionRow": {
+    "beforeCopy": {
+      "rows": 6,
+      "heights": [
+        26,
+        26,
+        26,
+        26,
+        26,
+        26
+      ],
+      "rowTops": [
+        -560,
+        -458,
+        -355,
+        -42,
+        272,
+        586
+      ],
+      "bubbleTops": [
+        -627,
+        -524,
+        -422,
+        -319,
+        -6,
+        308
+      ]
+    },
+    "afterCopy": {
+      "heights": [
+        26,
+        26,
+        26,
+        26,
+        26,
+        26
+      ],
+      "rowTops": [
+        -560,
+        -458,
+        -355,
+        -42,
+        272,
+        586
+      ],
+      "bubbleTops": [
+        -627,
+        -524,
+        -422,
+        -319,
+        -6,
+        308
+      ],
+      "copiedLabel": true
+    }
+  },
+  "contrast": {
+    "text": "记一笔",
+    "color": "rgb(176, 146, 161)",
+    "bg": "rgb(227, 166, 192)",
+    "fontSize": "14px",
+    "w": 82,
+    "h": 42
+  },
+  "failedMessage": {
+    "hasRetry": false,
+    "hasDiscard": false,
+    "rowHeight": null,
+    "failedBubble": false,
+    "afterRetry": {
+      "retryLeft": 0,
+      "failedBubbles": 0,
+      "lastText": "重新拉取历史。换成真实模型渠道后，这里就是模型的真实回答。\n02:17\n这是本地预览用的模拟回复，不是真实模型输出。\n\n我收到了你的消息：「QA 第五批：第三条消息，用于页签切换保活。」\n\n这次验证的目标是界面与链路：消息能发出、能流式返回、能落库并重新拉取历史。换成真实模型渠道后，这里就是模型的真实回答。\n02:17"
+    }
+  }
+}

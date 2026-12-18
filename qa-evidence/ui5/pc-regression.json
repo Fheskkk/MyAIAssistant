@@ -1,0 +1,166 @@
+{
+  "memory": {
+    "stats": [
+      {
+        "id": "stat-messages",
+        "text": "对话原文 | 12条 | 切块 12 段 · 向量 12 个"
+      },
+      {
+        "id": "stat-documents",
+        "text": "知识文档（已入库） | 8件 | 只统计已就绪的资料（失败的不计入）；不含日记与图库"
+      },
+      {
+        "id": "stat-chunks",
+        "text": "片段 / 向量 | 8 | 段 | 8 | 个向量 | 已切块 / 已生成向量"
+      },
+      {
+        "id": "stat-pending",
+        "text": "待补 / 失败 | 0 | 待补 | 0 | 失败 | 缺少向量的片段 / 处理失败的资料"
+      },
+      {
+        "id": "stat-storage",
+        "text": "存储占用 | 675 B | 知识资料 379 B · 图库 296 B（含最近删除）"
+      },
+      {
+        "id": "stat-storage-value",
+        "text": "675 B"
+      }
+    ],
+    "selects": [
+      {
+        "value": "",
+        "options": [
+          [
+            "",
+            "全部库"
+          ],
+          [
+            "default",
+            "默认知识库"
+          ],
+          [
+            "lib_584c2bc7",
+            "QA 空库"
+          ],
+          [
+            "lib_9c0c0d15",
+            "QA 资料二"
+          ]
+        ]
+      },
+      {
+        "value": "default",
+        "options": [
+          [
+            "default",
+            "默认知识库"
+          ],
+          [
+            "lib_584c2bc7",
+            "QA 空库"
+          ],
+          [
+            "lib_9c0c0d15",
+            "QA 资料二"
+          ]
+        ]
+      },
+      {
+        "value": "missing",
+        "options": [
+          [
+            "missing",
+            "补缺失向量（只补没有向量的片段）"
+          ],
+          [
+            "full",
+            "全量重嵌（先清本库向量再重嵌）"
+          ]
+        ]
+      }
+    ],
+    "rowCount": 8,
+    "rows": [
+      "qa-ui5-二库-丙.md QA 资料二 MD 34 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-二库-乙.md QA 资料二 MD 34 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-二库-甲.md QA 资料二 MD 31 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-默认库-戊.md 默认知识库 MD 37 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-默认库-丁.md 默认知识库 MD 37 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-默认库-丙.md 默认知识库 MD 37 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-默认库-乙.md 默认知识库 MD 84 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-默认库-甲.md 默认知识库 MD 85 B 2026-12-19 02:17 已就绪1 段 详情 删除"
+    ],
+    "hasDiaryOrGallery": false,
+    "unavailable": false,
+    "body": "zero\nzero\n模型\nopenai/gpt-4o\n▾\n灵魂提炼异常\n已连接\n☾\n日常\n💬\n对话\n🧠\n记忆\n📔\n日记\n🖼\n图库\n💰\n账本\n🌙\n灵魂\n🔍\n查找消息\n⚙\n记忆\n对话原文与知识资料的真实状态；数字来自服务端，接口不可用时显示「状态不可用」。\n刷新\n对话原文\n12条\n切块 12 段 · 向量 12 个\n知识文档（已入库）\n8件\n只统计已就绪的资料（失败的不计入）；不含日记与"
+  },
+  "filtered": {
+    "filter": {
+      "value": "lib_9c0c0d15",
+      "text": "QA 资料二"
+    },
+    "rowCount": 3,
+    "rows": [
+      "qa-ui5-二库-丙.md QA 资料二 MD 34 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-二库-乙.md QA 资料二 MD 34 B 2026-12-19 02:17 已就绪1 段 详情 删除",
+      "qa-ui5-二库-甲.md QA 资料二 MD 31 B 2026-12-19 02:17 已就绪1 段 详情 删除"
+    ]
+  },
+  "emptyLibrary": {
+    "rowCount": 0,
+    "filter": "QA 空库"
+  },
+  "searchUi": {
+    "inputs": [
+      {
+        "ph": "",
+        "cls": "chat-image-input"
+      },
+      {
+        "ph": "输入关键词，回车搜索",
+        "cls": "search-input"
+      }
+    ],
+    "body": "zero\nzero\n模型\nopenai/gpt-4o\n▾\n灵魂提炼异常\n已连接\n☾\n日常\n💬\n对话\n🧠\n记忆\n📔\n日记\n🖼\n图库\n💰\n账本\n🌙\n灵魂\n🔍\n查找消息\n共 12 条消息\n⚙\n接力任务\n刷新\n\n暂无接力任务\n\n——已经到最早的消息了 ——\n用户 🌐Web\nQA 第五批：第一条消息，用于检查操作行与时间。\n02:17\n复制\n用户 🌐Web\nQA 第五批：第二条消息，用于滚"
+  },
+  "searchResults": {
+    "count": 1,
+    "first": "zero 2026-12-19 02:17 QA 第五批：第三条消息，用于页签切换保活。 这是本地预览用的模拟回复，不是真实模型输出。 我收到了你的消息：「QA 第五批：第一条消息，用于检查操作行与时间。」 这次验证的目标是界面与链路：消息",
+    "highlights": 0
+  },
+  "afterJump": {
+    "url": "#/",
+    "highlighted": 0,
+    "atBottom": false
+  },
+  "afterBack": {
+    "clicked": false,
+    "url": "#/",
+    "atBottom": false
+  },
+  "modelPage": {
+    "tabs": [],
+    "hasLibraryPage": false,
+    "channelRows": [
+      "O openai 本机自建 http://127.0.0.1:8899/v1 3 个模型 ▾ 展开详情 密钥已设 余额未查询 ⭳ ¥ ⧉ ✎ 🗑",
+      "D dashscope 出厂预置 https://dashscope.aliyuncs.com/compatible-mode/v1 0 个模型 ▾ 展开详情 密钥未设 余额未查询 ⭳ ¥ ⧉ ✎ 🗑"
+    ],
+    "body": "zero\n系统配置\nzero\n模型\n▾\n灵魂提炼异常\n已连接\n☾\n日常\n💬\n对话\n🧠\n记忆\n📔\n日记\n🖼\n图库\n💰\n账本\n🌙\n灵魂\n🔍\n查找消息\n共 12 条消息\n⚙\n系统配置\n渠道管理 · 用途配置 · 外观与连接 · 子路由深链接直达\n常规\n外观\n模型设置\n2\nMCP\n监测\n连接\n模型设置\n⛁\n渠道管理\n渠道 · 模型\n✦\n用途配置\n用途 · 语音\n模型名 = 调用参数名\n标签与价格落本机配置\n渠道管理\n\n接入 OpenAI 兼容渠道，统一管理地址、密钥与模型。展开渠道即可增删模型、查看用途绑定。\n\n刷新\n＋ 添加渠道\n2 个渠道 · 3 个模型\n拉取只得到候选，勾选后才加入渠道\nO\nopenai\n本机自建\nhttp://127.0.0.1:8899/v1\n3 个模型 ▾\n展开详情\n密钥已设\n余额未查询\n⭳\n¥\n⧉\n✎\n🗑\nD\ndashscope\n出厂预置\nhttps:",
+    "expanded": "channel-models-toggle-openai",
+    "models": {
+      "testid": "channel-models-toggle-openai",
+      "text": "3 个模型 ▴"
+    }
+  },
+  "purposes": {
+    "clicked": false,
+    "selectCount": 0,
+    "selects": []
+  },
+  "mcp": {
+    "refreshClicked": false,
+    "requests": [
+      "GET /mcp/servers"
+    ]
+  }
+}

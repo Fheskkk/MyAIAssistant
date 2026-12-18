@@ -1,0 +1,14 @@
+{
+  "clicked": "夜紫dusk夜紫月雾 · 夜间模式",
+  "theme": {
+    "bodyBg": "rgba(0, 0, 0, 0)",
+    "bodyColor": "rgb(249, 238, 244)",
+    "rootBg": "#2a1f28",
+    "accent": "#e3a6c0",
+    "card": "#332530"
+  },
+  "chat": {
+    "bodyBg": "rgba(0, 0, 0, 0)",
+    "bubble": "rgba(0, 0, 0, 0)"
+  }
+}

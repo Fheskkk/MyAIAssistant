@@ -1,0 +1,32 @@
+{
+  "networkFailure": {
+    "rowText": "发送中…02:21",
+    "pending": true,
+    "hasRetry": false,
+    "tail": "消息能发出、能流式返回、能落库并重新拉取历史。换成真实模型渠道后，这里就是模型的真实回答。\n02:21\n用\nQA 网络失败不丢消息 1797618100990\n发送中…\n02:21"
+  },
+  "networkRecovered": {
+    "occurrences": 2,
+    "pending": false,
+    "hasRetry": false,
+    "tail": "了你的消息：「QA 网络失败不丢消息 1797618100990」\n\n这次验证的目标是界面与链路：消息能发出、能流式返回、能落库并重新拉取历史。换成真实模型渠道后，这里就是模型的真实回答。\n02:21"
+  },
+  "rejected": {
+    "hasRetry": true,
+    "hasDiscard": true,
+    "retryText": "重试",
+    "discardText": "移除",
+    "rowHeight": 26,
+    "rowBottom": 612,
+    "tabbarTop": 684,
+    "failedBubble": true,
+    "bubbleText": "QA 被拒消息 1797618112850",
+    "rowText": "重试移除02:21"
+  },
+  "afterRetry": {
+    "retryLeft": 0,
+    "failedBubbles": 0,
+    "occurrences": 1,
+    "tail": "8100990」\n\n这次验证的目标是界面与链路：消息能发出、能流式返回、能落库并重新拉取历史。换成真实模型渠道后，这里就是模型的真实回答。\n02:21\n用\nQA 被拒消息 1797618112850\n发送中…\n02:21"
+  }
+}

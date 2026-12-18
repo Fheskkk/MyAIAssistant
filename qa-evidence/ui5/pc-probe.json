@@ -1,0 +1,41 @@
+{
+  "stubPort": 8811,
+  "before": {
+    "active": "prf_qa",
+    "profiles": [
+      [
+        "QA 后端",
+        "http://127.0.0.1:5173"
+      ]
+    ]
+  },
+  "probeProxyUp": "已连接：后端服务可达（HTTP 200）",
+  "after": {
+    "active": "prf_qa",
+    "profiles": [
+      [
+        "QA 后端",
+        "http://127.0.0.1:5173"
+      ],
+      [
+        "QA 直连",
+        "http://127.0.0.1:8800"
+      ],
+      [
+        "QA 假5xx",
+        "http://127.0.0.1:8811"
+      ]
+    ]
+  },
+  "probeStub": "后端不可达：网络错误：Failed to fetch",
+  "killed": [
+    "11494",
+    "17823"
+  ],
+  "probeProxyDown": "后端返回错误（HTTP 500）：请检查网络与服务器地址",
+  "probeDirectDown": "后端不可达：网络错误：Failed to fetch",
+  "activeAfterProbes": "prf_qa",
+  "backendRestarted": true,
+  "probeProxyRestored": "已连接：后端服务可达（HTTP 200）",
+  "activeFinal": "prf_qa"
+}

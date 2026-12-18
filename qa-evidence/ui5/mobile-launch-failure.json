@@ -1,0 +1,68 @@
+{
+  "card": {
+    "text": "启动与导航 | 冷启动首页 | 对话 | 记账 | 形象 | 我的 | 只影响冷启动（彻底退出后重新打开）；从后台切回会保持当前页、滚动位置和未发送草稿。 从账本图标或桌面小部件启动时仍直接进入记账。",
+    "html": "<h2>启动与导航</h2><label class=\"field\"><span>冷启动首页</span><select class=\"field-select\" value=\"chat\"><option value=\"chat\">对话</option><option value=\"accounting\">记账</option><option value=\"avatar\">形象</option><"
+  },
+  "set": {
+    "ok": true,
+    "options": [
+      [
+        "chat",
+        "对话"
+      ],
+      [
+        "accounting",
+        "记账"
+      ],
+      [
+        "avatar",
+        "形象"
+      ],
+      [
+        "mine",
+        "我的"
+      ]
+    ]
+  },
+  "storedValue": {
+    "launchTab": "accounting",
+    "message": "已保存：下次冷启动从这个页签进入"
+  },
+  "coldStartTab": "记账",
+  "warmReturnTab": "对话",
+  "failed": {
+    "hasRetry": false,
+    "hasDiscard": false,
+    "rowHeight": null,
+    "failedBubble": false,
+    "actionRowBottom": null,
+    "tabbarTop": 684
+  },
+  "afterRetry": {
+    "retryLeft": 0,
+    "failedBubbles": 0,
+    "tail": "预览用的模拟回复，不是真实模型输出。\n\n我收到了你的消息：「QA 失败消息：断网时应显示按钮式重试与移除」\n\n这次验证的目标是界面与链路：消息能发出、能流式返回、能落库并重新拉取历史。换成真实模型渠道后，这里就是模型的真实回答。\n02:21"
+  },
+  "contrast": {
+    "emptyCta": {
+      "text": "记一笔",
+      "color": "rgb(176, 146, 161)",
+      "bg": "rgb(227, 166, 192)",
+      "font": "14px"
+    },
+    "fab": {
+      "text": "＋ 记一笔",
+      "color": "rgb(246, 234, 241)",
+      "bg": "rgb(236, 127, 107)",
+      "font": "14px"
+    }
+  },
+  "form": [
+    {
+      "text": "记一笔",
+      "color": "rgb(176, 146, 161)",
+      "bg": "rgb(227, 166, 192)",
+      "cls": "l-primary-btn"
+    }
+  ]
+}

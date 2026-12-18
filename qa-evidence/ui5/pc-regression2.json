@@ -1,0 +1,64 @@
+{
+  "search": {
+    "count": "共 2 条结果",
+    "hits": 2,
+    "marks": 2,
+    "empty": false,
+    "first": "zero 2026-12-19 02:17 QA 第五批：第三条消息，用于页签切换保活。 这是本地预览用的模拟回复，不是真实模型输出。 我收到了你的消息：「QA 第五批：第一条消息，用于检查操作行与时间。」 这次验证的目标是界面与链路：消息能发出、能流式返回、能落库并重… …是本地预览用的模拟回复，"
+  },
+  "afterJump": {
+    "url": "#/?anchor=evt_01a28a5f-d277-757c-a2f3-134ce8ce19d7",
+    "flash": 0,
+    "backLabel": "回到最新",
+    "backVisible": true,
+    "atBottom": true
+  },
+  "afterBack": {
+    "backClicked": true,
+    "url": "#/",
+    "atBottom": true
+  },
+  "tabScroll": {
+    "scrollBefore": 0,
+    "scrollAfter": 1069
+  },
+  "purposes": {
+    "purposesClicked": true,
+    "selectCount": 4,
+    "firstTwo": [
+      [
+        "选择渠道…"
+      ],
+      [
+        "选择渠道…"
+      ]
+    ],
+    "speechCard": true,
+    "embeddingCard": true,
+    "rerank": true,
+    "text": "用途配置 为 Agent 的每项职责指定模型：先选渠道，再选该渠道的模型；选中后展示模态与价格。 刷新 Agent 模型用途 💬 主对话 chat Agent 日常对话的默认模型 · 顶栏快捷切换与此处同源 openai/gpt-4o ▾ gpt-4o 文本 + 图片 → 文本 输入 — · 输出 — · 命中5m — 元/百万tok openai 当前：openai/gpt-4o 🌙 灵魂提炼 soul_refine 从对话与日记中小步演化身份、价值观与关系三份灵魂 · 建议使用强模型 openai/gpt-"
+  },
+  "mcpMountRequests": [
+    "GET /mcp/servers"
+  ],
+  "mcpAdd": {
+    "fields": {
+      "okName": true,
+      "okCmd": true
+    },
+    "requests": [
+      "GET /mcp/servers",
+      "POST /mcp/servers"
+    ],
+    "rows": [
+      "MCP 服务"
+    ]
+  },
+  "mcpDelete": {
+    "clicked": false,
+    "requests": [
+      "GET /mcp/servers",
+      "POST /mcp/servers"
+    ]
+  }
+}

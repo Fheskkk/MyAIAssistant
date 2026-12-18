@@ -1,0 +1,81 @@
+{
+  "routeScroll": {
+    "before": 120,
+    "memoryOpen": "#/",
+    "after": 120
+  },
+  "highlight": {
+    "url": "#/?anchor=evt_01a28a5f-d277-757c-a2f3-134ce8ce19d7",
+    "flash": 1,
+    "flashText": "zero 🌐Web\n这是本地预览用的模拟回复，不是真实模型输出。\n\n我收到了你的消息：「QA 第五批：第二条消息，用于"
+  },
+  "purposes": {
+    "selectCount": 4,
+    "selects": [
+      {
+        "disabled": false,
+        "value": "",
+        "options": [
+          "选择渠道…"
+        ]
+      },
+      {
+        "disabled": false,
+        "value": "",
+        "options": [
+          "选择渠道…"
+        ]
+      },
+      {
+        "disabled": false,
+        "value": "openai",
+        "options": [
+          "选择渠道",
+          "openai"
+        ]
+      },
+      {
+        "disabled": false,
+        "value": "text-embedding-3-small",
+        "options": [
+          "选择模型",
+          "text-embedding-3-small"
+        ]
+      }
+    ],
+    "rows": [
+      "💬 主对话 chat Agent 日常对话的默认模型 · 顶栏快捷切换与此处同源 openai/gpt-4o ▾ gpt-4o 文本 + 图片 → 文本 输入",
+      "💬 主对话 chat Agent 日常对话的默认模型 · 顶栏快捷切换与此处同源 openai/gpt-4o ▾ gpt-4o 文本 + 图片 → 文本 输入",
+      "💬 主对话 chat Agent 日常对话的默认模型 · 顶栏快捷切换与此处同源 openai/gpt-4o ▾"
+    ]
+  },
+  "mcpMount": [
+    "GET /mcp/servers"
+  ],
+  "afterAdd": {
+    "requests": [
+      "GET /mcp/servers",
+      "POST /mcp/servers",
+      "POST /mcp/reload",
+      "GET /mcp/servers"
+    ],
+    "list": "MCP 服务 qa_echo stdio error 工具数 0 官方 mcp SDK 未安装（pip install 'mcp'），无法创建 stdio transport 停用 删除 工具 confirm（调用前需确认） 添加"
+  },
+  "afterToggle": {
+    "toggled": true,
+    "requests": [
+      "PUT /mcp/servers/qa_echo",
+      "POST /mcp/reload",
+      "GET /mcp/servers"
+    ]
+  },
+  "afterDelete": {
+    "removed": true,
+    "requests": [
+      "DELETE /mcp/servers/qa_echo",
+      "POST /mcp/reload",
+      "GET /mcp/servers"
+    ],
+    "list": "MCP 服务 confirm（调用前需确认） 添加"
+  }
+}
