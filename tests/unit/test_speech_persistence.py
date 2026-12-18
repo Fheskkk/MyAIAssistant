@@ -63,7 +63,9 @@ def _adapter(tmp_path: Path, store: FakeAssetStore, **kwargs):
 
 def test_whole_audio_upload_persists_original_and_reports_metric(tmp_path, monkeypatch):
     calls: list[dict] = []
-    monkeypatch.setattr("src.adapters.web.log_speech_call", lambda **fields: calls.append(fields))
+    # A4 起 /audio 路由在 routers/media.py：补丁点随实现模块走。
+    monkeypatch.setattr("src.adapters.web.routers.media.log_speech_call",
+                        lambda **fields: calls.append(fields))
     store = FakeAssetStore()
     adapter, storage = _adapter(tmp_path, store)
 
@@ -88,7 +90,8 @@ def test_whole_audio_upload_persists_original_and_reports_metric(tmp_path, monke
 
 def test_audio_upload_asset_write_failure_degrades_to_text_without_asset(tmp_path, monkeypatch):
     calls: list[dict] = []
-    monkeypatch.setattr("src.adapters.web.log_speech_call", lambda **fields: calls.append(fields))
+    monkeypatch.setattr("src.adapters.web.routers.media.log_speech_call",
+                        lambda **fields: calls.append(fields))
     store = FakeAssetStore(fail=True)
     adapter, storage = _adapter(tmp_path, store)
 

@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.adapters.web import WebAdapter
+from src.kernel.assembly import soul_operation_service
 from src.storage import governance as durable
 
 AUTH = {"Authorization": "Bearer secret"}
@@ -22,6 +23,8 @@ def _adapter_and_client(tmp_path):
     (soul / "values.md").write_text("# 价值观\n\n诚实第一。\n", encoding="utf-8")
     (soul / "relationship.md").write_text("# 关系\n\n平静。\n", encoding="utf-8")
     adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path)
+    # A4 起适配器不自装灵魂管理服务：装配根（生产 main / 本测试）显式注入。
+    adapter.soul_operations = soul_operation_service(SimpleNamespace(root=tmp_path))
     adapter.api_token = "secret"
     return adapter, TestClient(adapter.app)
 

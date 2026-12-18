@@ -1,0 +1,220 @@
+# web 接口清单（A4 拆分后）
+
+本文件是 `src/adapters/web` 的路由 × handler × 归属 router 映射表，与
+`WebAdapter._register_routes()` 的注册顺序一致。快照测试
+`tests/unit/test_web_route_snapshot.py` 冻结了「HTTP 方法 + 路径 + handler 名 + 顺序」，
+任何改名/改路径都会让它失败——handler 名同时是 OpenAPI `operationId` 的来源。
+
+约定：
+
+- 路由只在 `src/adapters/web/routers/*.py` 注册；`WebAdapter._register_routes()`
+  按表内顺序委托，鉴权中间件与 CORS 只有一处实现。
+- handler 只做协议转换：解析请求 → 调用注入的域服务/适配器方法 → 映射成响应。
+- 依赖一律由装配根 `src/main.py` 注入；web 侧不再自装知识面、MCP 桥或灵魂管理服务
+  （缺席 = 按表内说明声明式 503）。
+- `GET /openapi.json`、`/docs`、`/redoc` 是 FastAPI 自带面，不在表内。
+
+
+## `routers/chat.py` —— 对话、任务与会话
+
+依赖注入面：`storage`（T0 写入口）、`queue`（信箱）、`kernel_ref`（取消/运行态钩子）、`ingest_scheduler`、`confirm_flow`、`task_service` / `task_supervisor`、`hub`（WS 注册表）、`asr_client` + `asset_store`（上行）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| POST | `/chat` | `chat` |
+| POST | `/chat/stop` | `chat_stop` |
+| POST | `/tasks` | `create_task` |
+| GET | `/tasks` | `list_tasks` |
+| GET | `/tasks/{task_id}` | `get_task` |
+| POST | `/tasks/{task_id}/cancel` | `cancel_task` |
+| POST | `/session` | `session_alloc` |
+| WS | `/stream/{session_id}` | `stream` |
+| WS | `/stream/{session_id}/audio` | `stream_audio` |
+
+## `routers/history.py` —— 历史时间线
+
+依赖注入面：`storage`（事件流读面）、`spool_append`（降级保全）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/history` | `global_history` |
+| GET | `/history/voice` | `history_voice` |
+| GET | `/history/{session_id}` | `history` |
+| GET | `/sessions` | `sessions` |
+| DELETE | `/sessions/{session_id}` | `end_session` |
+
+## `routers/config.py` —— 配置与品牌
+
+依赖注入面：`provider_admin`（providers 名清单）、`model_override`（内存覆盖）、`brand_store`（品牌名/头像）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/config` | `get_config` |
+| PUT | `/config` | `put_config` |
+| GET | `/config/brand` | `get_brand_config` |
+| POST | `/config/brand/avatar/{role}` | `upload_brand_avatar` |
+| DELETE | `/config/brand/avatar/{role}` | `delete_brand_avatar` |
+
+## `routers/knowledge.py` —— 资料与知识库
+
+依赖注入面：`kb`（KnowledgeBase 鸭子面，旧 /files 族）、`knowledge_store`（PG 文档面）、`library_access`（库级授权）、`asset_store` + `vision_client`（图片资料）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| POST | `/files` | `upload_file` |
+| GET | `/files/{kb_id}` | `file_meta` |
+| DELETE | `/files/{kb_id}` | `delete_file` |
+| POST | `/files/{kb_id}/promote` | `promote_file` |
+| GET | `/knowledge/libraries` | `knowledge_libraries` |
+| GET | `/knowledge/files` | `knowledge_files_list` |
+| POST | `/knowledge/files` | `knowledge_files_upload` |
+| GET | `/knowledge/files/{doc_id}` | `knowledge_file_detail` |
+| DELETE | `/knowledge/files/{doc_id}` | `knowledge_file_delete` |
+
+## `routers/diary.py` —— 日记
+
+依赖注入面：`diary_service`（内置日记知识库）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/diary` | `diary_list` |
+| GET | `/diary/calendar` | `diary_calendar` |
+| GET | `/diary/{day}` | `diary_read` |
+| PUT | `/diary/{day}` | `diary_save` |
+| POST | `/diary/import` | `diary_import` |
+
+## `routers/accounting.py` —— 账本
+
+依赖注入面：`accounting_service`（本地 SQLite 账本）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/accounting/categories` | `accounting_categories` |
+| POST | `/accounting/categories` | `accounting_category_create` |
+| PUT | `/accounting/categories/{category_id}` | `accounting_category_update` |
+| DELETE | `/accounting/categories/{category_id}` | `accounting_category_delete` |
+| POST | `/accounting/categories/{category_id}/move` | `accounting_category_move` |
+| GET | `/accounting/meta` | `accounting_meta` |
+| GET | `/accounting/template` | `accounting_template` |
+| GET | `/accounting/transactions` | `accounting_transactions` |
+| POST | `/accounting/transactions` | `accounting_transaction_create` |
+| GET | `/accounting/transactions/{txn_id}` | `accounting_transaction_read` |
+| PUT | `/accounting/transactions/{txn_id}` | `accounting_transaction_update` |
+| DELETE | `/accounting/transactions/{txn_id}` | `accounting_transaction_delete` |
+| GET | `/accounting/stats` | `accounting_stats` |
+| POST | `/accounting/import` | `accounting_import` |
+| GET | `/accounting/export` | `accounting_export` |
+
+## `routers/media.py` —— 资产与语音/图片入站
+
+依赖注入面：`asset_store`（资产字节唯一读写面）、`asr_client`、`vision_client`、`chat_vision_probe`、`tts_client`、`_ingest_kb_image`（图片资料支路）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/assets/{ast_id}` | `get_asset` |
+| POST | `/audio` | `audio_ingest` |
+| POST | `/images` | `image_ingest` |
+
+## `routers/mcp.py` —— MCP 管理
+
+依赖注入面：`mcp`（McpBridge 鸭子面；缺席 = 503，不再探测进程活动桥）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/mcp/servers` | `mcp_servers` |
+| POST | `/mcp/servers` | `mcp_add_server` |
+| PUT | `/mcp/servers/{name}` | `mcp_update_server` |
+| DELETE | `/mcp/servers/{name}` | `mcp_delete_server` |
+| POST | `/mcp/reload` | `mcp_reload` |
+
+## `routers/model_config.py` —— 模型渠道与语音渠道管理
+
+依赖注入面：`provider_admin`（模型渠道/用途/余额）、`speech_admin`（语音渠道/参数/试听）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/config/providers` | `providers_list` |
+| POST | `/config/providers` | `providers_add` |
+| PUT | `/config/providers/{name}` | `providers_update` |
+| DELETE | `/config/providers/{name}` | `providers_delete` |
+| GET | `/config/providers/{name}/models` | `providers_models` |
+| GET | `/config/providers/{name}/balance` | `providers_balance` |
+| GET | `/config/models` | `models_list` |
+| PUT | `/config/models` | `models_upsert` |
+| DELETE | `/config/models` | `models_delete` |
+| GET | `/config/roles` | `roles_view` |
+| PUT | `/config/roles/{role}` | `role_set` |
+| GET | `/config/speech/providers` | `speech_providers_list` |
+| POST | `/config/speech/providers` | `speech_providers_add` |
+| PUT | `/config/speech/providers/{name}` | `speech_providers_update` |
+| DELETE | `/config/speech/providers/{name}` | `speech_providers_delete` |
+| GET | `/config/speech/roles` | `speech_roles_view` |
+| PUT | `/config/speech/roles/{role}` | `speech_role_set` |
+| GET | `/config/speech/params` | `speech_params_view` |
+| PUT | `/config/speech/params` | `speech_params_set` |
+| POST | `/config/speech/tts/test` | `speech_tts_test` |
+
+## `routers/system.py` —— 系统、记忆状态与治理
+
+依赖注入面：`soul_operations`（灵魂账本）、`conversation_index_source`、`capability_status_source` / `capability_probe_source`、`sensitive_governance` / `sensitive_assets_source`、`brand_store`、`library_access`、`storage`（身份/版本读取）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/memory/status` | `memory_status` |
+| GET | `/soul/operations/{request_id}` | `status` |
+| GET | `/soul/history` | `history` |
+| GET | `/soul/history/{version}` | `version` |
+| GET | `/config/capabilities` | `capability_status` |
+| POST | `/config/capabilities/probe` | `capability_probe` |
+| GET | `/memory/embedding/spaces` | `embedding_spaces` |
+| POST | `/memory/embedding/spaces` | `embedding_build` |
+| GET | `/memory/embedding/jobs/{job_id}` | `embedding_job` |
+| POST | `/memory/embedding/spaces/{space_id}/switch` | `embedding_switch` |
+| POST | `/memory/embedding/jobs/{job_id}/retry` | `embedding_retry` |
+| GET | `/config/rerank` | `rerank_status` |
+| PUT | `/config/rerank` | `rerank_update` |
+| POST | `/memory/sensitive/preview` | `preview` |
+| POST | `/memory/sensitive/requests` | `submit` |
+| GET | `/memory/sensitive/requests/{request_id}` | `status` |
+| POST | `/memory/sensitive/requests/{request_id}/retry` | `retry` |
+| POST | `/memory/sensitive/requests/{request_id}/undo` | `undo` |
+| GET | `/memory/sensitive/assets` | `assets` |
+| POST | `/memory/sensitive/erase` | `erase` |
+| PUT | `/config/brand/names` | `put_brand_names` |
+| GET | `/knowledge/access` | `get_knowledge_access` |
+| PUT | `/knowledge/access/{library_id}` | `put_knowledge_access` |
+| GET | `/soul` | `soul_view` |
+| GET | `/identity` | `identity` |
+| GET | `/version` | `version` |
+
+## `routers/monitor.py` —— 监测
+
+依赖注入面：`monitor_clock` / `monitor_log_dir` / `proactive_status_source`；聚合逻辑在 `adapters/web/monitor.py`（只读）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/monitor/storage` | `monitor_storage` |
+| GET | `/monitor/eventstream` | `monitor_eventstream` |
+| GET | `/monitor/projections` | `monitor_projections` |
+| GET | `/monitor/refine` | `monitor_refine` |
+| GET | `/monitor/refine/status` | `monitor_refine_status` |
+| GET | `/monitor/tasks` | `monitor_tasks` |
+| GET | `/monitor/llm` | `monitor_llm` |
+| GET | `/monitor/proactive` | `monitor_proactive` |
+| GET | `/monitor/speech` | `monitor_speech` |
+
+## `routers/companion.py` —— 形象与头像
+
+依赖注入面：`companion_config`（装配根装载注入）、`avatar_store`（目录型形象注册表）、`asset_store`（形象文件投递）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/companion/config` | `companion_config` |
+| GET | `/companion/resources/manifest` | `companion_resource_manifest` |
+| GET | `/companion/avatars` | `companion_avatars` |
+| GET | `/companion/avatars/{avatar_id}` | `companion_avatar_descriptor` |
+| POST | `/companion/avatars/{avatar_id}/activate` | `companion_avatar_activate` |
+| POST | `/companion/avatars/import` | `companion_avatar_import` |
+| GET | `/companion/avatars/{avatar_id}/export` | `companion_avatar_export` |
+| DELETE | `/companion/avatars/{avatar_id}` | `companion_avatar_delete` |
+| GET | `/companion/avatars/{avatar_id}/files/{file_path:path}` | `companion_avatar_file` |

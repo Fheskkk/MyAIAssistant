@@ -19,6 +19,8 @@
   * 会话历史收口（契约见 `docs/design/conversation-history.md`）：`GET /history` 成为唯一历史主路径，新增可选 `session_id`（会话作用域过滤，取代客户端对 `GET /history/{sid}` 的调用）与 `before`（不透明游标，取上页 `next_before`）；响应新增 `next_before`（仅 `has_more=true` 时给出）。`before_ts`/`before_id`/`oldest_ts`/`oldest_id` 保留为兼容窗口字段，行为不变。
   * 旧会话接口退场标记：`GET /history/{session_id}`、`GET /sessions`、`DELETE /sessions/{session_id}` 在 OpenAPI 标记 `deprecated`，保留至少一个发布周期；`GET /sessions`、`DELETE /sessions/{sid}` 仍是内部/运维面（第一方客户端无调用）。桌面端删除无入口的 `/history/:sessionId` 路由与 `HistoryView.vue`；两端会话快照改走 `GET /history?session_id=`。
   * 临时资料生命周期明确（无接口变化）：显式结束会话（内部 `DELETE /sessions/{sid}`）→ `session_ended` → `kb_drop` 删除会话知识集合与待注入态；服务重启保留 PG 会话集合，进程内存待注入态丢失且不重建；客户端切换服务器不清理旧服务器数据。未新增用户可见的删除行为。
+  * 内部重构（无接口变化）：web 适配器按域拆分——`src/adapters/web/__init__.py` 的路由注册面搬到 `src/adapters/web/routers/*`（chat / history / config / knowledge / diary / accounting / media / mcp / model_config / system / monitor / companion / middleware），`WebAdapter._register_routes()` 按固定顺序委托；路径、方法、handler 名、鉴权、CORS 白名单与 OpenAPI 契约逐条不变。模块图与装配说明见 `docs/design/web-adapters.md`，逐条路由清单见 `docs/design/api-inventory.md`。
+  * 内部重构（无接口变化）：装配根收口——删除 web 适配器里经 `kernel/assembly` 的运行时自装路径（缺省知识面 `_build_default_kb`、MCP 活动桥 `_resolve_mcp`、`__getattr__` 懒构造 `soul_operations`），改由 `main` 显式注入；依赖缺席时对应端点族仍按原样声明式 503（`/files`、`/mcp/*`、`/soul*`）。新增路由快照测试 `tests/unit/test_web_route_snapshot.py` 守护拆分前后的方法/路径/handler/顺序一致。
 * 是否不兼容：否。全部为增量键/增量帧/增补认证通道；旧客户端不传 `X-Client-*` 头、不解析新帧时行为不变；旧客户端继续使用 `GET /history/{sid}` / `before_ts` / `oldest_ts` 也照常工作。知识资料列表不再包含日记条目、日记库在资料面改为 403 属修正（此前会产生“删了又回来”的错误数据），日记原文与索引不受影响。注意：新客户端 + 旧服务端时 `session_id` / `before` 会被旧服务端忽略，跨大版本升级应先升级服务端。
 * 用户操作：无需操作。如需声明客户端最低版本，在 `.env` 中设置 `ASSISTANT_MIN_PC_VERSION` / `ASSISTANT_MIN_ANDROID_VERSION` 后重启后端。
 

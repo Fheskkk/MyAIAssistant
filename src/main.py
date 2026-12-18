@@ -2207,9 +2207,9 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
     未启用/依赖缺失 = 零装配（webhook 与 HTTP 面不导入 fastapi/uvicorn）。
     监听 host 透传：ASSISTANT_WEB_HOST/ASSISTANT_FEISHU_HOST，缺省
     "127.0.0.1" 保持安全缺省——真机局域网验证显式设 0.0.0.0。
-    kb：知识面注入（files 资料面；缺省 None = web 自装桥接面）。
-    mcp_bridge：MCP 通用桥注入（mcp 管理端点族；缺省 None = web 经
-    kernel/assembly 桥自取活动桥，双缺 = /mcp 端点族降级 503）。
+    kb：知识面注入（files 资料面；缺席 = /files 503 声明式缺席——web 不自装）。
+    mcp_bridge：MCP 通用桥注入（mcp 管理端点族；缺席 = /mcp 端点族
+    503 声明式缺席——web 不再探测进程活动桥）。
     provider_admin：provider 管理桥注入（config/providers|roles 管理
     端点族 + GET /config providers 键；缺省 None = 端点族 503 声明式缺席、
     providers 键回落配置视图名清单——启动绿）。

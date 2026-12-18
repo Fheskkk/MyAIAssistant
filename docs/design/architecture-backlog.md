@@ -211,7 +211,7 @@
 
 - **编号**：A4
 - **名称**：按对话/历史/知识/日记/账本/语音/系统拆 router；main 是唯一装配根，取消 web 临时自装
-- **当前状态**：未开始（现状：`src/adapters/web/__init__.py` 5698 行承载全部端点；web 内存在 `getattr` 兜底自装，与 `main` 形成双装配根；`monitor.py`、`_*_admin.py` 已是拆分先例）
+- **当前状态**：已完成（A4：路由注册面按域拆到 `src/adapters/web/routers/*`（chat/history/config/knowledge/diary/accounting/media/mcp/model_config/system/monitor/companion/middleware），`WebAdapter._register_routes()` 按原顺序委托；`__init__.py` 从 6035 行降到约 3800 行，只留适配器本体与流分发。web 经 `kernel/assembly` 的运行时自装路径清零（`_build_default_kb`、`_resolve_mcp`、`__getattr__` 懒构造 `soul_operations`），知识面/MCP 桥/灵魂管理服务由 `main` 显式注入，缺席仍声明式 503。路由快照测试 `tests/unit/test_web_route_snapshot.py`：拆分前后 124 条（方法/路径/handler/顺序）逐条一致；`docs/design/web-adapters.md` 与 `api-inventory.md` 记录模块图与逐条清单。遗留：`asset_store`/`knowledge_store`/`diary_service`/`accounting_service`/`brand_store`/`avatar_store`/companion 配置等构造期本地缺省仍按数据根构建（单实例、失败降级，非跨单元自装），随 A5/A6 再收口）
 - **优先级**：P1
 - **开始前依赖**：
   - A2、A3 完成：知识与会话的端点形状定稿，否则拆完还要再搬一次

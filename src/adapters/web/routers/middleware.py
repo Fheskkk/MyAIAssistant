@@ -1,0 +1,88 @@
+"""adapters/web/routers/middleware.py ——web 感官的认证 / 客户端标识 / SPA 兜底中间件路由注册面。
+
+我是：协议转换层——handler 解析请求、调用注入的域服务或适配器方法、把结果
+映射成 HTTP/WS 形状。我不是：业务实现（服务在各自单元；web 只持有鸭子面
+注入的依赖）。
+
+中间件是单点纪律：HTTP 认证、客户端自述头记录、SPA 404 重写都只在这里实现一次，各 router 不重复鉴权，CORS 仍由 WebAdapter
+统一安装（最外层）。
+
+本模块由 WebAdapter._register_routes() 按固定顺序调用：路径、方法、handler
+函数名、注册顺序与拆分前逐条一致（路由快照测试守护；handler 名同时是
+OpenAPI operationId 的来源）。A4 起 main 是唯一装配根，本层不再自装依赖。
+"""
+
+from __future__ import annotations
+
+from loguru import logger
+
+from fastapi import FastAPI
+
+from src.adapters.web import (
+    _CLIENT_PLATFORM_HEADER,
+    _CLIENT_VERSION_HEADER,
+    _is_api_like_path,
+    _sanitize_client_header,
+)
+
+
+def register_middleware(app: FastAPI, web: "WebAdapter") -> None:
+    """注册认证 / 客户端标识统一挂面（单点，全部 HTTP 路由共用）。"""
+    @app.middleware("http")
+    async def _auth_guard(request, call_next):
+        """认证统一挂面（一个注入点覆盖全部 API 路由、不逐路由
+        改签名）：@app.middleware("http") 是 FastAPI 的单点形态——全部
+        HTTP 路由（含未来新增）一个判定点，路由体与签名零改动；中间件
+        只对 http scope 生效，WS 握手天然不经过（4401 deny-before-accept
+        面由两条 /stream 端点内的 _check_ws_token 承接）。静态面豁免
+        静态面豁免先于认证判定——页面/资产/SPA 深链不带 token。"""
+        if web._static_exempts_auth(request):
+            return await call_next(request)
+        rejected = web._check_http_auth(request)
+        if rejected is not None:
+            return rejected
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def _client_identity(request, call_next):
+        """客户端自述头记录面（X-Client-Version / X-Client-Platform）：
+        只记录不裁决——不进认证判定、不改响应、不拒绝请求（向后兼容：
+        老客户端不发这两个头，行为逐字节不变）。值入 loguru 上下文，
+        该请求后续日志自动携带 client_version/client_platform；同一
+        平台版本变化时记一条 info（去重，避免每请求刷屏）。"""
+        version = _sanitize_client_header(
+            request.headers.get(_CLIENT_VERSION_HEADER))
+        platform = _sanitize_client_header(
+            request.headers.get(_CLIENT_PLATFORM_HEADER))
+        if version is None and platform is None:
+            return await call_next(request)
+        web._record_client_identity(platform, version)
+        with logger.contextualize(client_version=version,
+                                  client_platform=platform):
+            return await call_next(request)
+
+
+def register_spa_fallback(app: FastAPI, web: "WebAdapter") -> None:
+    """注册SPA 404 重写中间件（最后安装 = 最外层，路由顺序契约不变）。"""
+    # -------------------------------------------  静态托管 + SPA fallback
+    # 路由顺序契约：不加 catch-all 路由（scripts/web_proxy.py 的
+    # API_PREFIXES 是反代转发到后端的顶层前缀清单，新增顶层路由前缀时要同步
+    # 维护），SPA fallback 走 404
+    # 重写中间件：API/WS 路由与 API 首段形态的 404 一律原样透传（逐字节
+    # 等价现状），仅非 API 首段的 GET/HEAD 404 重写到静态面（文件 →
+    # index.html）；未挂载 = 纯透传零行为差。
+    @app.middleware("http")
+    async def _static_spa_fallback(request, call_next):
+        response = await call_next(request)
+        if (response.status_code != 404
+                or request.method not in ("GET", "HEAD")
+                or (web._static_dir is None and web._brand_store is None)
+                or _is_api_like_path(str(request.scope.get("path", "")))):
+            return response
+        replacement = web._serve_static(
+            str(request.scope.get("path", "")),
+            request.headers.get("accept", ""),
+        )
+        async for _ in response.body_iterator:   # 丢弃原 404 体，防发送任务挂起
+            pass
+        return replacement
