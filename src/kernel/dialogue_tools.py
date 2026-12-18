@@ -1,0 +1,29 @@
+"""kernel/dialogue_tools.py —— 主对话直调工具集合的唯一定义。
+
+对话轮与接力交付轮共用同一个 dialogue 执行器；白名单内的直调工具集合必须一致
+（main._dialogue_tool_whitelist 去掉两个控制动作 = DIRECT_TOOL_NAMES，有测试守护）。
+漏掉一个工具，该工具一执行本轮就收尾，结果无人读取，用户得不到回答。
+
+本模块只做常量聚合（导入工具包即读其工具名），零业务逻辑、零状态。
+"""
+
+from __future__ import annotations
+
+from src.tools import accounting_tools, builtin as tools_builtin, recall_tools
+
+# 主对话直调工具（不经 dispatch_task）：账本、对话原文回忆与知识库检索/续读。它们的
+# 结果必须回传给同一个模型继续生成，所以对话轮与接力交付轮的 runner 都把它们列为
+# 「继续」工具。
+DIRECT_TOOL_NAMES = (
+    accounting_tools.ACCOUNTING_TOOL_NAMES
+    | recall_tools.RECALL_TOOL_NAMES
+    | tools_builtin.KNOWLEDGE_TOOL_NAMES
+)
+
+# 直调工具里只读、不产生任何会进待办/意图视图的事件的那部分（账本工具会写账，不在此列）：
+# 工具轮后不必刷新待办视图。
+READ_ONLY_DIRECT_TOOL_NAMES = (
+    recall_tools.RECALL_TOOL_NAMES | tools_builtin.KNOWLEDGE_TOOL_NAMES
+)
+
+__all__ = ["DIRECT_TOOL_NAMES", "READ_ONLY_DIRECT_TOOL_NAMES"]

@@ -24,7 +24,7 @@ kernel_ref 的 round_assistant_event_id 查询缝取得）+ platform_message_id 
 发送失败重试 2 次后日志放弃（共 3 次尝试），不阻塞
 kernel、不留 delivery（未送达不是事实）。锚点时序：mock 流尾终结 chunk 触发的
 冲刷先于 assistant 落账（认知环 async-for 体内）——锚点未就绪时回执挂起
-（_pending_receipts），待 kernel 流收尾冲刷缝（handle_message 落账后的 _flush_via）
+（_pending_receipts），待 kernel 流收尾冲刷缝（handle_message 落账后的 ChannelSink.flush_via）
 补落；真实 provider 流尾无终结 chunk，发送与回执同缝一次完成。
 
 事件面：interactive_action（卡片按钮 → 事件 → 入队，与消息同一条舞，

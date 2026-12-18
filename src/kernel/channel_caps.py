@@ -7,10 +7,10 @@
 
 三个消费者：
 - 注册校验：CapabilityRegistry 在注册时读表，渠道缺席能力
-  表 → 拒绝注册抛错；表内渠道判绿。落位 kernel 包（kernel.renderer_registry
+  表 → 拒绝注册抛错；表内渠道判绿。落位 kernel 包（ChannelSink.registry
   的载体类型，同单元导入——零新边）；
-- 回执分派：kernel 集中回执只对 delivery_receipt=kernel 的渠道落账（kernel.py
-  _emit_kernel_receipt）；self 模式渠道的回执归适配器自写（平台 id 只有发送方
+- 回执分派：集中回执只对 delivery_receipt=kernel 的渠道落账
+  （channel_sink.py ChannelSink.emit_kernel_receipt）；self 模式渠道的回执归适配器自写（平台 id 只有发送方
   拿得到），none 声明豁免；
 - 表缺失/损坏：装配期拒绝注册 + 日志——渠道不可用的失败方向明确（不静默降级
   为无表运行）。

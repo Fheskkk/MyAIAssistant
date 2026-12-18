@@ -3,7 +3,7 @@
 我是：定时任务 llm 档的声明面——工具白名单（硬编码冻结，不进配置——改白名单
 = 改代码 = 走评审，与提示词模板同纪律）、系统提示词模板（接口契约
 逐字骨架）、预算三段式的机械钳制、终态解析（parse_review_decision 解析先例
-同型）。我不是：循环驱动器（异步编排归 kernel._task_loop；复用
+同型）。我不是：循环驱动器（异步编排归 kernel/task_ring.py 的 TaskRing._loop；复用
 agent_runner.AgentRunner 的有界 context→model→tool→observation→terminal 环，
 任务模式经独立 budget/提示词/只读工具参数注入，runner 不读信箱不路由渠道）。
 

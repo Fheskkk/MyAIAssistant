@@ -41,22 +41,22 @@ append tool_call 事件（半条）→ tools.execute → append tool_result → 
 全量重放刷新 IntentionView；只读的对话原文回忆与知识库检索往返跳过刷新。
 刷新失败只记日志，不中断对话。
 
-主动行为闭环：信箱里的 reminder
-事件（clock 声明）走 handle_proactive 消费——与用户消息同一条循环
-（不同 worker 并发，不取用户会话锁）：组装审查上下文（辐条②
-RAG 以提醒原文为 query——「睡眠影响第二天行为」的接线面）→ llm.review
-（点名契约：主动行为需 LLM 审查该不该发、说什么）→ decision 应答
-→ 通过则 append message(proactive=True) 事件（session_id=None 系统级会话，
-不进用户会话折叠态）+ 渲染推送（仅终端 →  注册表全渠广播）；
-拒绝则安静。消费语义与发不
-发解耦（「不发也留 reminder 已消费」）：fired 消费侧置位（与 clock 声明侧
-构成并集）——IntentionView.mark_fired，同 intention_ref 只发一次。
-proactive 消息会话归属：session_id=None 系统级，折叠可经
-FoldedSession.rebuild(root, None) 重建（多渠道推送直接消费该语义）。
+A5 分层（kernel 只留对话轮与工具环）：任务执行环、结果交付、提醒/周报消费
+已拆成独立模块，由 main 装配根显式构造注入的依赖在本类内组合（无全局、无
+运行时自装）：
+- `src/kernel/task_ring.py`：reminder exec_mode=llm 的受限执行环、只读白名单
+  执行器、task_decision 幂等台账、recur 重算、迟到提醒判定；
+- `src/kernel/delivery.py`：后台任务结果领取/注入/结算与沉默交付轮；
+- `src/kernel/proactive_ring.py`：提醒/周报消费判定（ProactiveConsumer）与
+  主动消息唯一出口（ProactivePublisher）；
+- `src/kernel/channel_sink.py`：渲染注册表、本轮锚点账、集中回执。
+本类保留的入口只是分派与兼容缝：handle_proactive / deliver_proactive /
+deliver_background_task / _task_tools 都委托上述模块。event 顺序、幂等键、
+回执锚点与折叠时点在拆分前后逐字一致（characterization 基线守护）。
 
 多渠道渲染注册表：StreamChunk 消费
-端从"终端"扩为注册表——kernel 持 renderer_registry（渠道名 → 渲染消费者，
-装配根注册），chunk 按事件 session 的 channel 字段路由到对应感官（web WS 逐
+端从"终端"扩为注册表——渠道交付面 ChannelSink 持 renderer_registry（渠道名 →
+渲染消费者，装配根注册），chunk 按事件 session 的 channel 字段路由到对应感官（web WS 逐
 delta / 飞书卡片一次发出）；proactive 无会话归属 → 全渠广播。注册表为空 =
 渠道全走缺省 renderer（冻结 5 参形态、既有渲染测试零影响）。流收尾
 后经消费者的 flush(session_id) 缝冲刷渠道缓冲（真实 provider 流尾无终结
@@ -94,17 +94,18 @@ event_id（事件锚点）——delivery_receipt=kernel 的渠道（terminal/web
 集中回执（_run_turn 流收尾 flush 成功后落账，terminal render 是 sync print 无法
 await append，集中回执是唯一解），self 模式渠道（feishu）的回执归适配器自写
 （平台 id 只有发送方拿得到），锚点取数经公开只读缝 round_assistant_event_id。
-锚点账 _round_anchors：轮起点清位、assistant 落账（reply/error）置位、proactive
-渲染前置位（None = 系统级会话键）——流中断轮无锚点事件即无回执（语义自洽）；
+锚点账（ChannelSink.anchors，兼容别名 _round_anchors）：轮起点清位、assistant
+落账（reply/error）置位、proactive 渲染前置位（None = 系统级会话键）——流中断
+轮无锚点事件即无回执（语义自洽）；
 投递失败（flush 抛错，如 web 零连接）不落回执（未送达不是事实）且不阻塞主
 循环；回执只落盘不入信箱（自产事件铁律延伸）；注册表为空的缺省 renderer
 时代（形态）零回执（既有测试零影响）。
 
-启动补跑（recover 4' 扩展）：4'. 悬空提醒——
-reminder 已过期（fire_at ≤ 当下）且其后无 message(proactive)（按 intention_ref
-配对）→ 重新入队（事件身份/载荷原样 + late=True 标注），补发走消费闭环
-（recover 自身不写 T0、不调 LLM）。灵魂演化由时钟每小时按账本消费，不依赖
-recover。
+启动补跑（recover 4' 扩展）：4'. 悬空提醒——判定在
+task_ring.dangling_reminders（reminder 已过期且其后无 message(proactive)，按
+intention_ref 配对）→ 本类只负责重新入队（事件身份/载荷原样 + late=True 标注），
+补发走 proactive_ring 消费闭环（recover 自身不写 T0、不调 LLM）。灵魂演化由
+时钟每小时按账本消费，不依赖 recover。
 
 依赖面：只依赖 LLMClient 协议鸭子面（model 属性 + chat(ctx) 异步迭代器 +
   review(ctx) 审查面），不 import 任何具体 provider（
@@ -112,9 +113,9 @@ recover。
 src.tools.registry 模块取 ToolExecutor（白名单边 kernel→projections/
 tools）。
 
-受限任务执行环：reminder
-消费分道（handle_proactive——direct 沿既有链零改动；exec_mode=llm **受限
-agent 循环**：复用 agent_runner.AgentRunner（budget_unit=
+受限任务执行环（实现归 src/kernel/task_ring.py；以下为冻结的行为口径）：
+reminder 消费分道（ProactiveConsumer——direct 沿既有链零改动；exec_mode=llm
+**受限 agent 循环**：复用 agent_runner.AgentRunner（budget_unit=
 tool_rounds 独立预算、persist_reply=False 不落 chat 轮），系统提示词代码常量
 冻结（task_runner 模块）、五只读工具白名单（ToolExecutor 自主白名单注入缝，
 写类工具 ok=false 硬拒零触达）、预算三段式
@@ -142,25 +143,20 @@ import asyncio
 import hashlib
 import inspect
 import json
-import time
 from collections.abc import AsyncIterator
-from dataclasses import replace
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
 
-import inspect
 from loguru import logger
 
-from src.common import holidays as holidays_unit
-from src.common import recurrence as recurrence_unit
-from src.events import Event, new_call_id, new_event
-from src.kernel import channel_caps
+from src.events import Event, new_event
+from src.kernel import channel_sink
+from src.kernel import delivery as delivery_unit
+from src.kernel import dialogue_tools as dialogue_tools_unit
 from src.kernel import guardrails as guardrails_unit
+from src.kernel import proactive_ring
 from src.kernel import replay as replay_unit
-from src.llm import health as llm_health
-from src.kernel import task_runner as task_runner_unit
+from src.kernel import task_ring as task_ring_unit
 from src.kernel.agent_runner import (
     AgentRunner,
     RunHandle,
@@ -168,73 +164,18 @@ from src.kernel.agent_runner import (
     MAX_TOOL_CALLS_PER_TURN,
     normalize_args,
 )
-from src.kernel.context import HISTORY_BUDGET_TOKENS, SemanticContext
 from src.kernel.task_supervisor import RELAY_TASK_BLOCKED_TOOL_NAMES
 from src.projections import folded
 from src.storage.reader import iter_events
 from src.storage.state_store import read_snapshot
-from src.tools import accounting_tools, builtin as tools_builtin, recall_tools
 from src.tools import registry as tools_registry
-
-# 任务执行环 chat 尝试上限（task_runner 失败重试 1 次仍败 →
-# 降级链；与对话轮 agent_runner.MAX_CHAT_ATTEMPTS 同值但独立常量——两处循环互不耦合，红线）
-_TASK_CHAT_ATTEMPTS = 2
-# 任务环降级通告（永不静默——双崩/模型失败 → 含 title 的
-# 机械降级消息推送，title = 「上周三为什么没叫我」的可定位锚）
-_TASK_DEGRADED_TEXT = (
-    "【定时任务降级】任务「{title}」本轮未能产出终态（{detail}），"
-    "已按永不静默口径降级通告，请人工关注或稍后重试。"
-)
 
 # 同轮工具调用上限（循环由 agent_runner 拥有）
 _MAX_TOOL_CALLS_PER_TURN = MAX_TOOL_CALLS_PER_TURN
 
-# 主对话直调工具（不经 dispatch_task）：账本、对话原文回忆与知识库检索/续读。它们的
-# 结果必须回传给同一个模型继续生成，所以对话轮与接力交付轮的 runner 都把它们列为
-# 「继续」工具——两个 runner 共用同一个 dialogue_tools 执行器，白名单内的直调工具集合
-# 因此保持一致（main._dialogue_tool_whitelist 去掉两个控制动作 = 本集合，有测试守护）；
-# 只有控制动作（dispatch_task / resolve_delivery）会在工具轮后收尾。漏掉一个工具，该
-# 工具一执行本轮就收尾，结果无人读取，用户得不到回答。
-_DIRECT_TOOL_NAMES = (
-    accounting_tools.ACCOUNTING_TOOL_NAMES
-    | recall_tools.RECALL_TOOL_NAMES
-    | tools_builtin.KNOWLEDGE_TOOL_NAMES
-)
-# 直调工具里只读、不产生任何会进待办/意图视图的事件的那部分（账本工具会写账，不在此列）：
-# 工具轮后不必刷新待办视图。
-_READ_ONLY_DIRECT_TOOL_NAMES = (
-    recall_tools.RECALL_TOOL_NAMES | tools_builtin.KNOWLEDGE_TOOL_NAMES
-)
-
-# 主动行为审查指令（主动行为需 LLM 审查——该不该发、
-# 说什么一次完成；输出契约 = JSON 对象，llm.providers.review 按此解析）
-_PROACTIVE_REVIEW_DIRECTIVE = (
-    "【主动行为审查】当前消息是系统提醒（待办到期，非用户发言）。请审查是否"
-    "应主动联系用户：\n"
-    '- 不该打扰（用户正忙、提醒已过时、不值得打断）→ 输出 {"should_act": false}\n'
-    '- 应当告知 → 输出 {"should_act": true, "reply": "<要主动发送的一句话>"}\n'
-    "只输出 JSON 对象，不要输出其他任何文字。"
-)
-
-# 周期复盘审查指令（review_due 消费复用 handle_proactive 链路，
-# 不开第二条主动消息管道——审查契约与 reminder 同型，仅指令面换复盘语境）
-_WEEKLY_REVIEW_DIRECTIVE = (
-    "【周期复盘审查】当前消息是每周复盘触发（review_due，period=week，非用户"
-    "发言）。系统段已附本周意图复盘素材（完成率/目标进度/下周建议素材）。请"
-    "审查是否应主动发送本周周报：\n"
-    '- 不该发送（无素材、素材空洞、不值得打扰）→ 输出 {"should_act": false}\n'
-    '- 应当发送 → 输出 {"should_act": true, "reply": "<周报：完成率+下周建议>"}\n'
-    "只输出 JSON 对象，不要输出其他任何文字。"
-)
-
-# review_due 消费的 ask 文本（复盘触发的当前消息语义——RAG query 与审查上下文
-# 的 user 轮载体；period 固定 week，值域见 events.REVIEW_PERIODS）
-_WEEKLY_REVIEW_ASK = "（周期复盘触发：本周检视，请基于本周意图素材生成周报）"
-
-# 迟到标注（字面措辞；recover 重入队的 reminder 携 late=True，
-# 消费侧据此在审查上下文与消息载荷带标注）
-_LATE_MARK = "迟到的提醒"
-_LATE_REVIEW_NOTE = "（注意：这是一条迟到的提醒——已错过 fire_at，属于崩溃/停机后的补发场景。）"
+# 主对话直调工具（集合唯一定义在 src.kernel.dialogue_tools，对话轮与接力交付轮共用）
+_DIRECT_TOOL_NAMES = dialogue_tools_unit.DIRECT_TOOL_NAMES
+_READ_ONLY_DIRECT_TOOL_NAMES = dialogue_tools_unit.READ_ONLY_DIRECT_TOOL_NAMES
 
 # /continue 无摘要可衔接时的兜底文案（飞书历史不可见，
 # 摘要缺席也要有卡片可回，不能静默无响应）
@@ -260,34 +201,11 @@ _GUARD_SCAN_BUDGET_S = 2.0
 _GUARD_CACHE_MAX = 256
 
 
-def _parse_aware(raw: object) -> datetime | None:
-    """ISO 串 → aware datetime（naive 按固定北京时区解释；非法 None）。"""
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    try:
-        dt = datetime.fromisoformat(raw.strip())
-    except ValueError:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-
-
 def _chunk_view_text(chunk) -> str:
     """注入 chunk 的正文（检测点①扫描面；取 chunk.content——translate._chunk_text
     同款口径，kernel 不 import llm 单元）。"""
     value = getattr(chunk, "content", None)
     return value if isinstance(value, str) else ""
-
-
-def _without_task_ref(event: Event) -> Event:
-    """回传视图副本：payload 去掉 task_ref，原事件不动。
-
-    接力交付轮的工具事件带 task_ref（AgentRunner 从触发事件复制），而折叠态对带
-    task_ref 的 tool_call 不建历史条目——原事件 apply 进影子会话，模型就看不到
-    自己刚执行的往返。副本只进影子；落盘事件逐字不变。"""
-    if "task_ref" not in event.payload:
-        return event
-    return replace(event, payload={
-        key: value for key, value in event.payload.items() if key != "task_ref"})
 
 
 class Kernel:
@@ -336,24 +254,15 @@ class Kernel:
         self._compressor = compressor
         self._builder = context_builder
         self._renderer = renderer
-        # 多渠道渲染注册表（StreamChunk 消费端从"终端"
-        # 扩为注册表，chunk 按事件 session 的 channel 字段路由； 升格为带
-        # 能力校验的 CapabilityRegistry——注册通道读 configs/channel_capabilities.yaml
-        # 校验，未声明渠道拒绝抛错，表内渠道判绿；惰性装载、读后封存
-        # （装配期读表，进程生命周期内冻结）。键 = 渠道名（message.channel 字面，
-        # 如 web/feishu/terminal），值 = 感官渲染消费者（render(chunk) 鸭子面，
-        # 同步/异步皆容忍；可选 flush(session_id) 冲刷缝——卡片"生成完成后一次
-        # 发出"的确定性信号； web flush 兼任投递检查点——零连接抛错，
-        # kernel 据此不落回执）。注册权在装配根（main）；注册表为空 = 渠道全走
-        # 缺省 renderer（冻结 5 参形态零影响，且集中回执零触发）。
-        self.renderer_registry = channel_caps.CapabilityRegistry()
-        # 本轮 assistant 事件锚点账（事件锚点主口径）：
-        # session_id → 本轮 assistant 事件 event_id。轮起点清位（流中断轮无锚点
-        # 事件即无回执）、assistant 落账（reply/error）置位、proactive 渲染前置位
-        # （None = 系统级会话键）。读者两处：kernel 集中回执（_run_turn
-        # 流收尾 / _render_proactive 每渠道）与 self 模式适配器的回执锚点查询
-        # （公开缝 round_assistant_event_id——feishu 经 kernel_ref 取数）。
-        self._round_anchors: dict[str | None, str] = {}
+        # 渠道交付面（A5 拆层）：渲染注册表 + 本轮锚点账 + 集中回执的唯一载体。
+        # 注册表键 = 渠道名（message.channel 字面，如 web/feishu/terminal），值 =
+        # 感官渲染消费者（render(chunk) 鸭子面；可选 flush(session_id) 冲刷缝）。
+        # 注册权在装配根（main）；注册表为空 = 渠道全走缺省 renderer（冻结 5 参
+        # 形态零影响，且集中回执零触发）。
+        self._sink = channel_sink.ChannelSink(storage, renderer)
+        # 本轮 assistant 事件锚点账（事件锚点主口径）：与 ChannelSink 共享同一
+        # dict（kernel 与主动出口同写同读；公开缝 round_assistant_event_id）。
+        self._round_anchors: dict[str | None, str] = self._sink.anchors
         # 工具执行边界：缺省自建 ToolExecutor（内置工具随包导入即注册）；
         # main 装配根显式构造注入（装配权在 main）。
         self._tools = tools if tools is not None else tools_registry.ToolExecutor(storage)
@@ -397,12 +306,6 @@ class Kernel:
         #   intention 高危工具 propose，kernel 探缝可达同一条流）。缺省流零
         #   提案登记时对任何 interactive_action 恒 False——缺席语义观测面等价。
         self._intention_view = intention_view # 统一意图视图（投影接线）
-        # 受限任务执行环的运行态（进程内记忆随实例消亡——_handled 同性质）：
-        # _task_ring_tools = 自主白名单 ToolExecutor（懒建，缺省 None）；
-        # _task_decision_keys = (intention_ref, fire_at) 幂等台账（recover 自 T0
-        # 预填 + 落账时增量——同键二次消费短路， 幂等）。
-        self._task_ring_tools = None
-        self._task_decision_keys: set[tuple[str, str]] = set()
         self._injected_confirm_flow = confirm_flow
         self._confirm_flow = confirm_flow
         if self._confirm_flow is None:
@@ -424,9 +327,6 @@ class Kernel:
         self._guard_verdict_cache: dict[str, str] = {}
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._folded: dict[str, folded.FoldedSession] = {}
-        # 主动行为会话的折叠态（proactive 消息 session_id=None
-        # 系统级会话；跨提醒连续——后续审查看得到此前发过什么）
-        self._proactive_fold: folded.FoldedSession = folded.FoldedSession(session_id=None)
         # 本进程已消费的事件 id（信箱重复投递去重）：recover 扫描与活跃感官的
         # 投递可能竞态——同一 user 事件既被 recover 重入队、又被感官 put（或
         # 扫描中点的窗口），不去重 = 双倍回答（违反"不丢不重复"）。
@@ -471,7 +371,42 @@ class Kernel:
         self._run_store = run_store
         self._execution_refs: dict[str, str] = {}
 
+        # ---------------------------------------------------------- A5 拆层
+        # 任务执行 / 结果交付 / 提醒周报消费从 kernel 拆成独立模块（kernel 只留
+        # 对话轮与工具环）。三层共享同一批已注入依赖：storage、context builder、
+        # 工具执行器、渠道交付面与意图视图取数缝——没有全局、没有运行时自装。
+        # 主动开口唯一出口 = ProactivePublisher：直通提醒、任务执行环、主动性
+        # 编排三个生产者都只经它落账与广播。
+        self._proactive_publisher = proactive_ring.ProactivePublisher(storage, self._sink)
+        self.task_ring = task_ring_unit.TaskRing(
+            storage, context_builder, self._tools,
+            self._proactive_publisher,
+            lambda: self._intention_view,
+            lambda: self._llm,
+            lambda: self._task_llm,
+            self._refresh_intention_view,
+        )
+        self.proactive = proactive_ring.ProactiveConsumer(
+            storage, context_builder,
+            self._proactive_publisher, self.task_ring,
+            lambda: self._intention_view,
+            lambda: self._llm,
+        )
+        self.delivery = delivery_unit.DeliveryRing(
+            storage, context_builder, self._dialogue_tools, self._sink,
+            self._folded, self._session_locks,
+            self._ctx_history_view,
+            self._guard_scan_chunks, self._guard_scan_tool_result,
+            lambda: self._llm,
+            lambda: self.task_service,
+        )
+
     # ------------------------------------------------------------- 注入缝投影
+
+    @property
+    def renderer_registry(self):
+        """多渠道渲染注册表（装配根注册渠道 → 消费者的公开面）。"""
+        return self._sink.registry
 
     @property
     def kb_drop(self):
@@ -781,29 +716,6 @@ class Kernel:
 
     # ------------------------------------------------------- 多渠道渲染路由
 
-    @staticmethod
-    def _annotate(chunk, channel: str | None, session_id: str | None) -> None:
-        """chunk 附着路由事实（session_id/channel）——注册表消费者按事件归属
-        分发（chunk 按事件 session 的 channel 字段路由）。
-        chunk 形态不可写（frozen 等）时静默容忍（渲染面不因注解失败中断）。"""
-        try:
-            chunk.session_id = session_id
-            chunk.channel = channel
-        except (AttributeError, TypeError):
-            pass
-
-    @staticmethod
-    def _attach_citations(chunk, citations) -> None:
-        """chunk 附着本轮引用 DTO（鸭子面）。
-
-        引用与正文分离：只挂独立字段，web 消费者按帧下发（终端等渠道零感知）；
-        chunk 不可写时静默容忍（引用是展示增强面，不阻断回答）。
-        """
-        try:
-            chunk.citations = list(citations or [])
-        except (AttributeError, TypeError):
-            pass
-
     def _build_turn_citations(self, ctx) -> list:
         """本轮注入命中 → 引用 DTO（系统生成，失败降级为空列表不阻断回答）。
 
@@ -820,96 +732,6 @@ class Kernel:
             )
             return []
 
-    async def _render_via(self, consumer, chunk) -> None:
-        """单渠道交付：注册表消费者优先，缺席回退缺省 renderer（冻结
-        调用形态 render(chunk) 零改动）；同步/异步 render 返回皆容忍。"""
-        if consumer is None:
-            result = self._renderer.render(chunk)
-        else:
-            result = consumer.render(chunk)
-        if inspect.isawaitable(result):
-            await result
-
-    async def _flush_via(self, consumer, session_id: str | None):
-        """生成完成信号：一轮流收尾后冲刷渠道缓冲——真实 provider 的
-        流尾没有终结 chunk（SSE 正常结束即止），卡片"生成完成后一次发出"由
-        此保证；无 flush 缝的消费者（终端）为 noop。 flush 兼任投递
-        检查点（web 零连接抛错）——失败上抛由调用方定夺（不落回执）。
-        返回值透传播放器 flush() 的结果（web = 本轮已投递资产引用列表；
-        其余渠道 None）——调用方只作 delivery 可选载荷，不解释业务语义。"""
-        if consumer is None:
-            return None
-        flush = getattr(consumer, "flush", None)
-        if not callable(flush):
-            return None
-        result = flush(session_id)
-        if inspect.isawaitable(result):
-            result = await result
-        return result
-
-    def _receipt_mode(self, channel: str) -> str:
-        """渠道回执写者模式查询（鸭子面）：注册表的 delivery_receipt(channel)
-        能力缝（CapabilityRegistry）；形态缺席/查询失败 = 'none'（豁免方向——
-        回执分派失败不炸渲染环；注册校验从严、回执查询从宽）。"""
-        getter = getattr(self.renderer_registry, "delivery_receipt", None)
-        if not callable(getter):
-            return "none"
-        try:
-            mode = getter(channel)
-        except Exception as exc:  # noqa: BLE001 — 能力查询失败面不设限（豁免）
-            logger.warning("渠道能力查询失败（按豁免处理，不落集中回执）：{}", exc)
-            return "none"
-        return mode if mode in ("self", "kernel", "none") else "none"
-
-    async def _emit_kernel_receipt(self, channel: str, session_id: str | None,
-                                   delivered: bool, media_assets=None) -> None:
-        """集中回执（接口契约）：对 delivery_receipt=
-        kernel 的已注册渠道 append delivery——message_id = 本轮 assistant 事件的
-        event_id（事件锚点主口径），channel = 渠道名，card_id = ""（无平台卡片
-        形态；platform_message_id 可选键为 self 模式渠道预留）。
-
-        四道门（缺一不落）：
-        - flush 成功（delivered）——投递失败不落回执（未送达不是事实）；
-        - 渠道在注册表——注册表为空 = 缺省 renderer 时代（形态，零回执、
-          既有测试零影响）；
-        - 能力表声明 delivery_receipt=kernel——self 模式归适配器自写（平台 id
-          只有发送方拿得到），none 声明豁免；
-        - 本轮 assistant 事件已落账（锚点在场）——流中断轮无锚点事件即无回执
-          （语义自洽：回执时点 = flush 成功，无锚点即无回执）。
-
-        每轮恰一条（flush 一次 = 一条回执；锚点在轮起点清位，重复冲刷不重复
-        落账）。回执只落盘不入信箱（自产事件铁律延伸）；落盘失败降级留
-        日志（回执是事后留痕，不阻塞主循环——意图视图刷新同款降级口径）。
-        """
-        if not delivered or channel not in self.renderer_registry:
-            return
-        if self._receipt_mode(channel) != "kernel":
-            return
-        anchor = self._round_anchors.get(session_id)
-        if not anchor:
-            return  # 流中断/无 assistant 落账的轮次：无锚点即无回执
-        payload = {
-            "message_id": anchor,
-            "channel": channel,
-            "card_id": "",
-        }
-        if isinstance(media_assets, list) and media_assets:
-            # 交付事实：该渠道本轮实际送达的资产引用（渲染产物本身不落事件，
-            # 这里只留回放所需的引用；可选键）。
-            payload["media_assets"] = media_assets
-        receipt = new_event("delivery", session_id, **payload)
-        try:
-            await self._storage.append(receipt)  # 只落盘不入信箱
-        except Exception as exc:  # noqa: BLE001 — 回执落盘失败面不设限（降级留痕）
-            logger.bind(session_id=session_id, event_id=receipt.event_id).warning(
-                "delivery 回执落盘失败（降级，不阻塞主循环）：{!r}", exc
-            )
-            return
-        logger.bind(session_id=session_id, event_id=receipt.event_id).info(
-            "delivery 回执已落账（channel={}，message_id=本轮 assistant 事件锚点）",
-            channel,
-        )
-
     async def _run_turn(self, event: Event) -> None:
         """用户消息视角的一轮（每会话串行锁 + handle_message + 多渠道渲染 +
          集中回执）。interactive_action 折成的伪 user 事件走同一入口
@@ -923,8 +745,8 @@ class Kernel:
             channel = str(event.payload.get("channel") or "terminal")
             consumer = self.renderer_registry.get(channel)
             async for chunk in self.handle_message(event):
-                self._annotate(chunk, channel, event.session_id)
-                await self._render_via(consumer, chunk)  # 感官交付：逐 chunk 推送
+                self._sink.annotate(chunk, channel, event.session_id)
+                await self._sink.render_via(consumer, chunk)  # 感官交付：逐 chunk 推送
             # 生成完成冲刷+ 集中回执：flush 成功后对
             # delivery_receipt=kernel 的已注册渠道 append delivery。投递失败
             # （如 web 零连接，flush 抛错）不落回执（未送达不是事实）
@@ -932,14 +754,14 @@ class Kernel:
             delivered = True
             media_assets = None
             try:
-                media_assets = await self._flush_via(consumer, event.session_id)
+                media_assets = await self._sink.flush_via(consumer, event.session_id)
             except Exception as exc:  # noqa: BLE001 — 投递失败面不设限（不落回执）
                 delivered = False
                 logger.bind(session_id=event.session_id).warning(
                     "渠道投递冲刷失败（不落回执，不阻塞主循环，channel={}）：{!r}",
                     channel, exc,
                 )
-            await self._emit_kernel_receipt(
+            await self._sink.emit_kernel_receipt(
                 channel, event.session_id, delivered, media_assets)
 
     @staticmethod
@@ -991,8 +813,8 @@ class Kernel:
             final=True,  # 单 chunk 即完整卡片（渲染消费者冲刷语义）
             kind="summary",
         )
-        self._annotate(chunk, channel, event.session_id)
-        await self._render_via(self.renderer_registry.get(channel), chunk)
+        self._sink.annotate(chunk, channel, event.session_id)
+        await self._sink.render_via(self.renderer_registry.get(channel), chunk)
         logger.bind(session_id=event.session_id, event_id=event.event_id).info(
             "/continue 摘要卡片已渲染（channel={}）", channel
         )
@@ -1015,811 +837,35 @@ class Kernel:
     # ----------------------------------------------------- 主动行为消费闭环
 
     async def handle_proactive(self, event: Event) -> None:
-        """reminder 消费闭环（接口契约）：
+        """reminder / review_due 消费入口（委托 ProactiveConsumer）。
 
-        reminder → ContextBuilder（以提醒原文为当前消息——辐条② RAG 辐条以此
-        为 query 实时重检，「睡眠影响第二天行为」的接线面）→ llm.review（该不该
-        发、说什么一次完成， 点名契约）→ decision.should_act → 通过则
-        append message(proactive=True)（session_id=None 系统级会话，：
-        不进用户会话折叠态、经 rebuild(root, None) 折叠可见）+ 渲染推送（
-        仅终端 →  注册表全渠广播，见 _render_proactive）→ 拒绝则安静
-        （无 else 分支的落账面）。
-
-        消费语义与发不发解耦：无论决定如何，IntentionView 消费侧置位 fired
-        （与 clock 声明侧并集，幂等无害）——同 intention_ref 只发一次。审查失败 =
-        安静 + 日志（主动消息的失败方向：宁失话不扰人）。late 标注（recover
-        补发场景）：审查上下文与消息载荷携带「迟到的提醒」，content 前缀防
-        重复叠加。
-
-        review_due 周期复盘同链路消费——复盘上下文
-        组装（本周 intention 完成率/目标进度/下周建议素材，来自 IntentionView
-        三视图）→ llm.review 审查该不该发 → 通过则 message(proactive=True,
-        review="weekly") 落账 + 全渠渲染推送；拒绝安静。review_due 无条目归属，
-        周报载荷不带 intention_ref。
-
-        reminder 消费分道：
-        - 终态意图（done/cancelled）的悬空 reminder → 零触发零重算零 decision
-          （终态语义延续）；
-        - workday recur 开火日命中 holidays（或周末未调休）→ 日历直达裁决：
-          零 LLM 零推送零 decision + 静默重算（日历事实数据优先——
-          零事件留痕的「无信息量事件不入流」只指 message/task_decision，
-          intention_updated 是状态变更照常落账）；
-        - exec_mode=llm → 受限任务执行环（_run_task_ring）：task_decision
-          幂等键 (intention_ref, fire_at) 命中即短路（skip 无 proactive
-          留痕——决策即消费凭证）；否则起环、落裁决、按 recur 重算；
-        - direct（含 exec_mode 缺省）→ 既有 proactive 链逐字不变，recur 在场时消费后
-          重算（唯一合法重算点的 direct 半边）。
+        “该不该发、发什么”的判定与主动消息落账的唯一出口都在
+        src.kernel.proactive_ring（consumer 判定 → publisher 落账/广播）；
+        kernel 只负责把信箱事件分派给消费器，不再持有主动消息生产者。
         """
-        payload = event.payload
-        is_review = event.type == "review_due" #  周期复盘（period=week）
-        text = _WEEKLY_REVIEW_ASK if is_review else str(payload.get("text") or "")
-        intention_ref = payload.get("intention_ref")
-        late = bool(payload.get("late"))
-        model = str(getattr(self._llm, "model", "") or "unknown")
-
-        # 分道前取数（intention 提醒限定；视图缺席 = 缺省直通档）。holiday 两表仅
-        # recur 在场时装载（按次读——
-        # 覆盖层/出厂默认的装载优先级每次生效，成本可忽略）。
-        entry = self._intention_entry(intention_ref) if intention_ref else None
-        fire_dt = _parse_aware(payload.get("fire_at")) if intention_ref else None
-        recur = (entry or {}).get("recur")
-        holiday_tables = None
-        if recur:
-            holiday_tables = holidays_unit.load_holiday_tables(
-                getattr(self._storage, "root", None)
-            )
-        if entry is not None and not is_review:
-            if entry.get("status") in ("done", "cancelled"):
-                logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                    "终态意图（status={}）的悬空 reminder：零触发零重算零 decision"
-                    "（终态语义延续）", entry.get("status"),
-                )
-                return
-            if recur == "workday" and fire_dt is not None and holiday_tables is not None:
-                fire_day = fire_dt.astimezone(ZoneInfo("Asia/Shanghai")).date()
-                if not recurrence_unit.is_workday(fire_day, *holiday_tables):
-                    logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                        "workday 意图开火日 {} 非工作日（节假日/周末）：静默跳过"
-                        "（零 LLM 零推送零 decision）并重算到下一 occurrence", fire_day,
-                    )
-                    await self._recalc_due(intention_ref, entry, fire_dt, holiday_tables)
-                    return
-            if (entry.get("exec_mode") or "direct") == "llm":
-                fire_key = str(payload.get("fire_at") or "")
-                if (intention_ref, fire_key) in self._task_decision_keys:
-                    logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                        "task_decision 幂等命中（同 (intention_ref, fire_at) 已裁决）："
-                        "循环不重跑不重推送不重算"
-                    )
-                    return
-                # 消费侧置位先于执行环（fired 声明/消费并集口径；环内重算刷新
-                # 视图时经重放判别重武装——置位不残留到下一 occurrence）
-                self._mark_fired(intention_ref)
-                await self._run_task_ring(event, entry, intention_ref, fire_dt,
-                                          holiday_tables)
-                return
-
-        should_act, reply = False, ""
-        try:
-            decision = await self._llm.review(
-                self._review_context(event, text, late, review=is_review)
-            )
-            should_act, reply = decision.should_act, decision.reply
-        except Exception as exc:  # noqa: BLE001 — 审查失败面不设限（安静 + 日志）
-            logger.bind(event_id=event.event_id, intention_ref=intention_ref).warning(
-                "主动行为审查失败（安静收尾，fired 照常置位）：{}", exc
-            )
-        if should_act:
-            content = reply
-            if late and not content.startswith(_LATE_MARK):
-                content = f"{_LATE_MARK}：{content}"  # 迟到标注可达（content 通道）
-            message_payload: dict = {
-                "role": "assistant",
-                "content": content,
-                "model": model,
-                "channel": "terminal",
-                "proactive": True,
-            }
-            if is_review:
-                message_payload["review"] = "weekly"
-            else:
-                message_payload["intention_ref"] = intention_ref
-            if late: # 迟到标注第二落点（payload 通道，同语义交 消费）
-                message_payload["late"] = True
-                message_payload["late_note"] = _LATE_MARK
-            proactive = new_event("message", None, **message_payload)
-            await self._storage.append(proactive)  # 先落盘（事件流事实）
-            # proactive 回执锚点先于渲染置位：None = 系统级会话键，
-            # 广播各渠道回执同锚本轮 proactive assistant 事件（广播语义下
-            # 锚点对账全渠同语义）；渲染前在位 = self 模式适配器终结 chunk
-            # 冲刷时即可取得（无需挂起待补）。
-            self._round_anchors[None] = proactive.event_id
-            self._proactive_fold.apply(proactive)  # 系统级会话连续性（跨提醒历史）
-            await self._render_proactive(content, intention_ref)
-            logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                "主动消息已推送（proactive，session={}）：{}",
-                "None/weekly" if is_review else "None", content,
-            )
-        else:
-            logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                "主动行为审查拒绝（安静，不落 message 事件）"
-            )
-        self._mark_fired(intention_ref)  # 消费侧置位（与声明侧并集）
-        # direct 档（含 exec_mode 缺省）recur 在场 → 消费后重算（唯一合法
-        # 重算点的 direct 半边——纯提醒每日重复；llm 档重算归 _run_task_ring）
-        if recur and fire_dt is not None:
-            await self._recalc_due(intention_ref, entry, fire_dt, holiday_tables)
-
-    def _review_context(self, event: Event, text: str, late: bool,
-                        *, review: bool = False):
-        """审查上下文组装：提醒原文为当前消息（RAG query）+ 系统级会话折叠态
-        （跨提醒连续）+ 审查指令（system 段尾追加，与 agent_runner.TOOL_CAP_HINT 同落点）。
-
-         review 面：review_due 消费时 ctx.system 先附复盘素材
-        （IntentionView 三视图——本周完成率/目标进度/下周建议素材，投影是唯一
-        数据源），再附周期复盘审查指令（当刻视图快照语义：素材组装一次性读
-        投影，接受分钟级陈旧， 错误边界）。"""
-        ask = new_event("message", None, role="user", content=text, channel="terminal")
-        ctx = self._builder.build(self._proactive_fold, ask)
-        if review:
-            material = self._weekly_review_material()
-            if material:
-                ctx.system = f"{ctx.system}\n\n{material}"
-            directive = _WEEKLY_REVIEW_DIRECTIVE
-        else:
-            directive = _PROACTIVE_REVIEW_DIRECTIVE
-        if late:
-            directive = f"{directive}\n{_LATE_REVIEW_NOTE}"  # 迟到标注（审查上下文通道）
-        ctx.system = f"{ctx.system}\n\n{directive}"
-        logger.bind(event_id=event.event_id).debug("主动行为审查上下文已组装")
-        return ctx
-
-    def _weekly_review_material(self) -> str:
-        """复盘素材组装（来自 IntentionView 三视图——投影是
-        唯一数据源）：本周完成率（week horizon 条目 done/(done+open)）+ 目标
-        进度（goal_tree 聚合）+ 下周建议素材（开放条目 title + 当日日程）。
-        投影缺席（未接线）= 空素材（审查指令仍在，素材空洞由审查面裁量）；
-        投影失败降级 + 日志（素材是审查输入不是主路，消费不中断）。"""
-        view = self._intention_view
-        if view is None:
-            return ""
-        try:
-            lines: list[str] = ["【本周意图复盘素材】"]
-            groups = view.todo_view()
-            week_done = [e for e in groups.get("done") or []
-                         if e.get("horizon") == "week"]
-            week_open = [e for e in groups.get("open") or []
-                         if e.get("horizon") == "week"]
-            total = len(week_done) + len(week_open)
-            if total:
-                rate = len(week_done) / total
-                lines.append(
-                    f"- 本周完成率：{rate:.2f}（{len(week_done)}/{total}）"
-                )
-            if week_done:
-                lines.append("- 本周已完成：" + "；".join(
-                    str(e.get("title") or e.get("id") or "")
-                    for e in week_done))
-            if week_open:
-                lines.append("- 开放中（下周建议素材）：" + "；".join(
-                    str(e.get("title") or e.get("id") or "")
-                    for e in week_open))
-            tree = view.goal_tree()
-            roots = [node for node in tree.values() if not node.get("parent_id")]
-            if roots:
-                lines.append("- 目标树进度：" + "；".join(
-                    f"{node.get('title') or node.get('id')}（{node.get('progress', 0):.0%}）"
-                    for node in roots))
-            today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-            schedule = view.schedule_view(today)
-            if schedule:
-                lines.append("- 今日日程：" + "；".join(
-                    str(e.get("title") or e.get("id") or "")
-                    for e in schedule))
-            return "\n".join(lines)
-        except Exception as exc:  # noqa: BLE001 — 投影失败面不设限（素材降级）
-            logger.warning("复盘素材组装失败（降级为空素材，审查面裁量）：{}", exc)
-            return ""
-
-    async def _render_proactive(self, content: str, intention_ref) -> None:
-        """主动消息多渠道推送（接口契约"handle_proactive
-        的 renderer 回调"）：proactive 无会话归属（session=None）→ 渠道
-        维度缺省 = 注册表全渠广播（飞书卡片 + web WS 双渠道送达）；注册表为空时
-        回退缺省 renderer（冻结的终端渲染形态零影响）。final=True：单 chunk
-        即完整消息，渲染消费者的卡片冲刷语义由 chunk 附着事实承载。
-
-         回执粒度（错误与边界·广播分列）：每渠道独立 render + flush 检查点
-        ——单渠道投递失败（如 web 零连接，flush 抛错）不落该渠道回执且不阻塞
-        广播（未送达不是事实， 的广播推广）；成功渠道各落一条 delivery
-        （channel 分列不塌缩，delivery_receipt=kernel 渠道；每条同锚本轮
-        proactive assistant 事件——锚点已在 handle_proactive 渲染前置位）。"""
-        chunk = SimpleNamespace(delta=content, call=None, final=True, proactive=True,
-                                intention_ref=intention_ref)
-        self._annotate(chunk, None, None)
-        if self.renderer_registry:
-            for channel, consumer in list(self.renderer_registry.items()):
-                delivered = True
-                media_assets = None
-                try:
-                    await self._render_via(consumer, chunk)
-                    media_assets = await self._flush_via(consumer, None)  # 广播面冲刷（投递检查点）
-                except Exception as exc:  # noqa: BLE001 — 单渠道失败不阻塞广播
-                    delivered = False
-                    logger.warning(
-                        "proactive 渠道投递失败（不落该渠道回执，广播继续，channel={}）：{!r}",
-                        channel, exc,
-                    )
-                await self._emit_kernel_receipt(
-                    channel, None, delivered, media_assets)
-        else:
-            await self._render_via(None, chunk)
-
-    def _mark_fired(self, intention_ref) -> None:
-        """消费侧只更新 IntentionView；失败不阻断提醒消费。"""
-        view = self._intention_view
-        if view is None or not isinstance(intention_ref, str) or not intention_ref:
-            return
-        try:
-            view.mark_fired(intention_ref)
-        except Exception as exc:  # noqa: BLE001 — 声明侧与 T0 重放兜底
-            logger.warning("视图 fired 消费侧置位失败（降级）：{}", exc)
+        await self.proactive.handle(event)
 
     # ------------------------------------------------- 受限任务执行环
 
-    def _intention_entry(self, intention_ref) -> dict | None:
-        """意图条目取数（分道判据：status/exec_mode/recur/instruction/max_rounds）。
-        视图缺席（未接线）= None → 缺省直通档；视图失败降级 +
-        日志（可丢缓存语义）。"""
-        view = self._intention_view
-        if view is None or not isinstance(intention_ref, str) or not intention_ref:
-            return None
-        try:
-            grouped = view.todo_view()
-        except Exception as exc:  # noqa: BLE001 — 投影失败面不设限（降级直通档）
-            logger.warning("意图视图读取失败（降级缺省直通档）：{}", exc)
-            return None
-        for group in (grouped or {}).values():
-            if not isinstance(group, (list, tuple)):
-                continue
-            for item in group:
-                if isinstance(item, dict) and item.get("id") == intention_ref:
-                    return item
-        return None
-
     def _task_tools(self):
-        """自主白名单 ToolExecutor（懒建单例）：whitelist=五只读工具硬编码冻结
-        （红线——写类工具零放行）；缺省面（对话轮 executor）零行为差。
-        白名单外调用在 execute 内 ok=false 硬拒（结果回模型并留 tool_result）。
-
-        roots/base/access_policy 必须继承主执行器 self._tools（与
-        self._task_executor 同口径）：每个执行器在 execute() 期间读自己构造时
-        记下的文件作用域（registry.current_file_scope），与其它执行器的构造
-        顺序无关；若不继承、按缺省（相对存储根目录的 data/、diary/，零访问闸）
-        装配，定时任务执行环的 read_file/list_files 就读不到主执行器能读到的
-        已授权目录。"""
-        tools = self._task_ring_tools
-        if tools is None:
-            tools = tools_registry.ToolExecutor(
-                self._storage,
-                allowed_roots=getattr(self._tools, "_roots", None),
-                base=getattr(self._tools, "_base", None),
-                whitelist=task_runner_unit.AUTONOMOUS_TOOL_WHITELIST,
-                access_policy=getattr(self._tools, "_access_policy", None),
-            )
-            self._task_ring_tools = tools
-        return tools
-
-    async def _run_task_ring(self, event: Event, entry: dict, intention_ref: str,
-                             fire_dt, holiday_tables) -> None:
-        """llm 档任务执行环（接口契约）：受限 agent 循环 → 终态裁决 →
-        落账（message(proactive) / task_decision）→ 按 recur 重算（唯一合法
-        重算点的 llm 半边）。整体异常走降级链（错误与边界：永不静默）。"""
-        title = str(entry.get("title") or event.payload.get("text") or intention_ref)
-        instruction = str(entry.get("instruction") or "")
-        max_rounds = task_runner_unit.clamp_max_rounds(entry.get("max_rounds"))
-        llm = self._task_llm if self._task_llm is not None else self._llm
-        logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-            "受限任务执行环启动：{}（max_rounds={}，task_runner={}）",
-            title, max_rounds, "task_llm" if self._task_llm is not None else "chat 回落",
-        )
-        started = time.monotonic()
-        try:
-            outcome = await self._task_loop(
-                llm, event, title, instruction, max_rounds, fire_dt, holiday_tables,
-            )
-        except Exception as exc: # noqa: BLE001 — 整体异常 → 降级链（同型）
-            logger.bind(event_id=event.event_id, intention_ref=intention_ref).warning(
-                "任务执行环整体异常（机械降级，永不静默）：{!r}", exc,
-            )
-            outcome = {
-                "verdict": "degraded", "text": "", "reason": None,
-                "rounds_used": 0, "detail": f"执行环整体异常：{exc!r}",
-            }
-        duration_ms = round((time.monotonic() - started) * 1000, 1)
-        verdict = outcome["verdict"]
-        result_event: Event | None = None
-        if verdict == "message":
-            result_event = await self._push_task_message(intention_ref, outcome["text"])
-        elif verdict == "degraded":
-            result_event = await self._push_task_message(
-                intention_ref,
-                _TASK_DEGRADED_TEXT.format(title=title,
-                                           detail=outcome.get("detail") or "未知"),
-            )
-        # skip → 零推送（message/renderer 双面）
-        await self._append_task_decision(
-            intention_ref, verdict, outcome["rounds_used"],
-            str(event.payload.get("fire_at") or ""),
-            reason=outcome.get("reason"), summary=outcome.get("summary"),
-            model=str(getattr(llm, "model", "") or "unknown"),
-            max_rounds=max_rounds,
-            result_ref=result_event.event_id if result_event is not None else None,
-            triggered_at=event.ts, duration_ms=duration_ms,
-        )
-        await self._recalc_due(intention_ref, entry, fire_dt, holiday_tables)
-
-    async def _task_loop(self, llm, event: Event, title: str, instruction: str,
-                         max_rounds: int, fire_dt, holiday_tables) -> dict:
-        """受限任务环驱动器（复用有界 AgentRunner）：ctx 组装（任务
-        系统提示词 + 影子会话历史）→ chat（重试 1 次）→ 白名单工具轮或终态 →
-        达预算注入终态通告收尾。返回
-        {verdict, text, reason, summary, rounds_used, detail}。
-
-        与对话轮的差异全部经 Runner 入口参数注入：budget_unit=tool_rounds
-        （工具轮机械计数，max_rounds 钳制在前）、cap_hint=TASK_FINAL_NOTICE、
-        persist_reply=False（任务环不落 assistant chat 轮，MESSAGE/降级推送归
-        _run_task_ring）、只读白名单 executor。Runner 本身不读信箱、不扫事件流、
-        不做渠道路由，任务模式同样成立。"""
-        holidays, workdays = holiday_tables or (frozenset(), frozenset())
-        system = task_runner_unit.render_task_system_prompt(
-            title, instruction, fire_dt, holidays, workdays,
-        )
-        tools = self._task_tools()
-        schemas = [
-            schema for schema in (tools.render_schemas() or [])
-            if str(getattr(schema, "name", "") or "")
-            in task_runner_unit.AUTONOMOUS_TOOL_WHITELIST
-        ]
-        # 影子会话（对话轮同机制）：ask 事件先入影子，工具往返按流序补入——
-        # result 回传通道 = 影子历史（降级回执回传模型的信息基础）。
-        shadow = folded.FoldedSession(session_id=None)
-        shadow.apply(new_event("message", None, role="user",
-                               content=f"（定时任务触发：{title}）", channel="terminal"))
-        applied = 0
-
-        def context_factory(tool_events):
-            """Runner 每轮以累计工具事件组装 ctx；影子按事件流序增量补入。"""
-            nonlocal applied
-            while applied < len(tool_events):
-                shadow.apply(tool_events[applied])
-                applied += 1
-            return SemanticContext(
-                system=system,
-                history=shadow.history_budget(HISTORY_BUDGET_TOKENS),
-                injected=[],
-                tools=schemas,
-                current=None,  # ask 已在影子历史（回传轮不重渲染当前消息）
-            )
-
-        runner = AgentRunner(
-            self._storage,
-            llm,
-            self._builder,
-            tools,
-            budget=max_rounds,
-            budget_unit="tool_rounds",
-            cap_hint=task_runner_unit.TASK_FINAL_NOTICE,
-            cap_fallback_text=None,
-            persist_reply=False,
-            context_factory=context_factory,
-            max_chat_attempts=_TASK_CHAT_ATTEMPTS,
-        )
-        async for _chunk in runner.run(event):
-            pass
-
-        result = runner.result
-        rounds_used = result.rounds_used
-        if result.state == "failed":
-            failure = getattr(result, "failure", None)
-            if llm_health.is_channel_error(failure):
-                detail = f"{failure.info.label}（{failure.error_code}）"
-            else:
-                detail = (f"task_runner 模型调用失败（已重试 "
-                          f"{_TASK_CHAT_ATTEMPTS - 1} 次）")
-            return {
-                "verdict": "degraded", "text": "", "reason": None,
-                "rounds_used": rounds_used, "detail": detail,
-            }
-        if result.state != "completed":
-            return {
-                "verdict": "degraded", "text": "", "reason": None,
-                "rounds_used": rounds_used,
-                "detail": f"任务执行环未完成（state={result.state}）",
-            }
-        terminal = task_runner_unit.parse_task_terminal(result.content)
-        if terminal is None:
-            # 收尾轮仍无合法终态形态（含仍要工具/空输出）→ 机械降级，永不静默
-            return {
-                "verdict": "degraded", "text": "", "reason": None,
-                "rounds_used": rounds_used,
-                "detail": "预算已用尽且收尾轮未产出合法终态（SKIP/MESSAGE）",
-            }
-        verdict, payload_text = terminal
-        return {
-            "verdict": verdict, "text": payload_text,
-            "reason": payload_text if verdict == "skip" else None,
-            "summary": None if verdict == "skip" else payload_text[:200],
-            "rounds_used": rounds_used,
-        }
-
-    async def _push_task_message(self, intention_ref: str, content: str) -> Event:
-        """任务环 MESSAGE/降级消息推送：proactive 消息只携带 intention_ref。"""
-        llm = self._task_llm if self._task_llm is not None else self._llm
-        model = str(getattr(llm, "model", "") or "unknown")
-        message_event = new_event(
-            "message",
-            None,
-            role="assistant",
-            content=content,
-            model=model,
-            channel="terminal",
-            proactive=True,
-            intention_ref=intention_ref,
-        )
-        await self._storage.append(message_event)  # 先落盘（事件流事实）
-        self._round_anchors[None] = message_event.event_id
-        self._proactive_fold.apply(message_event)
-        await self._render_proactive(content, intention_ref)
-        logger.bind(event_id=message_event.event_id, intention_ref=intention_ref).info(
-            "任务环推送（proactive，session=None）：{}", content,
-        )
-        return message_event
+        """任务执行环的自主白名单执行器（委托 TaskRing，懒建单例保留）。"""
+        return self.task_ring.tools()
 
     # ----------------------------------------------------- 对话接力交付
 
-    async def _claim_pending_deliveries(self, session_id: str | None) -> list:
-        service = getattr(self, "task_service", None)
-        if service is None:
-            return []
-        claimed = []
-        for record in service.list_session(session_id):
-            if not record.terminal or record.delivery_state != "pending":
-                continue
-            if service.claim_delivery(record.task_id):
-                claimed.append(service.get(record.task_id))
-        return claimed
-
-    @staticmethod
-    def _inject_deliveries(ctx, records: list) -> None:
-        if not records:
-            return
-        chunks = []
-        for record in records:
-            body = {
-                "task_id": record.task_id,
-                "state": record.state,
-                "task_card": record.task_card,
-                "result": record.result,
-                "error": record.error,
-            }
-            chunks.append(SimpleNamespace(
-                content=json.dumps(body, ensure_ascii=False),
-                metadata={"source": "task_result", "task_id": record.task_id},
-            ))
-        ctx.injected = list(getattr(ctx, "injected", []) or []) + chunks
-        ctx.system = (
-            f"{ctx.system}\n\n【系统指令】本轮有待交付任务结果。结合最新对话决定如何表达；"
-            "呈现结果后对对应任务调用 resolve_delivery(decision='present')；"
-            "结果已过期或无需再提时调用 resolve_delivery(decision='suppress', reason=...)。"
-            "可以只处理交付而保持沉默。每个注入任务都要明确决策，不要复述固定模板。"
-        )
-
-    async def _settle_deliveries(
-        self, records: list, tool_events: list, reply: Event | None, *, completed: bool,
-    ) -> None:
-        if not records:
-            return
-        service = getattr(self, "task_service", None)
-        if service is None:
-            return
-        results = {
-            str(event.payload.get("call_id")): event
-            for event in tool_events if event.type == "tool_result"
-        }
-        resolved: set[str] = set()
-        if completed:
-            for call in tool_events:
-                if call.type != "tool_call" or call.payload.get("tool_name") != "resolve_delivery":
-                    continue
-                result = results.get(str(call.payload.get("call_id")))
-                if result is None or not result.payload.get("ok"):
-                    continue
-                try:
-                    decision = json.loads(result.payload.get("result") or "{}")
-                except ValueError:
-                    continue
-                task_id = str(decision.get("task_id") or "")
-                if task_id not in {record.task_id for record in records}:
-                    continue
-                current = service.get(task_id)
-                if current is None:
-                    continue
-                action = decision.get("decision")
-                if action == "present" and reply is not None and reply.payload.get("content"):
-                    updated = await service.transition(
-                        task_id, current.state, delivery_state="delivered",
-                        result_ref=reply.event_id,
-                    )
-                    self._apply_task_projection(updated)
-                    resolved.add(task_id)
-                elif action == "suppress":
-                    updated = await service.transition(
-                        task_id, current.state, delivery_state="suppressed",
-                    )
-                    self._apply_task_projection(updated)
-                    resolved.add(task_id)
-        for record in records:
-            if record.task_id not in resolved:
-                service.reset_delivery(record.task_id)
-
-    def _apply_task_projection(self, record) -> None:
-        if record is None:
-            return
-        session = self._folded.get(record.session_id or "")
-        if session is None:
-            return
-        session.apply(new_event(
-            "background_task", record.session_id,
-            task_id=record.task_id, state=record.state,
-            delivery_state=record.delivery_state, result_ref=record.result_ref,
-        ))
-
-    def _task_delivery_events(self):
-        root = getattr(self._storage, "root", None)
-        if root is not None and Path(root).exists():
-            try:
-                yield from iter_events(Path(root))
-                return
-            except Exception as exc:  # noqa: BLE001 — 读面故障按内存事件兜底
-                logger.warning("后台任务交付去重扫描失败（回退进程内事件）：{!r}", exc)
-        for event in getattr(self._storage, "events", []) or []:
-            yield event
-
     def background_task_delivered(self, task_id: str) -> bool:
-        """只对账已有 present 决策的回复；未决策可见文本不关闭待交付。"""
-        from src.kernel.background_tasks import BackgroundTaskService
-
-        delivered = BackgroundTaskService.delivered_task_ids(
-            list(self._task_delivery_events())
-        )
-        return task_id in delivered
+        """后台任务是否已有 present 决策（委托 DeliveryRing）。"""
+        return self.delivery.delivered(task_id)
 
     async def deliver_background_task(self, task) -> Event | None:
-        """沉默交付与用户轮共用会话锁，避免同会话两次生成交错。"""
-        session_id = getattr(task, "session_id", None)
-        key = session_id or ""
-        lock = self._session_locks.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._session_locks[key] = lock
-        async with lock:
-            return await self._deliver_background_task_locked(task)
+        """沉默交付入口（委托 DeliveryRing；与用户轮共用会话锁）。"""
+        return await self.delivery.deliver(task)
 
-    async def _deliver_background_task_locked(self, task) -> Event | None:
-        """沉默超时后的主对话交付轮；原材料由主模型决定呈现或丢弃。"""
-        task_id = str(getattr(task, "task_id", "") or "")
-        if not task_id or not getattr(task, "terminal", False):
-            return None
-        if self.background_task_delivered(task_id):
-            return None
-        service = getattr(self, "task_service", None)
-        if service is None:
-            return None
-        records = [task]
-        for record in await self._claim_pending_deliveries(task.session_id):
-            if record.task_id != task_id:
-                records.append(record)
-        session_id = task.session_id
-        key = session_id or ""
-        session = self._folded.get(key)
-        if session is None:
-            session = folded.FoldedSession(session_id=session_id)
-            self._folded[key] = session
-        history_view = self._ctx_history_view(session)
-        event = new_event(
-            "message", session_id, role="user", content="", channel="web",
-            task_ref=task_id,
-        )
-        # 工具轮的 ctx 视图（影子会话，同主对话轮）：继承历史视图的条目与摘要，已执行的
-        # 直调工具往返（账本、对话原文回忆、知识库检索）按流序补入——结果回传同一个模型的通道 = 影子
-        # 历史。没有它，后续每一轮拿到的 ctx 都和首轮相同，模型看不到结果就重复调用，
-        # 账本写入会重复执行。触发事件是空正文的合成消息，不入影子（没有「当前问题」）。
-        shadow = folded.FoldedSession(session_id=session_id)
-        shadow.messages.extend(history_view.messages)
-        shadow.summary = session.summary
-
-        def context_factory(tool_events):
-            ctx = self._builder.build(
-                shadow if tool_events else history_view, event, with_current=False)
-            ctx.current = None
-            ctx.current_vision_guard_flag = False
-            return ctx
-
-        async def prepare_context(ctx):
-            self._inject_deliveries(ctx, records)
-            await self._guard_scan_chunks(ctx)
-
-        async def on_tool_round(call_event, result_event):
-            # 交付轮的工具事件带 task_ref，折叠态不为它建历史条目：影子里 apply 去掉
-            # task_ref 的副本（落盘事件不受影响）。注入检测点②同主对话轮：flag 副本只进
-            # 回传视图。交付轮不刷新待办视图。
-            shadow.apply(_without_task_ref(call_event))
-            shadow.apply(_without_task_ref(await self._guard_scan_tool_result(result_event)))
-
-        reply_extra = {"task_ref": task_id, "task_state": task.state}
-        runner = AgentRunner(
-            self._storage,
-            self._llm,
-            self._builder,
-            self._dialogue_tools,
-            budget=_MAX_TOOL_CALLS_PER_TURN,
-            stop_after_tools=True,
-            continue_tool_names=_DIRECT_TOOL_NAMES,
-            allow_silent=True,
-            # 交付轮没有用户在等回答：撞上工具上限又没有任何已展示文本时静默收尾（任务回到
-            # 待交付，下次再交付），不落「已达上限」系统提示；对话轮仍保留兜底。
-            cap_fallback_text=None,
-            accumulate_rounds=True,
-            reply_extra=reply_extra,
-            context_factory=context_factory,
-            hooks=RunHooks(prepare_context=prepare_context, on_tool_round=on_tool_round),
-        )
-        consumer = self.renderer_registry.get("web")
-        async for chunk in runner.run(event):
-            self._annotate(chunk, "web", session_id)
-            await self._render_via(consumer, chunk)
-        reply = runner.result.reply
-        await self._settle_deliveries(
-            records, runner.tool_events, reply,
-            completed=runner.result.state == "completed",
-        )
-        if reply is None:
-            return None
-        if runner.result.partial_reply is not None:
-            # 后一轮零产出失败：未完成回复先入折叠态，错误提示随后（同对话轮）；交付按
-            # 上面的 completed=False 结算，任务回到待交付
-            session.apply(runner.result.partial_reply)
-        session.apply(reply)
-        self._round_anchors[session_id] = reply.event_id
-        try:
-            await self._flush_via(consumer, session_id)
-        except Exception as exc:  # noqa: BLE001 — 投递检查点失败不撤销已落账事实
-            logger.bind(task_id=task_id, session_id=session_id).warning(
-                "接力交付渠道冲刷失败（消息已落账）：{!r}", exc)
-        return reply
-
-    async def deliver_proactive(self, content: str, *, model: str, decision_ref: str) -> Event:
-        """主动性编排投递面（复用既有消息族与渠道面）：
-        message(proactive=True, decision_ref=放行决策 event_id) 落账 → proactive
-        折叠态 → 全渠渲染广播（_render_proactive，/ 同面——每渠道独立
-        投递与回执）。不带 intention_ref：编排消息不是提醒消费凭证
-        （replay.proactive_refs 据 decision_ref 排除，悬空提醒补发不被误伤）。
-        判定/造句归调用方（装配根注入的 proactive 编排），本方法只落账与投递。"""
-        message_event = new_event(
-            "message",
-            None,
-            role="assistant",
-            content=content,
-            model=model,
-            channel="terminal",
-            proactive=True,
-            decision_ref=decision_ref,
-        )
-        await self._storage.append(message_event)  # 先落盘（事件流事实）
-        self._round_anchors[None] = message_event.event_id
-        self._proactive_fold.apply(message_event)
-        await self._render_proactive(content, None)
-        logger.bind(event_id=message_event.event_id, decision_ref=decision_ref).info(
-            "主动性编排推送（proactive，session=None）：{}", content,
-        )
-        return message_event
-
-    async def _append_task_decision(self, intention_ref: str, verdict: str,
-                                    rounds_used: int, fire_at: str,
-                                    reason=None, summary=None, *, model=None,
-                                    max_rounds=None, result_ref=None,
-                                    triggered_at=None, duration_ms=None) -> None:
-        """task_decision 落账（llm 档执行裁决的留痕面；幂等键 = (intention_ref,
-        fire_at)——落账即入进程内台账，二次消费前置短路的 依据）。
-
-         观测面追加可选键：model / max_rounds / result_ref / triggered_at /
-        duration_ms（供 /monitor/tasks 读面展示真实模型与预算；不携带 prompt、
-        instruction、context 等私有输入）。"""
-        payload: dict = {
-            "intention_ref": intention_ref,
-            "verdict": verdict,
-            "rounds_used": rounds_used,
-            "fire_at": fire_at,
-        }
-        if reason:
-            payload["reason"] = reason
-        if summary:
-            payload["summary"] = summary
-        if model:
-            payload["model"] = model
-        if max_rounds is not None:
-            payload["max_rounds"] = max_rounds
-        if result_ref:
-            payload["result_ref"] = result_ref
-        if triggered_at:
-            payload["triggered_at"] = triggered_at
-        if duration_ms is not None:
-            payload["duration_ms"] = duration_ms
-        decision = new_event("task_decision", None, **payload)
-        await self._storage.append(decision)
-        self._task_decision_keys.add((intention_ref, fire_at))
-        logger.bind(event_id=decision.event_id, intention_ref=intention_ref).info(
-            "task_decision 已落账：verdict={} rounds_used={} fire_at={}",
-            verdict, rounds_used, fire_at,
-        )
-
-    async def _recalc_due(self, intention_ref, entry, fire_dt, holiday_tables) -> None:
-        """recur 重算落账（唯一合法重算点——append intention_updated
-        (due_at=下一 occurrence)，零直接改视图文件）。幂等防线：条目 due_at 已
-        晚于本次 fire_at = 已推进（重算重复执行零双推进）；非法规则
-        （创建闸已拦）→ 不重算不猜。"""
-        recur = (entry or {}).get("recur")
-        if not recur or fire_dt is None:
-            return
-        current_due = _parse_aware((entry or {}).get("due_at"))
-        if current_due is not None and current_due > fire_dt:
-            return  # 已推进（幂等：视图 due 晚于本次触发 = 重算已完成）
-        holidays, workdays = holiday_tables or (frozenset(), frozenset())
-        nxt = recurrence_unit.next_occurrence(
-            recur, fire_dt, holidays=holidays, workdays=workdays,
-        )
-        if nxt is None:
-            logger.warning("recur 规则非法，重算跳过（不猜不补）：ref={} recur={!r}",
-                           intention_ref, recur)
-            return
-        base = new_event(
-            "intention_updated",
-            None,
-            intention_id=intention_ref,
-            changes={"due_at": nxt.isoformat()},
-        )
-        # 因果单调 ts（关键决策）：重算是触发事实的直接后继——事件逻辑
-        # 时刻取 max(墙钟, fire_at)，保证重放序恒落在其修订的意图/提醒之后
-        # （视图消费 updated 时条目必已在场，悬空引用不可能因 ts 倒挂产生；
-        # 生产态 fire_at ≤ 墙钟，此取值 ≡ 墙钟，零行为差）。
-        now_dt = datetime.now(ZoneInfo("Asia/Shanghai"))
-        ts_dt = fire_dt if fire_dt > now_dt else now_dt
-        updated = Event(
-            event_id=base.event_id,
-            ts=ts_dt.isoformat(),
-            version=base.version,
-            type=base.type,
-            session_id=base.session_id,
-            payload=base.payload,
-        )
-        await self._storage.append(updated)
-        logger.bind(event_id=updated.event_id, intention_ref=intention_ref).info(
-            "定时任务重算落账：due_at → {}（recur={}，下一 occurrence）",
-            nxt.isoformat(), recur,
-        )
-        self._refresh_intention_view()  # 投影接线：重算即刷新（fired 重武装随之生效）
-
-    def _scan_task_decision_keys(self, root: Path) -> set[tuple[str, str]]:
-        """T0 扫描 task_decision 幂等台账（recover 时点——扫描只属于启动时刻，
-        口径；运行期增量归 _append_task_decision）。"""
-        keys: set[tuple[str, str]] = set()
-        for scanned in iter_events(root):
-            if scanned.type != "task_decision":
-                continue
-            ref = scanned.payload.get("intention_ref")
-            if isinstance(ref, str) and ref:
-                keys.add((ref, str(scanned.payload.get("fire_at") or "")))
-        return keys
+    async def deliver_proactive(self, content: str, *, model: str,
+                                decision_ref: str) -> Event:
+        """主动性编排投递入口（委托 ProactiveConsumer → Publisher 唯一出口）。"""
+        return await self.proactive.deliver(
+            content, model=model, decision_ref=decision_ref)
 
     # --------------------------------------------------------- 消息处理全环
 
@@ -1995,7 +1041,7 @@ class Kernel:
         # 注入检测点③（vision 转写文本）：一次扫描轮内复用
         vision_guard_flag = await self._guard_scan_vision_transcript(event)
         turn_state: dict = {"citations": []}
-        turn_state["deliveries"] = await self._claim_pending_deliveries(sid)
+        turn_state["deliveries"] = await self.delivery.claim_pending(sid)
 
         def context_factory(tool_events):
             ctx = (
@@ -2007,13 +1053,13 @@ class Kernel:
             return ctx
 
         async def prepare_context(ctx):
-            self._inject_deliveries(ctx, turn_state["deliveries"])
+            self.delivery.inject_deliveries(ctx, turn_state["deliveries"])
             # 注入检测点① + 引用生成（编排权在 kernel，runner 只调用）
             await self._guard_scan_chunks(ctx)
             turn_state["citations"] = self._build_turn_citations(ctx)
 
         def transform_chunk(chunk):
-            self._attach_citations(chunk, turn_state["citations"])
+            self._sink.attach_citations(chunk, turn_state["citations"])
 
         async def on_tool_round(call_event, result_event):
             shadow.apply(call_event)
@@ -2058,7 +1104,7 @@ class Kernel:
             # 停止/流中断是用户可见终态（不是 completed）；但若本轮已产出非空文本，
             # AgentRunner 已把它按「未完成回复」落账（incomplete=True），reply 非 None——
             # 落账口径与完成轮一致，折入共享尾段。
-            await self._settle_deliveries(
+            await self.delivery.settle_deliveries(
                 turn_state["deliveries"], runner.tool_events, reply, completed=False,
             )
             if reply is None:
@@ -2073,7 +1119,7 @@ class Kernel:
                 return
             # 落到下面的共享尾段：按完成轮同款顺序折入 user/工具/reply，置回执锚点。
         else:
-            await self._settle_deliveries(
+            await self.delivery.settle_deliveries(
                 turn_state["deliveries"], runner.tool_events, reply,
                 completed=result_state == "completed",
             )
@@ -2444,42 +1490,6 @@ class Kernel:
         except Exception as exc:  # noqa: BLE001 — 可丢投影不阻断对话
             logger.warning("视图刷新失败（降级，下次事件/重启自愈）：{}", exc)
 
-    async def _run_tool_call(self, call, event: Event) -> tuple[Event, Event]:
-        """单次工具调用边界（序列）：call 半条落盘 → tools.execute → result。
-
-        call_id 归一：请求自带合法 call_ 前缀 ID 则沿用（真实 provider 面），
-        否则边界生成（前缀规范， 配对键）。args 归一：dict
-        直用；字符串（OpenAI wire 形态的 arguments JSON）解析；解析失败降级
-        原文（错误进 result，不中断循环）。intention_id 注入经
-        tools.prepare_args 在半条落盘**前**完成。
-        """
-        tool_name = str(
-            getattr(call, "tool_name", None) or getattr(call, "name", "") or ""
-        )
-        call_id = getattr(call, "call_id", None)
-        if not (isinstance(call_id, str) and call_id.startswith("call_")):
-            call_id = new_call_id()
-        final_args = self._tools.prepare_args(tool_name, self._normalize_args(call))
-        call_event = new_event(
-            "tool_call",
-            event.session_id,
-            call_id=call_id,
-            tool_name=tool_name,
-            args=final_args,
-            turn_ref=event.event_id,
-            execution_ref=getattr(self, '_execution_refs', {}).get(event.event_id),
-        )
-        await self._storage.append(call_event) # 半条先落盘（崩溃可见， 悬空面）
-        result_event = await self._tools.execute(
-            call_id=call_id,
-            tool_name=tool_name,
-            args=final_args,
-            session_id=event.session_id,
-            turn_ref=event.event_id,
-            execution_ref=getattr(self, '_execution_refs', {}).get(event.event_id),
-        )
-        return call_event, result_event
-
     @staticmethod
     def _normalize_args(call) -> dict:
         """工具调用 args 归一（委托 agent_runner，保留既有静态读点）。"""
@@ -2527,7 +1537,9 @@ class Kernel:
         scanner, since = self._resume_scanner(root)  # 快照水合或 None（全量回退）
         scan = replay_unit.scan_replay(root, since=since, scanner=scanner)
 
-        self._folded = scan.folded_states
+        # 原地替换（不重绑）：交付面持有同一 dict 引用，重绑会让它继续读旧表。
+        self._folded.clear()
+        self._folded.update(scan.folded_states)
         # 未决轮身份入 ctx 隔离集（缝合面）：折叠态 fold-at-open 全量保留
         # 未决轮条目（快照等价锚），ctx 历史按 隔离——未决轮条目对认知环
         # 不可见，轮完成（收尾/错误落账）出集归位。集合跟"轮状态"走，与重入队
@@ -2537,9 +1549,8 @@ class Kernel:
                 self._open_round_events.add(open_event.event_id)
 
         # task_decision 幂等台账预填（扫描只属于启动时刻——运行期增量
-        # 归 _append_task_decision；_dangling_reminders 的消费判定与运行期
-        # 短路共用同一键集）。
-        self._task_decision_keys = self._scan_task_decision_keys(root)
+        # 归 TaskRing.append_decision；迟到补发判定与运行期短路共用同一键集）。
+        self.task_ring.load_decision_keys(root)
 
         from src.kernel import executions
         from src.storage import runs as runs_unit
@@ -2587,7 +1598,8 @@ class Kernel:
             await self._queue.put(event)
         # 4'：悬空提醒重新入队（迟到标注随载荷；补发走 handle_proactive 消费闭环）
         late_reminders = [
-            event for event in self._dangling_reminders(scan.reminders, scan.proactive_refs)
+            event for event in self.task_ring.dangling_reminders(
+                scan.reminders, scan.proactive_refs)
             if event.event_id not in self._requeued
         ]
         if late_reminders:
@@ -2621,40 +1633,3 @@ class Kernel:
             snapshot["last_applied"]["line"],
         )
         return scanner, since
-
-    # ----------------------------------------------------- 启动补跑
-
-    def _dangling_reminders(self, reminders, proactive_refs) -> list[Event]:
-        """recover 4' 判定：过期（fire_at ≤ 当下）且未消费（其后无同 intention_ref 的
-        proactive）→ 迟到补发队列。事件身份/载荷原样 + late=True 标注（同
-        event_id 保 _handled 去重——recover 与 run 步的二次扫描不双发）。
-
-         扩展：intention 提醒的 llm 档消费 = task_decision（skip 无
-        proactive 留痕）——(intention_ref, fire_at) 幂等键命中即视为已消费
-        （悬空提醒补发不误伤 skip 终态，「上周三为什么没叫我」可回溯不污染）。"""
-        now = datetime.now(ZoneInfo("Asia/Shanghai"))
-        late: list[Event] = []
-        for position, event in reminders:
-            fire_at = _parse_aware(event.payload.get("fire_at"))
-            if fire_at is None or fire_at > now:
-                continue  # 未到期（「已过期」条件失守即跳过——双边界之一）
-            intention_ref = event.payload.get("intention_ref")
-            if isinstance(intention_ref, str) and intention_ref:
-                fire_key = str(event.payload.get("fire_at") or "")
-                if (intention_ref, fire_key) in self._task_decision_keys:
-                    continue # llm 档已裁决（决策即消费凭证——recover 面）
-            ref_key = str(intention_ref or "")
-            if any(ref == ref_key and later > position
-                   for later, ref in proactive_refs):
-                continue  # 已消费（「无后续 proactive」条件失守——双边界之二）
-            late.append(
-                Event(
-                    event_id=event.event_id,
-                    ts=event.ts,
-                    version=event.version,
-                    type=event.type,
-                    session_id=event.session_id,
-                    payload={**event.payload, "late": True},
-                )
-            )
-        return late
