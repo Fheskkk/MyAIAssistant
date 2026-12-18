@@ -412,11 +412,39 @@ export async function refreshActiveProfileIdentity(): Promise<string> {
 
 export type ProbeResult = 'connected' | 'auth-failed' | 'unreachable'
 
-/** 测试指定档案连接：GET /config（2xx/401/其余），不切换当前档案。 */
-export async function probeProfile(profileId: string): Promise<ProbeResult> {
+/** 连接测试结果：result 之外带上 HTTP 状态与原因（只含状态/服务端文案，不含令牌）。 */
+export interface ProbeReport {
+  result: ProbeResult
+  /** 有 HTTP 响应时的状态码；纯网络错误时缺席。 */
+  status?: number
+  /** 可读原因：服务端 error/detail 或网络错误；成功时为后端标识补充。 */
+  reason?: string
+}
+
+async function readProbeReason(response: Response): Promise<string> {
+  try {
+    const text = (await response.text()).slice(0, 300)
+    if (!text) return ''
+    try {
+      const body = JSON.parse(text) as { detail?: unknown; error?: unknown }
+      for (const value of [body?.detail, body?.error]) {
+        if (typeof value === 'string' && value.trim()) return value.trim()
+      }
+    } catch {
+      /* 非 JSON 体：原样截断返回，便于用户判断（如网关 HTML） */
+    }
+    return text.trim()
+  } catch {
+    return ''
+  }
+}
+
+/** 测试指定档案连接：GET /config（2xx/401/其余），不切换当前档案。
+ *  返回 result + HTTP 状态 + 原因，设置页据此显示「成功/失败原因」。 */
+export async function probeProfile(profileId: string): Promise<ProbeReport> {
   await ensureConnectionProfiles()
   const profile = profiles.value.find((item) => item.id === profileId)
-  if (!profile) return 'unreachable'
+  if (!profile) return { result: 'unreachable', reason: '连接档案不存在（可能已被删除）' }
   const token = await tokenForProfile(profileId)
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = `Bearer ${token}`
@@ -424,11 +452,20 @@ export async function probeProfile(profileId: string): Promise<ProbeResult> {
     const response = await fetch(joinUrl(profile.base_url, 'config'), {
       headers: Object.keys(headers).length ? headers : undefined,
     })
-    if (response.ok) return 'connected'
-    if (response.status === 401) return 'auth-failed'
-    return 'unreachable'
-  } catch {
-    return 'unreachable'
+    if (response.ok) return { result: 'connected', status: response.status }
+    const reason = await readProbeReason(response)
+    return {
+      result: response.status === 401 ? 'auth-failed' : 'unreachable',
+      status: response.status,
+      reason: reason || undefined,
+    }
+  } catch (error) {
+    return {
+      result: 'unreachable',
+      reason: error instanceof Error && error.message
+        ? `网络错误：${error.message}`
+        : '网络错误：无法建立连接',
+    }
   }
 }
 

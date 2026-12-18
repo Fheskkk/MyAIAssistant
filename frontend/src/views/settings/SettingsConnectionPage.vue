@@ -14,7 +14,7 @@ import {
   switchProfile,
   updateProfile,
 } from '../../stores/connection'
-import type { ConnectionProfile, ProbeResult } from '../../stores/connection'
+import type { ConnectionProfile, ProbeReport } from '../../stores/connection'
 import {
   clearResourceCache,
   formatResourceBytes,
@@ -216,19 +216,28 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
+/** 把连接测试报告转成用户能看懂的一句话（成功也说明依据，失败带原因）。 */
+function describeProbe(report: ProbeReport): string {
+  const status = report.status ? `HTTP ${report.status}` : ''
+  if (report.result === 'connected') {
+    return status ? `已连接：后端服务可达（${status}）` : '已连接：后端服务可达'
+  }
+  if (report.result === 'auth-failed') {
+    return `令牌错误（${status || 'HTTP 401'}）：请检查访问令牌`
+      + (report.reason ? `；服务端说明：${report.reason}` : '')
+  }
+  const reason = report.reason || '请检查网络与服务器地址'
+  return status ? `后端返回错误（${status}）：${reason}` : `后端不可达：${reason}`
+}
+
 async function onProbe(profile: ConnectionProfile): Promise<void> {
   busyId.value = profile.id
   probeTarget.value = profile.id
   probeText.value = '检测中…'
   try {
-    const result: ProbeResult = await probeProfile(profile.id)
-    probeText.value = result === 'connected'
-      ? '已连接：后端服务可达'
-      : result === 'auth-failed'
-        ? '令牌错误（HTTP 401）：请检查访问令牌'
-        : '后端不可达：请检查网络与服务器地址'
-  } catch {
-    probeText.value = '后端不可达：请检查网络与服务器地址'
+    probeText.value = describeProbe(await probeProfile(profile.id))
+  } catch (error) {
+    probeText.value = `检测失败：${error instanceof Error ? error.message : '未知错误'}`
   } finally {
     busyId.value = ''
   }
@@ -269,7 +278,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="settings-page-body">
+  <div class="settings-page-body settings-board">
     <section class="settings-card settings-section">
       <div class="sec-head">
         <div class="sec-title">连接档案<span class="sec-sub">桌面客户端 ↔ 多个常驻后端</span></div>

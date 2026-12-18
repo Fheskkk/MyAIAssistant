@@ -331,8 +331,8 @@ onUnmounted(unsubscribeRefineStatus)
 
 <template>
   <div class="settings-page-body monitor-page" data-testid="monitor-page">
-    <div class="settings-section">
-      <div class="flex items-center justify-between mb-3">
+    <div class="settings-board">
+      <div class="flex items-center justify-between mb-3 settings-board-head">
         <div class="text-xs text-slate-500">这里都是本机的真实运行数据（只读）：提炼状态自动同步，其余点「刷新」更新。</div>
         <button
           type="button"
@@ -492,7 +492,7 @@ onUnmounted(unsubscribeRefineStatus)
       </section>
 
       <!-- ── 定时任务最近运行（原观测看板块，A7 并入） ── -->
-      <section class="memory-card mb-3" data-testid="tasks-section">
+      <section class="memory-card mb-3 settings-card--wide settings-card--last" data-testid="tasks-section">
         <div class="text-sm font-semibold text-slate-200 mb-2">定时任务最近运行</div>
         <ErrorBanner :message="tk.error" />
         <div v-if="tk.loading && !tk.data" class="loading-skeleton" data-testid="tasks-loading" aria-hidden="true">

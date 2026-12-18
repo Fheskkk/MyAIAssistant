@@ -284,7 +284,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="settings-page-body">
+  <div class="settings-page-body settings-board">
     <section class="settings-card settings-section">
       <div class="sec-head"><div class="sec-title">主题偏好<span class="sec-sub">三态 · 存本机偏好，切换即时生效</span></div></div>
       <div class="theme-cards" role="radiogroup" aria-label="主题偏好" data-testid="theme-pref-options">
@@ -308,9 +308,12 @@ onBeforeUnmount(() => {
     </section>
 
     <SettingsBrandAvatarCard />
-    <SettingsBrandNamesCard />
+    <SettingsBrandNamesCard class="settings-card--wide" />
 
-    <section class="settings-card settings-section" data-testid="companion-avatars">
+    <section
+      class="settings-card settings-section settings-card--wide settings-card--last"
+      data-testid="companion-avatars"
+    >
       <div class="sec-head">
         <div class="sec-title">形象<span class="sec-sub">来自当前后端 avatars/ 目录 · 切换无需重启</span></div>
         <div class="avatar-actions">
@@ -457,7 +460,7 @@ onBeforeUnmount(() => {
 
     <section
       v-if="overlayVisibilityAvailable"
-      class="settings-card settings-section"
+      class="settings-card settings-section settings-card--wide"
       data-testid="app-icon-settings"
     >
       <div class="sec-head">

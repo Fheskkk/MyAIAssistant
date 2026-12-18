@@ -125,7 +125,7 @@ onUnmounted(stopTokenNoticeTimers)
 </script>
 
 <template>
-  <div class="settings-page-body">
+  <div class="settings-page-body settings-board">
     <section class="settings-card settings-section">
       <div class="sec-head"><div class="sec-title">语音<span class="sec-sub">本机播放偏好</span></div></div>
       <div class="row-toggle">

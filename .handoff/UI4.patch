@@ -1,0 +1,468 @@
+diff --git a/docs/changelogs/pc.md b/docs/changelogs/pc.md
+index cd5482b..7b17fa5 100644
+--- a/docs/changelogs/pc.md
++++ b/docs/changelogs/pc.md
+@@ -2,6 +2,12 @@
+ 
+ ## 未发布（0.10.0 之后）
+ 
++* 变更内容（UI4）：设置页内容区改为「两列卡片板」——常规、外观、监测、连接四页的卡片在 1440/1280 宽度下并排、≤1180px 自动单列；表格、形象墙等大卡片横跨两列。页面最大宽度 920 → 1180，减少宽屏右侧空白。模型设置页保留自己的二级导航与「列表 + 详情」两栏，不套第二层卡片板。
++* 变更内容（UI4）：连接测试结果改为可解释——成功显示「已连接：后端服务可达（HTTP 200）」；令牌错误显示 HTTP 401 与服务端说明；其他失败显示「后端返回错误（HTTP 状态）：服务端 detail」或「后端不可达：网络错误」。`probeProfile` 返回值从枚举扩展为 `{result, status, reason}`，不改变探测端点 `GET /config`。
++* 变更内容（UI4）：设置各页签的能力逐项保留（渠道增删改测、渠道内模型、用途两级下拉、顶栏渠道分组、语音渠道、向量空间、重排、MCP、监测九块、连接档案与令牌、主题/头像/名称/形象/APP 图标、语音自动播放、更新与令牌）。覆盖表见 `docs/design/settings-coverage.md`，本批零删除。
++* 是否不兼容：否。只改桌面布局与连接测试文案；HTTP 契约、配置字段与数据源不变，服务端无需改动。
++* 用户操作：无需操作。窄窗（940）下设置页为单列，卡片内容与按钮不会被裁切；模型设置页在窄窗下仍保留二级导航。
++
+ * 变更内容（UI3）：记忆页改为「数字卡 + 资料表格」——顶部五张数字卡：对话原文条数（`GET /recall/status` 的 `conversation_index.messages`，附切块/向量与「有新消息待处理」）、知识文档（已入库）件数（只统计已就绪资料，索引失败的不计入，避免与资料表条数对不上）、片段/向量数、待补/失败数（逐库 `index` 汇总，口径不含日记与图库）、存储占用（知识资料原件大小 + 图库在架与最近删除）。接口不可用或字段缺席一律显示「状态不可用」，不用 0 冒充；只有一部分来源失败时显示「部分数据暂时不可用」横幅并可重试，全部失败时给出整页失败态与重试。
+ * 变更内容（UI3）：知识资料改为表格——列：文件名、所属库、类型、大小、更新时间、索引状态（附 chunk 段数）；支持按库筛选；内置日记与图库条目永不进表；超过 50 条只显示前 50 条并写明「共 N 条」，可继续展开；空、加载中、失败可重试、部分失败（有资料处理失败）、无筛选结果五种状态都有明确文案，不用假数据。窗口收窄（940/1024）时操作列按钮自动换行、表格容器可横向滚动兜底，操作按钮不会被裁切；表头与内容列宽一致。
+ * 变更内容（UI3）：表尾的更新时间说明只在资料确实缺 `updated_at` 时出现（旧的「服务端暂未返回该字段」固定文案已移除），连新服务端时不再前后矛盾。
+diff --git a/docs/design/settings-coverage.md b/docs/design/settings-coverage.md
+new file mode 100644
+index 0000000..9dac0b1
+--- /dev/null
++++ b/docs/design/settings-coverage.md
+@@ -0,0 +1,83 @@
++# 设置页信息架构与能力覆盖表（UI4）
++
++本文件记录电脑端设置页在 UI4（页签 + 两列卡片）改造后的结构，以及旧设置页每一项
++能力的落点。原则：**只合并重复、不删能力**；出现「原来能配、现在找不到」即为缺陷。
++
++## 一、结构
++
++- 入口：侧栏底部齿轮 → `/settings`（默认重定向 `/settings/general`）；六个页签各有深链接。
++- 页面骨架：左侧页签栏（常规 / 外观 / 模型设置（带数量角标）/ MCP / 监测 / 连接）+
++  右侧内容区。
++- 内容区统一为「两列卡片板」`.settings-board`：常规、外观、监测、连接四页使用；
++  卡片宽度不足时（≤1180px）自动回落单列。表格、形象墙等大卡片用
++  `.settings-card--wide` 横跨两列；`.settings-card--last` 让大卡片排到视觉最后，
++  DOM 顺序不变。
++- 模型设置页保留自己的二级导航（渠道管理 / 用途配置）与内部两栏（列表 + 详情），
++  因为它需要更宽的表格式详情，不再套一层两列卡片板。
++- 视觉沿用 A「深梅紫 + 暖珊瑚」token；页面最大宽度 920 → 1180，减少 1440 宽度下
++  右侧大片空白。
++
++## 二、覆盖表
++
++| # | 旧能力 | 旧位置 | 新位置（页签 / 卡片） | 是否有变化 |
++|---|--------|--------|------------------------|------------|
++| 1 | 语音自动播放开关（本机偏好，不改后端） | 常规 | 常规 → 「语音」卡 | 无 |
++| 2 | 版本号、检查更新（GitHub Release）、更新说明 | 常规 | 常规 → 「关于与更新」卡 | 无 |
++| 3 | 更新访问令牌（可选 GitHub token，仅存本机）+ 保存并检查 | 常规 | 常规 → 「关于与更新」卡 | 无 |
++| 4 | 主题偏好（薰衣草 / 夜紫 / 跟随系统） | 外观 | 外观 → 「主题偏好」卡 | 无 |
++| 5 | 聊天头像：AI 助手头像、用户头像（选择 PNG / 保存） | 外观 | 外观 → 「聊天头像」卡 | 无 |
++| 6 | AI 助手名称、用户名称 | 外观 | 外观 → 「AI 与用户名称」卡（横跨两列） | 布局变化，输入项不变 |
++| 7 | 形象列表、当前形象、切换、导入 ZIP、刷新、聊天内展示 | 外观 | 外观 → 「形象」卡（横跨两列，排在视觉最后） | 布局变化，按钮不变 |
++| 8 | APP 图标（以当前头像设置，仅桌面外壳可见） | 外观 | 外观 → 「APP 图标」卡（横跨两列） | 布局变化，功能不变 |
++| 9 | 渠道列表、添加渠道、刷新、健康与余额、拉取模型 | 模型设置 | 模型设置 → 「渠道管理」 | 无 |
++| 10 | 渠道内模型列表、新增 / 编辑 / 删除、单模型测试 | 模型设置 | 模型设置 → 渠道管理 → 展开渠道（模型归属渠道，无独立模型库页面） | 无（A10b 已合并，本批未再改） |
++| 11 | 用途配置：各用途的模型绑定，两级下拉（先渠道、再该渠道模型） | 模型设置 | 模型设置 → 「用途配置」 | 无 |
++| 12 | 顶栏模型切换，按渠道分组 | 顶栏 | 顶栏模型菜单 | 无 |
++| 13 | 语音渠道：TTS / ASR provider、参数、试听 | 模型设置 | 模型设置 → 用途配置 → 「语音服务」卡 | 无 |
++| 14 | 向量空间（embedding 空间管理） | 模型设置 | 模型设置 → 用途配置 → 「向量空间」卡 | 无 |
++| 15 | 重排（rerank）配置 | 模型设置 | 模型设置 → 用途配置 → 「重排」卡 | 无 |
++| 16 | MCP 服务列表、添加、启停、删除、重载 | MCP | MCP 页签 → 「MCP 服务」卡（横跨两列） | 布局变化，操作不变 |
++| 17 | MCP 工具列表与「调用前确认」标记 | MCP | MCP 页签 → 服务行展开 | 无 |
++| 18 | 存储服务健康（PostgreSQL / 投影 / 本地资产目录） | 监测 | 监测 → 「存储服务」 | 布局变化（两列），数据不变 |
++| 19 | 事件记录（按天分布、类型、体积） | 监测 | 监测 → 「事件记录」 | 布局变化 |
++| 20 | 后台同步进度（位点 / 水位 / 快照 / 意图 / 节流） | 监测 | 监测 → 「后台同步进度」 | 布局变化 |
++| 21 | 提炼进度（自动同步、夜间时间） | 监测 | 监测 → 「提炼进度」 | 布局变化 |
++| 22 | 提炼产出（灵魂 / 压缩 / 任务管道） | 监测 | 监测 → 「提炼产出」 | 布局变化 |
++| 23 | 模型调用（按角色 / 模型、时延分桶、24h / 7d 切换） | 监测 | 监测 → 「模型调用」 | 布局变化 |
++| 24 | 主动关怀（reason code 分布、时间线、未开启标注） | 监测 | 监测 → 「主动关怀」 | 布局变化 |
++| 25 | 语音质量（首响 p50/p90、降级率、按 mode） | 监测 | 监测 → 「语音质量」 | 布局变化 |
++| 26 | 定时任务最近运行（触发、状态、预算、模型、结果引用） | 监测 | 监测 → 「定时任务最近运行」（横跨两列，视觉最后） | 布局变化 |
++| 27 | 监测页刷新 | 监测 | 监测页头「刷新」 | 无 |
++| 28 | 连接档案列表、当前标记、切换 | 连接 | 连接 → 「连接档案」卡 | 无 |
++| 29 | 新增 / 编辑 / 删除连接档案（名称、服务器地址、访问令牌、显示令牌） | 连接 | 连接 → 「新增连接档案」卡与行内「编辑」 | 无 |
++| 30 | 刷新身份（回填 server_id） | 连接 | 连接 → 「刷新身份」 | 无 |
++| 31 | 连接测试 | 连接 | 连接 → 行内「测试」；**结果改为显示成功依据或失败原因**（HTTP 状态 + 服务端说明 / 网络错误） | 增强 |
++| 32 | 令牌写入系统安全存储、浏览器内不可读的提示 | 连接 | 连接 → 「连接档案」卡顶部提示 | 无 |
++| 33 | 设置入口（侧栏齿轮）、六个页签深链接 | 全局 | 不变 | 无 |
++
++### 不迁入设置、保持原处的能力
++
++| 能力 | 位置 | 说明 |
++|------|------|------|
++| 知识库管理、AI 访问授权、资料上传 / 详情 / 删除 | 记忆页 | 第三批已改造；设置页不再重复一套 |
++| 图库（收藏、相册、最近删除） | 图库页 | 独立页面 |
++| 日记 | 日记页 | 内置库，不进普通资料列表 |
++| 消息查找、消息操作行 | 对话页 | 第二批已完成 |
++
++## 三、本批删除清单
++
++- **无删除**。本批只调整布局与连接测试反馈；卡片、按钮、接口与数据源逐一保留。
++- 历史上（A10b，早于本批）按产品结论合并的「独立模型库页面」不在本批范围内，
++  本批未新增也没有恢复该页面。
++
++## 四、验证
++
++- 构建产物 + 假后端（`qa-evidence/ui4/tools/server.py`）+ headless Chrome，在 1440 /
++  1280 / 940 三档宽度、六个页签逐一截图与量测：
++  - 文档与 body 的 `scrollWidth` 等于视口宽度（无横向溢出）；
++  - 卡片越界数 = 0，按钮越界数 = 0；
++  - 1440 / 1280 两列；940 单列（模型设置页保持二级导航 + 单栏详情）。
++- 连接测试实测：正常后端显示「已连接：后端服务可达（HTTP 200）」；故障后端显示
++  「后端返回错误（HTTP 503）：<服务端说明>」。
++- 证据：`qa-evidence/ui4/settings-<page>-<width>.png`、`settings-measure.json`、
++  `connection-probe.png`。
+diff --git a/frontend/src/settings.css b/frontend/src/settings.css
+index 7d0b455..b9255aa 100644
+--- a/frontend/src/settings.css
++++ b/frontend/src/settings.css
+@@ -98,12 +98,31 @@
+   display: grid; place-items: center; border: 1px solid var(--border); border-radius: 99px;
+   background: var(--card-bg); color: var(--accent); font-family: var(--font-mono); font-size: 10px;
+ }
+-.settings-page { width: 100%; max-width: 920px; min-width: 0; }
+-/* 模型设置页需要二级侧栏 + 宽表格：本页内容区放宽（其余设置页维持 920） */
++.settings-page { width: 100%; max-width: 1180px; min-width: 0; }
++/* 模型设置页需要二级侧栏 + 宽表格：本页内容区放宽（其余设置页维持 1180） */
+ .settings-layout--model { grid-template-columns: 164px minmax(0, 1fr); padding-right: 24px; }
+ .settings-page--wide { max-width: 100%; }
+ .settings-page-body { animation: settings-page-in var(--dur-mid) var(--ease-soft); }
+ @keyframes settings-page-in { from { opacity: 0; transform: translateY(3px); } }
++/* ── 设置页两列卡片板：常规/外观/监测/连接共用 ──
++   宽卡片（表格、形象墙等）用 .settings-card--wide 横跨两列；
++   .settings-card--last 让大卡片视觉上排到最后（DOM 顺序不变）。 */
++.settings-board {
++  display: grid;
++  grid-template-columns: repeat(2, minmax(0, 1fr));
++  gap: 16px;
++  align-items: start;
++}
++.settings-board > * { min-width: 0; }
++.settings-board > .settings-card,
++.settings-board > .memory-card { margin-bottom: 0; }
++.settings-board > .settings-card + .settings-card { margin-top: 0; }
++.settings-card--wide { grid-column: 1 / -1; }
++.settings-card--last { order: 99; }
++.settings-board > .settings-board-head { grid-column: 1 / -1; }
++@media (max-width: 1180px) {
++  .settings-board { grid-template-columns: minmax(0, 1fr); }
++}
+ .settings-section { padding: 0; margin-bottom: 18px; }
+ .settings-card, .settings-page-body .memory-card {
+   padding: 16px 18px; border: 1px solid var(--border-dim); border-radius: var(--radius-lg);
+diff --git a/frontend/src/stores/connection.ts b/frontend/src/stores/connection.ts
+index 2369361..073f833 100644
+--- a/frontend/src/stores/connection.ts
++++ b/frontend/src/stores/connection.ts
+@@ -412,11 +412,39 @@ export async function refreshActiveProfileIdentity(): Promise<string> {
+ 
+ export type ProbeResult = 'connected' | 'auth-failed' | 'unreachable'
+ 
+-/** 测试指定档案连接：GET /config（2xx/401/其余），不切换当前档案。 */
+-export async function probeProfile(profileId: string): Promise<ProbeResult> {
++/** 连接测试结果：result 之外带上 HTTP 状态与原因（只含状态/服务端文案，不含令牌）。 */
++export interface ProbeReport {
++  result: ProbeResult
++  /** 有 HTTP 响应时的状态码；纯网络错误时缺席。 */
++  status?: number
++  /** 可读原因：服务端 error/detail 或网络错误；成功时为后端标识补充。 */
++  reason?: string
++}
++
++async function readProbeReason(response: Response): Promise<string> {
++  try {
++    const text = (await response.text()).slice(0, 300)
++    if (!text) return ''
++    try {
++      const body = JSON.parse(text) as { detail?: unknown; error?: unknown }
++      for (const value of [body?.detail, body?.error]) {
++        if (typeof value === 'string' && value.trim()) return value.trim()
++      }
++    } catch {
++      /* 非 JSON 体：原样截断返回，便于用户判断（如网关 HTML） */
++    }
++    return text.trim()
++  } catch {
++    return ''
++  }
++}
++
++/** 测试指定档案连接：GET /config（2xx/401/其余），不切换当前档案。
++ *  返回 result + HTTP 状态 + 原因，设置页据此显示「成功/失败原因」。 */
++export async function probeProfile(profileId: string): Promise<ProbeReport> {
+   await ensureConnectionProfiles()
+   const profile = profiles.value.find((item) => item.id === profileId)
+-  if (!profile) return 'unreachable'
++  if (!profile) return { result: 'unreachable', reason: '连接档案不存在（可能已被删除）' }
+   const token = await tokenForProfile(profileId)
+   const headers: Record<string, string> = {}
+   if (token) headers.Authorization = `Bearer ${token}`
+@@ -424,11 +452,20 @@ export async function probeProfile(profileId: string): Promise<ProbeResult> {
+     const response = await fetch(joinUrl(profile.base_url, 'config'), {
+       headers: Object.keys(headers).length ? headers : undefined,
+     })
+-    if (response.ok) return 'connected'
+-    if (response.status === 401) return 'auth-failed'
+-    return 'unreachable'
+-  } catch {
+-    return 'unreachable'
++    if (response.ok) return { result: 'connected', status: response.status }
++    const reason = await readProbeReason(response)
++    return {
++      result: response.status === 401 ? 'auth-failed' : 'unreachable',
++      status: response.status,
++      reason: reason || undefined,
++    }
++  } catch (error) {
++    return {
++      result: 'unreachable',
++      reason: error instanceof Error && error.message
++        ? `网络错误：${error.message}`
++        : '网络错误：无法建立连接',
++    }
+   }
+ }
+ 
+diff --git a/frontend/src/views/settings/SettingsAppearancePage.vue b/frontend/src/views/settings/SettingsAppearancePage.vue
+index 4f1c945..c3ee7f6 100644
+--- a/frontend/src/views/settings/SettingsAppearancePage.vue
++++ b/frontend/src/views/settings/SettingsAppearancePage.vue
+@@ -284,7 +284,7 @@ onBeforeUnmount(() => {
+ </script>
+ 
+ <template>
+-  <div class="settings-page-body">
++  <div class="settings-page-body settings-board">
+     <section class="settings-card settings-section">
+       <div class="sec-head"><div class="sec-title">主题偏好<span class="sec-sub">三态 · 存本机偏好，切换即时生效</span></div></div>
+       <div class="theme-cards" role="radiogroup" aria-label="主题偏好" data-testid="theme-pref-options">
+@@ -308,9 +308,12 @@ onBeforeUnmount(() => {
+     </section>
+ 
+     <SettingsBrandAvatarCard />
+-    <SettingsBrandNamesCard />
++    <SettingsBrandNamesCard class="settings-card--wide" />
+ 
+-    <section class="settings-card settings-section" data-testid="companion-avatars">
++    <section
++      class="settings-card settings-section settings-card--wide settings-card--last"
++      data-testid="companion-avatars"
++    >
+       <div class="sec-head">
+         <div class="sec-title">形象<span class="sec-sub">来自当前后端 avatars/ 目录 · 切换无需重启</span></div>
+         <div class="avatar-actions">
+@@ -457,7 +460,7 @@ onBeforeUnmount(() => {
+ 
+     <section
+       v-if="overlayVisibilityAvailable"
+-      class="settings-card settings-section"
++      class="settings-card settings-section settings-card--wide"
+       data-testid="app-icon-settings"
+     >
+       <div class="sec-head">
+diff --git a/frontend/src/views/settings/SettingsConnectionPage.vue b/frontend/src/views/settings/SettingsConnectionPage.vue
+index 1f0e929..0ebd1f5 100644
+--- a/frontend/src/views/settings/SettingsConnectionPage.vue
++++ b/frontend/src/views/settings/SettingsConnectionPage.vue
+@@ -14,7 +14,7 @@ import {
+   switchProfile,
+   updateProfile,
+ } from '../../stores/connection'
+-import type { ConnectionProfile, ProbeResult } from '../../stores/connection'
++import type { ConnectionProfile, ProbeReport } from '../../stores/connection'
+ import {
+   clearResourceCache,
+   formatResourceBytes,
+@@ -216,19 +216,28 @@ async function confirmDelete(): Promise<void> {
+   }
+ }
+ 
++/** 把连接测试报告转成用户能看懂的一句话（成功也说明依据，失败带原因）。 */
++function describeProbe(report: ProbeReport): string {
++  const status = report.status ? `HTTP ${report.status}` : ''
++  if (report.result === 'connected') {
++    return status ? `已连接：后端服务可达（${status}）` : '已连接：后端服务可达'
++  }
++  if (report.result === 'auth-failed') {
++    return `令牌错误（${status || 'HTTP 401'}）：请检查访问令牌`
++      + (report.reason ? `；服务端说明：${report.reason}` : '')
++  }
++  const reason = report.reason || '请检查网络与服务器地址'
++  return status ? `后端返回错误（${status}）：${reason}` : `后端不可达：${reason}`
++}
++
+ async function onProbe(profile: ConnectionProfile): Promise<void> {
+   busyId.value = profile.id
+   probeTarget.value = profile.id
+   probeText.value = '检测中…'
+   try {
+-    const result: ProbeResult = await probeProfile(profile.id)
+-    probeText.value = result === 'connected'
+-      ? '已连接：后端服务可达'
+-      : result === 'auth-failed'
+-        ? '令牌错误（HTTP 401）：请检查访问令牌'
+-        : '后端不可达：请检查网络与服务器地址'
+-  } catch {
+-    probeText.value = '后端不可达：请检查网络与服务器地址'
++    probeText.value = describeProbe(await probeProfile(profile.id))
++  } catch (error) {
++    probeText.value = `检测失败：${error instanceof Error ? error.message : '未知错误'}`
+   } finally {
+     busyId.value = ''
+   }
+@@ -269,7 +278,7 @@ onBeforeUnmount(() => {
+ </script>
+ 
+ <template>
+-  <div class="settings-page-body">
++  <div class="settings-page-body settings-board">
+     <section class="settings-card settings-section">
+       <div class="sec-head">
+         <div class="sec-title">连接档案<span class="sec-sub">桌面客户端 ↔ 多个常驻后端</span></div>
+diff --git a/frontend/src/views/settings/SettingsGeneralPage.vue b/frontend/src/views/settings/SettingsGeneralPage.vue
+index b0da7b9..6c2407e 100644
+--- a/frontend/src/views/settings/SettingsGeneralPage.vue
++++ b/frontend/src/views/settings/SettingsGeneralPage.vue
+@@ -125,7 +125,7 @@ onUnmounted(stopTokenNoticeTimers)
+ </script>
+ 
+ <template>
+-  <div class="settings-page-body">
++  <div class="settings-page-body settings-board">
+     <section class="settings-card settings-section">
+       <div class="sec-head"><div class="sec-title">语音<span class="sec-sub">本机播放偏好</span></div></div>
+       <div class="row-toggle">
+diff --git a/frontend/src/views/settings/SettingsMcpPage.vue b/frontend/src/views/settings/SettingsMcpPage.vue
+index d3d029b..caebdf7 100644
+--- a/frontend/src/views/settings/SettingsMcpPage.vue
++++ b/frontend/src/views/settings/SettingsMcpPage.vue
+@@ -146,8 +146,8 @@ onMounted(probeMcp)
+ </script>
+ 
+ <template>
+-  <div class="settings-page-body">
+-    <div class="settings-section">
++  <div class="settings-page-body settings-board">
++    <div class="settings-section settings-card--wide">
+       <!-- MCP 服务面板（GET/POST/PUT/DELETE /mcp/servers + POST /mcp/reload；
+            端点缺席 → placeholder-hint 占位，不伪造数据行） -->
+       <div class="memory-card mb-3" data-testid="mcp-panel">
+diff --git a/frontend/src/views/settings/SettingsMonitorPage.vue b/frontend/src/views/settings/SettingsMonitorPage.vue
+index 6abd8fd..0fa64e1 100644
+--- a/frontend/src/views/settings/SettingsMonitorPage.vue
++++ b/frontend/src/views/settings/SettingsMonitorPage.vue
+@@ -331,8 +331,8 @@ onUnmounted(unsubscribeRefineStatus)
+ 
+ <template>
+   <div class="settings-page-body monitor-page" data-testid="monitor-page">
+-    <div class="settings-section">
+-      <div class="flex items-center justify-between mb-3">
++    <div class="settings-board">
++      <div class="flex items-center justify-between mb-3 settings-board-head">
+         <div class="text-xs text-slate-500">这里都是本机的真实运行数据（只读）：提炼状态自动同步，其余点「刷新」更新。</div>
+         <button
+           type="button"
+@@ -492,7 +492,7 @@ onUnmounted(unsubscribeRefineStatus)
+       </section>
+ 
+       <!-- ── 定时任务最近运行（原观测看板块，A7 并入） ── -->
+-      <section class="memory-card mb-3" data-testid="tasks-section">
++      <section class="memory-card mb-3 settings-card--wide settings-card--last" data-testid="tasks-section">
+         <div class="text-sm font-semibold text-slate-200 mb-2">定时任务最近运行</div>
+         <ErrorBanner :message="tk.error" />
+         <div v-if="tk.loading && !tk.data" class="loading-skeleton" data-testid="tasks-loading" aria-hidden="true">
+diff --git a/frontend/tests/connection-probe-report.test.ts b/frontend/tests/connection-probe-report.test.ts
+new file mode 100644
+index 0000000..7b6787c
+--- /dev/null
++++ b/frontend/tests/connection-probe-report.test.ts
+@@ -0,0 +1,97 @@
++/**
++ * 设置页「测试连接」的报告：成功要说明依据，失败要带原因（HTTP 状态 / 服务端说明）。
++ * 只用 jsdom localStorage + mock fetch，不访问真实网络。
++ */
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++
++import {
++  __resetConnectionProfilesForTests,
++  probeProfile,
++} from '../src/stores/connection'
++
++const PROFILE = {
++  id: 'prf_probe',
++  name: '本机',
++  base_url: 'http://assistant.test',
++  server_id: 'srv_1',
++  last_used: '2026-12-19T00:00:00Z',
++  credential_ref: 'keyring://my-ai-assistant.connection/prf_probe',
++}
++
++function seed(): void {
++  localStorage.setItem('assistant.connectionProfiles', JSON.stringify([PROFILE]))
++  localStorage.setItem('assistant.activeProfileId', PROFILE.id)
++}
++
++function response(status: number, body: string): Response {
++  return {
++    ok: status >= 200 && status < 300,
++    status,
++    text: async () => body,
++  } as unknown as Response
++}
++
++beforeEach(() => {
++  __resetConnectionProfilesForTests()
++  localStorage.clear()
++  seed()
++})
++
++afterEach(() => {
++  vi.unstubAllGlobals()
++  __resetConnectionProfilesForTests()
++})
++
++describe('probeProfile 报告', () => {
++  it('成功时返回 connected 与 HTTP 状态', async () => {
++    vi.stubGlobal('fetch', vi.fn(async () => response(200, '{}')))
++
++    const report = await probeProfile(PROFILE.id)
++
++    expect(report.result).toBe('connected')
++    expect(report.status).toBe(200)
++  })
++
++  it('401 时返回 auth-failed 并带服务端说明', async () => {
++    vi.stubGlobal('fetch', vi.fn(async () => response(401, '{"detail":"令牌无效"}')))
++
++    const report = await probeProfile(PROFILE.id)
++
++    expect(report.result).toBe('auth-failed')
++    expect(report.status).toBe(401)
++    expect(report.reason).toBe('令牌无效')
++  })
++
++  it('5xx 时返回 unreachable 并带 HTTP 状态与服务端错误码', async () => {
++    vi.stubGlobal('fetch', vi.fn(async () => response(503, '{"error":"数据库不可用"}')))
++
++    const report = await probeProfile(PROFILE.id)
++
++    expect(report.result).toBe('unreachable')
++    expect(report.status).toBe(503)
++    expect(report.reason).toBe('数据库不可用')
++  })
++
++  it('网络错误时返回 unreachable 并说明是网络错误', async () => {
++    vi.stubGlobal('fetch', vi.fn(async () => {
++      throw new Error('Failed to fetch')
++    }))
++
++    const report = await probeProfile(PROFILE.id)
++
++    expect(report.result).toBe('unreachable')
++    expect(report.status).toBeUndefined()
++    expect(report.reason).toContain('网络错误')
++  })
++
++  it('档案不存在时给出可读原因，不发请求', async () => {
++    const fetchMock = vi.fn()
++    vi.stubGlobal('fetch', fetchMock)
++
++    const report = await probeProfile('prf_missing')
++
++    expect(report.result).toBe('unreachable')
++    expect(report.reason).toContain('连接档案不存在')
++    expect(fetchMock).not.toHaveBeenCalled()
++  })
++})

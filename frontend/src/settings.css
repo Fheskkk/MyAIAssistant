@@ -98,12 +98,31 @@
   display: grid; place-items: center; border: 1px solid var(--border); border-radius: 99px;
   background: var(--card-bg); color: var(--accent); font-family: var(--font-mono); font-size: 10px;
 }
-.settings-page { width: 100%; max-width: 920px; min-width: 0; }
-/* 模型设置页需要二级侧栏 + 宽表格：本页内容区放宽（其余设置页维持 920） */
+.settings-page { width: 100%; max-width: 1180px; min-width: 0; }
+/* 模型设置页需要二级侧栏 + 宽表格：本页内容区放宽（其余设置页维持 1180） */
 .settings-layout--model { grid-template-columns: 164px minmax(0, 1fr); padding-right: 24px; }
 .settings-page--wide { max-width: 100%; }
 .settings-page-body { animation: settings-page-in var(--dur-mid) var(--ease-soft); }
 @keyframes settings-page-in { from { opacity: 0; transform: translateY(3px); } }
+/* ── 设置页两列卡片板：常规/外观/监测/连接共用 ──
+   宽卡片（表格、形象墙等）用 .settings-card--wide 横跨两列；
+   .settings-card--last 让大卡片视觉上排到最后（DOM 顺序不变）。 */
+.settings-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.settings-board > * { min-width: 0; }
+.settings-board > .settings-card,
+.settings-board > .memory-card { margin-bottom: 0; }
+.settings-board > .settings-card + .settings-card { margin-top: 0; }
+.settings-card--wide { grid-column: 1 / -1; }
+.settings-card--last { order: 99; }
+.settings-board > .settings-board-head { grid-column: 1 / -1; }
+@media (max-width: 1180px) {
+  .settings-board { grid-template-columns: minmax(0, 1fr); }
+}
 .settings-section { padding: 0; margin-bottom: 18px; }
 .settings-card, .settings-page-body .memory-card {
   padding: 16px 18px; border: 1px solid var(--border-dim); border-radius: var(--radius-lg);

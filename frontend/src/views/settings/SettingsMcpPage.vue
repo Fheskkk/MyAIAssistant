@@ -146,8 +146,8 @@ onMounted(probeMcp)
 </script>
 
 <template>
-  <div class="settings-page-body">
-    <div class="settings-section">
+  <div class="settings-page-body settings-board">
+    <div class="settings-section settings-card--wide">
       <!-- MCP 服务面板（GET/POST/PUT/DELETE /mcp/servers + POST /mcp/reload；
            端点缺席 → placeholder-hint 占位，不伪造数据行） -->
       <div class="memory-card mb-3" data-testid="mcp-panel">
