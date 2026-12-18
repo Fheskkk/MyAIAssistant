@@ -1311,12 +1311,19 @@ class WebAdapter:
     def _install_cors(self, origins: list[str]) -> None:
         """CORSMiddleware 装配（非空白名单才挂——出厂空 = 中间件缺席零跨源头；
         allow-methods/headers 按 API 面最小集；精确匹配禁 *（归一化层已滤）；
-        不带 cookie 的 Bearer 面 → allow_credentials=False）。"""
+        不带 cookie 的 Bearer 面 → allow_credentials=False）。
+        安卓客户端每个请求都带 X-Client-Version / X-Client-Platform（版本兼容
+        上报），预检必须放行这两个头，否则 WebView 侧全部请求被浏览器拦下。"""
         self._app.add_middleware(
             CORSMiddleware,
             allow_origins=list(origins),
             allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-Client-Version",
+                "X-Client-Platform",
+            ],
             allow_credentials=False,
         )
         self._cors_installed = list(origins)

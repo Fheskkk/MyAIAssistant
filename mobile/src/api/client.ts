@@ -25,7 +25,17 @@ export class ApiError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 20000
+const UPLOAD_TIMEOUT_MS = 60000
 const ABSOLUTE_URL_RE = /^https?:\/\//i
+const CLIENT_PLATFORM = 'android'
+
+/** 所有请求都带客户端版本与平台，服务端据此做最低版本兼容判定。 */
+function clientHeaders(): Record<string, string> {
+  return {
+    'X-Client-Version': __APP_VERSION__,
+    'X-Client-Platform': CLIENT_PLATFORM,
+  }
+}
 
 export function joinUrl(base: string, path: string): string {
   const normalized = (base ?? '').trim()
@@ -59,6 +69,28 @@ async function readErrorDetail(response: Response): Promise<{ code: string; text
   return { code: '', text: '' }
 }
 
+/** 非 2xx 统一分级（401/503 token_not_configured/其余 http）。 */
+async function assertOk(response: Response): Promise<void> {
+  if (response.status === 401) {
+    throw new ApiError('auth', 401, '访问令牌无效或缺失（401），请在设置中更新令牌')
+  }
+  if (!response.ok) {
+    const detail = await readErrorDetail(response)
+    if (response.status === 503 && detail.code === 'token_not_configured') {
+      throw new ApiError(
+        'server-config',
+        503,
+        '服务端未配置访问令牌（ASSISTANT_API_TOKEN），请先在服务端 .env 配置',
+      )
+    }
+    throw new ApiError(
+      'http',
+      response.status,
+      `请求失败（HTTP ${response.status}）${detail.text ? `：${detail.text}` : ''}`,
+    )
+  }
+}
+
 export interface RequestOptions {
   base?: string
   token?: string
@@ -74,7 +106,7 @@ export async function apiRequest<T>(
   const base = options?.base ?? settings.serverBase
   const token = (options?.token ?? settings.apiToken).trim()
   const url = joinUrl(base, path)
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = clientHeaders()
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (token) headers.Authorization = `Bearer ${token}`
 
@@ -94,24 +126,7 @@ export async function apiRequest<T>(
     clearTimeout(timer)
   }
 
-  if (response.status === 401) {
-    throw new ApiError('auth', 401, '访问令牌无效或缺失（401），请在设置中更新令牌')
-  }
-  if (!response.ok) {
-    const detail = await readErrorDetail(response)
-    if (response.status === 503 && detail.code === 'token_not_configured') {
-      throw new ApiError(
-        'server-config',
-        503,
-        '服务端未配置访问令牌（ASSISTANT_API_TOKEN），请先在服务端 .env 配置',
-      )
-    }
-    throw new ApiError(
-      'http',
-      response.status,
-      `请求失败（HTTP ${response.status}）${detail.text ? `：${detail.text}` : ''}`,
-    )
-  }
+  await assertOk(response)
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }
@@ -133,6 +148,21 @@ export function probeIdentity(base: string, token: string): Promise<{ server_id?
   return apiRequest<{ server_id?: string }>('GET', 'identity', undefined, {
     base,
     token,
+    timeoutMs: 8000,
+  })
+}
+
+/** 服务端版本面：GET /version → {version, min_pc_version?, min_android_version?}。 */
+export interface ServerVersionPayload {
+  version?: unknown
+  min_pc_version?: unknown
+  min_android_version?: unknown
+}
+
+export function getServerVersion(base?: string, token?: string): Promise<ServerVersionPayload> {
+  return apiRequest<ServerVersionPayload>('GET', 'version', undefined, {
+    ...(base !== undefined ? { base } : {}),
+    ...(token !== undefined ? { token } : {}),
     timeoutMs: 8000,
   })
 }
@@ -186,6 +216,68 @@ export function postChat(payload: {
   client_message_id: string
 }): Promise<ChatSubmitResult> {
   return apiRequest<ChatSubmitResult>('POST', 'chat', payload)
+}
+
+/**
+ * 高危操作确认：POST /chat 携 interactive_action（与文字消息同一端点）。
+ * value 采用服务端确认流可解析的结构化载荷：{proposal_id, accepted}；
+ * action_id 缺省时由服务端生成（此时无法配对，会退回普通交互路径）。
+ */
+export function postInteractiveAction(
+  sessionId: string,
+  actionId: string,
+  accepted: boolean,
+): Promise<ChatSubmitResult> {
+  const value = actionId ? { proposal_id: actionId, accepted } : { accepted }
+  return apiRequest<ChatSubmitResult>('POST', 'chat', {
+    session_id: sessionId,
+    interactive_action: {
+      ...(actionId ? { action_id: actionId } : {}),
+      payload: { value },
+    },
+  })
+}
+
+/** 图片上传结果：POST /images（multipart，字段名 file）。 */
+export interface ImageUploadResult {
+  session_id?: string
+  event_id?: string
+  content?: string
+  asset_id?: string
+  transcribed?: boolean
+  degraded?: boolean
+}
+
+/** 图片入站：POST /images（multipart → 转写 → 落账 user message）。 */
+export async function uploadImage(sessionId: string, file: File): Promise<ImageUploadResult> {
+  const base = settings.serverBase
+  const token = settings.apiToken.trim()
+  const url = joinUrl(base, 'images')
+  const form = new FormData()
+  if (sessionId) form.append('session_id', sessionId)
+  const fallbackName = file.type === 'image/png' ? 'image.png' : 'image.jpg'
+  form.append('file', file, file.name || fallbackName)
+
+  const headers = clientHeaders()
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: form,
+      signal: controller.signal,
+    })
+  } catch {
+    throw new ApiError('network', 0, '图片上传失败：无法连接服务（网络错误/超时）')
+  } finally {
+    clearTimeout(timer)
+  }
+  await assertOk(response)
+  return (await response.json()) as ImageUploadResult
 }
 
 /** 停止当前轮：POST /chat/stop（终态以 WS run_state 为准）。 */

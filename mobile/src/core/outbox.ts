@@ -9,6 +9,22 @@
 
 export type OutboxState = 'pending' | 'sending' | 'sent' | 'failed'
 
+/**
+ * 服务器分区键：规范化地址 + 令牌 → 稳定短哈希。
+ *
+ * 待发队列与“上次会话”按此分区落盘：切换服务器后只会读新分区的数据，
+ * 旧队列留在原分区，不会被发到新服务器。令牌不明文进存储键。
+ */
+export function serverPartitionId(base: string, token: string): string {
+  const input = `${(base ?? '').trim()}\n${(token ?? '').trim()}`
+  let hash = 0x811c9dc5
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
 export interface OutboxEntry {
   clientMessageId: string
   sessionId: string

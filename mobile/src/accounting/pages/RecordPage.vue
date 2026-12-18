@@ -160,7 +160,7 @@ function pickDate(next: string): void {
 
     <div class="date-note-row">
       <button class="date-btn" @click="showDatePicker = true">{{ dayLabel(date).split(' · ').slice(-1)[0] }}</button>
-      <input v-model="note" maxlength="50" placeholder="备注（选填）" aria-label="备注" />
+      <input v-model="note" maxlength="200" placeholder="备注（选填，最多 200 字）" aria-label="备注" />
     </div>
 
     <div v-if="loading" class="l-empty">加载中…</div>

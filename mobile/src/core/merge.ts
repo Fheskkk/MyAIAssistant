@@ -23,6 +23,10 @@ export interface DisplayEntry {
   clientMessageId?: string
   /** 未完成回复标记：服务端消息透传，流式草稿由调用方注入。 */
   incomplete?: boolean
+  /** 附件资产引用（图片/语音）；无附件不出现该键。 */
+  assets?: string[]
+  /** 附件种类：image = 图片，其余/缺省 = 语音条。 */
+  assetKind?: string
 }
 
 export function mergeTranscript(
@@ -42,6 +46,8 @@ export function mergeTranscript(
       ts: message.ts,
       ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
       ...(message.incomplete ? { incomplete: true } : {}),
+      ...(message.assets?.length ? { assets: message.assets } : {}),
+      ...(message.assetKind ? { assetKind: message.assetKind } : {}),
     })
   }
   const trimmed = (streamText ?? '').trim()
