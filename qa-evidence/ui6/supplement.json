@@ -1,0 +1,40 @@
+{
+  "soulMissingState": {
+    "badges": [
+      "状态不可用"
+    ],
+    "fileCards": 1
+  },
+  "soulPaging": {
+    "moreButton": true,
+    "historyItems": 1,
+    "after": {
+      "historyItems": 1,
+      "moreButton": false
+    },
+    "cursorRequested": true,
+    "historyCalls": 2
+  },
+  "memoryPartialFail": {
+    "partial": "部分数据暂时不可用：知识库统计，对应数字已按「状态不可用」显示。重试",
+    "unavailableCards": 3,
+    "retryButton": [
+      "刷新",
+      "重试"
+    ]
+  },
+  "chatFail": {
+    "failedButtons": [
+      "重试"
+    ],
+    "actionCount": 0
+  },
+  "chatRetry": {
+    "clicked": true,
+    "after": {
+      "actionCount": 0,
+      "texts": []
+    },
+    "beforeCount": 0
+  }
+}

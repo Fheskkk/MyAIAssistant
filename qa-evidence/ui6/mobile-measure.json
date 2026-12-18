@@ -1,0 +1,148 @@
+{
+  "320": {
+    "chat": {
+      "tabCount": 4,
+      "tabLabels": [
+        "对话",
+        "记账",
+        "形象",
+        "我的"
+      ],
+      "tabbarTop": 584,
+      "tabbarHeight": 56,
+      "actionCount": 8,
+      "actionTop": 486,
+      "actionBottom": 512,
+      "actionHeight": 26,
+      "actionObscured": false,
+      "scrollWidth": 320,
+      "innerWidth": 320
+    },
+    "swipeLeft": {
+      "activeTab": "accounting"
+    },
+    "accounting": {
+      "subTop": 535,
+      "subBottom": 584,
+      "mainTop": 584,
+      "overlap": false,
+      "subLabels": [
+        "☷明细",
+        "◔统计",
+        "◉我的"
+      ],
+      "scrollWidth": 320,
+      "innerWidth": 320
+    },
+    "swipeRight": {
+      "activeTab": "accounting",
+      "messages": 0,
+      "scrollTop": null
+    },
+    "mine": {
+      "bodyScrollHeight": 575,
+      "bodyClientHeight": 533,
+      "scrollable": true,
+      "rowCount": 5,
+      "rowHeights": [
+        70,
+        70,
+        86,
+        70,
+        69
+      ],
+      "clippedTexts": [],
+      "hasKnowledgeText": true,
+      "hasAboutText": true,
+      "scrollWidth": 320,
+      "innerWidth": 320
+    },
+    "mineScrolled": {
+      "scrollTop": 42,
+      "aboutVisible": true,
+      "aboutBottom": 560,
+      "tabbarTop": 584
+    },
+    "memory": {
+      "opened": true,
+      "hasNumbers": true,
+      "unavailableCount": 1,
+      "textStart": "我的 zero 127.0.0.1:5180 内容 图库 照片、相册、标签与最近删除 › 记忆与知识 对话原文索引、知识资料、日记与图库状态 › 知识库 知识库存放在服务器，建库、改设置与按库重建在电脑端管理 应用 设置 服务器连接、访问令牌、图标与更新 › 关于 版本说明与数据存放位置 › ← 记忆与知识 刷新 对话原文与知识资料的真实状态；数字来自服务器，接口不可用时显示「状态不可用」。 对话原文 8条 切块 8 段 · 向量 8 个 知识文档（已入库） 8件 只统计已就绪的资料；不含日记与图库 片段 / 向量",
+      "scrollWidth": 320,
+      "innerWidth": 320
+    }
+  },
+  "360": {
+    "chat": {
+      "tabCount": 4,
+      "tabLabels": [
+        "对话",
+        "记账",
+        "形象",
+        "我的"
+      ],
+      "tabbarTop": 684,
+      "tabbarHeight": 56,
+      "actionCount": 8,
+      "actionTop": 586,
+      "actionBottom": 612,
+      "actionHeight": 26,
+      "actionObscured": false,
+      "scrollWidth": 360,
+      "innerWidth": 360
+    },
+    "swipeLeft": {
+      "activeTab": "accounting"
+    },
+    "accounting": {
+      "subTop": 635,
+      "subBottom": 684,
+      "mainTop": 684,
+      "overlap": false,
+      "subLabels": [
+        "☷明细",
+        "◔统计",
+        "◉我的"
+      ],
+      "scrollWidth": 360,
+      "innerWidth": 360
+    },
+    "swipeRight": {
+      "activeTab": "chat",
+      "messages": 8,
+      "scrollTop": null
+    },
+    "mine": {
+      "bodyScrollHeight": 633,
+      "bodyClientHeight": 633,
+      "scrollable": false,
+      "rowCount": 5,
+      "rowHeights": [
+        70,
+        70,
+        86,
+        70,
+        69
+      ],
+      "clippedTexts": [],
+      "hasKnowledgeText": true,
+      "hasAboutText": true,
+      "scrollWidth": 360,
+      "innerWidth": 360
+    },
+    "mineScrolled": {
+      "scrollTop": 0,
+      "aboutVisible": true,
+      "aboutBottom": 602,
+      "tabbarTop": 684
+    },
+    "memory": {
+      "opened": true,
+      "hasNumbers": true,
+      "unavailableCount": 1,
+      "textStart": "我的 zero 127.0.0.1:5180 内容 图库 照片、相册、标签与最近删除 › 记忆与知识 对话原文索引、知识资料、日记与图库状态 › 知识库 知识库存放在服务器，建库、改设置与按库重建在电脑端管理 应用 设置 服务器连接、访问令牌、图标与更新 › 关于 版本说明与数据存放位置 › ← 记忆与知识 刷新 对话原文与知识资料的真实状态；数字来自服务器，接口不可用时显示「状态不可用」。 对话原文 8条 切块 8 段 · 向量 8 个 知识文档（已入库） 8件 只统计已就绪的资料；不含日记与图库 片段 / 向量",
+      "scrollWidth": 360,
+      "innerWidth": 360
+    }
+  }
+}

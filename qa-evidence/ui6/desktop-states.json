@@ -1,0 +1,58 @@
+{
+  "historyFail": {
+    "sidebarTotal": "状态不可用",
+    "unknownClass": true
+  },
+  "historyEmpty": {
+    "sidebarTotal": "还没有消息"
+  },
+  "statsFail": {
+    "values": [
+      {
+        "label": "支出",
+        "value": "—"
+      },
+      {
+        "label": "收入",
+        "value": "—"
+      },
+      {
+        "label": "结余",
+        "value": "—"
+      }
+    ],
+    "errorRow": "请求失败（HTTP 500）：QA 注入失败重试",
+    "retry": [
+      "重试"
+    ],
+    "listHead": ""
+  },
+  "accountingNormal": {
+    "listHead": "2026 年 12 月 · 共 4 笔已显示 4 笔 · 金额",
+    "rows": 4,
+    "summary": [
+      "支出¥45.00",
+      "收入¥50.00",
+      "结余¥5.00"
+    ]
+  },
+  "soulFail": {
+    "errorRow": "请求失败（HTTP 500）：QA 注入失败重试",
+    "retry": [
+      "重试"
+    ]
+  },
+  "diaryEmpty": {
+    "clickedDate": "2026-12-01",
+    "hint": "这一天还没有日记。直接写点什么，保存后 AI 会在空闲时段阅读。",
+    "editorDate": "2026-12-01 新建"
+  },
+  "diaryFail": {
+    "errorRow": "",
+    "retry": []
+  },
+  "modelFail": {
+    "text": "模型状态不可用▾",
+    "title": null
+  }
+}

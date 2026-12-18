@@ -1,0 +1,213 @@
+{
+  "batch": "UI6",
+  "date": "2026-12-19",
+  "patch": {
+    "file": "A0-UI6.patch",
+    "sha256_expected": "00867a59e30a32992a6f92fb0ecf91f31757d49be6c793409ec1d586ecc2506e",
+    "sha256_actual": "00867a59e30a32992a6f92fb0ecf91f31757d49be6c793409ec1d586ecc2506e",
+    "base": "e297934",
+    "files_in_patch": 261,
+    "new_files": 125,
+    "new_files_present": 125,
+    "deleted_files": 6,
+    "deleted_files_removed": 6,
+    "apply_conflict_free": true,
+    "applied_on": "/tmp/qa/MyAIAssistant (clean e297934 clone)"
+  },
+  "env": {
+    "postgres": "PostgreSQL 17.12 + pgvector 0.8.0, port 55432",
+    "migrations": 8,
+    "builtin_libraries": [
+      "default",
+      "diary",
+      "gallery"
+    ],
+    "backend": "127.0.0.1:8800 (mock LLM 8899)",
+    "pc_vite": "127.0.0.1:5173",
+    "mobile_vite": "127.0.0.1:5180",
+    "seed": "8 资料 / 3 日记 / 4 图库图片 / 12 条消息 / 4 笔账目（真实接口造数）"
+  },
+  "automation": {
+    "pc_typecheck": "PASS (exit 0)",
+    "pc_test": "PASS 60 files / 412 tests",
+    "pc_build": "PASS (exit 0)",
+    "mobile_typecheck": "PASS (exit 0)",
+    "mobile_test": "PASS 35 files / 222 tests",
+    "mobile_build": "PASS (exit 0)",
+    "mobile_cap_sync": "PASS (app / filesystem / preferences)",
+    "backend_tests": "未跑（本批后端未改）"
+  },
+  "checks": {
+    "sidebar_timeline": {
+      "real_total_all_pages": "共 8 条消息（1440/1280/940，五页一致）",
+      "no_date_grouping": "dateSeparators=0，侧栏无今天/昨天",
+      "zero_state": "还没有消息",
+      "failure_state": "状态不可用",
+      "result": "PASS"
+    },
+    "diary_header": {
+      "header_buttons": [
+        "导入日记",
+        "今天"
+      ],
+      "visible_import_buttons": 1,
+      "visible_today_buttons": 1,
+      "duplicate_in_editor_card": false,
+      "empty_state": "这一天还没有日记。直接写点什么，保存后 AI 会在空闲时段阅读。",
+      "error_retry": "请求失败（HTTP 500）：QA 注入失败 + 重试",
+      "result": "PASS"
+    },
+    "accounting_header": {
+      "header_button": "＋ 记一笔",
+      "记一笔_count_on_page": 1,
+      "toolbar_buttons": [
+        "‹",
+        "›",
+        "本月",
+        "明细",
+        "统计",
+        "搜索",
+        "分类",
+        "下载导入模板",
+        "导入 CSV/Excel",
+        "导出"
+      ],
+      "summary_fail_values": [
+        "—",
+        "—",
+        "—"
+      ],
+      "list_head": "2026 年 12 月 · 共 4 笔 / 已显示 4 笔 · 金额",
+      "width_940_vertical_stack": false,
+      "width_940_button_max_height": 36,
+      "clipped_buttons": [],
+      "stats_tab": [
+        "每日趋势",
+        "分类排行"
+      ],
+      "result": "PASS"
+    },
+    "soul": {
+      "header_buttons": [
+        "刷新",
+        "演化历史"
+      ],
+      "kpi_cards": 3,
+      "capacity_bars": 3,
+      "file_cards": 3,
+      "paragraph_area": "max-height 560px, overflow-y auto",
+      "missing_file_state": "状态不可用",
+      "history_paging": "更多历史出现 → 点击带 cursor 请求 → next_cursor 为空后按钮消失",
+      "read_only": "无编辑/撤销/保存按钮",
+      "fail_state": "错误条 + 重试",
+      "result": "PASS"
+    },
+    "monitor": {
+      "entry": "仅 /settings/monitor（/observability 重定向）",
+      "subhead": "监测 / 真实运行数据：存储、事件、同步、提炼与调用",
+      "blocks": 9,
+      "block_ids": [
+        "monitor-block-storage",
+        "monitor-block-eventstream",
+        "monitor-block-projections",
+        "monitor-block-refine-runtime",
+        "monitor-block-refine",
+        "tasks-section",
+        "monitor-block-llm",
+        "monitor-block-speech",
+        "monitor-block-proactive"
+      ],
+      "single_block_failure_isolated": true,
+      "result": "PASS"
+    },
+    "topbar": {
+      "connected": "已连接 · 后端正常",
+      "model_fail": "模型状态不可用（title 为空，未伪装成未选择）",
+      "backend_down": "断开 · 待后端连接 + 模型状态不可用 + 侧栏状态不可用",
+      "recovered": "已连接 · 后端正常，共 12 条消息",
+      "result": "PASS"
+    },
+    "coverage_table": {
+      "doc": "docs/design/ui6-coverage.md",
+      "zero_feature_removal": true,
+      "merges": [
+        "账本「记一笔」从筛选卡移到页头（页内仅 1 处）",
+        "日记「导入日记」从编辑卡移到页头、「今天」从日历头移到页头"
+      ],
+      "missing_capabilities": [],
+      "result": "PASS"
+    },
+    "mobile_320_mine": {
+      "body_scroll_height": 575,
+      "body_client_height": 533,
+      "scrollable": true,
+      "row_heights": [
+        70,
+        70,
+        86,
+        70,
+        69
+      ],
+      "clipped_texts": [],
+      "knowledge_note_complete": true,
+      "about_visible_after_scroll": true,
+      "about_bottom_vs_tabbar_top": "560 < 584",
+      "result": "PASS"
+    },
+    "mobile_360": {
+      "tabs": [
+        "对话",
+        "记账",
+        "形象",
+        "我的"
+      ],
+      "tabbar_height": 56,
+      "swipe_both_directions": true,
+      "action_row_height": 26,
+      "action_obscured": false,
+      "accounting_subbar_overlap": false,
+      "result": "PASS"
+    },
+    "regression": {
+      "ui2_search": "共 2 条结果 + 高亮 + 跳转 msg-flash=1 + 回到最新",
+      "ui2_retry": "失败消息显示「重试/发送失败」；重试后仅新增 1 条回复，未重复用户消息",
+      "ui3_memory": "8 资料（不含日记图库）、库筛选生效、部分失败 3 卡状态不可用 + 重试",
+      "ui4_settings": "6 页签；1440/1280 两列、1180/940 单列；连接测试「已连接：后端服务可达（HTTP 200）」",
+      "ui5_nav": "四页签保活、滑动切页、账本二级底栏、冷启动首页（avatar → 冷启动落 avatar，已还原 chat）",
+      "result": "PASS"
+    },
+    "accounting_record_flow": {
+      "header_button_click": "打开「记一笔」弹窗（4 个字段），背景点击可关闭",
+      "amount_validation": {
+        "abc": "金额只能填数字，最多两位小数（如 25.80）",
+        "0": "金额必须大于 0",
+        "12.345": "金额只能填数字，最多两位小数（如 25.80）",
+        "12.34": "无提示"
+      },
+      "save": "保存成功，表头变为 共 5 笔 / 已显示 5 笔",
+      "result": "PASS"
+    },
+    "diary_today_button": {
+      "before": "2026-12-01 新建",
+      "after": "2026-12-19 AI 未读",
+      "result": "PASS"
+    }
+  },
+  "no_overflow": {
+    "pc_1440": true,
+    "pc_1280": true,
+    "pc_940": true,
+    "mobile_360": true,
+    "mobile_320": true
+  },
+  "unverified": [
+    "安卓 Gradle 编译与真机/模拟器（本沙箱无 JDK / Android SDK）",
+    "Tauri 原生能力（托盘、钥匙串、自动更新、透明窗口）",
+    "后端 compileall/pytest（本批后端未改）"
+  ],
+  "notes": [
+    "P3：灵魂文件状态徽标显示后端原始值 readable，未本地化（缺失时正确显示状态不可用）",
+    "P3：日记某日正文加载失败时编辑区徽标为「新建」（既有行为），错误条与重试正常",
+    "P3：账本 940 宽工具栏「导出」单独换行，按钮不竖排不被裁"
+  ]
+}

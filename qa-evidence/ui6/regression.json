@@ -1,0 +1,107 @@
+{
+  "memory": {
+    "stats": {
+      "messages": "对话原文8条 切块 8 段 · 向量 8 个",
+      "documents": "知识文档（已入库）8件只统计已就绪的资料（失败的不计入）；不含日记与图库",
+      "chunks": "片段 / 向量8段0个向量已切块 / 已生成向量",
+      "pending": "待补 / 失败8待补0失败缺少向量的片段 / 处理失败的资料",
+      "storage": "存储占用1.1 KB知识资料 822 B · 图库 296 B（含最近删除）"
+    },
+    "filterOptions": [
+      {
+        "value": "",
+        "label": "全部库"
+      },
+      {
+        "value": "default",
+        "label": "默认知识库"
+      },
+      {
+        "value": "lib_65826d85",
+        "label": "QA 空库"
+      },
+      {
+        "value": "lib_dcde7881",
+        "label": "QA 资料二"
+      }
+    ],
+    "docRows": 8,
+    "entryCards": [
+      "图库收藏与导入的图片单独管理，不混进资料表进入图库 →",
+      "日记每天写下的内容单独成库，只在日记页维护进入日记 →"
+    ],
+    "partialFailure": false,
+    "loadFailure": false
+  },
+  "memoryFilter": {
+    "selectedLibrary": "QA 空库",
+    "rowCount": 0,
+    "rowTexts": [],
+    "allMatch": true
+  },
+  "settings1440": {
+    "tabCount": 6,
+    "tabLabels": [
+      "常规",
+      "外观",
+      "模型设置2",
+      "MCP",
+      "监测",
+      "连接"
+    ],
+    "navLeft": 252,
+    "contentLeft": 460,
+    "sameRow": true,
+    "gridCols": "188px 948px",
+    "scrollWidth": 1440,
+    "innerWidth": 1440,
+    "subhead": "常规"
+  },
+  "settings1280": {
+    "tabCount": 6,
+    "tabLabels": [
+      "常规",
+      "外观",
+      "模型设置2",
+      "MCP",
+      "监测",
+      "连接"
+    ],
+    "navLeft": 252,
+    "contentLeft": 460,
+    "sameRow": true,
+    "gridCols": "188px 788px",
+    "scrollWidth": 1280,
+    "innerWidth": 1280,
+    "subhead": "常规"
+  },
+  "settings940": {
+    "tabCount": 6,
+    "tabLabels": [
+      "常规",
+      "外观",
+      "模型设置2",
+      "MCP",
+      "监测",
+      "连接"
+    ],
+    "navLeft": 242,
+    "contentLeft": 418,
+    "sameRow": true,
+    "gridCols": "160px 500px",
+    "scrollWidth": 940,
+    "innerWidth": 940,
+    "subhead": "常规"
+  },
+  "connectionProbe": {
+    "result": "已连接：后端服务可达（HTTP 200）",
+    "class": "dt-testline ok",
+    "activeProfile": "当前"
+  },
+  "mobileSettings": {
+    "hasLaunchSection": true,
+    "launchText": "冷启动首页",
+    "hasToken": true,
+    "hasIcon": true
+  }
+}
