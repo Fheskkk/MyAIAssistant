@@ -21,6 +21,11 @@
   落账面（如 promote_to_permanent = KB scope 迁移 permanent 的持久效果）。
   本模块零 T0 事件写入（规格无新事件类型，注册表零新增行——reports -9）；
   执行的持久效果由执行器（业务端）落账。
+- 观察缝（展示面，不参与裁决）：set_observer(observer) 登记一个回调，提案登记
+  与终态（executed/rejected/expired/failed）时各回调一次——适配器据此把确认
+  请求推给客户端。回调同步/异步皆容忍、异常吞掉记日志：确认流是事实面，观察
+  回调只是展示面，任何观察失败都不改变提案状态与执行结果。窗口耗尽时由后台
+  计时器主动标 expired 并回调（没有观察者则不起计时器——惰性超时判定照旧）。
 
 三场景注册表（SCENES， 接口契约）：场景名只注册
 不自动开通——本实现仅接通 promote_to_permanent（知识转长期，复用
@@ -40,6 +45,7 @@ dangerous_op 注册占位（无执行器 → propose 返回「场景未开通」
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import time
 import uuid
@@ -131,7 +137,9 @@ class ConfirmFlow:
       ）；
     - executor=：单执行器（绑定主场景；多场景开通用 register_executor）；
     - executors=：场景 → 执行器映射（显式批量注册）；
-    - timeout=：确认超时窗口秒数（缺省 5 分钟；超时 = 放弃不执行）。
+    - timeout=：确认超时窗口秒数（缺省 5 分钟；超时 = 放弃不执行）；
+    - observer=：展示面观察回调（提案登记与终态各回调一次；None = 零回调
+      零计时器，行为与既有实现等价）。
 
     确认状态在实例内存（self.proposals，字典公开只读语义——报告 -7 超时
     缝的状态面）；进程重启未决提案自然失效（放弃方向安全）。asyncio 无关
@@ -139,7 +147,8 @@ class ConfirmFlow:
     """
 
     def __init__(self, kb=None, executor=None, executors=None,
-                 timeout: float = DEFAULT_CONFIRM_TIMEOUT_SECONDS) -> None:
+                 timeout: float = DEFAULT_CONFIRM_TIMEOUT_SECONDS,
+                 observer=None) -> None:
         self._executors: dict[str, object] = {}
         if isinstance(executors, dict):
             self._executors.update(executors)
@@ -152,6 +161,9 @@ class ConfirmFlow:
         except (TypeError, ValueError):
             self._timeout = DEFAULT_CONFIRM_TIMEOUT_SECONDS
         self.proposals: dict[str, dict] = {}  # proposal_id → {scene, proposal, deadline, status}
+        # 展示面观察缝（可选；None = 零回调零计时器，语义与既有实现逐字节等价）
+        self._observer = observer
+        self._timers: dict[str, asyncio.Task] = {}
 
     @staticmethod
     def _make_promote_executor(kb):
@@ -190,6 +202,8 @@ class ConfirmFlow:
             "确认流提案已登记：scene={} proposal_id={}（确认窗口 {:.0f}s）",
             scene_name, proposal_id, self._timeout,
         )
+        await self._notify_proposed(proposal_id)
+        self._schedule_expiry(proposal_id)
         return proposal_id
 
     # ------------------------------------------------------------- 确认面
@@ -216,22 +230,28 @@ class ConfirmFlow:
             return False
         if time.time() > float(record.get("deadline") or 0.0):
             record["status"] = _STATUS_EXPIRED
+            self._cancel_timer(pid)
             logger.warning(
                 "确认流：提案 {} 确认窗口耗尽（{:.0f}s），放弃不执行（高危动作失败方向）",
                 pid, self._timeout,
             )
+            await self._notify_resolved(pid)
             return False
         if not accepted_bool:
             record["status"] = _STATUS_REJECTED
+            self._cancel_timer(pid)
             logger.bind(session_id=_proposal_sid(record.get("proposal"))).info(
                 "确认流：提案 {} 被拒绝，放弃不执行（零执行零落账）", pid
             )
+            await self._notify_resolved(pid)
             return False
         scene_name = str(record.get("scene") or "")
         executor = self._executors.get(scene_name)
         if executor is None:  # 注册表被运行期拆空的理论面：按未开通处理
             record["status"] = _STATUS_EXPIRED
+            self._cancel_timer(pid)
             logger.warning("确认流：提案 {} 场景 {} 执行器缺席（放弃不执行）", pid, scene_name)
+            await self._notify_resolved(pid)
             return False
         record["status"] = "executing"
         try:
@@ -240,14 +260,18 @@ class ConfirmFlow:
                 result = await result
         except Exception as exc:
             record["status"] = _STATUS_FAILED
+            self._cancel_timer(pid)
             logger.bind(session_id=_proposal_sid(record.get("proposal"))).error(
                 "确认流：提案 {} 执行失败（scene={}）：{!r}", pid, scene_name, exc
             )
+            await self._notify_resolved(pid)
             raise
         record["status"] = _STATUS_EXECUTED
+        self._cancel_timer(pid)
         logger.bind(session_id=_proposal_sid(record.get("proposal"))).info(
             "确认流：提案 {} 已确认执行落账（scene={}，结果={!r}）", pid, scene_name, result
         )
+        await self._notify_resolved(pid)
         return True
 
     # ------------------------------------------------------------- 事件缝
@@ -256,11 +280,21 @@ class ConfirmFlow:
         """interactive_action 消费（事件缝）：按钮 value 携 proposal_id → 配对
         确认（reject: 前缀 = 拒绝）。返回 True = 本事件是本流确认（已被消费，
         调用方不再按普通交互进对话环）；False = 非确认事件（照旧走既有语义）。
-        非 confirmation 形态 / 未知 proposal_id → False（按钮归对话环）。"""
-        payload = getattr(event, "payload", None) or {}
-        button = payload.get("payload") if isinstance(payload, dict) else None
-        value = button.get("value") if isinstance(button, dict) else button
+        非 confirmation 形态 / 未知 proposal_id → False（按钮归对话环）。
+
+        value 定位容忍三种信封（同一语义的不同承载形态）：
+        {"payload": {"value": …}}（飞书卡片原始形态）、{"value": …}
+        （POST /chat interactive_action 归一后形态）、平铺
+        {"proposal_id": …, "accepted": …}（结构化载荷直给）。"""
+        payload = getattr(event, "payload", None)
+        if not isinstance(payload, dict):
+            return False
+        nested = payload.get("payload")
+        button = nested if isinstance(nested, dict) else payload
+        value = button.get("value")
         parsed = parse_confirmation_value(value)
+        if parsed is None and ("proposal_id" in payload or "proposal" in payload):
+            parsed = parse_confirmation_value(payload)
         if parsed is None:
             return False
         pid, accepted = parsed
@@ -268,6 +302,82 @@ class ConfirmFlow:
             return False  # 非本流提案（普通按钮）——不拦截
         await self.confirm(pid, accepted)
         return True  # 本流确认（含幂等无效/超时/拒绝形态）——已消费，不进对话环
+
+    # ------------------------------------------------------------- 观察缝
+
+    def set_observer(self, observer) -> None:
+        """展示面观察回调注入（装配层接线；None = 关闭回调与超时计时器）。
+
+        回调签名 observer(event: dict) ——同步/异步皆容忍；event 键：
+        {event: "proposed"|"resolved", proposal_id, scene, session_id,
+        proposal, status, timeout_s}。异常吞掉只记日志：观察失败不影响提案
+        状态机与执行结果。"""
+        self._observer = observer
+
+    async def _notify(self, event: dict) -> None:
+        observer = self._observer
+        if observer is None:
+            return
+        try:
+            outcome = observer(dict(event))
+            if inspect.isawaitable(outcome):
+                await outcome
+        except Exception as exc:  # noqa: BLE001 — 展示面永不连坐确认主路
+            logger.warning("确认流观察回调失败（展示面降级，状态与执行不受影响）：{!r}", exc)
+
+    def _snapshot(self, proposal_id: str) -> dict:
+        record = self.proposals.get(proposal_id) or {}
+        proposal = record.get("proposal")
+        return {
+            "proposal_id": proposal_id,
+            "scene": str(record.get("scene") or ""),
+            "session_id": _proposal_sid(proposal),
+            "proposal": dict(proposal) if isinstance(proposal, dict) else {},
+        }
+
+    async def _notify_proposed(self, proposal_id: str) -> None:
+        event = {"event": "proposed", "timeout_s": self._timeout,
+                 "status": _STATUS_PENDING, **self._snapshot(proposal_id)}
+        await self._notify(event)
+
+    async def _notify_resolved(self, proposal_id: str) -> None:
+        record = self.proposals.get(proposal_id) or {}
+        event = {"event": "resolved", "status": str(record.get("status") or ""),
+                 **self._snapshot(proposal_id)}
+        await self._notify(event)
+
+    def _schedule_expiry(self, proposal_id: str) -> None:
+        """窗口耗尽兜底：有观察者才起计时器（无观察者 = 惰性判定，既有语义）。"""
+        if self._observer is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # 无事件循环（同步调用面）：惰性超时判定照旧
+        task = loop.create_task(self._expire_when_due(proposal_id))
+        self._timers[proposal_id] = task
+        task.add_done_callback(lambda _task: self._timers.pop(proposal_id, None))
+
+    async def _expire_when_due(self, proposal_id: str) -> None:
+        record = self.proposals.get(proposal_id)
+        if record is None:
+            return
+        delay = float(record.get("deadline") or 0.0) - time.time()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        if record.get("status") != _STATUS_PENDING:
+            return
+        record["status"] = _STATUS_EXPIRED
+        logger.bind(session_id=_proposal_sid(record.get("proposal"))).warning(
+            "确认流：提案 {} 确认窗口耗尽（{:.0f}s），放弃不执行（超时兜底）",
+            proposal_id, self._timeout,
+        )
+        await self._notify_resolved(proposal_id)
+
+    def _cancel_timer(self, proposal_id: str) -> None:
+        task = self._timers.pop(proposal_id, None)
+        if task is not None and not task.done():
+            task.cancel()
 
     # ------------------------------------------------------------- 注册缝
 

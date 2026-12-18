@@ -376,6 +376,13 @@ def _token_matches(supplied: str, expected: str) -> bool:
 # 属性装配缝（构造 3 参冻结零改动），env 缺省自装载 + 装配根注入双承面。
 _STATIC_DIR_ENV_VAR = "ASSISTANT_WEB_STATIC_DIR"
 _CORS_ORIGINS_ENV_VAR = "ASSISTANT_WEB_CORS_ORIGINS"
+# 客户端最低版本门槛的本机覆盖面（缺省值在 src/version.py 代码声明；空串 = 不限制）
+_MIN_PC_VERSION_ENV_VAR = "ASSISTANT_MIN_PC_VERSION"
+_MIN_ANDROID_VERSION_ENV_VAR = "ASSISTANT_MIN_ANDROID_VERSION"
+# 客户端自述请求头（只记录不参与裁决；值需匹配白名单字符集，异常形态直接忽略）
+_CLIENT_VERSION_HEADER = "X-Client-Version"
+_CLIENT_PLATFORM_HEADER = "X-Client-Platform"
+_CLIENT_HEADER_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 # API 首段清单（以 _register_routes() 现存路由的首段为据；
 # SPA fallback 的 404/回壳判据面）：catch-all 排在全部既有路由之后，首段命中
 # 本清单（精确或拼写错误形态）的未命中路径回 404 JSON 不回 HTML。
@@ -387,6 +394,28 @@ _API_FIRST_SEGMENTS = (
 # 目录形象模型文件是静态投递面（Live2D 渲染库直接 fetch，不带
 # Authorization）——只豁免 GET/HEAD 文件子路径，列表/预览/切换仍走认证。
 _AVATAR_FILE_PATH_RE = re.compile(r"^/companion/avatars/[A-Za-z0-9][A-Za-z0-9_-]*/files/.+$")
+# 资产读面路径（GET /assets/{ast_id}）：<img>/<a> 无法带 Authorization，
+# 该路径额外接受 ?token=（与 WS 查询参数认证同口径；列表/上传/删除仍只认头）。
+_ASSET_PATH_RE = re.compile(r"^/assets/[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _sanitize_client_header(value) -> str | None:
+    """客户端自述头归一（X-Client-Version / X-Client-Platform）：
+    只接受 1-64 位字母/数字/._+- 形态；缺失/超长/含控制字符等异常形态 = None
+    （忽略，不落日志内容，防注入日志与伪造超长值）。"""
+    token = str(value or "").strip()
+    return token if _CLIENT_HEADER_RE.fullmatch(token) else None
+
+
+def _load_min_client_version(env_var: str, declared: str) -> str:
+    """最低客户端版本解析：env > 代码声明（src/version.py 常量）；空串 = 不限制。
+    非法形态（非 1-64 位白名单字符）按不限制处理——门槛是提示不是闸门，
+    配置写坏不能把客户端挡在门外。"""
+    raw = os.environ.get(env_var)
+    if isinstance(raw, str) and raw.strip():
+        value = raw.strip()
+        return value if _CLIENT_HEADER_RE.fullmatch(value) else ""
+    return str(declared or "")
 
 
 def _load_static_dir_env() -> str | None:
@@ -496,6 +525,15 @@ _FRAME_KIND_USER_MESSAGE = "user_message"
 # 上行回合丢弃通知：{"type":"asr_discarded","session_id"}——自动收尾（VAD/60s）
 # 且转写为空时发送，UI 据此立即重新收音；不写日志、不产消息。
 _FRAME_KIND_ASR_DISCARDED = "asr_discarded"
+# 确认请求帧：{"type":"confirm_request","session_id","id","question","options",
+# "proposal_id","scene"}——高危动作提案登记时推给发起会话（桌面端确认卡
+# 既有解析面：id/question/options 三键；proposal_id 与 scene 是增量键）。
+_FRAME_KIND_CONFIRM_REQUEST = "confirm_request"
+# 确认终态帧：{"type":"confirm_result","session_id","id","proposal_id","status",
+# "message"}——status ∈ executed/rejected/expired/failed（增量帧，未知帧的客户端忽略）。
+_FRAME_KIND_CONFIRM_RESULT = "confirm_result"
+# 确认卡选项字面（桌面端确认卡按「确认」主按钮高亮；取消缺省自动补）
+_CONFIRM_OPTIONS = ("确认", "取消")
 _AUDIO_CHUNK_ENCODING = "pcm16"
 _AUDIO_CHUNK_CHANNELS = 1
 _AUDIO_FRAME_MAX_BYTES = 256 * 1024      # 单帧二进制上限（超限分片，seq 不变）
@@ -938,7 +976,8 @@ class WebAdapter:
         # 声明式空态）；confirm_flow = 同一确认流（interactive_action 配对
         # 确认消费面）。全部 None = 指令面缺席——斜杠命令回落普通消息。
         self.ingest_scheduler = ingest_scheduler
-        self._confirm_flow = confirm_flow
+        self._confirm_flow = None
+        self.confirm_flow = confirm_flow  # 同一条确认流 + 观察缝接线（见 setter）
         # 后台任务注入缝（装配根构造 BackgroundTaskService /
         # TaskSupervisor 后经属性或构造注入）。None = /tasks 端点族 503
         # 声明式缺席（既有对话面零影响）。
@@ -1148,6 +1187,8 @@ class WebAdapter:
         #  认证面：缺省自装载 ASSISTANT_API_TOKEN（装配根经 api_token
         # 属性 setter 注入覆盖——None/空串 = 未配置：loopback 豁免 + 非本机声明式拒绝）
         self._api_token = _load_api_token_env()
+        # 客户端自述标识的去重记录（platform → version；有界，仅内存）
+        self._client_versions: dict[str, str] = {}
         from src.version import SERVER_VERSION
 
         self._app = FastAPI(title="assistant", version=SERVER_VERSION)
@@ -1192,7 +1233,14 @@ class WebAdapter:
 
     @confirm_flow.setter
     def confirm_flow(self, value) -> None:
+        """确认流注入缝：同一实例既是 interactive_action 配对消费面
+        （POST /chat），也是确认请求推送的观察源——注入即接线
+        set_observer(notify_confirm_flow)（鸭子面：确认流无观察缝 = 零接线，
+        既有语义逐字节等价）。重复注入以最后一次为准。"""
         self._confirm_flow = value
+        bind = getattr(value, "set_observer", None)
+        if callable(bind):
+            bind(self.notify_confirm_flow)
 
     @property
     def api_token(self) -> str | None:
@@ -1212,6 +1260,22 @@ class WebAdapter:
         stripped = value.strip()
         self._api_token = stripped or None
 
+    def _record_client_identity(self, platform: str | None,
+                                version: str | None) -> None:
+        """客户端标识去重记录：同平台版本首次出现或变化时记一条 info
+        （有界 ≤ 32 个平台键，超出淘汰最旧）。只读观测面，零裁决零持久化。"""
+        key = platform or "unknown"
+        shown = version or ""
+        if self._client_versions.get(key) == shown:
+            return
+        if key not in self._client_versions and len(self._client_versions) >= 32:
+            self._client_versions.pop(next(iter(self._client_versions)))
+        self._client_versions[key] = shown
+        logger.info(
+            "客户端标识：platform={} version={}（X-Client-* 请求头，仅记录）",
+            key, shown or "（未提供）",
+        )
+
     def _check_http_auth(self, request) -> JSONResponse | None:
         """HTTP 认证统一判定（None = 放行；否则 401/503 的 {error} 单键响应——
         无头与错值同形同码防 oracle；token 值零泄漏）。
@@ -1219,7 +1283,12 @@ class WebAdapter:
         比对，缺失/形态错/值错 → 401 unauthorized；已配置态不看 client host。
         未配置：loopback 客户端放行；非 loopback → 503
         token_not_configured（声明式拒绝）。X-Forwarded-For 不信任——只看
-        request.client.host）。"""
+        request.client.host）。
+
+        资产读面追加查询参数通道：GET/HEAD /assets/{ast_id} 接受 ?token=（与
+        WS 同口径）。原因：桌面端 <img>/<a> 直接引用 /assets 时无法附加
+        Authorization 头，带令牌的 fetch 路径（语音回放）不受影响；其余端点
+        仍只认 Authorization 头。"""
         token = self._api_token
         if token is None:
             client = getattr(request, "client", None)
@@ -1229,11 +1298,24 @@ class WebAdapter:
             return JSONResponse({"error": "token_not_configured"}, status_code=503)
         header = request.headers.get("Authorization", "")
         scheme, _, value = str(header).partition(" ")
-        if not value or scheme.lower() != "bearer":
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
-        if not _token_matches(value, token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return None
+        if value and scheme.lower() == "bearer" and _token_matches(value, token):
+            return None
+        if self._asset_query_token_ok(request, token):
+            return None
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+    @staticmethod
+    def _asset_query_token_ok(request, token: str) -> bool:
+        """资产读面的查询参数认证（GET/HEAD /assets/{ast_id}?token=…）：
+        只放行该路径的读请求；token 值不进日志/响应（常量时间比对）。
+        非资产路径、非读方法、空/错值一律 False（认证边界不漂移）。"""
+        if request.method not in ("GET", "HEAD"):
+            return False
+        scope = getattr(request, "scope", None) or {}
+        if not _ASSET_PATH_RE.match(str(scope.get("path", ""))):
+            return False
+        supplied = request.query_params.get("token") or ""
+        return bool(supplied) and _token_matches(supplied, token)
 
     async def _check_ws_token(self, ws) -> bool:
         """WS 认证（/stream/{sid} 与 /stream/{sid}/audio 共用，accept 前执行）：
@@ -1602,6 +1684,24 @@ class WebAdapter:
                 return rejected
             return await call_next(request)
 
+        @app.middleware("http")
+        async def _client_identity(request, call_next):
+            """客户端自述头记录面（X-Client-Version / X-Client-Platform）：
+            只记录不裁决——不进认证判定、不改响应、不拒绝请求（向后兼容：
+            老客户端不发这两个头，行为逐字节不变）。值入 loguru 上下文，
+            该请求后续日志自动携带 client_version/client_platform；同一
+            平台版本变化时记一条 info（去重，避免每请求刷屏）。"""
+            version = _sanitize_client_header(
+                request.headers.get(_CLIENT_VERSION_HEADER))
+            platform = _sanitize_client_header(
+                request.headers.get(_CLIENT_PLATFORM_HEADER))
+            if version is None and platform is None:
+                return await call_next(request)
+            self._record_client_identity(platform, version)
+            with logger.contextualize(client_version=version,
+                                      client_platform=platform):
+                return await call_next(request)
+
         @app.post("/chat")
         async def chat(payload: dict) -> JSONResponse:
             """POST /chat {session_id?, text} → 先落盘 → 后入队 → 202（"收到"
@@ -1612,7 +1712,12 @@ class WebAdapter:
 
             同端点扩展（不新增 HTTP 端点族）：
             - {interactive_action: {...}} → 落 interactive_action T0 事件并
-              进入真实 ConfirmFlow（配对确认；普通文本「是/否」不确认）；
+              进入真实 ConfirmFlow（配对确认；普通文本「是/否」不确认）。
+              确认请求由服务端经 WS confirm_request 帧下发（id=proposal_id /
+              question / options，桌面端确认卡既有解析面），客户端回传
+              {"payload": {"value": {"proposal_id": "prop_…",
+              "accepted": true|false}}}；响应体带 consumed（是否命中已知
+              提案）。确认后执行、拒绝/超时零执行，重复确认幂等无效；
             - text 以 `/` 开头的已知指令（当前仅 `/ingest-status`）→ 落
               command 事件（不落 message、不触发摄取/索引/提炼），结果经既有
               WS 下发 command 帧；未知斜杠前缀按普通消息处理。"""
@@ -1652,9 +1757,16 @@ class WebAdapter:
                 # 消息前声明，之后同 id 不再重复
                 await self._declare_session_started(str(session_id))
             if isinstance(action, dict) and action:
-                await self._ingest_interactive_action(str(session_id), action)
+                _, consumed = await self._ingest_interactive_action(
+                    str(session_id), action)
                 return JSONResponse(
-                    {"session_id": str(session_id), "status": "accepted"},
+                    {
+                        "session_id": str(session_id),
+                        "status": "accepted",
+                        # 是否命中已知提案（False = 未配对的普通交互，已按既有
+                        # 语义入信箱；True = 确认流已消费，不进对话环）
+                        "consumed": consumed,
+                    },
                     status_code=202,
                 )
             if text.startswith("/") and await self._run_slash_command(
@@ -1922,21 +2034,30 @@ class WebAdapter:
 
         @app.get("/sessions")
         async def sessions() -> JSONResponse:
-            """GET /sessions：会话列表（PG 直查投影，按最近一条消息的时间升序）。"""
+            """GET /sessions：会话列表（PG 直查投影，按最近一条消息的时间升序）。
+
+            内部接口：产品是单窗口全局时间线，客户端不提供会话列表/切换——
+            桌面端与安卓端都不调用本端点（客户端时间线只走 GET /history）。
+            保留供运维排查、诊断脚本与内部工具使用；不承诺长期稳定，客户端
+            不得依赖。"""
             return JSONResponse(self._storage.session_summaries())
 
         @app.delete("/sessions/{session_id}")
         async def end_session(
             session_id: str, payload: dict | None = None, reason: str = ""
         ) -> JSONResponse:
-            """DELETE /sessions/{sid}（结束动作面）：
+            """DELETE /sessions/{sid}（结束动作面，内部接口）：
             用户显式结束会话 → session_ended 事件落 T0 → 入队（kernel 消费 →
             kb_drop 临时知识失效）。reason 透传：请求携带值原样入
             payload.reason（body JSON 的 reason 键优先，query 形态兜底，均缺省
             用默认事由）；会话存在性不校验——空会话结束（ended 先于任何消息）
             是合法事件序列（错误与边界，kb_drop 幂等承接）；进程重启
             不产 ended（不视为结束）。先落盘后入队；
-            降级分支同 _ingest_chat 口径（spool 保全 + degraded 标记）。"""
+            降级分支同 _ingest_chat 口径（spool 保全 + degraded 标记）。
+
+            客户端面：单窗口产品的客户端不提供「结束会话」按钮，两端均不调用；
+            本端点保留为内部/运维面（清理临时知识、脚本化收尾），语义与失败
+            方向不变。"""
             reason_value = (
                 str((payload or {}).get("reason") or reason or "").strip()
                 or "web 显式结束"
@@ -2056,13 +2177,17 @@ class WebAdapter:
 
         # ------------------------------------------------- /files 资料
 
-        @app.post("/files")
+        # 旧资料面（保留兼容，已标记 deprecated）：客户端已改走 /knowledge/*，
+        # 这两个族里 /files/{kb_id}/promote 仍是会话临时件转长期的唯一入口（不废弃）。
+        @app.post("/files", deprecated=True)
         async def upload_file(
             file: UploadFile | None = File(default=None),
             scope: str = Form(default=""),
             session_id: str = Form(default=""),
         ) -> JSONResponse:
-            """POST /files（上传 API）：multipart 上传 → 图片字节（魔数嗅探/
+            """POST /files（旧上传 API，已废弃：请改用 POST /knowledge/files）。
+
+            multipart 上传 → 图片字节（魔数嗅探/
             扩展名自称图片）走 caption-then-embed 支路（_ingest_kb_image）；
             其余 → file_parser 解析 → 知识面三档路由 → {kb_id, mode}。scope 缺省 =
             长期库；会话临时件有两种写法：scope=session:{sid}，或 scope=session 加
@@ -2115,9 +2240,11 @@ class WebAdapter:
                 )
             return JSONResponse({"kb_id": kb_id, "mode": mode})
 
-        @app.get("/files/{kb_id}")
+        @app.get("/files/{kb_id}", deprecated=True)
         async def file_meta(kb_id: str) -> JSONResponse:
-            """GET /files/{kb_id}（上传 API）：资料元信息。未知/已删除
+            """GET /files/{kb_id}（旧上传 API，已废弃：改用 GET /knowledge/files）。
+
+            资料元信息。未知/已删除
             → 410 Gone——路由面冻结（/files/{kb_id} 恒在），404 表示路由缺席，
             资源缺席须与之可区分：元信息缺席恒 410。"""
             kb = self._kb
@@ -2132,9 +2259,11 @@ class WebAdapter:
                 )
             return JSONResponse(info)
 
-        @app.delete("/files/{kb_id}")
+        @app.delete("/files/{kb_id}", deprecated=True)
         async def delete_file(kb_id: str) -> JSONResponse:
-            """DELETE /files/{kb_id}（上传 API）：仅长期库（用户手术权
+            """DELETE /files/{kb_id}（旧上传 API，已废弃：改用 DELETE /knowledge/files/{id}）。
+
+            仅长期库（用户手术权
             作用于资料）；会话临时件 403（随会话清理或 promote，不走手术）；
             未知 404。删除后检索不再命中（手术权闭环）。"""
             kb = self._kb
@@ -2159,7 +2288,12 @@ class WebAdapter:
             返回 proposal_id；确认（interactive_action 按钮 value 携 proposal_id）
             到达后由确认流执行落账（KB scope 迁移 permanent）。确认前 KB 零迁移。
             高危动作的失败方向：确认流缺席 = 503（不默认放行）；仅会话临时件可
-            转长期（永久件 400）；资料缺席 410（元信息路由同款语义）。"""
+            转长期（永久件 400）；资料缺席 410（元信息路由同款语义）。
+
+            提案登记后经确认流观察缝向发起的会话推 confirm_request 帧（桌面端
+            确认卡：id=proposal_id、question、options），用户确认/拒绝以
+            POST /chat {interactive_action} 回传；/files 族其余端点已标记废弃，
+            本端点仍是会话临时件转长期的唯一业务入口。"""
             kb = self._kb
             if kb is None:
                 return JSONResponse(
@@ -2488,6 +2622,7 @@ class WebAdapter:
 
             @app.get("/accounting/meta")
             async def accounting_meta() -> JSONResponse:
+                """账本元信息（分类、账户等）——安卓端账本页在用（保留为客户端接口）。"""
                 try:
                     result = await asyncio.to_thread(accounting.meta)
                 except Exception as exc:  # noqa: BLE001
@@ -3270,10 +3405,28 @@ class WebAdapter:
 
         @app.get("/version")
         async def version() -> JSONResponse:
-            """GET /version：返回当前服务端版本号。"""
-            from src.version import SERVER_VERSION
+            """GET /version：服务端版本 + 客户端最低版本门槛（增量键，向后兼容）。
 
-            return JSONResponse({"version": SERVER_VERSION})
+            min_pc_version / min_android_version：空串 = 不限制。门槛只声明不强制
+            （本端点不因客户端版本低而拒绝任何请求），由客户端比较后自行提示升级；
+            缺省取自 src/version.py 常量，本机差异经 ASSISTANT_MIN_PC_VERSION /
+            ASSISTANT_MIN_ANDROID_VERSION 覆盖。请求头 X-Client-Version /
+            X-Client-Platform 只记录（进入该请求的日志上下文），不影响本响应。"""
+            from src.version import (
+                MIN_ANDROID_VERSION,
+                MIN_PC_VERSION,
+                SERVER_VERSION,
+            )
+
+            return JSONResponse(
+                {
+                    "version": SERVER_VERSION,
+                    "min_pc_version": _load_min_client_version(
+                        _MIN_PC_VERSION_ENV_VAR, MIN_PC_VERSION),
+                    "min_android_version": _load_min_client_version(
+                        _MIN_ANDROID_VERSION_ENV_VAR, MIN_ANDROID_VERSION),
+                }
+            )
 
         # ------------------------------------- /monitor 后台监测只读面
 
@@ -3939,14 +4092,19 @@ class WebAdapter:
         return inner
 
     async def _ingest_interactive_action(self, session_id: str,
-                                         action: dict) -> object:
+                                         action: dict) -> tuple[object, bool]:
         """落 interactive_action 事件并进入真实 ConfirmFlow（配对确认）。
 
         - T0 审计行必落（action_id 非空；payload 原样 + value.accepted 归一）；
         - 确认流（注入）在场 → `handle_event` 按
-          proposal_id 配对消费（拒绝/超时/未知 id 零执行；重复确认幂等）；
+          proposal_id 配对消费（拒绝/超时/未知 id 零执行；重复确认幂等；
+          终态经确认流观察缝推 confirm_result 帧）；
         - 未被确认流消费 → 照既有语义入信箱（kernel 普通交互路径）。
-        """
+
+        返回 (事件, 是否被确认流消费)。客户端回传形态：
+        {"interactive_action": {"action_id"?: str,
+         "payload": {"value": {"proposal_id": "prop_…", "accepted": bool}}}}
+        ——value 亦容忍 "prop_…"（确认）/ "reject:prop_…"（拒绝）字符串。"""
         action_id = str(action.get("action_id") or "").strip() or (
             f"act_{uuid.uuid4().hex}"
         )
@@ -3965,7 +4123,7 @@ class WebAdapter:
             consumed = bool(result)
         if not consumed:
             self._queue.put_nowait(event)
-        return event
+        return event, consumed
 
     def _status_snapshot(self):
         """`IngestScheduler.status()` 只读快照（None = 指令面缺席/不可读）。"""
@@ -4685,6 +4843,79 @@ class WebAdapter:
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
                     logger.bind(session_id=sid).debug(
                         "web run_state 推帧失败，注销连接：{}", exc)
+                    self.hub.unregister(sid, ws)
+
+    # ------------------------------------------------- 高危动作确认卡
+
+    @staticmethod
+    def _confirm_question(scene: str, proposal) -> str:
+        """确认卡正文（用户可读；只读提案摘要，不暴露内部路径/凭证）。"""
+        prop = proposal if isinstance(proposal, dict) else {}
+        payload = prop.get("payload") if isinstance(prop.get("payload"), dict) else {}
+        if scene == "promote_to_permanent":
+            label = str(prop.get("filename") or prop.get("title") or prop.get("kb_id") or "")
+            return f"把临时资料「{label}」转入长期知识库吗？确认前不会迁移。"
+        if scene == "dangerous_op":
+            kind = str(prop.get("kind") or "")
+            title = str(payload.get("title") or payload.get("intention_id") or "")
+            if kind == "intention_created":
+                return f"创建长期目标「{title}」属于高危操作，确认后才会生效。"
+            if kind == "intention_cancelled":
+                reason = str(payload.get("reason") or "").strip()
+                suffix = f"（原因：{reason}）" if reason else ""
+                return f"取消目标「{title}」属于高危操作{suffix}，确认后才会生效。"
+        return "这个操作需要你确认后才会执行，确认前不会有任何改动。"
+
+    async def notify_confirm_flow(self, event: dict) -> None:
+        """确认流观察回调（装配缝 set_observer 注入）：把提案登记/终态转成 WS 帧。
+
+        proposed → confirm_request（桌面端确认卡数据源：id/question/options），
+        resolved → confirm_result（终态回执，增量帧）。只推给提案携带的会话；
+        无会话锚点（如 MCP 闸占位提案）= 零帧零日志噪声。推帧走文本帧同一把
+        帧锁（不插队）：从未注册过的会话沿用首连前有界缓冲（超窗即丢），
+        其余零连接即丢（与 asr_partial 同口径，不落档）；发送失败只注销连接。"""
+        data = event if isinstance(event, dict) else {}
+        sid = data.get("session_id")
+        sid = str(sid) if isinstance(sid, str) and sid.strip() else None
+        proposal_id = str(data.get("proposal_id") or "")
+        if sid is None or not proposal_id:
+            return   # 无会话锚点：不猜收件人（确认仍可经 interactive_action 消费）
+        scene = str(data.get("scene") or "")
+        resolved = str(data.get("event") or "") == "resolved"
+        if resolved:
+            status = str(data.get("status") or "")
+            message = {
+                "executed": "已确认并执行。",
+                "rejected": "已拒绝，未执行任何改动。",
+                "expired": "确认已超时，未执行任何改动。",
+                "failed": "已确认但执行失败。",
+            }.get(status, "确认已结束。")
+            frame = json.dumps(
+                {"type": _FRAME_KIND_CONFIRM_RESULT, "session_id": sid,
+                 "id": proposal_id, "proposal_id": proposal_id,
+                 "status": status, "message": message},
+                ensure_ascii=False,
+            )
+        else:
+            frame = json.dumps(
+                {"type": _FRAME_KIND_CONFIRM_REQUEST, "session_id": sid,
+                 "id": proposal_id, "proposal_id": proposal_id, "scene": scene,
+                 "question": self._confirm_question(scene, data.get("proposal")),
+                 "options": list(_CONFIRM_OPTIONS)},
+                ensure_ascii=False,
+            )
+        async with self._frame_lock():
+            conns = self.hub.conns_for(sid)
+            if not conns and not resolved and self._buffering(sid):
+                self.hub.buffer(sid, frame, max_frames=self.render_buffer_frames,
+                                max_age_s=self.render_buffer_s)
+                return
+            for ws in conns:
+                try:
+                    await ws.send_text(frame)
+                except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
+                    logger.bind(session_id=sid).debug(
+                        "web 确认帧推送失败，注销连接：{}", exc)
                     self.hub.unregister(sid, ws)
 
     async def render(self, chunk, session_id: str | None = None,
