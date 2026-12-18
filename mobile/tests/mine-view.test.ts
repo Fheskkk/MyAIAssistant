@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+
+import { createApp, h, nextTick, reactive } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../src/stores/settings', async () => {
+  const { reactive } = await import('vue')
+  return { settings: reactive({ serverBase: 'http://192.168.1.9:8800' }) }
+})
+vi.mock('../src/stores/brand', async () => {
+  const { reactive } = await import('vue')
+  return {
+    brand: reactive({ ai_name: '阿零' }),
+    avatars: reactive({ ai: '' }),
+  }
+})
+
+import MineView from '../src/views/MineView.vue'
+
+function mount() {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const events = { settings: 0, about: 0, gallery: 0 }
+  const app = createApp({
+    render: () => h(MineView as never, {
+      onOpenSettings: () => { events.settings += 1 },
+      onOpenAbout: () => { events.about += 1 },
+      onOpenGallery: () => { events.gallery += 1 },
+    }),
+  })
+  app.mount(host)
+  return { host, events, unmount: () => app.unmount() }
+}
+
+beforeEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('MineView', () => {
+  it('shows the three blocks: content, settings and about', async () => {
+    const { host, unmount } = mount()
+    await nextTick()
+    expect(host.querySelector('[data-testid="mine-gallery"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="mine-knowledge"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="mine-settings"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="mine-about"]')).toBeTruthy()
+    // 知识库不造假页面：只说明在电脑端管理
+    expect(host.querySelector('[data-testid="mine-knowledge"]')?.textContent)
+      .toContain('电脑端')
+    expect(host.textContent).toContain('192.168.1.9:8800')
+    unmount()
+  })
+
+  it('routes each entry to settings, about or gallery', async () => {
+    const { host, events, unmount } = mount()
+    await nextTick()
+    ;(host.querySelector('[data-testid="mine-settings"]') as HTMLElement).click()
+    ;(host.querySelector('[data-testid="mine-about"]') as HTMLElement).click()
+    ;(host.querySelector('[data-testid="mine-gallery"]') as HTMLElement).click()
+    expect(events).toEqual({ settings: 1, about: 1, gallery: 1 })
+    unmount()
+  })
+
+  it('does not expose a knowledge-library management action', async () => {
+    const { host, unmount } = mount()
+    await nextTick()
+    expect(host.querySelector('[data-testid="mine-knowledge"]')?.tagName).toBe('DIV')
+    unmount()
+  })
+})

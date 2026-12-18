@@ -3,7 +3,7 @@
  * SettingsView ——移动端设置（极简）：服务器连接、外观图标、可选 GitHub 令牌与检查更新。
  * 令牌存放于应用私有 Preferences（v1 取舍，见 stores/settings 注释）。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 
 import { getServerVersion, probeConfig, probeIdentity } from '../api/client'
 import { call } from '../call'
@@ -20,8 +20,10 @@ import {
 } from '../update'
 import type { ReleaseInfo, UpdateCheckResult } from '../update'
 
-const props = defineProps<{ forced?: boolean }>()
+const props = defineProps<{ forced?: boolean; focus?: 'about' }>()
 const emit = defineEmits<{ (event: 'close'): void }>()
+/** 「我的 → 关于」复用同一设置页，进来后滚到「关于」区块。 */
+const aboutSection = ref<HTMLElement | null>(null)
 
 const form = reactive({
   serverBase: settings.serverBase,
@@ -254,6 +256,10 @@ async function onDownloadInstall(): Promise<void> {
 onMounted(async () => {
   appVersion.value = await getAppVersion()
   if (iconSupported) iconChoice.value = await getAppIconChoice()
+  if (props.focus === 'about') {
+    await nextTick()
+    aboutSection.value?.scrollIntoView({ block: 'start' })
+  }
 })
 </script>
 
@@ -372,7 +378,7 @@ onMounted(async () => {
         <p class="hint">当前版本 v{{ appVersion }} · 更新从 GitHub 仓库获取（更新清单与安装包），公开仓库无需令牌；填写只读令牌（Contents: Read）可提高 API 限额，令牌会自动保存在本机，无需重复输入。</p>
       </section>
 
-      <section class="card about">
+      <section ref="aboutSection" class="card about" data-testid="settings-about">
         <h2>关于</h2>
         <p class="hint">
           MyAIAssistant 安卓客户端（极简对话版）。数据以服务器端事件流为唯一真值：

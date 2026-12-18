@@ -39,6 +39,8 @@ export interface CallMachine {
   userText: Ref<string>
   assistantText: Ref<string>
   error: Ref<string>
+  /** 本轮回答被用户插话/打断过；下一轮回答开始说话时清除（形象页状态用）。 */
+  interrupted: Ref<boolean>
   start(): Promise<void>
   stop(): void
   interrupt(): Promise<void>
@@ -50,6 +52,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
   const userText = ref('')
   const assistantText = ref('')
   const error = ref('')
+  const interrupted = ref(false)
   let session: CallSession | null = null
   let downlink: ReturnType<CallDependencies['createDownlink']> | null = null
   let active = false
@@ -72,6 +75,8 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
   }
 
   function setState(next: CallState): void {
+    // 新一轮回答开始出声，就不再显示「被打断」。
+    if (next === 'speaking') interrupted.value = false
     state.value = next
     publish()
   }
@@ -180,6 +185,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
       onUserActivity: (event) => {
         // 本地打断已把本轮标记结束；迟到的确认不得停掉随后新轮的音频。
         if (!isCurrent(run) || !replyOpen || replyDone) return
+        interrupted.value = true
         dependencies.player.interrupt(event.interruptedSpeechId, event.generation)
       },
       onDone: () => {
@@ -209,6 +215,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     if (starting || active) return
     starting = true
     error.value = ''
+    interrupted.value = false
     const run = ++generation
     setState('connecting')
     dependencies.player.unlock()
@@ -291,11 +298,13 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     downlink = null
     dependencies.player.stop()
     resetTurn()
+    interrupted.value = false
     setState('idle')
   }
 
   async function interrupt(): Promise<void> {
     if (!active) return
+    interrupted.value = true
     const speechId = dependencies.player.currentSpeechId()
     dependencies.player.interrupt(speechId)
     downlink?.sendText(JSON.stringify(speechId ? { type: 'interrupt', speech_id: speechId } : { type: 'interrupt' }))
@@ -313,5 +322,5 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     if (active && replyOpen && replyDone) maybeRearm(generation)
   })
 
-  return { state, userText, assistantText, error, start, stop, interrupt, dispose }
+  return { state, userText, assistantText, error, interrupted, start, stop, interrupt, dispose }
 }

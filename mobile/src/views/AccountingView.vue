@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 账本根：明细 / 统计 / 我的 + 二级页与记一笔；连接设置复用宿主。 */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { App as CapacitorApp } from '@capacitor/app'
 import type { PluginListenerHandle } from '@capacitor/core'
 import '../accounting/ledger.css'
@@ -21,7 +21,6 @@ import RecordPage from '../accounting/pages/RecordPage.vue'
 const props = defineProps<{ openRecordRequest?: boolean }>()
 const emit = defineEmits<{
   close: []
-  openSettings: []
   openRecordConsumed: []
 }>()
 
@@ -113,6 +112,23 @@ watch(() => props.openRecordRequest, (requested) => {
   }
 })
 
+/** 页签缓存后，只有账本可见时才占用系统返回键。 */
+function registerBack(): void {
+  if (backHandle) return
+  CapacitorApp.addListener('backButton', () => {
+    if (showRecord.value) closeRecord()
+    else if (homeRef.value?.closeOverlay()) return
+    else if (subpage.value) subpage.value = null
+    else if (tab.value !== 'home') tab.value = 'home'
+    else emit('close')
+  }).then((handle) => { backHandle = handle }).catch(() => {})
+}
+
+function unregisterBack(): void {
+  void backHandle?.remove()
+  backHandle = null
+}
+
 onMounted(async () => {
   lockEnabled.value = await readLockEnabled()
   if (lockEnabled.value) {
@@ -122,22 +138,24 @@ onMounted(async () => {
     await reloadAll()
   }
   document.addEventListener('visibilitychange', onVisibility)
-  CapacitorApp.addListener('backButton', () => {
-    if (showRecord.value) closeRecord()
-    else if (homeRef.value?.closeOverlay()) return
-    else if (subpage.value) subpage.value = null
-    else if (tab.value !== 'home') tab.value = 'home'
-    else emit('close')
-  }).then((handle) => { backHandle = handle }).catch(() => {})
+  registerBack()
   if (props.openRecordRequest) {
     openCreate()
     emit('openRecordConsumed')
   }
 })
 
+onActivated(() => {
+  registerBack()
+})
+
+onDeactivated(() => {
+  unregisterBack()
+})
+
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibility)
-  void backHandle?.remove()
+  unregisterBack()
   resetHomeState()
   resetAccountingView()
 })
@@ -154,8 +172,6 @@ onUnmounted(() => {
       <MineTab
         v-show="tab === 'mine' && !subpage"
         @categories="subpage = 'categories'"
-        @settings="emit('openSettings')"
-        @close="emit('close')"
         @imported="homeRef?.refresh()"
       />
 

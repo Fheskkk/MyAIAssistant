@@ -119,4 +119,15 @@ describe('ChatView 的“未完成”标记与打字光标', () => {
     expect(rows[0].querySelector('.cursor')).toBeNull()
     expect(rows[1].querySelector('.incomplete-badge')).toBeNull()
   })
+
+  it('顶部只保留图库入口：账本与设置改由底部页签/我的进入', async () => {
+    const host = mount()
+    await flush()
+    const header = host.querySelector('.chat-header') as HTMLElement
+    expect(header.querySelector('[data-testid="chat-gallery-entry"]')).toBeTruthy()
+    expect(header.textContent).not.toContain('💰')
+    expect(header.textContent).not.toContain('⚙')
+    expect(header.querySelector('[aria-label="打开账本"]')).toBeNull()
+    expect(header.querySelector('[aria-label="设置"]')).toBeNull()
+  })
 })

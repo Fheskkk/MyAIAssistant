@@ -13,7 +13,7 @@ import { checkLatestRelease, downloadAndInstall, getAppVersion } from '../../upd
 import type { ReleaseInfo } from '../../update'
 import { settings } from '../../stores/settings'
 
-const emit = defineEmits<{ categories: []; settings: []; close: []; imported: [] }>()
+const emit = defineEmits<{ categories: []; imported: [] }>()
 const busy = ref(false)
 const message = ref('')
 const errorText = ref('')
@@ -207,11 +207,6 @@ async function installUpdate(): Promise<void> {
           <span class="menu-copy"><strong>应用锁</strong><small>进入账本时验证指纹 / 系统锁屏</small></span>
           <input type="checkbox" :checked="lockEnabled" @change="toggleLock" />
         </label>
-        <button class="menu-row" @click="emit('settings')">
-          <span class="menu-icon">🔗</span>
-          <span class="menu-copy"><strong>服务器与访问令牌</strong><small>与 AI 对话共用同一连接配置</small></span>
-          <span class="l-faint">›</span>
-        </button>
       </div>
 
       <h2 class="group-label">关于</h2>
@@ -223,11 +218,6 @@ async function installUpdate(): Promise<void> {
         <button class="menu-row" @click="showUpdate">
           <span class="menu-icon">🔄</span>
           <span class="menu-copy"><strong>检查更新</strong><small>{{ updateState || '点击检查新版本' }}</small></span>
-          <span class="l-faint">›</span>
-        </button>
-        <button class="menu-row" @click="emit('close')">
-          <span class="menu-icon">💬</span>
-          <span class="menu-copy"><strong>返回对话</strong><small>回到 MyAIAssistant 主对话</small></span>
           <span class="l-faint">›</span>
         </button>
       </div>

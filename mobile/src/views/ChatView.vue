@@ -4,9 +4,7 @@
  * 单窗跨会话全局时间线（滑到顶部加载更早）+ 消息流（全局快照 + 待发 + 流式草稿合并渲染）
  * + 发送/停止/确认卡 + 前台语音通话 + 跟随滚动。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { App as CapacitorApp } from '@capacitor/app'
-import type { PluginListenerHandle } from '@capacitor/core'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
 import { renderMarkdown } from '../core/markdown'
 import type { DisplayEntry } from '../core/merge'
@@ -35,7 +33,6 @@ import {
 
 const emit = defineEmits<{
   (event: 'open-settings'): void
-  (event: 'open-accounting'): void
   (event: 'open-gallery'): void
 }>()
 
@@ -73,16 +70,6 @@ async function toggleCall(): Promise<void> {
   if (callActive.value) call.stop()
   else await call.start()
 }
-
-function stopCallForLifecycle(): void {
-  if (callActive.value) call.stop()
-}
-
-function onAppVisibility(): void {
-  if (document.visibilityState === 'hidden') stopCallForLifecycle()
-}
-
-let appStateListener: PluginListenerHandle | null = null
 
 const statusText = computed(() => {
   switch (chat.status) {
@@ -236,29 +223,14 @@ function openSettings(): void {
 }
 
 onMounted(() => {
-  document.addEventListener('visibilitychange', onAppVisibility)
-  void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-    if (!isActive) stopCallForLifecycle()
-  }).then((handle) => {
-    appStateListener = handle
-  }).catch(() => {
-    /* 浏览器 dev：visibilitychange 已覆盖 */
-  })
   void scrollToBottom()
-})
-
-onUnmounted(() => {
-  document.removeEventListener('visibilitychange', onAppVisibility)
-  void appStateListener?.remove()
-  appStateListener = null
-  stopCallForLifecycle()
 })
 </script>
 
 <template>
   <div class="chat-shell">
     <header class="chat-header">
-      <button class="icon-btn" aria-label="打开账本" @click="emit('open-accounting')">💰</button>
+      <span class="icon-spacer" aria-hidden="true"></span>
       <div class="chat-title">
         <span class="title-text">MyAIAssistant</span>
         <span v-if="statusText" class="status" :class="statusClass">{{ statusText }}</span>
@@ -270,7 +242,6 @@ onUnmounted(() => {
         data-testid="chat-gallery-entry"
         @click="emit('open-gallery')"
       >🖼</button>
-      <button class="icon-btn" aria-label="设置" @click="openSettings">⚙</button>
     </header>
 
     <div v-if="chat.compatBlock" class="compat-block" role="alertdialog" aria-label="需要升级客户端">
