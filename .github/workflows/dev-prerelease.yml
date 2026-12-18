@@ -114,8 +114,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          $configOverride = (@{ version = $env:PC_DEV_VERSION } | ConvertTo-Json -Compress)
-          npm run tauri -- build --config $configOverride -- --locked
+          $configPath = Join-Path (Get-Location) 'dev-build-config.json'
+          @{ version = $env:PC_DEV_VERSION } | ConvertTo-Json -Compress | Set-Content -Path $configPath -Encoding utf8
+          npm run tauri -- build --config $configPath -- --locked
       - name: Collect dev installer
         shell: pwsh
         env:
