@@ -43,3 +43,7 @@ secrets.local.yaml
 /.trae/
 /AGENTS.md
 /CLAUDE.md
+
+# 手工补丁、交接状态与视觉验收证据（只留本机，不入库）
+/.handoff/
+/qa-evidence/
