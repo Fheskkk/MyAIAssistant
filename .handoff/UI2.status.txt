@@ -1,4 +1,4 @@
-UI2 状态文件（第三版：第二轮验收的 3 个阻塞项已修 + QA 包重出）
+UI2 状态文件（第四版：第三轮验收的唯一阻塞 B1 已修 + QA 包重出）
 ===========================================================
 基线：A10b（4f85f46 这个提交在本机新沙箱里已不存在，见第五节说明）
 分支：fix/baseline-merge；本轮修复**未提交、未推送**。
@@ -31,7 +31,23 @@ following 置回 true，按钮随即消失。
 用例：`frontend/tests/chat-incomplete-marker.test.ts` 的「带 anchor 参数进入…」里新增一步——
 跳转后主动派发一次 scroll（jsdom 下会把 following 置真），断言浮钮仍然存在且是「回到最新」。
 
-三、P2-3（阻塞）安卓四页签切换丢滚动位置 —— 已修
+三、P2-3 / B1（阻塞）安卓四页签切换丢滚动位置 —— 已修（第二轮修过一次，第三轮按真实浏览器证据重修）
+第二轮的做法：`onScroll` 记录 + `onDeactivated` 兜底再抓一次。真实浏览器插桩显示第二次读数把正确值
+覆盖成 0：KeepAlive 先 `move()` 到隐藏容器、再触发 `deactivated`，此刻节点已脱离文档
+（`connected=false, scrollTop=0`），于是激活时两次写入 0（`scrollHeight=12831` 说明容器已就绪）。
+本轮修法（mobile/src/views/ChatView.vue）：
+- `onDeactivated` 只在节点仍在文档里时才取快照：`if (el && el.isConnected) lastScrollTop = el.scrollTop`，
+  以 `onScroll` 的记录为准；
+- `onActivated`：跟随态且**不在跳转窗**（`!chat.jumpedAway`）→ 回到底部；其余（含跳转看旧消息）→
+  写回 `lastScrollTop`，nextTick 再写一次防首帧抖动。跳转窗切页签回来位置不丢、「回到最新」仍在。
+用例（mobile/tests/chat-keepalive-scroll.test.ts，3 项）：
+1) 脱钩即归零：scrollTop 读取桩改成「未连接 → 0」（复现真实浏览器），失活后断言
+   `isConnected=false` 且读出 0，激活后仍是 4200、且没有滚到底写入；
+2) 跳转态切页签：`jumpedAway/hasNewer` 为真、位置 2600 → 切走再回仍是 2600（不被拉到底），
+   且「回到最新」入口还在；
+3) 贴底跟随态切走再回 → 直接滚到底。
+反向验证：把 `isConnected` 守卫去掉重跑，第 1、2 例立刻失败，报错正是
+`expected [ +0, +0 ] to include 4200 / 2600`（与验收插桩一致），确认用例真的抓得住这个缺陷。
 根因：KeepAlive 复用组件时滚动容器重新插入，scrollTop 归零；ChatView 没有 onActivated 恢复。
 修法（mobile/src/views/ChatView.vue）：
 - `onScroll` 持续记录 `lastScrollTop`（失活时 DOM 已搬走，现场读不可靠）；
@@ -50,24 +66,26 @@ following 置回 true，按钮随即消失。
 - 未改代码，只记录。
 
 五、测试结果（本轮实跑）
-- 后端：`compileall` 通过；`pytest tests -q` → 1609 passed / 135 skipped / 1 failed
+- 后端：`compileall` 通过；`pytest tests -q` → 1609 passed / 135 skipped / 1 failed（无回归）
   · 唯一失败仍是 `tests/unit/test_tools_registry_access_gate.py::test_a_symlink_loop_is_denied...`：
     本机 venv 是 Python 3.13（`Path.resolve()` 对符号链接环不再抛错），项目目标是 3.11；
     本轮未触碰 `src/tools`。
 - 桌面：typecheck 通过；vitest 59 文件 / 384 用例通过；build 通过。
-- 安卓：typecheck 通过；vitest 34 文件 / 209 用例通过；build 通过；`npx cap sync android` 通过。
+- 桌面（本轮回归）：typecheck 通过；vitest 59 文件 / 384 用例通过；build 通过。
+- 安卓（本轮）：typecheck 通过；vitest 34 文件 / **210** 用例通过；build 通过；`npx cap sync android` 通过。
 
 六、补丁（本轮重出，均已排除 .handoff）
 1) QA 累计补丁（e297934 → 当前工作区）
    /trae/shared/agv2_30cea4c5c01dd52528ebc10916d60acd5e1c587c/qa/A0-UI2.patch
-   240 文件 / 2122297 字节 / sha256 ca90f1918b436c08b76ae4253c3e06f60dba8a232d047ff306be00d2218be7b2
+   240 文件 / 2124453 字节 / sha256 aac627b2076d49102237e96e9dfa0e4ba827a29e21bd0cf4c3c57fe74568d57d
    ⇒ 干净 e297934 副本 `git apply --check` 通过。
 2) 增量补丁（相对 A10b）
    /trae/shared/agv2_2f0153512c395b3b1e657378aea464bdd9e9db7f/fix-merge/UI2.patch
-   25 文件 / 177046 字节 / sha256 ae57d29f42ce3450f79fa7d884f7ea5ae61ede4dc9999b27551675872f368d2e
+   25 文件 / 179202 字节 / sha256 1841a1f49722da5f2d151f3b65b28e3577f10ae8fc312127265142613ddf4984
    ⇒ 在反推得到的 A10b 干净副本上 `git apply --check` 通过。
    说明：新沙箱重新 clone 后 `4f85f46` 已不在本地（分支被压成 9d3b05a），A10b 树用
-   「9d3b05a 快照 + 反向应用上一版 UI2.patch」重建，`reverse --check` 通过。
+   「9d3b05a 快照 + 反向应用上一版 UI2.patch」重建（旧补丁从 `9d3b05a:.handoff/UI2.patch`
+   取回，sha256 9c4920cd… 与本轮之前一致），反向应用通过后再 `apply --check` 新补丁。
 
 七、QA 包（已更新，可直接交测试复测）
 /trae/shared/agv2_30cea4c5c01dd52528ebc10916d60acd5e1c587c/qa/

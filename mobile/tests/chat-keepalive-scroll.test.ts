@@ -68,7 +68,12 @@ beforeEach(() => {
   })
   Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
     configurable: true,
-    get(this: HTMLElement) { return scrollValues.get(this) ?? 0 },
+    get(this: HTMLElement) {
+      // 真实浏览器：节点脱离文档（KeepAlive 把子树搬进隐藏容器）时 scrollTop 读 0。
+      // 上一版用例没模拟这一点，所以“失活兜底读 0 覆盖正确位置”的 bug 测不出来。
+      if (!this.isConnected) return 0
+      return scrollValues.get(this) ?? 0
+    },
     set(this: HTMLElement, value: number) {
       scrollWrites.push(value)
       scrollValues.set(this, value)
@@ -136,6 +141,9 @@ describe('安卓页签切换：对话列表滚动位置', () => {
     scrollWrites = []
     show.value = false
     await flush()
+    // 失活后容器已脱离文档：此刻 scrollTop 读出来就是 0（这是回归的触发条件）
+    expect(scroller.isConnected, '失活时组件应被移出文档').toBe(false)
+    expect(scroller.scrollTop, '脱离文档后 scrollTop 归零').toBe(0)
     show.value = true
     await flush()
 
@@ -143,6 +151,31 @@ describe('安卓页签切换：对话列表滚动位置', () => {
     expect(scrollWrites, '激活时应恢复离开前的 scrollTop').toContain(4200)
     expect(scrollWrites).not.toContain(SCROLL_HEIGHT)
     expect(scroller.scrollTop).toBe(4200)
+  })
+
+  it('跳转看旧消息后切页签：回到跳转位置，不拉到底，且「回到最新」还在', async () => {
+    const { host, show } = mountTabs()
+    await flush()
+
+    // 模拟搜索跳转后的窗：jumpedAway + hasNewer 为真，位置在锚点页中段
+    chat.jumpedAway = true
+    chat.hasNewer = true
+    const scroller = host.querySelector('.messages') as HTMLElement
+    scrollValues.set(scroller, 2600)
+    scroller.dispatchEvent(new Event('scroll'))
+    await flush()
+
+    scrollWrites = []
+    show.value = false
+    await flush()
+    show.value = true
+    await flush()
+
+    expect(scrollWrites, '跳转位置要保住').toContain(2600)
+    expect(scrollWrites, '跳转态不应被拉到底').not.toContain(SCROLL_HEIGHT)
+    expect(scroller.scrollTop).toBe(2600)
+    // 「回到最新」入口仍在（hasNewer / jumpedAway 驱动）
+    expect(host.querySelector('[data-testid="chat-return-latest"]')).not.toBeNull()
   })
 
   it('跟随态（贴底）激活：直接回到底部，不留在旧位置', async () => {

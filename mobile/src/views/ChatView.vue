@@ -140,15 +140,18 @@ async function scrollToBottom(): Promise<void> {
 let lastScrollTop = 0
 
 onDeactivated(() => {
-  // 兜底：离开瞬间再抓一次（此时容器通常还在）
+  // 不在这里读 scrollTop：KeepAlive 先 move() 到隐藏容器、再触发 deactivated，
+  // 此时节点已脱离文档（isConnected=false），浏览器把 scrollTop 归 0——读了会把
+  // onScroll 记录的正确位置覆盖成 0，切回来就回顶。位置一律以 onScroll 记录为准。
   const el = scroller.value
-  if (el) lastScrollTop = el.scrollTop
+  if (el && el.isConnected) lastScrollTop = el.scrollTop
 })
 
 onActivated(() => {
   const el = scroller.value
   if (!el) return
-  if (following.value) {
+  // 跳转看旧消息的窗：位置与「回到最新」都要保住，不能被跟随态拉到底
+  if (following.value && !chat.jumpedAway) {
     // 跟随态：本来就该贴底（含流式中）
     void scrollToBottom()
     return

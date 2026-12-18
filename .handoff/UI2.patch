@@ -1,5 +1,5 @@
 diff --git a/docs/changelogs/android.md b/docs/changelogs/android.md
-index c7dc54d..3203189 100644
+index c7dc54d..a40d852 100644
 --- a/docs/changelogs/android.md
 +++ b/docs/changelogs/android.md
 @@ -2,21 +2,40 @@
@@ -13,7 +13,7 @@ index c7dc54d..3203189 100644
 +* 变更内容（UI2 收口）：查找浮层层级从 40 提到 75（与图库/设置同族），压过底部四页签（60）——底部 56dp + 安全区不再露出、点按不会误切页签；360/320 宽（键盘收起）实测覆盖。
 +* 变更内容（UI2 收口）：跳转前解除滚动跟随，跳转后停在目标消息（新条目到达不再被拉回底部）；跳转失败不关浮层、错误留在原位；消费 `has_newer` 驱动「回到最新」；停在旧消息页发消息时先回最新再发。
 +* 变更内容（UI2 收口）：命中超过显示上限时文案改为「共 N 条，显示前 M 条，请缩小关键词」；旧服务端 404 统一提示「服务端不支持搜索，请升级服务端」。
-+* 变更内容（修复）：页签切换不再丢对话滚动位置。KeepAlive 复用组件时滚动容器重新插入会把 `scrollTop` 归零，此前只有草稿被保住、消息列表回到顶部；现在 `onScroll` 持续记录位置，`onActivated` 按状态恢复——跟随态回到底部（含流式中），暂停态回到离开前的位置。
++* 变更内容（修复）：页签切换不再丢对话滚动位置。KeepAlive 复用组件时滚动容器重新插入会把 `scrollTop` 归零，此前只有草稿被保住、消息列表回到顶部；现在 `onScroll` 持续记录位置，`onActivated` 按状态恢复——跟随态回到底部（含流式中；跳转看旧消息的窗除外），暂停态回到离开前的位置。注意失活钩子里读 `scrollTop` 不可靠（KeepAlive 先移出文档再回调，读出来是 0），只有节点仍在文档里（`isConnected`）才取快照，位置一律以滚动时的记录为准。
 +* 用户操作：无需操作。
 +
  * 变更内容：新增底部四个页签「对话 / 记账 / 形象 / 我的」（56dp + 安全区），页面改为保活：切页签不丢对话草稿、滚动位置、流式输出，账本的月份与页内标签、形象的动画相位也保持。键盘弹出时页签隐藏，失焦恢复；360×640 与 320×568 不换行。
@@ -2596,7 +2596,7 @@ index 1fddba9..050f360 100644
 +  padding: 0 1px;
 +}
 diff --git a/mobile/src/views/ChatView.vue b/mobile/src/views/ChatView.vue
-index 838eb98..2d892de 100644
+index 838eb98..3317996 100644
 --- a/mobile/src/views/ChatView.vue
 +++ b/mobile/src/views/ChatView.vue
 @@ -4,7 +4,7 @@
@@ -2658,7 +2658,7 @@ index 838eb98..2d892de 100644
    if (el.scrollTop > LOAD_OLDER_THRESHOLD_PX) return
    // 内容未溢出时不自动触发（避免一进页就连续翻旧页）
    if (el.scrollHeight <= el.clientHeight + LOAD_OLDER_THRESHOLD_PX) return
-@@ -141,6 +135,31 @@ async function scrollToBottom(): Promise<void> {
+@@ -141,6 +135,34 @@ async function scrollToBottom(): Promise<void> {
    if (el) el.scrollTop = el.scrollHeight
  }
  
@@ -2667,15 +2667,18 @@ index 838eb98..2d892de 100644
 +let lastScrollTop = 0
 +
 +onDeactivated(() => {
-+  // 兜底：离开瞬间再抓一次（此时容器通常还在）
++  // 不在这里读 scrollTop：KeepAlive 先 move() 到隐藏容器、再触发 deactivated，
++  // 此时节点已脱离文档（isConnected=false），浏览器把 scrollTop 归 0——读了会把
++  // onScroll 记录的正确位置覆盖成 0，切回来就回顶。位置一律以 onScroll 记录为准。
 +  const el = scroller.value
-+  if (el) lastScrollTop = el.scrollTop
++  if (el && el.isConnected) lastScrollTop = el.scrollTop
 +})
 +
 +onActivated(() => {
 +  const el = scroller.value
 +  if (!el) return
-+  if (following.value) {
++  // 跳转看旧消息的窗：位置与「回到最新」都要保住，不能被跟随态拉到底
++  if (following.value && !chat.jumpedAway) {
 +    // 跟随态：本来就该贴底（含流式中）
 +    void scrollToBottom()
 +    return
@@ -2690,7 +2693,7 @@ index 838eb98..2d892de 100644
  watch(
    () => [entries.value.length, chat.streamingText, chat.confirmCard] as const,
    () => {
-@@ -222,6 +241,160 @@ function openSettings(): void {
+@@ -222,6 +244,160 @@ function openSettings(): void {
    emit('open-settings')
  }
  
@@ -2851,7 +2854,7 @@ index 838eb98..2d892de 100644
  onMounted(() => {
    void scrollToBottom()
  })
-@@ -235,6 +408,13 @@ onMounted(() => {
+@@ -235,6 +411,13 @@ onMounted(() => {
          <span class="title-text">MyAIAssistant</span>
          <span v-if="statusText" class="status" :class="statusClass">{{ statusText }}</span>
        </div>
@@ -2865,7 +2868,7 @@ index 838eb98..2d892de 100644
        <button
          class="icon-btn"
          type="button"
-@@ -277,7 +457,8 @@ onMounted(() => {
+@@ -277,7 +460,8 @@ onMounted(() => {
          v-for="entry in entries"
          :key="entry.key"
          class="msg"
@@ -2875,7 +2878,7 @@ index 838eb98..2d892de 100644
        >
          <div class="message-row">
            <div class="msg-avatar" :class="entry.role" aria-hidden="true">
-@@ -311,8 +492,21 @@ onMounted(() => {
+@@ -311,8 +495,21 @@ onMounted(() => {
                </span>
                <span v-else>
                  <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
@@ -2898,7 +2901,7 @@ index 838eb98..2d892de 100644
              </div>
            </div>
          </div>
-@@ -369,6 +563,14 @@ onMounted(() => {
+@@ -369,6 +566,14 @@ onMounted(() => {
        </div>
      </section>
  
@@ -2913,7 +2916,7 @@ index 838eb98..2d892de 100644
      <footer class="composer">
        <button
          class="attach-btn"
-@@ -405,5 +607,74 @@ onMounted(() => {
+@@ -405,5 +610,74 @@ onMounted(() => {
        ></textarea>
        <button class="send-btn" :disabled="!draft.trim() || callActive" @click="onSend">发送</button>
      </footer>
@@ -3088,10 +3091,10 @@ index 0000000..10e0282
 +})
 diff --git a/mobile/tests/chat-keepalive-scroll.test.ts b/mobile/tests/chat-keepalive-scroll.test.ts
 new file mode 100644
-index 0000000..8847792
+index 0000000..da800aa
 --- /dev/null
 +++ b/mobile/tests/chat-keepalive-scroll.test.ts
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,199 @@
 +// @vitest-environment jsdom
 +
 +import { KeepAlive, createApp, defineComponent, h, nextTick, ref } from 'vue'
@@ -3162,7 +3165,12 @@ index 0000000..8847792
 +  })
 +  Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
 +    configurable: true,
-+    get(this: HTMLElement) { return scrollValues.get(this) ?? 0 },
++    get(this: HTMLElement) {
++      // 真实浏览器：节点脱离文档（KeepAlive 把子树搬进隐藏容器）时 scrollTop 读 0。
++      // 上一版用例没模拟这一点，所以“失活兜底读 0 覆盖正确位置”的 bug 测不出来。
++      if (!this.isConnected) return 0
++      return scrollValues.get(this) ?? 0
++    },
 +    set(this: HTMLElement, value: number) {
 +      scrollWrites.push(value)
 +      scrollValues.set(this, value)
@@ -3230,6 +3238,9 @@ index 0000000..8847792
 +    scrollWrites = []
 +    show.value = false
 +    await flush()
++    // 失活后容器已脱离文档：此刻 scrollTop 读出来就是 0（这是回归的触发条件）
++    expect(scroller.isConnected, '失活时组件应被移出文档').toBe(false)
++    expect(scroller.scrollTop, '脱离文档后 scrollTop 归零').toBe(0)
 +    show.value = true
 +    await flush()
 +
@@ -3237,6 +3248,31 @@ index 0000000..8847792
 +    expect(scrollWrites, '激活时应恢复离开前的 scrollTop').toContain(4200)
 +    expect(scrollWrites).not.toContain(SCROLL_HEIGHT)
 +    expect(scroller.scrollTop).toBe(4200)
++  })
++
++  it('跳转看旧消息后切页签：回到跳转位置，不拉到底，且「回到最新」还在', async () => {
++    const { host, show } = mountTabs()
++    await flush()
++
++    // 模拟搜索跳转后的窗：jumpedAway + hasNewer 为真，位置在锚点页中段
++    chat.jumpedAway = true
++    chat.hasNewer = true
++    const scroller = host.querySelector('.messages') as HTMLElement
++    scrollValues.set(scroller, 2600)
++    scroller.dispatchEvent(new Event('scroll'))
++    await flush()
++
++    scrollWrites = []
++    show.value = false
++    await flush()
++    show.value = true
++    await flush()
++
++    expect(scrollWrites, '跳转位置要保住').toContain(2600)
++    expect(scrollWrites, '跳转态不应被拉到底').not.toContain(SCROLL_HEIGHT)
++    expect(scroller.scrollTop).toBe(2600)
++    // 「回到最新」入口仍在（hasNewer / jumpedAway 驱动）
++    expect(host.querySelector('[data-testid="chat-return-latest"]')).not.toBeNull()
 +  })
 +
 +  it('跟随态（贴底）激活：直接回到底部，不留在旧位置', async () => {
