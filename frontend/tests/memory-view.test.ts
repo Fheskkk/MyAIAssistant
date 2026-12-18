@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiRequest, ApiError } from '../src/api/client'
 import MemoryView from '../src/views/MemoryView.vue'
 
+vi.mock('vue-router', () => ({
+  RouterLink: { template: '<a><slot /></a>' },
+}))
+
 vi.mock('../src/api/client', async () => {
   const actual = await vi.importActual<typeof import('../src/api/client')>('../src/api/client')
   return {
@@ -18,15 +22,91 @@ vi.mock('../src/api/client', async () => {
 
 const mockedRequest = vi.mocked(apiRequest)
 
-const readyDoc = {
-  doc_id: 'kdoc_one',
-  filename: 'notes.md',
-  status: 'ready',
-  chunk_count: 3,
-  size: 128,
-  ext: 'md',
-  error: null,
-  created_at: '2026-11-24T00:00:00Z',
+const ACCESS_VIEW = {
+  state: 'ready', revision: 2,
+  libraries: [
+    { library_id: 'default', name: '默认知识库', ai_access: true },
+    { library_id: 'notes', name: '笔记', ai_access: false },
+  ],
+}
+
+const LIBRARIES = [
+  {
+    library_id: 'default', name: '默认知识库', type: 'text', status: 'active', ai_access: true,
+    index: { state: 'ready', documents: 2, failed_documents: 1, chunks: 9, vectors: 8, missing_vectors: 1 },
+  },
+  {
+    library_id: 'notes', name: '笔记', type: 'text', status: 'active', ai_access: false,
+    index: { state: 'partial', documents: 3, failed_documents: 0, chunks: 7, vectors: 7, missing_vectors: 0 },
+  },
+  {
+    library_id: 'diary', name: '日记', type: 'text', status: 'active', builtin: 'diary', ai_access: false,
+    index: { state: 'ready', documents: 100, failed_documents: 0, chunks: 500, vectors: 500, missing_vectors: 0 },
+  },
+  {
+    library_id: 'gallery', name: '图库', type: 'image', status: 'active', builtin: 'gallery', ai_access: false,
+    index: { state: 'ready', documents: 40, failed_documents: 0, chunks: 40, vectors: 40, missing_vectors: 0 },
+  },
+]
+
+const DOCUMENTS = [
+  {
+    doc_id: 'kdoc_one', filename: 'notes.md', library_id: 'default', status: 'ready',
+    chunk_count: 3, size: 128, ext: 'md', error: null, created_at: '2026-11-24T00:00:00Z',
+  },
+  {
+    doc_id: 'kdoc_two', filename: 'ideas.md', library_id: 'notes', status: 'ready',
+    chunk_count: 4, size: 2048, ext: 'md', error: null, created_at: '2026-11-23T00:00:00Z',
+  },
+  {
+    doc_id: 'kdoc_diary', filename: '2026-12-01.md', library_id: 'diary', status: 'ready',
+    chunk_count: 1, size: 64, ext: 'md', error: null, created_at: '2026-12-01T00:00:00Z',
+  },
+]
+
+const GALLERY_STORAGE = { items: 3, bytes: 4096, trash_items: 1, trash_bytes: 1024 }
+
+type Overrides = Partial<Record<
+  'recall' | 'libraries' | 'files' | 'gallery' | 'access' | 'libraryIndex', unknown
+>>
+
+/** 后端假面：按路径前缀分发（含知识库管理卡与授权卡的请求）。 */
+function mockBackend(overrides: Overrides = {}): void {
+  mockedRequest.mockImplementation(async (method: string, path: string) => {
+    if (method === 'PUT' && path.startsWith('knowledge/access/')) {
+      if (overrides.access instanceof Error) throw overrides.access
+      return ACCESS_VIEW
+    }
+    if (path === 'recall/status') {
+      if (overrides.recall instanceof Error) throw overrides.recall
+      if (overrides.recall) return overrides.recall
+      return {
+        conversation_index: {
+          messages: 42, chunks: 50, vectors: 50, missing_vectors: 2, pending_messages: true,
+        },
+      }
+    }
+    if (path === 'knowledge/libraries/gallery/storage') {
+      if (overrides.gallery instanceof Error) throw overrides.gallery
+      return overrides.gallery ?? GALLERY_STORAGE
+    }
+    if (path.startsWith('knowledge/libraries/') && path.endsWith('/index')) {
+      if (overrides.libraryIndex instanceof Error) throw overrides.libraryIndex
+      return overrides.libraryIndex ?? LIBRARIES[0].index
+    }
+    if (path.startsWith('knowledge/libraries')) {
+      if (overrides.libraries instanceof Error) throw overrides.libraries
+      if (overrides.libraries) return overrides.libraries
+      return { default_library_id: 'default', libraries: LIBRARIES, count: LIBRARIES.length }
+    }
+    if (path === 'knowledge/files') {
+      if (overrides.files instanceof Error) throw overrides.files
+      return overrides.files ?? { documents: DOCUMENTS }
+    }
+    if (path === 'knowledge/access') return ACCESS_VIEW
+    if (method === 'DELETE') return { deleted: 'ok', status: 'ok' }
+    return {}
+  })
 }
 
 function mountPage(): HTMLElement {
@@ -37,68 +117,142 @@ function mountPage(): HTMLElement {
 }
 
 async function flush(): Promise<void> {
-  for (let index = 0; index < 8; index += 1) await Promise.resolve()
+  for (let index = 0; index < 12; index += 1) await Promise.resolve()
 }
 
-const ACCESS_VIEW = {
-  state: 'ready', revision: 2,
-  libraries: [
-    { library_id: 'default', name: '默认知识库', ai_access: true },
-    { library_id: 'notes', name: '笔记', ai_access: false },
-  ],
+function statValue(host: HTMLElement, testid: string): string {
+  return host.querySelector(`[data-testid="${testid}"]`)?.textContent?.trim() || ''
 }
 
 beforeEach(() => {
   mockedRequest.mockReset()
-  mockedRequest.mockImplementation(async (_method: string, path: string) => {
-    if (path === 'knowledge/libraries') {
-      return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
-    }
-    if (path === 'knowledge/access') return ACCESS_VIEW
-    if (path === 'recall/status') {
-      return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
-    }
-    return { documents: [readyDoc] }
-  })
+  mockBackend()
 })
 
 afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('记忆页', () => {
-  it('渲染知识资料卡（状态/授权/资料三段）', async () => {
+describe('记忆页数字卡', () => {
+  it('用真实数据渲染五张卡（对话原文/知识文档/片段向量/待补失败/存储占用）', async () => {
     const host = mountPage()
     await flush()
 
-    expect(host.querySelector('[data-testid="knowledge-files-card"]')).not.toBeNull()
-    expect(host.textContent).toContain('notes.md')
-    expect(host.textContent).toContain('已就绪')
-  })
-
-  it('展示对话原文库说明与索引状态（来自 GET /recall/status 的 conversation_index）', async () => {
-    const host = mountPage()
-    await flush()
-
-    expect(host.textContent).toContain('42')
-    expect(host.textContent).not.toContain('状态不可用')
+    expect(host.querySelectorAll('[data-testid="memory-overview"] .stat-card')).toHaveLength(5)
+    // 对话原文：messages=42（不是切块数）
+    expect(statValue(host, 'conversation-index-stats')).toContain('42')
+    // 知识文档：只汇总普通库 2+3，不含日记 100 与图库 40
+    expect(statValue(host, 'stat-documents')).toContain('5')
+    expect(statValue(host, 'stat-documents')).not.toContain('105')
+    // 片段/向量：9+7 / 8+7
+    expect(statValue(host, 'stat-chunks')).toContain('16')
+    expect(statValue(host, 'stat-chunks')).toContain('15')
+    // 待补/失败：missing 1 / failed 1
+    expect(statValue(host, 'stat-pending')).toContain('1')
+    // 存储：知识资料 128+2048=2176 B（2.1 KB）+ 图库 4096+1024=5120 B（5.0 KB）
+    expect(statValue(host, 'stat-storage-value')).toBe('7.1 KB')
+    expect(host.textContent).toContain('有新消息待处理')
   })
 
   it('conversation_index 键缺席时显示「状态不可用」，不展示 0', async () => {
-    mockedRequest.mockImplementation(async (_method: string, path: string) => {
-      if (path === 'knowledge/libraries') {
-        return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
-      }
-      if (path === 'knowledge/access') return ACCESS_VIEW
-      if (path === 'recall/status') return {}
-      return { documents: [readyDoc] }
+    mockBackend({ recall: {} })
+    const host = mountPage()
+    await flush()
+
+    expect(host.querySelector('[data-testid="conversation-index-unavailable"]')).not.toBeNull()
+    expect(host.textContent).toContain('状态不可用')
+    expect(host.querySelector('[data-testid="conversation-index-stats"]')).toBeNull()
+  })
+
+  it('字段缺失时对应数字卡显示「状态不可用」，其余照常', async () => {
+    mockBackend({
+      recall: { conversation_index: { chunks: 10, vectors: 10 } },
+      libraries: { libraries: [{ library_id: 'default', name: '默认知识库', type: 'text' }] },
     })
     const host = mountPage()
     await flush()
 
-    expect(host.textContent).toContain('状态不可用')
+    expect(host.querySelector('[data-testid="conversation-index-unavailable"]')).not.toBeNull()
+    // 库清单存在但 index 键缺席：知识类数字卡按不可用降级，不写 0
+    expect(host.querySelector('[data-testid="stat-documents"]')?.textContent).toContain('状态不可用')
+    expect(host.querySelector('[data-testid="stat-documents"]')?.textContent).not.toContain('0 件')
   })
 
+  it('部分来源失败：给出部分失败提示，其余数字照常显示', async () => {
+    mockBackend({ gallery: new ApiError('http', 503, '图库占用读取失败') })
+    const host = mountPage()
+    await flush()
+
+    expect(host.querySelector('[data-testid="memory-partial-failure"]')?.textContent)
+      .toContain('图库占用')
+    // 知识资料仍可统计，图库部分标为不可用
+    expect(statValue(host, 'stat-storage-value')).toBe('2.1 KB')
+    expect(host.querySelector('[data-testid="stat-storage"]')?.textContent).toContain('图库不可用')
+  })
+
+  it('全部来源失败：显示可重试的失败态，不伪造数字', async () => {
+    const failure = new Error('后端不可达')
+    mockBackend({ recall: failure, libraries: failure, files: failure, gallery: failure })
+    const host = mountPage()
+    await flush()
+
+    expect(host.querySelector('[data-testid="memory-load-failure"]')?.textContent)
+      .toContain('不会用 0 冒充数据')
+    expect(host.querySelectorAll('[data-testid="memory-overview"] .stat-unavailable')).toHaveLength(5)
+  })
+
+  it('刷新按钮会重新请求全部来源', async () => {
+    const host = mountPage()
+    await flush()
+    const before = mockedRequest.mock.calls.length
+
+    const refresh = host.querySelector('[data-testid="memory-refresh"]') as HTMLButtonElement
+    refresh.click()
+    await flush()
+
+    expect(mockedRequest.mock.calls.length).toBeGreaterThan(before)
+  })
+})
+
+describe('记忆页资料表与入口', () => {
+  it('资料表只显示普通库资料，日记不进表；图库/日记入口链到既有页面', async () => {
+    const host = mountPage()
+    await flush()
+
+    const table = host.querySelector('[data-testid="knowledge-files-table"]')
+    expect(table).not.toBeNull()
+    expect(table?.textContent).toContain('notes.md')
+    expect(table?.textContent).toContain('ideas.md')
+    expect(table?.textContent).not.toContain('2026-12-01.md')
+    expect(host.querySelector('[data-testid="gallery-entry"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="diary-entry"]')).not.toBeNull()
+  })
+
+  it('资料列表读取失败时表格显示可重试失败态，数字卡不受影响', async () => {
+    mockBackend({ files: new ApiError('http', 503, '知识资料读取失败') })
+    const host = mountPage()
+    await flush()
+
+    expect(host.querySelector('[data-testid="knowledge-files-failure"]')).not.toBeNull()
+    expect(statValue(host, 'stat-documents')).toContain('5')
+  })
+
+  it('按库筛选后表格只剩该库资料', async () => {
+    const host = mountPage()
+    await flush()
+
+    const select = host.querySelector('[data-testid="knowledge-list-library-filter"]') as HTMLSelectElement
+    select.value = 'notes'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+
+    const rows = host.querySelectorAll('[data-testid="knowledge-files-table"] tbody tr')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('ideas.md')
+  })
+})
+
+describe('记忆页保留的授权卡', () => {
   it('知识库授权卡：渲染开关并带 expected_revision 切换', async () => {
     const host = mountPage()
     await flush()
@@ -107,22 +261,6 @@ describe('记忆页', () => {
     expect(toggle).not.toBeNull()
     expect(toggle.getAttribute('aria-checked')).toBe('false')
 
-    mockedRequest.mockImplementation(async (method: string, path: string) => {
-      if (method === 'PUT' && path === 'knowledge/access/notes') {
-        return { state: 'ready', revision: 3, libraries: [
-          { library_id: 'default', name: '默认知识库', ai_access: true },
-          { library_id: 'notes', name: '笔记', ai_access: true },
-        ] }
-      }
-      if (path === 'knowledge/libraries') {
-        return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
-      }
-      if (path === 'knowledge/access') return ACCESS_VIEW
-      if (path === 'recall/status') {
-        return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
-      }
-      return { documents: [readyDoc] }
-    })
     toggle.dispatchEvent(new Event('click'))
     await flush()
 
@@ -133,24 +271,15 @@ describe('记忆页', () => {
   })
 
   it('知识库授权卡：409 冲突后重新拉取列表并提示重试', async () => {
+    mockBackend({
+      access: new ApiError(
+        'http', 409, '请求失败（HTTP 409）：library_access_revision_conflict',
+        { current_revision: 9 },
+      ),
+    })
     const host = mountPage()
     await flush()
 
-    mockedRequest.mockImplementation(async (method: string, path: string) => {
-      if (method === 'PUT' && path === 'knowledge/access/notes') {
-        throw new ApiError(
-          'http', 409, '请求失败（HTTP 409）：library_access_revision_conflict', { current_revision: 9 },
-        )
-      }
-      if (path === 'knowledge/libraries') {
-        return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
-      }
-      if (path === 'knowledge/access') return ACCESS_VIEW
-      if (path === 'recall/status') {
-        return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
-      }
-      return { documents: [readyDoc] }
-    })
     const toggle = host.querySelector('[data-testid="knowledge-access-toggle-notes"]') as HTMLButtonElement
     toggle.dispatchEvent(new Event('click'))
     await flush()
@@ -162,22 +291,10 @@ describe('记忆页', () => {
     [400, 'invalid_content', '请求格式有误，请刷新后重试。'],
     [503, 'library_access_unavailable', '授权记录暂不可写，请稍后重试。'],
   ])('知识库授权卡：%i %s 显示简短中文提示，不露出原始错误码', async (status, code, message) => {
+    mockBackend({ access: new ApiError('http', status, `请求失败（HTTP ${status}）：${code}`) })
     const host = mountPage()
     await flush()
 
-    mockedRequest.mockImplementation(async (method: string, path: string) => {
-      if (method === 'PUT' && path === 'knowledge/access/notes') {
-        throw new ApiError('http', status, `请求失败（HTTP ${status}）：${code}`)
-      }
-      if (path === 'knowledge/libraries') {
-        return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
-      }
-      if (path === 'knowledge/access') return ACCESS_VIEW
-      if (path === 'recall/status') {
-        return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
-      }
-      return { documents: [readyDoc] }
-    })
     const toggle = host.querySelector('[data-testid="knowledge-access-toggle-notes"]') as HTMLButtonElement
     toggle.dispatchEvent(new Event('click'))
     await flush()

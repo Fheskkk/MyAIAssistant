@@ -494,10 +494,12 @@ class PGKnowledgeStore:
                 SELECT d.doc_id, d.filename, d.content_type, d.ext, d.size, d.sha256,
                        d.asset_id, d.status, d.error, d.created_at, d.library_id,
                        d.modality,
-                       COALESCE(v.version, 0), COALESCE(v.chunk_count, 0)
+                       COALESCE(v.version, 0), COALESCE(v.chunk_count, 0),
+                       COALESCE(v.created_at, d.created_at)
                 FROM knowledge_documents d
                 LEFT JOIN LATERAL (
-                    SELECT version, chunk_count FROM knowledge_document_versions
+                    SELECT version, chunk_count, created_at
+                    FROM knowledge_document_versions
                     WHERE doc_id = d.doc_id ORDER BY version DESC LIMIT 1
                 ) v ON true
                 WHERE {where}{tail}
@@ -509,6 +511,8 @@ class PGKnowledgeStore:
             item = _doc_row(row[: len(_DOC_KEYS)])
             item["version"] = int(row[len(_DOC_KEYS)])
             item["chunk_count"] = int(row[len(_DOC_KEYS) + 1])
+            # 更新时间 = 最近一次入库版本的时间（版本 1 即上传时间）；只增键。
+            item["updated_at"] = _iso(row[len(_DOC_KEYS) + 2])
             documents.append(item)
         return documents
 

@@ -1,0 +1,67 @@
+UI3（记忆与知识页 · 电脑端）状态文件
+生成时间：2026-12-19（Asia/Shanghai）
+仓库：/workspace/MyAIAssistant-adr2lsh8　分支：fix/baseline-merge
+UI2 完成态（本批补丁的基准）：当前 HEAD f4ee011（本批开始时工作区干净）
+累计基准：e297934
+
+一、本批完成（只改电脑端 + 一个只增键的服务端字段）
+1. 记忆页改成「数字卡 + 资料表格 + 状态」，不再只有三张说明卡。
+2. 五张数字卡全部来自真实接口，缺失即「状态不可用」，不用 0 冒充：
+   - 对话原文条数（GET /recall/status 的 conversation_index.messages，附切块/向量与「有新消息待处理」）
+   - 知识文档件数（GET /knowledge/libraries?include=index 逐库 index 汇总，口径不含日记与图库）
+   - 片段 / 向量（同上汇总）
+   - 待补 / 失败（missing_vectors / failed_documents）
+   - 存储占用（知识资料原件大小之和 + 图库 GET /knowledge/libraries/gallery/storage 的在架与最近删除）
+3. 知识资料表格：文件名 / 所属库 / 类型 / 大小 / 更新时间 / 索引状态（附 chunk 段数），支持按库筛选；
+   日记与图库条目永不进表（服务端已过滤，前端再兜一层）；超过 50 条只显示前 50 条并写明「共 N 条」，
+   可继续展开；上传（可选归属库）、详情（摘要）、删除（二次确认）并入表格，功能不减少。
+4. 状态齐全：加载中、空、失败可重试、部分失败（某来源不可用或存在处理失败资料）、无筛选结果。
+5. 图库、日记作为独立入口卡链到既有 /gallery 与 /diary，不重做一套；知识库管理卡、知识库 AI 访问授权卡保留。
+6. 服务端只增键：GET /knowledge/files 与 GET /knowledge/libraries/{id}/files 的 Document 新增 updated_at
+   （最近入库版本时间，回退 created_at，都没有 = null）。无新端点、无迁移、既有键不变；契约已写入
+   docs/design/knowledge-api.md §2.1，并有单测 tests/unit/test_knowledge_documents_list_shape.py。
+7. 视觉：沿用 A 梅紫珊瑚 token（--card-bg / --accent / --accent-warm），数字卡有标签/数字/单位/说明的轻重层次，
+   表格行高与间距压缩，减少无意义空白；未改主题机制。
+
+二、测试
+- 桌面 typecheck（vue-tsc --noEmit）：通过
+- 桌面 test（vitest run）：59 个文件 / 394 个用例全部通过（含新增 memory-view 13 例、knowledge-files-table 9 例）
+- 桌面 build（vite build）：通过（chunk >500kB 的体积提示为既有，不是本批引入）
+- 后端 compileall -q src scripts：通过
+- 后端 pytest tests -q：1613 passed / 135 skipped / 1 failed
+  唯一失败 = tests/unit/test_tools_registry_access_gate.py::test_a_symlink_loop_is_denied_with_the_generic_text_and_no_server_path[authorised-area]
+  （符号链接环在 Python 3.13 下不抛 RuntimeError，属沙箱解释器差异；本批改动前同样失败，未新增失败）
+
+三、浏览器验证（视觉 + 端到端）
+- 限制：本沙箱没有 Docker、没有本地 PostgreSQL（55432 未监听），无法起真实后端。
+  因此用仓库外的假后端（qa-evidence/ui3/tools/server.py，只实现记忆页用到的只读端点 + CORS）
+  + vite build 产物静态服务 + headless Chrome（CDP，1440×1600，浅色 A 配色）逐场景截图与交互，
+  不改任何产品代码来迁就环境。
+- 已跑场景与结果：
+  rich（真实数据态）：五张卡 1,284 条 / 6 件 / 69 段 / 67 个向量 / 2 待补 / 1 失败 / 1.6 MB；
+    表 6 行；2026-12-01.md（日记）不在表内；图库/日记入口存在。
+  按库筛选：选「笔记」后表只剩 2 行且所属库都是「笔记」。
+  图库入口：点击后 location.hash = #/gallery，图库页正常渲染。
+  long（120 条）：「显示前 50 条，共 120 条」，点「再显示 50 条」后 100 行。
+  empty：五张卡为 0（真实空值）、表显示「还没有知识资料…」。
+  partial（图库占用 503）：「部分数据暂时不可用：图库占用…」横幅 + 存储卡显示 60.0 KB / 图库不可用。
+  failure（全部 503）：五张卡全部「状态不可用」+ 整页失败横幅与重试 + 表格失败重试。
+  recall-missing（缺 conversation_index 键）：只有对话原文卡「状态不可用」，其余数字照常。
+- 证据：qa-evidence/ui3/memory-<场景>.png（截图）、memory-<场景>.json（页面文案快照）、
+  interaction.json（筛选/跳转/展开/空态断言）；可复跑工具：qa-evidence/ui3/tools/（server.py、shot.mjs、interact.mjs）。
+- 未做：真实 PG 下的浏览器 E2E。建议测试工程师在有 Docker 的机器按 qa/qa-setup.md 起库后用同一批场景复测。
+
+四、补丁（未提交、未推送）
+- fix-merge/UI3.patch　相对 UI2 完成态（HEAD f4ee011）
+  sha256 8bdf3c5751275001a8e1d05d28c0a8e6c9ee5bd315c86fd476e2e1b5faf5b954　2785 行
+  已在一份干净 clone 的 HEAD 上 git apply --check 通过。
+- qa/A0-UI3.patch　e297934 → 当前工作区
+  sha256 3710861ebe0812bbb2f7e82e2a19bdea76dd0ebc47130b5cc7ab0339881c48da　48835 行
+  已在一份干净 e297934 clone 上 git apply --check 通过。
+- 两份补丁都不含 .handoff/ 与 qa-evidence/。
+
+五、仍未做 / 待确认
+- 安卓记忆页：按批次安排留给第五批，本批未改安卓任何文件。
+- GET /knowledge/files 没有服务端分页与关键词（表格截断在本地做，>50 条需手动展开）；单条资料没有「改归属库」入口，换库需重传。
+- 连接旧服务端时「更新时间」列显示「—」（新字段缺席时降级，不拿入库时间冒充）。
+- 知识库管理卡里的「更新时间：—」是既有现象（库详情接口未提供 updated_at），本批未改。

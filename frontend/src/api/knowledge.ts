@@ -5,7 +5,7 @@
  * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、软删除/恢复、索引状态/重建）。
  * - 按库资料：`/knowledge/libraries/{id}/files`（文本/混合库，游标分页）。
  * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
- * - 旧 `/knowledge/files` 与 `/files` 族仍在（KnowledgeFilesCard / 聊天上传继续用），
+ * - 旧 `/knowledge/files` 与 `/files` 族仍在（KnowledgeFilesTable / 聊天上传继续用），
  *   本模块不替代它们。
  *
  * 约定：错误体是扁平 `{error, detail}`，`apiRequest` 已抛 `ApiError`，界面上层只
@@ -155,6 +155,8 @@ export interface LibraryFile {
   error?: string | null
   chunk_count?: number | null
   created_at?: string | null
+  /** 最近一次入库版本的时间（无版本行时回退 created_at；都没有 = null）。 */
+  updated_at?: string | null
   version?: number | null
 }
 

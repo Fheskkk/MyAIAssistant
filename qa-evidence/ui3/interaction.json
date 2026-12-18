@@ -1,0 +1,10 @@
+{
+  "rich": "{\"statMessages\":\"1,284条\",\"statDocs\":\"知识文档\\n6件\\n不含日记与图库\",\"statStorage\":\"1.6 MB\",\"rows\":6,\"hasDiaryDoc\":false,\"hasGalleryEntry\":true,\"hasDiaryEntry\":true}",
+  "filter": "selected",
+  "filtered": "{\"rows\":2,\"libraries\":[\"笔记\"],\"names\":[\"会议纪要-1218.md\",\"读书笔记.md\"]}",
+  "galleryClick": "clicked",
+  "gallery": "{\"hash\":\"#/gallery\",\"text\":\"🍑 | zero | 🍑 | zero | 模型 | 未选择 | ▾ | 断开 · 重试 | ☾ | 日常 | 💬 | 对话 | 🧠 | 记忆 | 📔 | 日记 | 🖼 | 图库 | 💰 | 账本 | 🌙 | 灵魂 | 🔍 | 查找消息 | ⚙ | 图库 | 你主动收藏、导入或上传的图片。聊天里的图片不会自动进来，需要你在图\"}",
+  "long": "{\"rows\":50,\"truncated\":\"显示前 50 条，共 120 条\\n再显示 50 条\"}",
+  "longExpanded": "{\"rows\":100,\"truncated\":\"显示前 100 条，共 120 条\\n再显示 50 条\"}",
+  "empty": "{\"empty\":true,\"text\":\"还没有知识资料——上传 txt、md 或 pdf 后会在这里看到文件、所属库与索引状态。\"}"
+}

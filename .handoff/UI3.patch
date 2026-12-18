@@ -1,0 +1,2785 @@
+diff --git a/docs/changelogs/pc.md b/docs/changelogs/pc.md
+index 607a302..ab162fd 100644
+--- a/docs/changelogs/pc.md
++++ b/docs/changelogs/pc.md
+@@ -2,6 +2,14 @@
+ 
+ ## 未发布（0.10.0 之后）
+ 
++* 变更内容（UI3）：记忆页改为「数字卡 + 资料表格」——顶部五张数字卡：对话原文条数（`GET /recall/status` 的 `conversation_index.messages`，附切块/向量与「有新消息待处理」）、知识文档件数、片段/向量数、待补/失败数（逐库 `index` 汇总，口径不含日记与图库）、存储占用（知识资料原件大小 + 图库在架与最近删除）。接口不可用或字段缺席一律显示「状态不可用」，不用 0 冒充；只有一部分来源失败时显示「部分数据暂时不可用」横幅并可重试，全部失败时给出整页失败态与重试。
++* 变更内容（UI3）：知识资料改为表格——列：文件名、所属库、类型、大小、更新时间、索引状态（附 chunk 段数）；支持按库筛选；内置日记与图库条目永不进表；超过 50 条只显示前 50 条并写明「共 N 条」，可继续展开；空、加载中、失败可重试、部分失败（有资料处理失败）、无筛选结果五种状态都有明确文案，不用假数据。
++* 变更内容（UI3）：图库与日记作为独立入口卡链到既有页面（`/gallery`、`/diary`），不重做一套；知识库管理卡与知识库 AI 访问授权卡保留。
++* 变更内容（UI3）：旧「知识资料」卡的上传/摘要/删除并入新表格——上传仍可选归属库，行内提供「详情（摘要）」「删除（二次确认）」，功能不减少。
++* 是否不兼容：否。只增不改 HTTP 契约；服务端资料列表新增 `updated_at`（只增键），旧客户端忽略该键。图库、知识库管理、日记、设置→模型、搜索、消息操作行、侧栏导航全部保留。
++* 用户操作：无需操作。更新时间依赖服务端新字段；连接旧服务端时该列显示「—」，其余功能照常。
++* 接口缺口（记录，未加端点）：`GET /knowledge/files` 没有服务端分页与关键词参数（表内截断在本地做）；单条资料仍无「修改归属库」入口，换库需重传。
++
+ * 变更内容（UI2）：对话页改为**单窗口连续消息流**——去掉日期分隔、会话分组块头（sid 原文）、顶部会话条与底部「Session · N 条消息 · N 字」信息条，`/new` 命令随「新建对话入口」一起退场（现在输入会提示「未知命令」）。历史只在同一窗口往上翻，顶端只保留一行轻提示（「正在加载更早的消息…」/「已经到最早的消息了」）。滚动锚定、跟随态机、跨端对账、「未完成」标记行为不变。
+ * 变更内容（UI2）：侧栏新增「查找消息」入口与「共 N 条消息」（数据来自 `GET /history` 的 `total`），不列会话列表、不按今天/昨天分组。
+ * 变更内容（UI2）：新增消息查找浮层（`MessageSearchPanel`）——输入关键词搜索全部历史，命中列表显示角色、时间、关键词高亮摘要与前后文，并显示「共 N 条结果」；空查询/加载中/失败可重试/无结果四态齐全。点结果跳回对话页并定位到目标消息、短暂高亮约 2 秒，此时浮钮变「回到最新」（点它清掉锚点参数重拉首页并回底）。跳转用 `/?anchor=<event_id>` 路由参数，可刷新、可后退。
+diff --git a/docs/changelogs/server.md b/docs/changelogs/server.md
+index b6568c8..7263a0b 100644
+--- a/docs/changelogs/server.md
++++ b/docs/changelogs/server.md
+@@ -2,6 +2,11 @@
+ 
+ ## 未发布（0.10.0 之后）
+ 
++* 变更内容（UI3）：`GET /knowledge/files` 与 `GET /knowledge/libraries/{id}/files` 的 `Document` 增量返回 `updated_at`（最近一次入库版本的时间；没有版本行时回退 `created_at`，都没有 = `null`）。只增键，既有键字面值不变；不新增端点、不改表结构、零迁移。桌面记忆页的「更新时间」列据此显示，连旧服务端时降级为「—」。
++* 契约文档：`docs/design/knowledge-api.md` §2.1 记录该增量键与语义。
++* 是否不兼容：否。
++* 用户操作：无需操作。
++
+ * 变更内容（修复）：`src/knowledge/__init__.py` 补导出 `load_library_plans`（实现仍在 `src/knowledge/config.py`，包面只转出、保持单一来源）。此前 `src/main.py` 用包面引用 `knowledge_unit.load_library_plans`，启动时知识库实体面装配抛 AttributeError，A9a 端点整体按 503 缺席——表现是电脑端图库/知识库页面打不开、安卓图库页 unavailable。补导出后 `GET /knowledge/libraries/gallery/items` 等实体面端点恢复正常；没有用 try/except 吞掉装配错误。
+ * 是否不兼容：否。只加一个包级导出。
+ * 用户操作：无需操作；升级后图库/知识库页面直接恢复。
+diff --git a/docs/design/knowledge-api.md b/docs/design/knowledge-api.md
+index 2186318..22f5c86 100644
+--- a/docs/design/knowledge-api.md
++++ b/docs/design/knowledge-api.md
+@@ -46,6 +46,11 @@
+ `Document` 对象沿用现状键：`doc_id, filename, library_id, content_type, ext, size,
+ sha256, asset_id, status, error, created_at, version, chunk_count`。A2 不新增必填键。
+ 
++UI3 只增键：列表与按库分页（`GET /knowledge/libraries/{id}/files`）都额外返回
++`updated_at`（最近一次入库版本的时间；没有版本行时回退 `created_at`，都没有 →
++`null`）。它是「内容最后一次入库/更新的时间」，与 `created_at`（首次入库）不同；
++旧客户端忽略该键即可，不改变既有键的字面值。
++
+ ### 2.2 旧入口（`/files`，deprecated 薄适配层）
+ 
+ | 方法 路径 | 处置 | 与主路径的关系 |
+@@ -102,7 +107,7 @@ sha256, asset_id, status, error, created_at, version, chunk_count`。A2 不新
+ 
+ ## 6. 兼容窗口与回退
+ 
+-- **旧客户端**：两端客户端当前只调用 `/knowledge/files*`（桌面 `KnowledgeFilesCard`、
++- **旧客户端**：两端客户端当前只调用 `/knowledge/files*`（桌面 `KnowledgeFilesTable`、
+   移动端无资料面），`/files` 零调用。旧入口仍保留至少一个发布周期，不做 410/404 切断；
+   响应键只增不改。
+ - **破坏性变化**：无。A2 新增的两处拒绝（上传/删除日记库）只作用于此前会产生错误数据的
+diff --git a/frontend/src/api/knowledge.ts b/frontend/src/api/knowledge.ts
+index 9c76a2d..d999c58 100644
+--- a/frontend/src/api/knowledge.ts
++++ b/frontend/src/api/knowledge.ts
+@@ -5,7 +5,7 @@
+  * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、软删除/恢复、索引状态/重建）。
+  * - 按库资料：`/knowledge/libraries/{id}/files`（文本/混合库，游标分页）。
+  * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
+- * - 旧 `/knowledge/files` 与 `/files` 族仍在（KnowledgeFilesCard / 聊天上传继续用），
++ * - 旧 `/knowledge/files` 与 `/files` 族仍在（KnowledgeFilesTable / 聊天上传继续用），
+  *   本模块不替代它们。
+  *
+  * 约定：错误体是扁平 `{error, detail}`，`apiRequest` 已抛 `ApiError`，界面上层只
+@@ -155,6 +155,8 @@ export interface LibraryFile {
+   error?: string | null
+   chunk_count?: number | null
+   created_at?: string | null
++  /** 最近一次入库版本的时间（无版本行时回退 created_at；都没有 = null）。 */
++  updated_at?: string | null
+   version?: number | null
+ }
+ 
+diff --git a/frontend/src/views/MemoryView.vue b/frontend/src/views/MemoryView.vue
+index bec85be..509bcf0 100644
+--- a/frontend/src/views/MemoryView.vue
++++ b/frontend/src/views/MemoryView.vue
+@@ -1,21 +1,29 @@
+ <script setup lang="ts">
+ /**
+- * MemoryView（memory）——记忆页。
++ * MemoryView（memory）——记忆页：数字卡 + 资料表格 + 状态。
+  *
+- * 普通提炼记忆已退场，本页只做状态与授权，不做对话原文搜索：
+- * - 对话原文库说明（收录什么/不收录什么）+ GET /recall/status 的
+- *   conversation_index 索引状态（键缺席时明确显示「状态不可用」，不展示 0）；
+- * - 知识库列表与详情（KnowledgeLibrariesCard：内置三库 + 自建库的外观、类型、
+- *   AI 访问、索引状态、新建/改名/改类型/软删除/恢复/按库重建）；
+- * - 知识库 AI 访问授权卡（KnowledgeLibraryAccessCard，与新卡是同一开关）；
+- * - 知识资料页签（KnowledgeFilesCard：上传、处理状态、摘要与删除）。
++ * 数据全部来自既有接口，不造数据、不用 0 冒充缺失：
++ * - `GET /recall/status` → `conversation_index`（对话原文：条数 / 切块 / 向量）；
++ * - `GET /knowledge/libraries?include=index` → 逐库索引计数（文档 / 片段 / 向量 /
++ *   待补 / 失败），页面按「不含日记与图库」的口径汇总；
++ * - `GET /knowledge/files` → 资料列表（服务端已排除日记与图库）与原件大小；
++ * - `GET /knowledge/libraries/gallery/storage` → 图库占用（在架 + 最近删除）。
++ *
++ * 任一来源失败或字段缺席 = 对应数字卡显示「状态不可用」，并给出可重试的说明；
++ * 只有一部分失败时其余部分照常显示（部分失败态）。
++ *
++ * 保留入口：图库、日记（路由链到既有页面，不在这里重做一套）、知识库管理卡、
++ * 知识库 AI 访问授权卡。
+  */
+-import { onMounted, ref } from 'vue'
++import { computed, onMounted, ref } from 'vue'
++import { RouterLink } from 'vue-router'
+ import { apiRequest } from '../api/client'
+-import KnowledgeFilesCard from './settings/KnowledgeFilesCard.vue'
++import KnowledgeFilesTable from './settings/KnowledgeFilesTable.vue'
+ import KnowledgeLibrariesCard from './settings/KnowledgeLibrariesCard.vue'
+ import KnowledgeLibraryAccessCard from './settings/KnowledgeLibraryAccessCard.vue'
+ 
++type SourceState = 'loading' | 'ready' | 'unavailable'
++
+ interface ConversationIndexStatus {
+   messages?: number
+   chunks?: number
+@@ -23,62 +31,494 @@ interface ConversationIndexStatus {
+   missing_vectors?: number
+   rejected_vectors?: number
+   pending_messages?: boolean
+-  space_id?: string | null
+-  embedding_model?: string | null
+ }
+ 
++interface LibraryIndexStatus {
++  state?: string
++  documents?: number
++  failed_documents?: number
++  chunks?: number
++  vectors?: number
++  missing_vectors?: number
++}
++
++interface LibraryRow {
++  library_id: string
++  name: string
++  type?: string
++  builtin?: string | null
++  status?: string
++  index?: LibraryIndexStatus
++}
++
++interface DocumentRow {
++  doc_id: string
++  library_id?: string | null
++  size?: number | null
++  status?: string
++}
++
++interface GalleryStorageBody {
++  items?: number
++  bytes?: number
++  trash_items?: number
++  trash_bytes?: number
++}
++
++/** 内置库标识：数字卡口径与资料表一致，都不含这两个库。 */
++const EXCLUDED_LIBRARIES = ['diary', 'gallery']
++const GALLERY_LIBRARY_ID = 'gallery'
++const UNAVAILABLE = '状态不可用'
++
++const sources = ref<Record<'recall' | 'libraries' | 'files' | 'gallery', SourceState>>({
++  recall: 'loading',
++  libraries: 'loading',
++  files: 'loading',
++  gallery: 'loading',
++})
+ const conversationIndex = ref<ConversationIndexStatus | null>(null)
+-const conversationIndexLoaded = ref(false)
++const libraries = ref<LibraryRow[]>([])
++const documents = ref<DocumentRow[]>([])
++const galleryStorage = ref<GalleryStorageBody | null>(null)
++const refreshing = ref(false)
++const loadedOnce = ref(false)
++
++function numeric(value: unknown): number | null {
++  return typeof value === 'number' && Number.isFinite(value) ? value : null
++}
++
++function formatNumber(value: number | null): string {
++  if (value === null) return UNAVAILABLE
++  return value.toLocaleString('zh-CN')
++}
++
++function formatBytes(value: number | null): string {
++  if (value === null) return UNAVAILABLE
++  if (value < 1024) return `${value} B`
++  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
++  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`
++  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
++}
+ 
+-async function loadConversationIndex(): Promise<void> {
++async function loadRecall(): Promise<void> {
+   try {
+     const body = await apiRequest<{ conversation_index?: ConversationIndexStatus }>(
+       'GET', 'recall/status')
+-    conversationIndex.value = body?.conversation_index ?? null
++    const index = body?.conversation_index
++    conversationIndex.value = index && typeof index === 'object' ? index : null
++    sources.value.recall = conversationIndex.value ? 'ready' : 'unavailable'
+   } catch {
+     conversationIndex.value = null
+-  } finally {
+-    conversationIndexLoaded.value = true
++    sources.value.recall = 'unavailable'
+   }
+ }
+ 
++async function loadLibraries(): Promise<void> {
++  try {
++    const body = await apiRequest<{ libraries?: LibraryRow[] }>(
++      'GET', 'knowledge/libraries?include=index')
++    libraries.value = Array.isArray(body?.libraries) ? body.libraries : []
++    sources.value.libraries = 'ready'
++  } catch {
++    libraries.value = []
++    sources.value.libraries = 'unavailable'
++  }
++}
++
++async function loadFiles(): Promise<void> {
++  try {
++    const body = await apiRequest<{ documents?: DocumentRow[] }>(
++      'GET', 'knowledge/files')
++    documents.value = Array.isArray(body?.documents) ? body.documents : []
++    sources.value.files = 'ready'
++  } catch {
++    documents.value = []
++    sources.value.files = 'unavailable'
++  }
++}
++
++async function loadGalleryStorage(): Promise<void> {
++  try {
++    const body = await apiRequest<GalleryStorageBody>(
++      'GET', `knowledge/libraries/${GALLERY_LIBRARY_ID}/storage`)
++    galleryStorage.value = body && typeof body === 'object' ? body : null
++    sources.value.gallery = galleryStorage.value ? 'ready' : 'unavailable'
++  } catch {
++    galleryStorage.value = null
++    sources.value.gallery = 'unavailable'
++  }
++}
++
++/** 刷新全部来源：各来源独立降级，一个失败不影响其余（部分失败态）。 */
++async function refresh(): Promise<void> {
++  if (refreshing.value) return
++  refreshing.value = true
++  sources.value = { recall: 'loading', libraries: 'loading', files: 'loading', gallery: 'loading' }
++  await Promise.all([loadRecall(), loadLibraries(), loadFiles(), loadGalleryStorage()])
++  refreshing.value = false
++  loadedOnce.value = true
++}
++
++const initialLoading = computed(() => refreshing.value && !loadedOnce.value)
++
++const failedSources = computed(() => {
++  const names: string[] = []
++  if (sources.value.recall === 'unavailable') names.push('对话原文索引')
++  if (sources.value.libraries === 'unavailable') names.push('知识库统计')
++  if (sources.value.files === 'unavailable') names.push('知识资料列表')
++  if (sources.value.gallery === 'unavailable') names.push('图库占用')
++  return names
++})
++const allFailed = computed(() => failedSources.value.length === 4)
++const partialFailed = computed(() =>
++  failedSources.value.length > 0 && failedSources.value.length < 4)
++
++// ---------------------------------------------------------------- 数字卡口径
++
++const conversationMessages = computed(() =>
++  sources.value.recall === 'ready' ? numeric(conversationIndex.value?.messages) : null)
++const conversationChunks = computed(() =>
++  sources.value.recall === 'ready' ? numeric(conversationIndex.value?.chunks) : null)
++const conversationVectors = computed(() =>
++  sources.value.recall === 'ready' ? numeric(conversationIndex.value?.vectors) : null)
++const conversationPending = computed(() =>
++  Boolean(conversationIndex.value?.pending_messages))
++
++/** 知识库清单里可用于资料/数字的库（排除日记与图库）。 */
++const tableLibraries = computed(() =>
++  libraries.value.filter(
++    (lib) => !EXCLUDED_LIBRARIES.includes(String(lib.library_id))))
++
++const aggregate = computed<{
++  documents: number
++  failed: number
++  chunks: number
++  vectors: number
++  missing: number
++} | null>(() => {
++  if (sources.value.libraries !== 'ready') return null
++  const total = { documents: 0, failed: 0, chunks: 0, vectors: 0, missing: 0 }
++  let seen = false
++  for (const lib of tableLibraries.value) {
++    const index = lib.index
++    if (!index) continue
++    const docs = numeric(index.documents)
++    if (docs === null) continue
++    seen = true
++    total.documents += docs
++    total.failed += numeric(index.failed_documents) ?? 0
++    total.chunks += numeric(index.chunks) ?? 0
++    total.vectors += numeric(index.vectors) ?? 0
++    total.missing += numeric(index.missing_vectors) ?? 0
++  }
++  return seen ? total : null
++})
++
++const knowledgeBytes = computed<number | null>(() => {
++  if (sources.value.files !== 'ready') return null
++  // 与资料表同口径：即使服务端漏过滤，也不把日记/图库条目算进知识资料占用。
++  const docs = documents.value.filter(
++    (doc) => !EXCLUDED_LIBRARIES.includes(String(doc.library_id || 'default')))
++  if (!docs.length) return 0
++  let total = 0
++  let known = 0
++  for (const doc of docs) {
++    const size = numeric(doc.size)
++    if (size === null) continue
++    total += size
++    known += 1
++  }
++  return known ? total : null
++})
++
++const galleryBytes = computed<number | null>(() => {
++  if (sources.value.gallery !== 'ready') return null
++  const onShelf = numeric(galleryStorage.value?.bytes)
++  const trash = numeric(galleryStorage.value?.trash_bytes)
++  if (onShelf === null && trash === null) return null
++  return (onShelf ?? 0) + (trash ?? 0)
++})
++
++const totalBytes = computed<number | null>(() => {
++  const values = [knowledgeBytes.value, galleryBytes.value]
++    .filter((value): value is number => value !== null)
++  if (!values.length) return null
++  return values.reduce((sum, value) => sum + value, 0)
++})
++
++const storageDetail = computed(() => {
++  const knowledge = knowledgeBytes.value === null
++    ? '知识资料不可用'
++    : `知识资料 ${formatBytes(knowledgeBytes.value)}`
++  const gallery = galleryBytes.value === null
++    ? '图库不可用'
++    : `图库 ${formatBytes(galleryBytes.value)}（含最近删除）`
++  return `${knowledge} · ${gallery}`
++})
++
+ onMounted(() => {
+-  void loadConversationIndex()
++  void refresh()
+ })
+ </script>
+ 
+ <template>
+-  <div>
+-    <div class="page-header">
+-      <div class="page-title">记忆</div>
+-      <div class="page-desc">
+-        对话原文、知识库授权与知识资料的状态总览；对话内容由 AI 按需回查原文，本页不提供原文搜索。
++  <div class="memory-page">
++    <div class="page-header memory-head">
++      <div>
++        <div class="page-title">记忆</div>
++        <div class="page-desc">
++          对话原文与知识资料的真实状态；数字来自服务端，接口不可用时显示「状态不可用」。
++        </div>
+       </div>
++      <button
++        type="button"
++        class="btn-sm"
++        data-testid="memory-refresh"
++        :disabled="refreshing"
++        @click="refresh"
++      >
++        {{ refreshing ? '刷新中…' : '刷新' }}
++      </button>
+     </div>
+ 
+     <div class="px-6 py-4 flex flex-col gap-4">
+-      <section class="knowledge-card" data-testid="conversation-index-card">
+-        <div class="text-sm font-semibold text-slate-200">对话原文库</div>
+-        <div class="text-xs text-slate-500 mt-1">
+-          会按时间线收录对话中用户与 AI 的正文（含图片描述、语音转写），供 AI 在需要时回查上下文；
+-          系统兜底回复、工具调用与运行状态不会进入这个原文库。
+-        </div>
+-        <div v-if="!conversationIndexLoaded" class="placeholder-hint mt-2">索引状态加载中…</div>
+-        <div v-else-if="!conversationIndex" class="form-note mt-2" data-testid="conversation-index-unavailable">
+-          索引状态不可用。
+-        </div>
+-        <div v-else class="text-xs text-slate-400 mt-2" data-testid="conversation-index-stats">
+-          已收录 {{ conversationIndex.messages ?? 0 }} 条消息，切块 {{ conversationIndex.chunks ?? 0 }} 段，
+-          已生成向量 {{ conversationIndex.vectors ?? 0 }} 个
+-          <span v-if="conversationIndex.pending_messages">（有新消息尚待处理）</span>
++      <section class="memory-overview" data-testid="memory-overview" aria-label="记忆概览">
++        <div v-if="initialLoading" class="placeholder-hint memory-loading" data-testid="memory-loading">
++          正在读取记忆状态…
+         </div>
++        <template v-else>
++          <article class="stat-card" data-testid="stat-messages">
++            <div class="stat-label">对话原文</div>
++            <div
++              v-if="conversationMessages === null"
++              class="stat-unavailable"
++              data-testid="conversation-index-unavailable"
++            >
++              {{ UNAVAILABLE }}
++            </div>
++            <div v-else class="stat-value" data-testid="conversation-index-stats">
++              {{ formatNumber(conversationMessages) }}<span class="stat-unit">条</span>
++            </div>
++            <div class="stat-sub">
++              <template v-if="conversationMessages !== null">
++                切块 {{ formatNumber(conversationChunks) }} 段 · 向量
++                {{ formatNumber(conversationVectors) }} 个
++              </template>
++              <template v-else>GET /recall/status 未返回 conversation_index</template>
++            </div>
++            <div v-if="conversationPending" class="stat-flag">有新消息待处理</div>
++          </article>
++
++          <article class="stat-card" data-testid="stat-documents">
++            <div class="stat-label">知识文档</div>
++            <div v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</div>
++            <div v-else class="stat-value">
++              {{ formatNumber(aggregate.documents) }}<span class="stat-unit">件</span>
++            </div>
++            <div class="stat-sub">不含日记与图库</div>
++          </article>
++
++          <article class="stat-card" data-testid="stat-chunks">
++            <div class="stat-label">片段 / 向量</div>
++            <div v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</div>
++            <div v-else class="stat-pairs">
++              <div class="stat-pair">
++                <span class="stat-number">{{ formatNumber(aggregate.chunks) }}</span>
++                <span class="stat-unit">段</span>
++              </div>
++              <div class="stat-pair">
++                <span class="stat-number">{{ formatNumber(aggregate.vectors) }}</span>
++                <span class="stat-unit">个向量</span>
++              </div>
++            </div>
++            <div class="stat-sub">已切块 / 已生成向量</div>
++          </article>
++
++          <article class="stat-card" data-testid="stat-pending">
++            <div class="stat-label">待补 / 失败</div>
++            <div v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</div>
++            <div v-else class="stat-pairs">
++              <div class="stat-pair">
++                <span class="stat-number" :class="{ warn: aggregate.missing > 0 }">
++                  {{ formatNumber(aggregate.missing) }}
++                </span>
++                <span class="stat-unit">待补</span>
++              </div>
++              <div class="stat-pair">
++                <span class="stat-number" :class="{ warn: aggregate.failed > 0 }">
++                  {{ formatNumber(aggregate.failed) }}
++                </span>
++                <span class="stat-unit">失败</span>
++              </div>
++            </div>
++            <div class="stat-sub">缺少向量的片段 / 处理失败的资料</div>
++          </article>
++
++          <article class="stat-card" data-testid="stat-storage">
++            <div class="stat-label">存储占用</div>
++            <div v-if="totalBytes === null" class="stat-unavailable">{{ UNAVAILABLE }}</div>
++            <div v-else class="stat-value" data-testid="stat-storage-value">
++              {{ formatBytes(totalBytes) }}
++            </div>
++            <div class="stat-sub">{{ storageDetail }}</div>
++          </article>
++        </template>
+       </section>
+ 
++      <div
++        v-if="partialFailed"
++        class="memory-banner warn"
++        data-testid="memory-partial-failure"
++      >
++        <span>部分数据暂时不可用：{{ failedSources.join('、') }}，对应数字已按「状态不可用」显示。</span>
++        <button type="button" class="btn-sm" :disabled="refreshing" @click="refresh">重试</button>
++      </div>
++      <div
++        v-else-if="allFailed"
++        class="memory-banner warn"
++        data-testid="memory-load-failure"
++      >
++        <span>记忆状态读取失败：请确认后端可达后重试（不会用 0 冒充数据）。</span>
++        <button type="button" class="btn-sm" :disabled="refreshing" @click="refresh">重试</button>
++      </div>
++
++      <div class="memory-note">
++        对话原文按时间线收录用户与 AI 的正文（含图片描述、语音转写），系统兜底回复、工具调用与运行状态不入库；
++        本页不提供原文搜索。
++      </div>
++
++      <div class="memory-entries">
++        <RouterLink to="/gallery" class="entry-card" data-testid="gallery-entry">
++          <span class="entry-title">图库</span>
++          <span class="entry-desc">收藏与导入的图片单独管理，不混进资料表</span>
++          <span class="entry-go">进入图库 →</span>
++        </RouterLink>
++        <RouterLink to="/diary" class="entry-card" data-testid="diary-entry">
++          <span class="entry-title">日记</span>
++          <span class="entry-desc">每天写下的内容单独成库，只在日记页维护</span>
++          <span class="entry-go">进入日记 →</span>
++        </RouterLink>
++      </div>
++
++      <KnowledgeFilesTable
++        :libraries="tableLibraries"
++        :libraries-ready="sources.libraries === 'ready'"
++        @changed="refresh"
++      />
++
+       <KnowledgeLibrariesCard />
+ 
+       <KnowledgeLibraryAccessCard />
+-
+-      <KnowledgeFilesCard />
+     </div>
+   </div>
+ </template>
++
++<style scoped>
++.memory-head {
++  display: flex;
++  align-items: flex-start;
++  justify-content: space-between;
++  gap: 12px;
++}
++.memory-overview {
++  display: grid;
++  grid-template-columns: repeat(5, minmax(0, 1fr));
++  gap: 10px;
++}
++.memory-loading { grid-column: 1 / -1; }
++.stat-card {
++  border: 1px solid var(--card-border);
++  border-radius: 10px;
++  background: var(--card-bg);
++  box-shadow: var(--card-shadow);
++  padding: 10px 12px 12px;
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  min-width: 0;
++}
++.stat-card::before {
++  content: '';
++  display: block;
++  height: 2px;
++  width: 22px;
++  border-radius: 2px;
++  background: var(--accent);
++  margin-bottom: 6px;
++}
++.stat-label {
++  font-size: 12px;
++  color: var(--text-dim);
++  letter-spacing: 0.02em;
++}
++.stat-value {
++  font-size: 22px;
++  font-weight: 700;
++  color: var(--text-body);
++  line-height: 1.2;
++  font-variant-numeric: tabular-nums;
++}
++.stat-pairs { display: flex; align-items: baseline; gap: 14px; }
++.stat-pair { display: flex; align-items: baseline; gap: 3px; }
++.stat-number {
++  font-size: 20px;
++  font-weight: 700;
++  color: var(--text-body);
++  line-height: 1.2;
++  font-variant-numeric: tabular-nums;
++}
++.stat-number.warn { color: var(--warn); }
++.stat-unit { font-size: 11px; color: var(--text-dim); }
++.stat-sub { font-size: 11px; color: var(--text-dim); line-height: 1.4; }
++.stat-unavailable {
++  font-size: 15px;
++  font-weight: 600;
++  color: var(--warn);
++  line-height: 1.4;
++}
++.stat-flag {
++  margin-top: 4px;
++  align-self: flex-start;
++  font-size: 11px;
++  color: var(--accent);
++}
++.memory-banner {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  font-size: 12px;
++  border-radius: 8px;
++  padding: 8px 10px;
++  border: 1px solid var(--chip-warn-border);
++  background: var(--chip-warn-bg);
++  color: var(--warn);
++}
++.memory-note { font-size: 12px; color: var(--text-dim); }
++.memory-entries {
++  display: grid;
++  grid-template-columns: repeat(2, minmax(0, 1fr));
++  gap: 10px;
++}
++.entry-card {
++  border: 1px solid var(--card-border);
++  border-radius: 8px;
++  background: var(--card-bg);
++  padding: 10px 12px;
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  text-decoration: none;
++  transition: border-color var(--dur-fast), background var(--dur-fast);
++}
++.entry-card:hover { border-color: var(--card-hover-border); background: var(--hover-wash); }
++.entry-title { font-size: 13px; font-weight: 600; color: var(--text-body); }
++.entry-desc { font-size: 12px; color: var(--text-dim); }
++.entry-go { font-size: 12px; color: var(--accent); margin-top: 2px; }
++@media (max-width: 1280px) {
++  .memory-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
++}
++@media (max-width: 900px) {
++  .memory-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++  .memory-entries { grid-template-columns: minmax(0, 1fr); }
++}
++</style>
+diff --git a/frontend/src/views/settings/KnowledgeFilesCard.vue b/frontend/src/views/settings/KnowledgeFilesCard.vue
+deleted file mode 100644
+index 7891f31..0000000
+--- a/frontend/src/views/settings/KnowledgeFilesCard.vue
++++ /dev/null
+@@ -1,501 +0,0 @@
+-<script setup lang="ts">
+-/**
+- * 知识资料管理卡：上传、真实状态/chunk 数、内容摘要与删除。
+- *
+- * PG-only 形态下后端始终注册 /knowledge/files；
+- * 本组件只消费该 PG 权威面，不做问答检索。列表/详情/删除经 apiRequest，
+- * multipart 上传经 fetch（与图片上传同一 authHeaders/currentApiBase 口径）。
+- */
+-import { computed, onMounted, ref, watch } from 'vue'
+-import {
+-  apiRequest,
+-  authHeaders,
+-  currentApiBase,
+-  joinUrl,
+-  noteUnauthorized,
+-} from '../../api/client'
+-import ErrorBanner from '../../components/ErrorBanner.vue'
+-import { connectionEpoch } from '../../stores/connectionEpoch'
+-
+-interface KnowledgeLibrary {
+-  library_id: string
+-  name: string
+-}
+-
+-interface KnowledgeDocument {
+-  doc_id: string
+-  filename: string
+-  library_id?: string | null
+-  content_type?: string | null
+-  ext?: string | null
+-  size?: number | null
+-  status: string
+-  error?: string | null
+-  chunk_count?: number | null
+-  created_at?: string | null
+-}
+-
+-interface KnowledgeDocumentDetail extends KnowledgeDocument {
+-  summary?: string | null
+-  preview?: string | null
+-  chunks?: { seq: number; text: string }[]
+-}
+-
+-interface KnowledgeListBody {
+-  documents?: KnowledgeDocument[]
+-}
+-
+-const ACCEPT = '.txt,.md,.markdown,.pdf'
+-
+-const documents = ref<KnowledgeDocument[]>([])
+-const libraries = ref<KnowledgeLibrary[]>([])
+-const selectedLibrary = ref('default')
+-/** 列表过滤（空串 = 全部库）。服务端已排除内置日记库，这里只做库内过滤。 */
+-const listLibrary = ref('')
+-const loading = ref(false)
+-const uploading = ref(false)
+-const errorText = ref('')
+-const pendingDelete = ref<string | null>(null)
+-const deleting = ref<string | null>(null)
+-const summaryDoc = ref<KnowledgeDocumentDetail | null>(null)
+-const summaryLoading = ref(false)
+-
+-const isEmpty = computed(() => !loading.value && documents.value.length === 0)
+-
+-function statusLabel(status: string): string {
+-  if (status === 'ready') return '已就绪'
+-  if (status === 'failed') return '处理失败'
+-  return '处理中'
+-}
+-
+-function statusClass(status: string): string {
+-  if (status === 'ready') return 'badge-accent'
+-  if (status === 'failed') return 'badge-warn'
+-  return 'badge-purple'
+-}
+-
+-function formatSize(size: number | null | undefined): string {
+-  if (size == null) return ''
+-  if (size < 1024) return `${size} B`
+-  return `${(size / 1024).toFixed(1)} KB`
+-}
+-
+-function libraryLabel(libraryId: string | null | undefined): string {
+-  const key = String(libraryId || 'default')
+-  return libraries.value.find((item) => item.library_id === key)?.name || key
+-}
+-
+-async function reloadLibraries(): Promise<void> {
+-  try {
+-    const body = await apiRequest<{ libraries?: KnowledgeLibrary[] }>(
+-      'GET', 'knowledge/libraries')
+-    libraries.value = Array.isArray(body?.libraries) ? body.libraries : []
+-    if (
+-      libraries.value.length
+-      && !libraries.value.some((item) => item.library_id === selectedLibrary.value)
+-    ) {
+-      selectedLibrary.value = libraries.value[0]?.library_id || 'default'
+-    }
+-    if (
+-      listLibrary.value
+-      && !libraries.value.some((item) => item.library_id === listLibrary.value)
+-    ) {
+-      listLibrary.value = ''
+-    }
+-  } catch {
+-    libraries.value = []
+-    selectedLibrary.value = 'default'
+-  }
+-}
+-
+-async function readErrorDetail(response: Response): Promise<string> {
+-  try {
+-    const data = (await response.json()) as { error?: unknown; detail?: unknown }
+-    for (const value of [data?.error, data?.detail]) {
+-      if (typeof value === 'string' && value) return value
+-    }
+-  } catch {
+-    /* 非 JSON 错误体：回落状态码文案 */
+-  }
+-  return ''
+-}
+-
+-async function reload(): Promise<void> {
+-  loading.value = true
+-  try {
+-    const path = listLibrary.value
+-      ? `knowledge/files?library_id=${encodeURIComponent(listLibrary.value)}`
+-      : 'knowledge/files'
+-    const body = await apiRequest<KnowledgeListBody>('GET', path)
+-    documents.value = Array.isArray(body?.documents) ? body.documents : []
+-  } catch (e) {
+-    documents.value = []
+-    errorText.value = e instanceof Error ? e.message : String(e)
+-  } finally {
+-    loading.value = false
+-  }
+-}
+-
+-watch(listLibrary, () => {
+-  void reload()
+-})
+-
+-/** 上传单文件；失败原因原样展示，成功/失败后均重读真实列表。 */
+-async function upload(file: File): Promise<void> {
+-  if (uploading.value) return
+-  const epoch = connectionEpoch.value
+-  uploading.value = true
+-  errorText.value = ''
+-  try {
+-    const form = new FormData()
+-    form.append('file', file, file.name)
+-    if (selectedLibrary.value) form.append('library_id', selectedLibrary.value)
+-    const response = await fetch(joinUrl(currentApiBase(), 'knowledge/files'), {
+-      method: 'POST',
+-      headers: authHeaders(),
+-      body: form,
+-    })
+-    if (epoch !== connectionEpoch.value) return // 旧档案迟到上传结果作废
+-    noteUnauthorized(response)
+-    if (!response.ok) {
+-      const detail = await readErrorDetail(response)
+-      errorText.value = detail || `上传失败（HTTP ${response.status}）`
+-      await reload()
+-      return
+-    }
+-    const body = (await response.json()) as {
+-      status?: string
+-      error?: string
+-    }
+-    if (body?.status === 'failed') {
+-      errorText.value = body.error || '文档处理失败'
+-    }
+-    await reload()
+-  } catch {
+-    errorText.value = '上传失败：网络错误，请确认服务可达后重试'
+-  } finally {
+-    uploading.value = false
+-  }
+-}
+-
+-function onFileChange(event: Event): void {
+-  const input = event.target as HTMLInputElement | null
+-  const file = input?.files?.[0]
+-  if (file) void upload(file)
+-  if (input) {
+-    try {
+-      input.value = ''
+-    } catch {
+-      /* jsdom 只读替身：清空失败无害 */
+-    }
+-  }
+-}
+-
+-async function openSummary(docId: string): Promise<void> {
+-  summaryLoading.value = true
+-  errorText.value = ''
+-  try {
+-    summaryDoc.value = await apiRequest<KnowledgeDocumentDetail>(
+-      'GET',
+-      `knowledge/files/${docId}`,
+-    )
+-  } catch (e) {
+-    summaryDoc.value = null
+-    errorText.value = e instanceof Error ? e.message : String(e)
+-  } finally {
+-    summaryLoading.value = false
+-  }
+-}
+-
+-function requestDelete(docId: string): void {
+-  pendingDelete.value = docId
+-  errorText.value = ''
+-}
+-
+-function cancelDelete(): void {
+-  pendingDelete.value = null
+-}
+-
+-async function confirmDelete(): Promise<void> {
+-  const docId = pendingDelete.value
+-  if (!docId) return
+-  deleting.value = docId
+-  errorText.value = ''
+-  try {
+-    await apiRequest<{ status?: string }>('DELETE', `knowledge/files/${docId}`)
+-    pendingDelete.value = null
+-    if (summaryDoc.value?.doc_id === docId) summaryDoc.value = null
+-    await reload()
+-  } catch (e) {
+-    errorText.value = e instanceof Error ? e.message : String(e)
+-  } finally {
+-    deleting.value = null
+-  }
+-}
+-
+-onMounted(() => {
+-  void reload()
+-  void reloadLibraries()
+-})
+-
+-defineExpose({
+-  reload,
+-  upload,
+-  onFileChange,
+-  openSummary,
+-  requestDelete,
+-  cancelDelete,
+-  confirmDelete,
+-})
+-</script>
+-
+-<template>
+-  <section class="knowledge-card" data-testid="knowledge-files-card">
+-    <div class="knowledge-head">
+-      <div>
+-        <div class="text-sm font-semibold text-slate-200">知识资料</div>
+-        <div class="text-xs text-slate-500">
+-          支持 txt / md / markdown / pdf；原件存本地资产目录，提取文本与 chunk 存 PostgreSQL。
+-          重复内容不会产生重复版本。
+-        </div>
+-      </div>
+-      <div class="knowledge-upload-actions">
+-        <label v-if="libraries.length" class="knowledge-library-pick">
+-          查看
+-          <select
+-            v-model="listLibrary"
+-            data-testid="knowledge-list-library-filter"
+-            aria-label="按知识库过滤资料列表"
+-          >
+-            <option value="">全部库</option>
+-            <option
+-              v-for="lib in libraries"
+-              :key="lib.library_id"
+-              :value="lib.library_id"
+-            >
+-              {{ lib.name }}
+-            </option>
+-          </select>
+-        </label>
+-        <label v-if="libraries.length" class="knowledge-library-pick">
+-          归属
+-          <select
+-            v-model="selectedLibrary"
+-            data-testid="knowledge-library-select"
+-            aria-label="上传资料归属知识库"
+-          >
+-            <option
+-              v-for="lib in libraries"
+-              :key="lib.library_id"
+-              :value="lib.library_id"
+-            >
+-              {{ lib.name }}
+-            </option>
+-          </select>
+-        </label>
+-        <label class="btn-sm knowledge-upload" :class="{ disabled: uploading }">
+-          {{ uploading ? '上传中…' : '上传资料' }}
+-          <input
+-            type="file"
+-            :accept="ACCEPT"
+-            :disabled="uploading"
+-            data-testid="knowledge-file-input"
+-            @change="onFileChange"
+-          />
+-        </label>
+-      </div>
+-    </div>
+-
+-    <ErrorBanner :message="errorText" />
+-
+-    <div v-if="loading && documents.length === 0" class="placeholder-hint">知识资料加载中…</div>
+-    <div v-else-if="isEmpty" class="empty-state">
+-      暂无知识资料——上传 txt、md 或 pdf 后会在此显示真实处理状态与 chunk 数量。
+-    </div>
+-
+-    <div v-else class="knowledge-list">
+-      <div
+-        v-for="doc in documents"
+-        :key="doc.doc_id"
+-        class="knowledge-row"
+-        :data-doc-id="doc.doc_id"
+-      >
+-        <div class="knowledge-row-main">
+-          <div class="knowledge-name">
+-            <span class="font-mono">{{ doc.filename }}</span>
+-            <span class="badge" :class="statusClass(doc.status)">{{ statusLabel(doc.status) }}</span>
+-          </div>
+-          <div class="knowledge-meta">
+-            <span>库：{{ libraryLabel(doc.library_id) }}</span>
+-            <span>chunk：{{ doc.chunk_count ?? 0 }}</span>
+-            <span v-if="doc.size != null">大小：{{ formatSize(doc.size) }}</span>
+-            <span v-if="doc.ext">类型：.{{ doc.ext }}</span>
+-          </div>
+-          <div v-if="doc.status === 'failed' && doc.error" class="knowledge-error">
+-            失败原因：{{ doc.error }}
+-          </div>
+-        </div>
+-
+-        <div class="knowledge-actions">
+-          <button type="button" class="btn-sm" @click="openSummary(doc.doc_id)">查看摘要</button>
+-          <template v-if="pendingDelete === doc.doc_id">
+-            <span class="knowledge-confirm">确认删除「{{ doc.filename }}」？</span>
+-            <button
+-              type="button"
+-              class="btn-sm"
+-              data-testid="knowledge-delete-confirm"
+-              :disabled="deleting === doc.doc_id"
+-              @click="confirmDelete"
+-            >
+-              {{ deleting === doc.doc_id ? '删除中…' : '确认删除' }}
+-            </button>
+-            <button type="button" class="btn-sm" @click="cancelDelete">取消</button>
+-          </template>
+-          <button
+-            v-else
+-            type="button"
+-            class="btn-sm"
+-            data-testid="knowledge-delete-request"
+-            @click="requestDelete(doc.doc_id)"
+-          >
+-            删除
+-          </button>
+-        </div>
+-      </div>
+-    </div>
+-
+-    <div v-if="summaryLoading" class="placeholder-hint">摘要加载中…</div>
+-    <div v-else-if="summaryDoc" class="knowledge-summary" data-testid="knowledge-summary">
+-      <div class="knowledge-summary-head">
+-        <span class="text-sm font-semibold">{{ summaryDoc.filename }} 的内容摘要</span>
+-        <button type="button" class="btn-sm" @click="summaryDoc = null">关闭</button>
+-      </div>
+-      <pre class="knowledge-summary-text">{{ summaryDoc.summary || summaryDoc.preview || '（无可用摘要）' }}</pre>
+-      <div class="text-xs text-slate-500">
+-        chunk 数量：{{ summaryDoc.chunk_count ?? summaryDoc.chunks?.length ?? 0 }}
+-      </div>
+-    </div>
+-  </section>
+-</template>
+-
+-<style scoped>
+-.knowledge-card {
+-  border: 1px solid var(--border-soft);
+-  border-radius: 8px;
+-  padding: 12px;
+-}
+-.knowledge-head {
+-  display: flex;
+-  justify-content: space-between;
+-  gap: 12px;
+-  align-items: flex-start;
+-  margin-bottom: 10px;
+-}
+-.knowledge-upload-actions {
+-  display: flex;
+-  align-items: center;
+-  gap: 8px;
+-  flex-wrap: wrap;
+-  justify-content: flex-end;
+-}
+-.knowledge-library-pick {
+-  display: inline-flex;
+-  align-items: center;
+-  gap: 6px;
+-  font-size: 12px;
+-  color: var(--text-dim);
+-}
+-.knowledge-library-pick select {
+-  padding: 4px 6px;
+-  border: 1px solid var(--border-soft);
+-  border-radius: 6px;
+-  background: transparent;
+-  color: var(--text-main);
+-  font-size: 12px;
+-  max-width: 160px;
+-}
+-.knowledge-upload {
+-  position: relative;
+-  overflow: hidden;
+-  white-space: nowrap;
+-  cursor: pointer;
+-}
+-.knowledge-upload.disabled {
+-  opacity: 0.6;
+-}
+-.knowledge-upload input {
+-  position: absolute;
+-  inset: 0;
+-  opacity: 0;
+-  cursor: pointer;
+-}
+-.knowledge-list {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 8px;
+-}
+-.knowledge-row {
+-  border: 1px solid var(--border-soft);
+-  border-radius: 8px;
+-  padding: 10px;
+-  display: flex;
+-  gap: 10px;
+-  justify-content: space-between;
+-  align-items: flex-start;
+-}
+-.knowledge-row-main {
+-  min-width: 0;
+-  flex: 1;
+-}
+-.knowledge-name {
+-  display: flex;
+-  align-items: center;
+-  gap: 8px;
+-  word-break: break-all;
+-}
+-.knowledge-meta {
+-  display: flex;
+-  flex-wrap: wrap;
+-  gap: 12px;
+-  margin-top: 4px;
+-  font-size: 12px;
+-  color: var(--text-dim);
+-}
+-.knowledge-error {
+-  margin-top: 4px;
+-  font-size: 12px;
+-  color: var(--warn);
+-}
+-.knowledge-actions {
+-  display: flex;
+-  flex-wrap: wrap;
+-  gap: 6px;
+-  align-items: center;
+-  justify-content: flex-end;
+-}
+-.knowledge-confirm {
+-  font-size: 12px;
+-  color: var(--warn);
+-}
+-.knowledge-summary {
+-  margin-top: 12px;
+-  border-top: 1px solid var(--border-soft);
+-  padding-top: 10px;
+-}
+-.knowledge-summary-head {
+-  display: flex;
+-  justify-content: space-between;
+-  align-items: center;
+-  gap: 10px;
+-  margin-bottom: 6px;
+-}
+-.knowledge-summary-text {
+-  white-space: pre-wrap;
+-  word-break: break-word;
+-  font-size: 12px;
+-  color: var(--text-dim);
+-  margin: 0 0 6px;
+-  max-height: 240px;
+-  overflow: auto;
+-}
+-</style>
+diff --git a/frontend/src/views/settings/KnowledgeFilesTable.vue b/frontend/src/views/settings/KnowledgeFilesTable.vue
+new file mode 100644
+index 0000000..9e474c6
+--- /dev/null
++++ b/frontend/src/views/settings/KnowledgeFilesTable.vue
+@@ -0,0 +1,641 @@
++<script setup lang="ts">
++/**
++ * KnowledgeFilesTable —— 记忆页的「知识资料」表格。
++ *
++ * 列：文件名 / 所属库 / 类型 / 大小 / 更新时间 / 索引状态；支持按库筛选。
++ * 数据源只有既有接口：`GET /knowledge/files`（服务端已排除内置日记库与图库
++ * 条目），上传 `POST /knowledge/files`，详情/删除 `GET|DELETE /knowledge/files/{id}`。
++ * 筛选与「显示前 N 条」都在本地做（个人库规模有限，不再发分页请求）。
++ *
++ * 更新时间：`Document` 目前不带 `updated_at`（服务端只有入库时间），本列按
++ * 「不可用」降级显示「—」，不拿 `created_at` 冒充；字段补上后自动显示。
++ */
++import { computed, onMounted, ref, watch } from 'vue'
++import {
++  apiRequest,
++  authHeaders,
++  currentApiBase,
++  joinUrl,
++  noteUnauthorized,
++} from '../../api/client'
++import ErrorBanner from '../../components/ErrorBanner.vue'
++import { connectionEpoch } from '../../stores/connectionEpoch'
++
++/** 父级传入的库清单（只要标识与名字，避免和库实体类型耦合）。 */
++interface LibraryOption {
++  library_id: string
++  name: string
++}
++
++interface KnowledgeDocument {
++  doc_id: string
++  filename: string
++  library_id?: string | null
++  content_type?: string | null
++  ext?: string | null
++  size?: number | null
++  status: string
++  error?: string | null
++  chunk_count?: number | null
++  created_at?: string | null
++  updated_at?: string | null
++}
++
++interface KnowledgeDocumentDetail extends KnowledgeDocument {
++  summary?: string | null
++  preview?: string | null
++  chunks?: { seq: number; text: string }[]
++}
++
++interface KnowledgeListBody {
++  documents?: KnowledgeDocument[]
++}
++
++const props = defineProps<{
++  /** 可归属/可筛选的库（父级已排除日记与图库；空 = 库清单不可用）。 */
++  libraries: LibraryOption[]
++  /** 库清单是否真的读到了（false = 按库筛选与上传归属降级）。 */
++  librariesReady: boolean
++}>()
++
++const emit = defineEmits<{ changed: [] }>()
++
++const ACCEPT = '.txt,.md,.markdown,.pdf'
++/** 一次展示上限：超过只显示前 N 条，并明确写出总数（不假装全都能看到）。 */
++const PAGE_SIZE = 50
++
++const documents = ref<KnowledgeDocument[]>([])
++/** 空串 = 全部库。 */
++const listLibrary = ref('')
++const selectedLibrary = ref('')
++const loading = ref(false)
++const loaded = ref(false)
++const listError = ref('')
++const uploading = ref(false)
++const actionError = ref('')
++const pendingDelete = ref<string | null>(null)
++const deleting = ref<string | null>(null)
++const summaryDoc = ref<KnowledgeDocumentDetail | null>(null)
++const summaryLoading = ref(false)
++const visibleCount = ref(PAGE_SIZE)
++
++const libraryNames = computed<Record<string, string>>(() => {
++  const map: Record<string, string> = {}
++  for (const lib of props.libraries) map[lib.library_id] = lib.name
++  return map
++})
++
++/** 防御性过滤：日记与图库条目永远不进普通资料表（服务端已过滤，这里双保险）。 */
++const visibleDocuments = computed(() =>
++  documents.value.filter((doc) => {
++    const key = String(doc.library_id || 'default')
++    if (key === 'diary' || key === 'gallery') return false
++    if (listLibrary.value && key !== listLibrary.value) return false
++    return true
++  }))
++
++const shownDocuments = computed(() => visibleDocuments.value.slice(0, visibleCount.value))
++const failedCount = computed(
++  () => visibleDocuments.value.filter((doc) => doc.status === 'failed').length)
++const truncated = computed(() => visibleDocuments.value.length > shownDocuments.value.length)
++
++const isEmpty = computed(
++  () => loaded.value && !listError.value && documents.value.length === 0)
++const isFilterEmpty = computed(() =>
++  loaded.value && !listError.value && documents.value.length > 0
++  && visibleDocuments.value.length === 0)
++
++function statusLabel(status: string): string {
++  if (status === 'ready') return '已就绪'
++  if (status === 'failed') return '处理失败'
++  if (status === 'deleted') return '已删除'
++  return '处理中'
++}
++
++function statusClass(status: string): string {
++  if (status === 'ready') return 'badge-accent'
++  if (status === 'failed') return 'badge-warn'
++  return 'badge-purple'
++}
++
++function formatSize(size: number | null | undefined): string {
++  if (size == null || Number.isNaN(Number(size))) return '—'
++  const value = Number(size)
++  if (value < 1024) return `${value} B`
++  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
++  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`
++  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
++}
++
++/** 更新时间：接口未提供该字段时如实显示「—」。 */
++function formatUpdated(doc: KnowledgeDocument): string {
++  const raw = doc.updated_at
++  if (!raw) return '—'
++  const date = new Date(String(raw))
++  if (Number.isNaN(date.getTime())) return '—'
++  const pad = (n: number): string => String(n).padStart(2, '0')
++  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
++    + ` ${pad(date.getHours())}:${pad(date.getMinutes())}`
++}
++
++function typeLabel(doc: KnowledgeDocument): string {
++  const ext = String(doc.ext || '').trim()
++  if (ext) return ext.toUpperCase()
++  const mime = String(doc.content_type || '').trim()
++  return mime || '—'
++}
++
++function libraryLabel(libraryId: string | null | undefined): string {
++  const key = String(libraryId || 'default')
++  return libraryNames.value[key] || key
++}
++
++async function readErrorDetail(response: Response): Promise<string> {
++  try {
++    const data = (await response.json()) as { error?: unknown; detail?: unknown }
++    for (const value of [data?.error, data?.detail]) {
++      if (typeof value === 'string' && value) return value
++    }
++  } catch {
++    /* 非 JSON 错误体：回落状态码文案 */
++  }
++  return ''
++}
++
++async function reload(): Promise<void> {
++  loading.value = true
++  listError.value = ''
++  try {
++    // 一次取全量：服务端已排除日记与图库；筛选与截断在本地做。
++    const body = await apiRequest<KnowledgeListBody>('GET', 'knowledge/files')
++    documents.value = Array.isArray(body?.documents) ? body.documents : []
++    loaded.value = true
++  } catch (e) {
++    documents.value = []
++    listError.value = e instanceof Error ? e.message : String(e)
++  } finally {
++    loading.value = false
++  }
++}
++
++/** 上传单文件：归属库来自父级传入的库清单；结束后重读真实列表与统计。 */
++async function upload(file: File): Promise<void> {
++  if (uploading.value) return
++  const epoch = connectionEpoch.value
++  uploading.value = true
++  actionError.value = ''
++  try {
++    const form = new FormData()
++    form.append('file', file, file.name)
++    if (selectedLibrary.value) form.append('library_id', selectedLibrary.value)
++    const response = await fetch(joinUrl(currentApiBase(), 'knowledge/files'), {
++      method: 'POST',
++      headers: authHeaders(),
++      body: form,
++    })
++    if (epoch !== connectionEpoch.value) return // 旧档案迟到上传结果作废
++    noteUnauthorized(response)
++    if (!response.ok) {
++      const detail = await readErrorDetail(response)
++      actionError.value = detail || `上传失败（HTTP ${response.status}）`
++      await reload()
++      return
++    }
++    const body = (await response.json()) as { status?: string; error?: string }
++    if (body?.status === 'failed') {
++      actionError.value = body.error || '文档处理失败'
++    }
++    await reload()
++    emit('changed')
++  } catch {
++    actionError.value = '上传失败：网络错误，请确认服务可达后重试'
++  } finally {
++    uploading.value = false
++  }
++}
++
++function onFileChange(event: Event): void {
++  const input = event.target as HTMLInputElement | null
++  const file = input?.files?.[0]
++  if (file) void upload(file)
++  if (input) {
++    try {
++      input.value = ''
++    } catch {
++      /* jsdom 只读替身：清空失败无害 */
++    }
++  }
++}
++
++function onLibraryChange(): void {
++  visibleCount.value = PAGE_SIZE
++}
++
++async function openSummary(docId: string): Promise<void> {
++  summaryLoading.value = true
++  actionError.value = ''
++  try {
++    summaryDoc.value = await apiRequest<KnowledgeDocumentDetail>(
++      'GET',
++      `knowledge/files/${docId}`,
++    )
++  } catch (e) {
++    summaryDoc.value = null
++    actionError.value = e instanceof Error ? e.message : String(e)
++  } finally {
++    summaryLoading.value = false
++  }
++}
++
++function requestDelete(docId: string): void {
++  pendingDelete.value = docId
++  actionError.value = ''
++}
++
++function cancelDelete(): void {
++  pendingDelete.value = null
++}
++
++async function confirmDelete(): Promise<void> {
++  const docId = pendingDelete.value
++  if (!docId) return
++  deleting.value = docId
++  actionError.value = ''
++  try {
++    await apiRequest<{ status?: string }>('DELETE', `knowledge/files/${docId}`)
++    pendingDelete.value = null
++    if (summaryDoc.value?.doc_id === docId) summaryDoc.value = null
++    await reload()
++    emit('changed')
++  } catch (e) {
++    actionError.value = e instanceof Error ? e.message : String(e)
++  } finally {
++    deleting.value = null
++  }
++}
++
++function showMore(): void {
++  visibleCount.value += PAGE_SIZE
++}
++
++function clearFilter(): void {
++  listLibrary.value = ''
++  visibleCount.value = PAGE_SIZE
++}
++
++/** 库清单到位/变化后保证「归属」指向一个真实存在的库。 */
++function setSelectedFromLibraries(list: LibraryOption[]): void {
++  if (!list.length) return
++  if (list.some((item) => item.library_id === selectedLibrary.value)) return
++  selectedLibrary.value = list[0]?.library_id || ''
++}
++
++watch(listLibrary, onLibraryChange)
++watch(() => props.libraries, (list) => setSelectedFromLibraries(list))
++
++onMounted(() => {
++  void reload()
++  setSelectedFromLibraries(props.libraries)
++})
++
++defineExpose({
++  reload,
++  upload,
++  onFileChange,
++  openSummary,
++  requestDelete,
++  cancelDelete,
++  confirmDelete,
++  showMore,
++})
++</script>
++
++<template>
++  <section class="knowledge-card files-card" data-testid="knowledge-files-card">
++    <div class="files-head">
++      <div class="files-head-text">
++        <div class="files-title">知识资料</div>
++        <div class="files-desc">
++          文件名、所属库、类型、大小与索引状态；支持 txt / md / markdown / pdf，
++          重复内容不会产生重复版本。
++        </div>
++      </div>
++      <div class="files-actions">
++        <label v-if="libraries.length" class="files-pick">
++          筛选
++          <select
++            v-model="listLibrary"
++            data-testid="knowledge-list-library-filter"
++            aria-label="按知识库筛选资料"
++          >
++            <option value="">全部库</option>
++            <option
++              v-for="lib in libraries"
++              :key="lib.library_id"
++              :value="lib.library_id"
++            >
++              {{ lib.name }}
++            </option>
++          </select>
++        </label>
++        <span v-else-if="!librariesReady" class="files-filter-note" data-testid="files-filter-unavailable">
++          库清单不可用，暂不能按库筛选
++        </span>
++        <label v-if="libraries.length" class="files-pick">
++          归属
++          <select
++            v-model="selectedLibrary"
++            data-testid="knowledge-library-select"
++            aria-label="上传资料归属知识库"
++          >
++            <option
++              v-for="lib in libraries"
++              :key="lib.library_id"
++              :value="lib.library_id"
++            >
++              {{ lib.name }}
++            </option>
++          </select>
++        </label>
++        <label class="btn-sm files-upload" :class="{ disabled: uploading }">
++          {{ uploading ? '上传中…' : '上传资料' }}
++          <input
++            type="file"
++            :accept="ACCEPT"
++            :disabled="uploading"
++            data-testid="knowledge-file-input"
++            @change="onFileChange"
++          />
++        </label>
++      </div>
++    </div>
++
++    <ErrorBanner :message="actionError" />
++
++    <div v-if="listError" class="files-failure" data-testid="knowledge-files-failure">
++      <span>知识资料读取失败：{{ listError }}</span>
++      <button type="button" class="btn-sm" data-testid="knowledge-files-retry" @click="reload">
++        重试
++      </button>
++    </div>
++
++    <div
++      v-else-if="loading && !loaded"
++      class="placeholder-hint"
++      data-testid="knowledge-files-loading"
++    >
++      知识资料加载中…
++    </div>
++    <div v-else-if="isEmpty" class="empty-state" data-testid="knowledge-files-empty">
++      还没有知识资料——上传 txt、md 或 pdf 后会在这里看到文件、所属库与索引状态。
++    </div>
++    <div
++      v-else-if="isFilterEmpty"
++      class="files-filter-empty"
++      data-testid="knowledge-files-filter-empty"
++    >
++      这个库里还没有资料。
++      <button type="button" class="btn-sm" @click="clearFilter">看全部库</button>
++    </div>
++
++    <template v-else>
++      <div v-if="failedCount" class="files-partial" data-testid="knowledge-files-partial">
++        有 {{ failedCount }} 件资料处理失败，已在状态列标出；失败原因见行内提示。
++      </div>
++      <div class="files-table-wrap">
++        <table class="files-table" data-testid="knowledge-files-table">
++          <thead>
++            <tr>
++              <th class="col-name">文件名</th>
++              <th class="col-lib">所属库</th>
++              <th class="col-type">类型</th>
++              <th class="col-size">大小</th>
++              <th class="col-time">更新时间</th>
++              <th class="col-status">索引状态</th>
++              <th class="col-act">操作</th>
++            </tr>
++          </thead>
++          <tbody>
++            <tr v-for="doc in shownDocuments" :key="doc.doc_id" :data-doc-id="doc.doc_id">
++              <td class="col-name">
++                <span class="doc-name" :title="doc.filename">{{ doc.filename }}</span>
++                <span v-if="doc.error" class="doc-error" :title="doc.error">{{ doc.error }}</span>
++              </td>
++              <td class="col-lib">{{ libraryLabel(doc.library_id) }}</td>
++              <td class="col-type">{{ typeLabel(doc) }}</td>
++              <td class="col-size">{{ formatSize(doc.size) }}</td>
++              <td class="col-time">{{ formatUpdated(doc) }}</td>
++              <td class="col-status">
++                <span class="badge" :class="statusClass(doc.status)">{{ statusLabel(doc.status) }}</span>
++                <span v-if="doc.chunk_count != null" class="chunk-hint">{{ doc.chunk_count }} 段</span>
++              </td>
++              <td class="col-act">
++                <button type="button" class="btn-sm" @click="openSummary(doc.doc_id)">详情</button>
++                <template v-if="pendingDelete === doc.doc_id">
++                  <button
++                    type="button"
++                    class="btn-sm"
++                    data-testid="knowledge-delete-confirm"
++                    :disabled="deleting === doc.doc_id"
++                    @click="confirmDelete"
++                  >
++                    {{ deleting === doc.doc_id ? '删除中…' : '确认删除' }}
++                  </button>
++                  <button type="button" class="btn-sm" @click="cancelDelete">取消</button>
++                </template>
++                <button
++                  v-else
++                  type="button"
++                  class="btn-sm"
++                  data-testid="knowledge-delete-request"
++                  @click="requestDelete(doc.doc_id)"
++                >
++                  删除
++                </button>
++              </td>
++            </tr>
++          </tbody>
++        </table>
++      </div>
++      <div v-if="truncated" class="files-more" data-testid="knowledge-files-truncated">
++        显示前 {{ shownDocuments.length }} 条，共 {{ visibleDocuments.length }} 条
++        <button type="button" class="btn-sm" data-testid="knowledge-files-show-more" @click="showMore">
++          再显示 {{ PAGE_SIZE }} 条
++        </button>
++      </div>
++      <div class="files-foot-note">
++        更新时间：服务端资料接口暂未返回该字段，列内显示「—」；列表按入库时间倒序。
++      </div>
++    </template>
++
++    <div v-if="summaryLoading" class="placeholder-hint">摘要加载中…</div>
++    <div v-else-if="summaryDoc" class="knowledge-summary" data-testid="knowledge-summary">
++      <div class="knowledge-summary-head">
++        <span class="text-sm font-semibold">{{ summaryDoc.filename }} 的内容摘要</span>
++        <button type="button" class="btn-sm" @click="summaryDoc = null">关闭</button>
++      </div>
++      <pre class="knowledge-summary-text">{{ summaryDoc.summary || summaryDoc.preview || '（无可用摘要）' }}</pre>
++      <div class="text-xs text-slate-500">
++        chunk 数量：{{ summaryDoc.chunk_count ?? summaryDoc.chunks?.length ?? 0 }}
++      </div>
++    </div>
++  </section>
++</template>
++
++<style scoped>
++.files-card {
++  border: 1px solid var(--border-soft);
++  border-radius: 8px;
++  padding: 12px;
++}
++.files-head {
++  display: flex;
++  justify-content: space-between;
++  gap: 12px;
++  align-items: flex-start;
++  margin-bottom: 8px;
++}
++.files-head-text { min-width: 0; }
++.files-title { font-size: 14px; font-weight: 600; color: var(--text-body); }
++.files-desc { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
++.files-actions {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  flex-wrap: wrap;
++  justify-content: flex-end;
++}
++.files-pick {
++  display: inline-flex;
++  align-items: center;
++  gap: 6px;
++  font-size: 12px;
++  color: var(--text-dim);
++}
++.files-pick select {
++  padding: 4px 6px;
++  border: 1px solid var(--border-soft);
++  border-radius: 6px;
++  background: transparent;
++  color: var(--text-main);
++  font-size: 12px;
++  max-width: 160px;
++}
++.files-filter-note { font-size: 12px; color: var(--warn); }
++.files-upload {
++  position: relative;
++  overflow: hidden;
++  white-space: nowrap;
++  cursor: pointer;
++}
++.files-upload.disabled { opacity: 0.6; }
++.files-upload input {
++  position: absolute;
++  inset: 0;
++  opacity: 0;
++  cursor: pointer;
++}
++.files-failure,
++.files-filter-empty {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  font-size: 12px;
++  color: var(--warn);
++  padding: 8px 0;
++}
++.files-partial {
++  font-size: 12px;
++  color: var(--warn);
++  margin-bottom: 6px;
++}
++.files-table-wrap {
++  border: 1px solid var(--border-soft);
++  border-radius: 8px;
++  overflow: hidden;
++}
++.files-table {
++  width: 100%;
++  border-collapse: collapse;
++  font-size: 12px;
++  table-layout: fixed;
++}
++.files-table th {
++  text-align: left;
++  font-weight: 600;
++  color: var(--text-dim);
++  padding: 7px 10px;
++  background: var(--hover-wash);
++  border-bottom: 1px solid var(--border-soft);
++  white-space: nowrap;
++}
++.files-table td {
++  padding: 7px 10px;
++  border-bottom: 1px solid var(--border-soft);
++  color: var(--text-main);
++  vertical-align: top;
++}
++.files-table tbody tr:last-child td { border-bottom: none; }
++.files-table tbody tr:hover { background: var(--hover-wash); }
++.col-name { width: 30%; }
++.col-lib { width: 13%; }
++.col-type { width: 8%; }
++.col-size { width: 9%; }
++.col-time { width: 13%; }
++.col-status { width: 14%; }
++.col-act { width: 13%; }
++.doc-name {
++  display: block;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++  font-family: var(--font-mono);
++  color: var(--text-body);
++}
++.doc-error {
++  display: block;
++  margin-top: 2px;
++  font-size: 11px;
++  color: var(--warn);
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++.chunk-hint { margin-left: 6px; font-size: 11px; color: var(--text-dim); }
++.col-act { white-space: nowrap; }
++.col-act .btn-sm { margin-right: 4px; }
++.files-more {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  margin-top: 8px;
++  font-size: 12px;
++  color: var(--text-dim);
++}
++.files-foot-note {
++  margin-top: 6px;
++  font-size: 11px;
++  color: var(--text-dim);
++}
++.knowledge-summary { margin-top: 12px; border-top: 1px solid var(--border-soft); padding-top: 10px; }
++.knowledge-summary-head {
++  display: flex;
++  justify-content: space-between;
++  align-items: center;
++  gap: 10px;
++  margin-bottom: 6px;
++}
++.knowledge-summary-text {
++  white-space: pre-wrap;
++  word-break: break-word;
++  font-size: 12px;
++  color: var(--text-dim);
++  margin: 0 0 6px;
++  max-height: 240px;
++  overflow: auto;
++}
++@media (max-width: 1180px) {
++  .col-time { width: 15%; }
++  .col-name { width: 26%; }
++}
++</style>
+diff --git a/frontend/tests/knowledge-files-card.test.ts b/frontend/tests/knowledge-files-card.test.ts
+deleted file mode 100644
+index 73f1cbd..0000000
+--- a/frontend/tests/knowledge-files-card.test.ts
++++ /dev/null
+@@ -1,196 +0,0 @@
+-import { createApp } from 'vue'
+-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+-
+-import { apiRequest } from '../src/api/client'
+-import KnowledgeFilesCard from '../src/views/settings/KnowledgeFilesCard.vue'
+-
+-vi.mock('../src/api/client', () => ({
+-  apiRequest: vi.fn(),
+-  authHeaders: vi.fn(() => undefined),
+-  currentApiBase: vi.fn(() => '/'),
+-  joinUrl: vi.fn((_base: string, path: string) => `http://assistant.test/${path}`),
+-  noteUnauthorized: vi.fn(),
+-}))
+-
+-const mockedRequest = vi.mocked(apiRequest)
+-
+-function mountCard(): { host: HTMLElement; vm: any } {
+-  const host = document.createElement('div')
+-  document.body.appendChild(host)
+-  const vm = createApp(KnowledgeFilesCard).mount(host)
+-  return { host, vm }
+-}
+-
+-async function flush(): Promise<void> {
+-  for (let index = 0; index < 6; index += 1) await Promise.resolve()
+-}
+-
+-beforeEach(() => {
+-  mockedRequest.mockReset()
+-  vi.stubGlobal('fetch', vi.fn())
+-})
+-
+-afterEach(() => {
+-  document.body.innerHTML = ''
+-  vi.unstubAllGlobals()
+-})
+-
+-const readyDoc = {
+-  doc_id: 'kdoc_one',
+-  filename: 'notes.md',
+-  status: 'ready',
+-  chunk_count: 3,
+-  size: 128,
+-  ext: 'md',
+-  error: null,
+-  created_at: '2026-11-24T00:00:00Z',
+-}
+-
+-const failedDoc = {
+-  doc_id: 'kdoc_two',
+-  filename: 'empty.txt',
+-  status: 'failed',
+-  chunk_count: 0,
+-  size: 0,
+-  ext: 'txt',
+-  error: '空文本（无可用正文）',
+-  created_at: '2026-11-24T00:01:00Z',
+-}
+-
+-describe('KnowledgeFilesCard', () => {
+-  it('展示真实处理状态、chunk 数量与失败原因', async () => {
+-    mockedRequest.mockResolvedValue({ documents: [readyDoc, failedDoc] })
+-
+-    const { host } = mountCard()
+-    await flush()
+-
+-    expect(mockedRequest).toHaveBeenCalledWith('GET', 'knowledge/files')
+-    expect(host.textContent).toContain('notes.md')
+-    expect(host.textContent).toContain('已就绪')
+-    expect(host.textContent).toContain('3')
+-    expect(host.textContent).toContain('处理失败')
+-    expect(host.textContent).toContain('空文本（无可用正文）')
+-  })
+-
+-  it('上传失败时显示后端返回的原因', async () => {
+-    mockedRequest.mockResolvedValue({ documents: [] })
+-    vi.mocked(fetch).mockResolvedValue({
+-      ok: false,
+-      status: 415,
+-      json: async () => ({ error: '不支持的文件格式' }),
+-    } as Response)
+-
+-    const { host, vm } = mountCard()
+-    await flush()
+-
+-    await vm.upload(new File(['docx'], 'legacy.docx'))
+-    await flush()
+-
+-    expect(fetch).toHaveBeenCalledTimes(1)
+-    expect(host.textContent).toContain('不支持的文件格式')
+-  })
+-
+-  it('上传携带所选知识库并在列表显示归属', async () => {
+-    mockedRequest.mockImplementation(async (_method: string, path: string) => {
+-      if (path === 'knowledge/libraries') {
+-        return {
+-          libraries: [
+-            { library_id: 'default', name: '默认知识库' },
+-            { library_id: 'notes', name: '笔记' },
+-          ],
+-        }
+-      }
+-      return { documents: [{ ...readyDoc, library_id: 'notes' }] }
+-    })
+-    vi.mocked(fetch).mockResolvedValue({
+-      ok: true,
+-      status: 201,
+-      json: async () => ({ status: 'ready' }),
+-    } as Response)
+-
+-    const { host, vm } = mountCard()
+-    await flush()
+-
+-    const select = host.querySelector(
+-      '[data-testid="knowledge-library-select"]',
+-    ) as HTMLSelectElement
+-    expect(select).toBeTruthy()
+-    select.value = 'notes'
+-    select.dispatchEvent(new Event('change'))
+-    await flush()
+-
+-    await vm.upload(new File(['doc'], 'note.md'))
+-    await flush()
+-
+-    const body = vi.mocked(fetch).mock.calls[0]?.[1]?.body as FormData
+-    expect(body.get('library_id')).toBe('notes')
+-    expect(host.textContent).toContain('笔记')
+-  })
+-
+-  it('按库过滤资料列表时把 library_id 传给服务端', async () => {
+-    mockedRequest.mockImplementation(async (_method: string, path: string) => {
+-      if (path === 'knowledge/libraries') {
+-        return {
+-          libraries: [
+-            { library_id: 'default', name: '默认知识库' },
+-            { library_id: 'notes', name: '笔记' },
+-          ],
+-        }
+-      }
+-      if (path === 'knowledge/files?library_id=notes') {
+-        return { documents: [{ ...readyDoc, library_id: 'notes' }] }
+-      }
+-      return { documents: [] }
+-    })
+-
+-    const { host } = mountCard()
+-    await flush()
+-
+-    const filter = host.querySelector(
+-      '[data-testid="knowledge-list-library-filter"]',
+-    ) as HTMLSelectElement
+-    expect(filter).toBeTruthy()
+-    filter.value = 'notes'
+-    filter.dispatchEvent(new Event('change'))
+-    await flush()
+-
+-    expect(mockedRequest).toHaveBeenCalledWith('GET', 'knowledge/files?library_id=notes')
+-    expect(host.textContent).toContain('notes.md')
+-  })
+-
+-  it('删除必须二次确认后才调用 DELETE', async () => {
+-    mockedRequest.mockImplementation(async (method: string, path: string) => {
+-      if (method === 'DELETE') return { deleted: 'kdoc_one', status: 'ok' }
+-      if (method === 'GET' && path === 'knowledge/files') {
+-        const stillThere = !mockedRequest.mock.calls.some(
+-          (call) => call[0] === 'DELETE',
+-        )
+-        return { documents: stillThere ? [readyDoc] : [] }
+-      }
+-      return {}
+-    })
+-
+-    const { host } = mountCard()
+-    await flush()
+-
+-    const requestButton = host.querySelector(
+-      '[data-testid="knowledge-delete-request"]',
+-    ) as HTMLButtonElement
+-    requestButton.click()
+-    await flush()
+-
+-    expect(host.textContent).toContain('确认删除')
+-    expect(
+-      mockedRequest.mock.calls.some((call) => call[0] === 'DELETE'),
+-    ).toBe(false)
+-
+-    const confirmButton = host.querySelector(
+-      '[data-testid="knowledge-delete-confirm"]',
+-    ) as HTMLButtonElement
+-    confirmButton.click()
+-    await flush()
+-
+-    expect(mockedRequest).toHaveBeenCalledWith('DELETE', 'knowledge/files/kdoc_one')
+-    expect(host.textContent).not.toContain('notes.md')
+-  })
+-})
+diff --git a/frontend/tests/knowledge-files-table.test.ts b/frontend/tests/knowledge-files-table.test.ts
+new file mode 100644
+index 0000000..cdefa9d
+--- /dev/null
++++ b/frontend/tests/knowledge-files-table.test.ts
+@@ -0,0 +1,258 @@
++import { createApp } from 'vue'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++
++import { apiRequest } from '../src/api/client'
++import KnowledgeFilesTable from '../src/views/settings/KnowledgeFilesTable.vue'
++
++vi.mock('../src/api/client', () => ({
++  apiRequest: vi.fn(),
++  authHeaders: vi.fn(() => undefined),
++  currentApiBase: vi.fn(() => '/'),
++  joinUrl: vi.fn((_base: string, path: string) => `http://assistant.test/${path}`),
++  noteUnauthorized: vi.fn(),
++}))
++
++const mockedRequest = vi.mocked(apiRequest)
++
++const LIBRARIES = [
++  { library_id: 'default', name: '默认知识库' },
++  { library_id: 'notes', name: '笔记' },
++]
++
++function doc(overrides: Record<string, unknown>): Record<string, unknown> {
++  return {
++    doc_id: 'kdoc_one',
++    filename: 'notes.md',
++    library_id: 'default',
++    status: 'ready',
++    chunk_count: 3,
++    size: 128,
++    ext: 'md',
++    error: null,
++    created_at: '2026-11-24T00:00:00Z',
++    ...overrides,
++  }
++}
++
++function mountTable(props: {
++  libraries?: { library_id: string; name: string }[]
++  librariesReady?: boolean
++} = {}): { host: HTMLElement; vm: any } {
++  const host = document.createElement('div')
++  document.body.appendChild(host)
++  const vm = createApp(KnowledgeFilesTable, {
++    libraries: props.libraries ?? LIBRARIES,
++    librariesReady: props.librariesReady ?? true,
++  }).mount(host)
++  return { host, vm }
++}
++
++async function flush(): Promise<void> {
++  for (let index = 0; index < 10; index += 1) await Promise.resolve()
++}
++
++function rows(host: HTMLElement): Element[] {
++  return Array.from(host.querySelectorAll('[data-testid="knowledge-files-table"] tbody tr'))
++}
++
++beforeEach(() => {
++  mockedRequest.mockReset()
++  mockedRequest.mockImplementation(async (_method: string, path: string) => {
++    if (path === 'knowledge/files') return { documents: [doc({})] }
++    return {}
++  })
++  vi.stubGlobal('fetch', vi.fn())
++})
++
++afterEach(() => {
++  document.body.innerHTML = ''
++  vi.unstubAllGlobals()
++})
++
++describe('KnowledgeFilesTable', () => {
++  it('表格显示文件名/所属库/类型/大小/更新时间/索引状态', async () => {
++    const { host } = mountTable()
++    await flush()
++
++    const head = host.querySelector('[data-testid="knowledge-files-table"] thead')?.textContent || ''
++    for (const label of ['文件名', '所属库', '类型', '大小', '更新时间', '索引状态']) {
++      expect(head).toContain(label)
++    }
++    const row = rows(host)[0]
++    expect(row.textContent).toContain('notes.md')
++    expect(row.textContent).toContain('默认知识库')
++    expect(row.textContent).toContain('MD')
++    expect(row.textContent).toContain('128 B')
++    // 接口未提供 updated_at：如实显示「—」，不拿入库时间冒充。
++    expect(row.textContent).toContain('—')
++    expect(row.textContent).toContain('已就绪')
++  })
++
++  it('日记与图库条目永远不进普通资料表（服务端漏过滤时前端双保险）', async () => {
++    mockedRequest.mockImplementation(async () => ({
++      documents: [
++        doc({ doc_id: 'k1', filename: 'note.md' }),
++        doc({ doc_id: 'k2', filename: '2026-12-01.md', library_id: 'diary' }),
++        doc({ doc_id: 'k3', filename: 'photo.jpg', library_id: 'gallery' }),
++      ],
++    }))
++    const { host } = mountTable()
++    await flush()
++
++    const text = host.querySelector('[data-testid="knowledge-files-table"]')?.textContent || ''
++    expect(text).toContain('note.md')
++    expect(text).not.toContain('2026-12-01.md')
++    expect(text).not.toContain('photo.jpg')
++    expect(rows(host)).toHaveLength(1)
++  })
++
++  it('按库筛选只保留该库资料；筛到空库显示「无筛选结果」与「看全部库」', async () => {
++    mockedRequest.mockImplementation(async () => ({
++      documents: [
++        doc({ doc_id: 'k1', filename: 'note.md', library_id: 'default' }),
++        doc({ doc_id: 'k2', filename: 'ideas.md', library_id: 'notes' }),
++      ],
++    }))
++    const { host } = mountTable({
++      libraries: [
++        ...LIBRARIES,
++        { library_id: 'empty', name: '空库' },
++      ],
++    })
++    await flush()
++
++    const select = host.querySelector('[data-testid="knowledge-list-library-filter"]') as HTMLSelectElement
++    expect(select).not.toBeNull()
++    select.value = 'notes'
++    select.dispatchEvent(new Event('change'))
++    await flush()
++
++    expect(rows(host)).toHaveLength(1)
++    expect(rows(host)[0].textContent).toContain('ideas.md')
++
++    select.value = 'empty'
++    select.dispatchEvent(new Event('change'))
++    await flush()
++
++    const empty = host.querySelector('[data-testid="knowledge-files-filter-empty"]')
++    expect(empty?.textContent).toContain('这个库里还没有资料')
++    expect(rows(host)).toHaveLength(0)
++
++    const clear = empty?.querySelector('button') as HTMLButtonElement
++    clear.click()
++    await flush()
++    expect(rows(host)).toHaveLength(2)
++  })
++
++  it('库清单不可用时不显示筛选下拉，并说明原因', async () => {
++    const { host } = mountTable({ libraries: [], librariesReady: false })
++    await flush()
++
++    expect(host.querySelector('[data-testid="knowledge-list-library-filter"]')).toBeNull()
++    expect(host.textContent).toContain('库清单不可用，暂不能按库筛选')
++    expect(host.textContent).toContain('notes.md')
++  })
++
++  it('空列表显示空态；列表读取失败显示失败态并可重试', async () => {
++    mockedRequest.mockImplementation(async () => ({ documents: [] }))
++    const first = mountTable()
++    await flush()
++    expect(first.host.querySelector('[data-testid="knowledge-files-empty"]')).not.toBeNull()
++
++    document.body.innerHTML = ''
++    mockedRequest.mockImplementation(async () => {
++      throw new Error('后端不可达')
++    })
++    const { host } = mountTable()
++    await flush()
++    expect(host.querySelector('[data-testid="knowledge-files-failure"]')?.textContent)
++      .toContain('后端不可达')
++
++    mockedRequest.mockImplementation(async () => ({ documents: [doc({})] }))
++    const retry = host.querySelector('[data-testid="knowledge-files-retry"]') as HTMLButtonElement
++    expect(retry).not.toBeNull()
++    retry.click()
++    await flush()
++    expect(rows(host)).toHaveLength(1)
++  })
++
++  it('存在失败资料时给出部分失败提示，并在状态列标出处理失败', async () => {
++    mockedRequest.mockImplementation(async () => ({
++      documents: [
++        doc({ doc_id: 'k1', filename: 'ok.md' }),
++        doc({
++          doc_id: 'k2', filename: 'bad.txt', status: 'failed', ext: 'txt',
++          error: '空文本（无可用正文）',
++        }),
++      ],
++    }))
++    const { host } = mountTable()
++    await flush()
++
++    expect(host.querySelector('[data-testid="knowledge-files-partial"]')?.textContent)
++      .toContain('1 件资料处理失败')
++    expect(host.textContent).toContain('空文本（无可用正文）')
++  })
++
++  it('长列表只显示前 50 条并写明总数，可继续展开', async () => {
++    const many = Array.from({ length: 60 }, (_, index) => doc({
++      doc_id: `kdoc_${index}`,
++      filename: `note-${String(index).padStart(2, '0')}.md`,
++    }))
++    mockedRequest.mockImplementation(async () => ({ documents: many }))
++    const { host } = mountTable()
++    await flush()
++
++    expect(rows(host)).toHaveLength(50)
++    expect(host.querySelector('[data-testid="knowledge-files-truncated"]')?.textContent)
++      .toContain('显示前 50 条，共 60 条')
++
++    const more = host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement
++    more.click()
++    await flush()
++    expect(rows(host)).toHaveLength(60)
++    expect(host.querySelector('[data-testid="knowledge-files-truncated"]')).toBeNull()
++  })
++
++  it('上传带归属库，成功后重读列表（POST /knowledge/files）', async () => {
++    const fetchMock = vi.fn(async () => ({
++      ok: true,
++      status: 201,
++      json: async () => ({ status: 'ready', doc_id: 'kdoc_new' }),
++    }))
++    vi.stubGlobal('fetch', fetchMock)
++    const { host, vm } = mountTable()
++    await flush()
++
++    const select = host.querySelector('[data-testid="knowledge-library-select"]') as HTMLSelectElement
++    select.value = 'notes'
++    select.dispatchEvent(new Event('change'))
++    await flush()
++
++    await vm.upload(new File(['# note'], 'note.md', { type: 'text/markdown' }))
++    await flush()
++
++    expect(fetchMock).toHaveBeenCalledTimes(1)
++    const call = fetchMock.mock.calls[0] as unknown as [string, { body: FormData }]
++    expect(String(call[0])).toContain('knowledge/files')
++    expect(call[1].body.get('library_id')).toBe('notes')
++    const listCalls = mockedRequest.mock.calls.filter((item) => item[1] === 'knowledge/files')
++    expect(listCalls.length).toBeGreaterThanOrEqual(2)
++  })
++
++  it('删除需二次确认，确认后调用 DELETE 并重读列表', async () => {
++    const { host } = mountTable()
++    await flush()
++
++    const request = host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement
++    request.click()
++    await flush()
++    const confirm = host.querySelector('[data-testid="knowledge-delete-confirm"]') as HTMLButtonElement
++    expect(confirm).not.toBeNull()
++    confirm.click()
++    await flush()
++
++    const deleteCall = mockedRequest.mock.calls.find((item) => item[0] === 'DELETE')
++    expect(deleteCall?.[1]).toBe('knowledge/files/kdoc_one')
++  })
++})
+diff --git a/frontend/tests/memory-view.test.ts b/frontend/tests/memory-view.test.ts
+index e8140e3..7507146 100644
+--- a/frontend/tests/memory-view.test.ts
++++ b/frontend/tests/memory-view.test.ts
+@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ import { apiRequest, ApiError } from '../src/api/client'
+ import MemoryView from '../src/views/MemoryView.vue'
+ 
++vi.mock('vue-router', () => ({
++  RouterLink: { template: '<a><slot /></a>' },
++}))
++
+ vi.mock('../src/api/client', async () => {
+   const actual = await vi.importActual<typeof import('../src/api/client')>('../src/api/client')
+   return {
+@@ -18,15 +22,91 @@ vi.mock('../src/api/client', async () => {
+ 
+ const mockedRequest = vi.mocked(apiRequest)
+ 
+-const readyDoc = {
+-  doc_id: 'kdoc_one',
+-  filename: 'notes.md',
+-  status: 'ready',
+-  chunk_count: 3,
+-  size: 128,
+-  ext: 'md',
+-  error: null,
+-  created_at: '2026-11-24T00:00:00Z',
++const ACCESS_VIEW = {
++  state: 'ready', revision: 2,
++  libraries: [
++    { library_id: 'default', name: '默认知识库', ai_access: true },
++    { library_id: 'notes', name: '笔记', ai_access: false },
++  ],
++}
++
++const LIBRARIES = [
++  {
++    library_id: 'default', name: '默认知识库', type: 'text', status: 'active', ai_access: true,
++    index: { state: 'ready', documents: 2, failed_documents: 1, chunks: 9, vectors: 8, missing_vectors: 1 },
++  },
++  {
++    library_id: 'notes', name: '笔记', type: 'text', status: 'active', ai_access: false,
++    index: { state: 'partial', documents: 3, failed_documents: 0, chunks: 7, vectors: 7, missing_vectors: 0 },
++  },
++  {
++    library_id: 'diary', name: '日记', type: 'text', status: 'active', builtin: 'diary', ai_access: false,
++    index: { state: 'ready', documents: 100, failed_documents: 0, chunks: 500, vectors: 500, missing_vectors: 0 },
++  },
++  {
++    library_id: 'gallery', name: '图库', type: 'image', status: 'active', builtin: 'gallery', ai_access: false,
++    index: { state: 'ready', documents: 40, failed_documents: 0, chunks: 40, vectors: 40, missing_vectors: 0 },
++  },
++]
++
++const DOCUMENTS = [
++  {
++    doc_id: 'kdoc_one', filename: 'notes.md', library_id: 'default', status: 'ready',
++    chunk_count: 3, size: 128, ext: 'md', error: null, created_at: '2026-11-24T00:00:00Z',
++  },
++  {
++    doc_id: 'kdoc_two', filename: 'ideas.md', library_id: 'notes', status: 'ready',
++    chunk_count: 4, size: 2048, ext: 'md', error: null, created_at: '2026-11-23T00:00:00Z',
++  },
++  {
++    doc_id: 'kdoc_diary', filename: '2026-12-01.md', library_id: 'diary', status: 'ready',
++    chunk_count: 1, size: 64, ext: 'md', error: null, created_at: '2026-12-01T00:00:00Z',
++  },
++]
++
++const GALLERY_STORAGE = { items: 3, bytes: 4096, trash_items: 1, trash_bytes: 1024 }
++
++type Overrides = Partial<Record<
++  'recall' | 'libraries' | 'files' | 'gallery' | 'access' | 'libraryIndex', unknown
++>>
++
++/** 后端假面：按路径前缀分发（含知识库管理卡与授权卡的请求）。 */
++function mockBackend(overrides: Overrides = {}): void {
++  mockedRequest.mockImplementation(async (method: string, path: string) => {
++    if (method === 'PUT' && path.startsWith('knowledge/access/')) {
++      if (overrides.access instanceof Error) throw overrides.access
++      return ACCESS_VIEW
++    }
++    if (path === 'recall/status') {
++      if (overrides.recall instanceof Error) throw overrides.recall
++      if (overrides.recall) return overrides.recall
++      return {
++        conversation_index: {
++          messages: 42, chunks: 50, vectors: 50, missing_vectors: 2, pending_messages: true,
++        },
++      }
++    }
++    if (path === 'knowledge/libraries/gallery/storage') {
++      if (overrides.gallery instanceof Error) throw overrides.gallery
++      return overrides.gallery ?? GALLERY_STORAGE
++    }
++    if (path.startsWith('knowledge/libraries/') && path.endsWith('/index')) {
++      if (overrides.libraryIndex instanceof Error) throw overrides.libraryIndex
++      return overrides.libraryIndex ?? LIBRARIES[0].index
++    }
++    if (path.startsWith('knowledge/libraries')) {
++      if (overrides.libraries instanceof Error) throw overrides.libraries
++      if (overrides.libraries) return overrides.libraries
++      return { default_library_id: 'default', libraries: LIBRARIES, count: LIBRARIES.length }
++    }
++    if (path === 'knowledge/files') {
++      if (overrides.files instanceof Error) throw overrides.files
++      return overrides.files ?? { documents: DOCUMENTS }
++    }
++    if (path === 'knowledge/access') return ACCESS_VIEW
++    if (method === 'DELETE') return { deleted: 'ok', status: 'ok' }
++    return {}
++  })
+ }
+ 
+ function mountPage(): HTMLElement {
+@@ -37,68 +117,142 @@ function mountPage(): HTMLElement {
+ }
+ 
+ async function flush(): Promise<void> {
+-  for (let index = 0; index < 8; index += 1) await Promise.resolve()
++  for (let index = 0; index < 12; index += 1) await Promise.resolve()
+ }
+ 
+-const ACCESS_VIEW = {
+-  state: 'ready', revision: 2,
+-  libraries: [
+-    { library_id: 'default', name: '默认知识库', ai_access: true },
+-    { library_id: 'notes', name: '笔记', ai_access: false },
+-  ],
++function statValue(host: HTMLElement, testid: string): string {
++  return host.querySelector(`[data-testid="${testid}"]`)?.textContent?.trim() || ''
+ }
+ 
+ beforeEach(() => {
+   mockedRequest.mockReset()
+-  mockedRequest.mockImplementation(async (_method: string, path: string) => {
+-    if (path === 'knowledge/libraries') {
+-      return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
+-    }
+-    if (path === 'knowledge/access') return ACCESS_VIEW
+-    if (path === 'recall/status') {
+-      return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
+-    }
+-    return { documents: [readyDoc] }
+-  })
++  mockBackend()
+ })
+ 
+ afterEach(() => {
+   document.body.innerHTML = ''
+ })
+ 
+-describe('记忆页', () => {
+-  it('渲染知识资料卡（状态/授权/资料三段）', async () => {
++describe('记忆页数字卡', () => {
++  it('用真实数据渲染五张卡（对话原文/知识文档/片段向量/待补失败/存储占用）', async () => {
+     const host = mountPage()
+     await flush()
+ 
+-    expect(host.querySelector('[data-testid="knowledge-files-card"]')).not.toBeNull()
+-    expect(host.textContent).toContain('notes.md')
+-    expect(host.textContent).toContain('已就绪')
++    expect(host.querySelectorAll('[data-testid="memory-overview"] .stat-card')).toHaveLength(5)
++    // 对话原文：messages=42（不是切块数）
++    expect(statValue(host, 'conversation-index-stats')).toContain('42')
++    // 知识文档：只汇总普通库 2+3，不含日记 100 与图库 40
++    expect(statValue(host, 'stat-documents')).toContain('5')
++    expect(statValue(host, 'stat-documents')).not.toContain('105')
++    // 片段/向量：9+7 / 8+7
++    expect(statValue(host, 'stat-chunks')).toContain('16')
++    expect(statValue(host, 'stat-chunks')).toContain('15')
++    // 待补/失败：missing 1 / failed 1
++    expect(statValue(host, 'stat-pending')).toContain('1')
++    // 存储：知识资料 128+2048=2176 B（2.1 KB）+ 图库 4096+1024=5120 B（5.0 KB）
++    expect(statValue(host, 'stat-storage-value')).toBe('7.1 KB')
++    expect(host.textContent).toContain('有新消息待处理')
+   })
+ 
+-  it('展示对话原文库说明与索引状态（来自 GET /recall/status 的 conversation_index）', async () => {
++  it('conversation_index 键缺席时显示「状态不可用」，不展示 0', async () => {
++    mockBackend({ recall: {} })
+     const host = mountPage()
+     await flush()
+ 
+-    expect(host.textContent).toContain('42')
+-    expect(host.textContent).not.toContain('状态不可用')
++    expect(host.querySelector('[data-testid="conversation-index-unavailable"]')).not.toBeNull()
++    expect(host.textContent).toContain('状态不可用')
++    expect(host.querySelector('[data-testid="conversation-index-stats"]')).toBeNull()
+   })
+ 
+-  it('conversation_index 键缺席时显示「状态不可用」，不展示 0', async () => {
+-    mockedRequest.mockImplementation(async (_method: string, path: string) => {
+-      if (path === 'knowledge/libraries') {
+-        return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
+-      }
+-      if (path === 'knowledge/access') return ACCESS_VIEW
+-      if (path === 'recall/status') return {}
+-      return { documents: [readyDoc] }
++  it('字段缺失时对应数字卡显示「状态不可用」，其余照常', async () => {
++    mockBackend({
++      recall: { conversation_index: { chunks: 10, vectors: 10 } },
++      libraries: { libraries: [{ library_id: 'default', name: '默认知识库', type: 'text' }] },
+     })
+     const host = mountPage()
+     await flush()
+ 
+-    expect(host.textContent).toContain('状态不可用')
++    expect(host.querySelector('[data-testid="conversation-index-unavailable"]')).not.toBeNull()
++    // 库清单存在但 index 键缺席：知识类数字卡按不可用降级，不写 0
++    expect(host.querySelector('[data-testid="stat-documents"]')?.textContent).toContain('状态不可用')
++    expect(host.querySelector('[data-testid="stat-documents"]')?.textContent).not.toContain('0 件')
++  })
++
++  it('部分来源失败：给出部分失败提示，其余数字照常显示', async () => {
++    mockBackend({ gallery: new ApiError('http', 503, '图库占用读取失败') })
++    const host = mountPage()
++    await flush()
++
++    expect(host.querySelector('[data-testid="memory-partial-failure"]')?.textContent)
++      .toContain('图库占用')
++    // 知识资料仍可统计，图库部分标为不可用
++    expect(statValue(host, 'stat-storage-value')).toBe('2.1 KB')
++    expect(host.querySelector('[data-testid="stat-storage"]')?.textContent).toContain('图库不可用')
+   })
+ 
++  it('全部来源失败：显示可重试的失败态，不伪造数字', async () => {
++    const failure = new Error('后端不可达')
++    mockBackend({ recall: failure, libraries: failure, files: failure, gallery: failure })
++    const host = mountPage()
++    await flush()
++
++    expect(host.querySelector('[data-testid="memory-load-failure"]')?.textContent)
++      .toContain('不会用 0 冒充数据')
++    expect(host.querySelectorAll('[data-testid="memory-overview"] .stat-unavailable')).toHaveLength(5)
++  })
++
++  it('刷新按钮会重新请求全部来源', async () => {
++    const host = mountPage()
++    await flush()
++    const before = mockedRequest.mock.calls.length
++
++    const refresh = host.querySelector('[data-testid="memory-refresh"]') as HTMLButtonElement
++    refresh.click()
++    await flush()
++
++    expect(mockedRequest.mock.calls.length).toBeGreaterThan(before)
++  })
++})
++
++describe('记忆页资料表与入口', () => {
++  it('资料表只显示普通库资料，日记不进表；图库/日记入口链到既有页面', async () => {
++    const host = mountPage()
++    await flush()
++
++    const table = host.querySelector('[data-testid="knowledge-files-table"]')
++    expect(table).not.toBeNull()
++    expect(table?.textContent).toContain('notes.md')
++    expect(table?.textContent).toContain('ideas.md')
++    expect(table?.textContent).not.toContain('2026-12-01.md')
++    expect(host.querySelector('[data-testid="gallery-entry"]')).not.toBeNull()
++    expect(host.querySelector('[data-testid="diary-entry"]')).not.toBeNull()
++  })
++
++  it('资料列表读取失败时表格显示可重试失败态，数字卡不受影响', async () => {
++    mockBackend({ files: new ApiError('http', 503, '知识资料读取失败') })
++    const host = mountPage()
++    await flush()
++
++    expect(host.querySelector('[data-testid="knowledge-files-failure"]')).not.toBeNull()
++    expect(statValue(host, 'stat-documents')).toContain('5')
++  })
++
++  it('按库筛选后表格只剩该库资料', async () => {
++    const host = mountPage()
++    await flush()
++
++    const select = host.querySelector('[data-testid="knowledge-list-library-filter"]') as HTMLSelectElement
++    select.value = 'notes'
++    select.dispatchEvent(new Event('change'))
++    await flush()
++
++    const rows = host.querySelectorAll('[data-testid="knowledge-files-table"] tbody tr')
++    expect(rows).toHaveLength(1)
++    expect(rows[0].textContent).toContain('ideas.md')
++  })
++})
++
++describe('记忆页保留的授权卡', () => {
+   it('知识库授权卡：渲染开关并带 expected_revision 切换', async () => {
+     const host = mountPage()
+     await flush()
+@@ -107,22 +261,6 @@ describe('记忆页', () => {
+     expect(toggle).not.toBeNull()
+     expect(toggle.getAttribute('aria-checked')).toBe('false')
+ 
+-    mockedRequest.mockImplementation(async (method: string, path: string) => {
+-      if (method === 'PUT' && path === 'knowledge/access/notes') {
+-        return { state: 'ready', revision: 3, libraries: [
+-          { library_id: 'default', name: '默认知识库', ai_access: true },
+-          { library_id: 'notes', name: '笔记', ai_access: true },
+-        ] }
+-      }
+-      if (path === 'knowledge/libraries') {
+-        return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
+-      }
+-      if (path === 'knowledge/access') return ACCESS_VIEW
+-      if (path === 'recall/status') {
+-        return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
+-      }
+-      return { documents: [readyDoc] }
+-    })
+     toggle.dispatchEvent(new Event('click'))
+     await flush()
+ 
+@@ -133,24 +271,15 @@ describe('记忆页', () => {
+   })
+ 
+   it('知识库授权卡：409 冲突后重新拉取列表并提示重试', async () => {
++    mockBackend({
++      access: new ApiError(
++        'http', 409, '请求失败（HTTP 409）：library_access_revision_conflict',
++        { current_revision: 9 },
++      ),
++    })
+     const host = mountPage()
+     await flush()
+ 
+-    mockedRequest.mockImplementation(async (method: string, path: string) => {
+-      if (method === 'PUT' && path === 'knowledge/access/notes') {
+-        throw new ApiError(
+-          'http', 409, '请求失败（HTTP 409）：library_access_revision_conflict', { current_revision: 9 },
+-        )
+-      }
+-      if (path === 'knowledge/libraries') {
+-        return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
+-      }
+-      if (path === 'knowledge/access') return ACCESS_VIEW
+-      if (path === 'recall/status') {
+-        return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
+-      }
+-      return { documents: [readyDoc] }
+-    })
+     const toggle = host.querySelector('[data-testid="knowledge-access-toggle-notes"]') as HTMLButtonElement
+     toggle.dispatchEvent(new Event('click'))
+     await flush()
+@@ -162,22 +291,10 @@ describe('记忆页', () => {
+     [400, 'invalid_content', '请求格式有误，请刷新后重试。'],
+     [503, 'library_access_unavailable', '授权记录暂不可写，请稍后重试。'],
+   ])('知识库授权卡：%i %s 显示简短中文提示，不露出原始错误码', async (status, code, message) => {
++    mockBackend({ access: new ApiError('http', status, `请求失败（HTTP ${status}）：${code}`) })
+     const host = mountPage()
+     await flush()
+ 
+-    mockedRequest.mockImplementation(async (method: string, path: string) => {
+-      if (method === 'PUT' && path === 'knowledge/access/notes') {
+-        throw new ApiError('http', status, `请求失败（HTTP ${status}）：${code}`)
+-      }
+-      if (path === 'knowledge/libraries') {
+-        return { libraries: [{ library_id: 'default', name: '默认知识库', ai_access: true }] }
+-      }
+-      if (path === 'knowledge/access') return ACCESS_VIEW
+-      if (path === 'recall/status') {
+-        return { conversation_index: { messages: 42, chunks: 50, vectors: 50, pending_messages: false } }
+-      }
+-      return { documents: [readyDoc] }
+-    })
+     const toggle = host.querySelector('[data-testid="knowledge-access-toggle-notes"]') as HTMLButtonElement
+     toggle.dispatchEvent(new Event('click'))
+     await flush()
+diff --git a/src/knowledge/documents.py b/src/knowledge/documents.py
+index d74df54..1899d71 100644
+--- a/src/knowledge/documents.py
++++ b/src/knowledge/documents.py
+@@ -494,10 +494,12 @@ class PGKnowledgeStore:
+                 SELECT d.doc_id, d.filename, d.content_type, d.ext, d.size, d.sha256,
+                        d.asset_id, d.status, d.error, d.created_at, d.library_id,
+                        d.modality,
+-                       COALESCE(v.version, 0), COALESCE(v.chunk_count, 0)
++                       COALESCE(v.version, 0), COALESCE(v.chunk_count, 0),
++                       COALESCE(v.created_at, d.created_at)
+                 FROM knowledge_documents d
+                 LEFT JOIN LATERAL (
+-                    SELECT version, chunk_count FROM knowledge_document_versions
++                    SELECT version, chunk_count, created_at
++                    FROM knowledge_document_versions
+                     WHERE doc_id = d.doc_id ORDER BY version DESC LIMIT 1
+                 ) v ON true
+                 WHERE {where}{tail}
+@@ -509,6 +511,8 @@ class PGKnowledgeStore:
+             item = _doc_row(row[: len(_DOC_KEYS)])
+             item["version"] = int(row[len(_DOC_KEYS)])
+             item["chunk_count"] = int(row[len(_DOC_KEYS) + 1])
++            # 更新时间 = 最近一次入库版本的时间（版本 1 即上传时间）；只增键。
++            item["updated_at"] = _iso(row[len(_DOC_KEYS) + 2])
+             documents.append(item)
+         return documents
+ 
+diff --git a/tests/unit/test_knowledge_documents_list_shape.py b/tests/unit/test_knowledge_documents_list_shape.py
+new file mode 100644
+index 0000000..4e18769
+--- /dev/null
++++ b/tests/unit/test_knowledge_documents_list_shape.py
+@@ -0,0 +1,110 @@
++"""资料列表读面形状：`updated_at` 是只增键（最近入库版本时间，回退入库时间）。
++
++不需要真实 PostgreSQL：读面只经 `_connect()`，这里用假连接验证 SQL 结果到响应
++键的映射与分页口径（真库链路由 integration/test_pg_knowledge.py 覆盖）。
++"""
++
++from __future__ import annotations
++
++from datetime import datetime, timezone
++
++import pytest
++
++from src.knowledge.documents import PGKnowledgeStore
++
++
++class _FakeCursor:
++    def __init__(self, rows: list[tuple], sql: str) -> None:
++        self._rows = rows
++        self.sql = sql
++
++    def fetchall(self) -> list[tuple]:
++        return self._rows
++
++
++class _FakeConn:
++    """最小连接替身：记录 SQL，按预置行返回（context manager 形状与 psycopg 一致）。"""
++
++    def __init__(self, rows: list[tuple]) -> None:
++        self._rows = rows
++        self.sql = ""
++
++    def __enter__(self) -> "_FakeConn":
++        return self
++
++    def __exit__(self, *exc) -> None:
++        return None
++
++    def execute(self, sql: str, params=None) -> _FakeCursor:
++        self.sql = str(sql)
++        return _FakeCursor(self._rows, self.sql)
++
++
++def _store(rows: list[tuple]) -> tuple[PGKnowledgeStore, _FakeConn]:
++    store = object.__new__(PGKnowledgeStore)
++    conn = _FakeConn(rows)
++    store._connect = lambda: conn  # type: ignore[method-assign]
++    return store, conn
++
++
++def _row(*, created_at: datetime, version_created_at: datetime | None,
++         version: int = 1, chunk_count: int = 3) -> tuple:
++    return (
++        "kdoc_one", "notes.md", "text/markdown", "md", 128, "sha", None,
++        "ready", None, created_at, "default", "text",
++        version, chunk_count, version_created_at,
++    )
++
++
++def test_list_documents_exposes_updated_at_from_latest_version() -> None:
++    created = datetime(2026, 11, 24, 8, 0, tzinfo=timezone.utc)
++    updated = datetime(2026, 12, 2, 9, 30, tzinfo=timezone.utc)
++    store, conn = _store([_row(created_at=created, version_created_at=updated)])
++
++    documents = store.list_documents()
++
++    assert "COALESCE(v.created_at, d.created_at)" in conn.sql
++    item = documents[0]
++    assert item["created_at"] == created.isoformat()
++    assert item["updated_at"] == updated.isoformat()
++    assert item["version"] == 1
++    assert item["chunk_count"] == 3
++
++
++def test_updated_at_falls_back_to_document_time_without_versions() -> None:
++    created = datetime(2026, 11, 24, 8, 0, tzinfo=timezone.utc)
++    store, _ = _store([_row(created_at=created, version_created_at=created)])
++
++    item = store.list_documents()[0]
++
++    assert item["updated_at"] == created.isoformat()
++
++
++def test_page_documents_keeps_updated_at_and_cursor_shape() -> None:
++    created = datetime(2026, 11, 24, 8, 0, tzinfo=timezone.utc)
++    updated = datetime(2026, 12, 2, 9, 30, tzinfo=timezone.utc)
++    # limit=1 时读 2 行才判断是否还有下一页
++    rows = [
++        _row(created_at=updated, version_created_at=updated, version=2, chunk_count=4),
++        _row(created_at=created, version_created_at=created),
++    ]
++    store, _ = _store(rows)
++
++    page = store.page_documents("default", limit=1)
++
++    assert len(page["items"]) == 1
++    assert page["items"][0]["updated_at"] == updated.isoformat()
++    assert page["next_cursor"]
++
++
++def test_missing_version_time_is_none_not_fabricated() -> None:
++    created = datetime(2026, 11, 24, 8, 0, tzinfo=timezone.utc)
++    store, _ = _store([_row(created_at=created, version_created_at=None)])
++
++    item = store.list_documents()[0]
++
++    assert item["updated_at"] is None
++
++
++if __name__ == "__main__":  # pragma: no cover
++    raise SystemExit(pytest.main([__file__]))

@@ -2,6 +2,11 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（UI3）：`GET /knowledge/files` 与 `GET /knowledge/libraries/{id}/files` 的 `Document` 增量返回 `updated_at`（最近一次入库版本的时间；没有版本行时回退 `created_at`，都没有 = `null`）。只增键，既有键字面值不变；不新增端点、不改表结构、零迁移。桌面记忆页的「更新时间」列据此显示，连旧服务端时降级为「—」。
+* 契约文档：`docs/design/knowledge-api.md` §2.1 记录该增量键与语义。
+* 是否不兼容：否。
+* 用户操作：无需操作。
+
 * 变更内容（修复）：`src/knowledge/__init__.py` 补导出 `load_library_plans`（实现仍在 `src/knowledge/config.py`，包面只转出、保持单一来源）。此前 `src/main.py` 用包面引用 `knowledge_unit.load_library_plans`，启动时知识库实体面装配抛 AttributeError，A9a 端点整体按 503 缺席——表现是电脑端图库/知识库页面打不开、安卓图库页 unavailable。补导出后 `GET /knowledge/libraries/gallery/items` 等实体面端点恢复正常；没有用 try/except 吞掉装配错误。
 * 是否不兼容：否。只加一个包级导出。
 * 用户操作：无需操作；升级后图库/知识库页面直接恢复。

@@ -46,6 +46,11 @@
 `Document` 对象沿用现状键：`doc_id, filename, library_id, content_type, ext, size,
 sha256, asset_id, status, error, created_at, version, chunk_count`。A2 不新增必填键。
 
+UI3 只增键：列表与按库分页（`GET /knowledge/libraries/{id}/files`）都额外返回
+`updated_at`（最近一次入库版本的时间；没有版本行时回退 `created_at`，都没有 →
+`null`）。它是「内容最后一次入库/更新的时间」，与 `created_at`（首次入库）不同；
+旧客户端忽略该键即可，不改变既有键的字面值。
+
 ### 2.2 旧入口（`/files`，deprecated 薄适配层）
 
 | 方法 路径 | 处置 | 与主路径的关系 |
@@ -102,7 +107,7 @@ sha256, asset_id, status, error, created_at, version, chunk_count`。A2 不新�
 
 ## 6. 兼容窗口与回退
 
-- **旧客户端**：两端客户端当前只调用 `/knowledge/files*`（桌面 `KnowledgeFilesCard`、
+- **旧客户端**：两端客户端当前只调用 `/knowledge/files*`（桌面 `KnowledgeFilesTable`、
   移动端无资料面），`/files` 零调用。旧入口仍保留至少一个发布周期，不做 410/404 切断；
   响应键只增不改。
 - **破坏性变化**：无。A2 新增的两处拒绝（上传/删除日记库）只作用于此前会产生错误数据的
