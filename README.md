@@ -98,9 +98,9 @@ ASSISTANT_HEADLESS=1 ASSISTANT_ENABLE_WEB=1 python -m src.main
 
 ## 致谢
 
-- [Project N.E.K.O](https://github.com/Project-N-E-K-O/N.E.K.O)（Apache-2.0）：本项目的部分工程机制在**设计思路**上参考了其公开实现——LLM 调用治理的静态扫描守门、append+fsync 写序、BM25 + 向量 RRF 融合与粗排精排比例、主动性半衰期/硬跳过/遗忘节流、Live2D 自适应帧率/口型互斥/settle 窗口、配置原子写。本仓库**未包含其任何代码、提示词或资源**，所有实现均按本项目架构独立编写。
+- [Project N.E.K.O](https://github.com/Project-N-E-K-O/N.E.K.O)：本项目的部分设计思路有所参考。
 - 也感谢 Tauri、Vue、Capacitor、FastAPI、PostgreSQL/pgvector 等开源项目。
 
 ## 许可证
 
-[MIT](LICENSE) © Fhesk-Will
+[MIT](LICENSE)
