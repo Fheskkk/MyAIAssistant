@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import textwrap
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,6 +44,49 @@ def avatar_zip(avatar_id: str = "hiyori", display_name: str = "日和") -> bytes
     return buffer.getvalue()
 
 
+def official_sample_zip() -> bytes:
+    """按官方 hiyori_zh-Hans.zip 结构构造的合成包（两个顶层根、无 avatar.json）。
+
+    只保留验证所需的最小文件；结构对应真实包：
+      hiyori_free/runtime/hiyori_free_t08.model3.json
+      hiyori_free/runtime/hiyori_free_t08.moc3
+      hiyori_free/runtime/hiyori_free_t08.2048/texture_00.png
+      hiyori_free/runtime/motion/hiyori_m01.motion3.json
+      以及一个会被预设忽略的 hiyori_pro/ 根。
+    """
+    free_model = {
+        "Version": 3,
+        "FileReferences": {
+            "Moc": "hiyori_free_t08.moc3",
+            "Textures": ["hiyori_free_t08.2048/texture_00.png"],
+            "Motions": {
+                "Idle": [{"File": "motion/hiyori_m01.motion3.json"}],
+            },
+        },
+        "Groups": [
+            {"Target": "Parameter", "Name": "LipSync", "Ids": ["ParamMouthOpenY"]},
+        ],
+        "HitAreas": [{"Id": "HitArea", "Name": "Body"}],
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("hiyori_free/ReadMe.txt", "sample")
+        archive.writestr(
+            "hiyori_free/runtime/hiyori_free_t08.model3.json",
+            json.dumps(free_model),
+        )
+        archive.writestr("hiyori_free/runtime/hiyori_free_t08.moc3", b"moc")
+        archive.writestr(
+            "hiyori_free/runtime/hiyori_free_t08.2048/texture_00.png", b"png"
+        )
+        archive.writestr(
+            "hiyori_free/runtime/motion/hiyori_m01.motion3.json", "{}"
+        )
+        archive.writestr("hiyori_pro/ReadMe.txt", "ignored")
+        archive.writestr("hiyori_pro/runtime/hiyori_pro_t11.model3.json", "{}")
+    return buffer.getvalue()
+
+
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -73,6 +115,8 @@ def write_companion_configs(
     default_enabled: bool = True,
     avatar_id: str = "hiyori",
     active_skin: str = "",
+    archive_root: str = "",
+    model_entry: str = "",
     license_name: str = "Live2D Cubism Sample Data Terms of Use",
     source_url: str = "https://www.live2d.com/en/learn/sample/momose-hiyori/",
 ) -> Path:
@@ -83,37 +127,36 @@ def write_companion_configs(
         size_bytes = len(payload)
     if digest is None:
         digest = sha256(payload) if payload else ""
-    (configs / "companion.yaml").write_text(
-        textwrap.dedent(
-            f"""\
-            config_version: 1
-            enabled: false
-            active_skin: ""
-            default_avatar:
-              enabled: {str(default_enabled).lower()}
-              id: {avatar_id}
-              display_name: "日和"
-              version: "test-1"
-              download_url: "{server_url}"
-              size_bytes: {size_bytes}
-              sha256: "{digest}"
-              license: "{license_name}"
-              license_url: "https://www.live2d.com/eula/live2d-sample-model-terms_en.html"
-              author: "Live2D Inc."
-              source_url: "{source_url}"
-            """
-        ),
-        encoding="utf-8",
+    preset_lines = ""
+    if archive_root or model_entry:
+        preset_lines = (
+            f"  archive_root: \"{archive_root}\"\n"
+            f"  model_entry: \"{model_entry}\"\n"
+        )
+    text = (
+        "config_version: 1\n"
+        "enabled: false\n"
+        'active_skin: ""\n'
+        "default_avatar:\n"
+        f"  enabled: {str(default_enabled).lower()}\n"
+        f"  id: {avatar_id}\n"
+        '  display_name: "日和"\n'
+        '  version: "test-1"\n'
+        f'  download_url: "{server_url}"\n'
+        f"  size_bytes: {size_bytes}\n"
+        f'  sha256: "{digest}"\n'
+        f'  license: "{license_name}"\n'
+        '  license_url: "https://www.live2d.com/eula/live2d-sample-model-terms_en.html"\n'
+        '  author: "Live2D Inc."\n'
+        f'  source_url: "{source_url}"\n'
+        f"{preset_lines}"
     )
+    (configs / "companion.yaml").write_text(text, encoding="utf-8")
     if active_skin:
         (configs / "companion.local.yaml").write_text(
-            textwrap.dedent(
-                f"""\
-                config_version: 1
-                enabled: true
-                active_skin: "{active_skin}"
-                """
-            ),
+            "config_version: 1\n"
+            "enabled: true\n"
+            f'active_skin: "{active_skin}"\n',
             encoding="utf-8",
         )
     return configs

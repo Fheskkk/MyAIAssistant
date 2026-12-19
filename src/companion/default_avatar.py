@@ -6,6 +6,10 @@
 ``avatars/<id>``；随后按「全新安装」条件决定是否自动激活一次。我不是：渲染
 运行时、不是第二套解压/注册实现、不接收客户端传入的下载地址、不写 PostgreSQL。
 
+官方样例 ZIP 有多个顶层目录且没有 ``avatar.json``：仅内置默认形象通过
+``archive_root`` + ``model_entry`` 选定单一根，并由 ``AvatarManifestPreset``
+在临时解压目录生成 manifest；用户手动上传路径不经过预设、规则不放宽。
+
 状态机（持久化在 ``<data_root>/state/default_avatar.json``，同目录 tmp +
 ``os.replace`` 原子替换）：
 
@@ -55,6 +59,7 @@ from src.companion import skins as _skins
 from src.companion.avatar_import import (
     AvatarDuplicateError,
     AvatarLimitError,
+    AvatarManifestPreset,
     import_avatar_zip,
 )
 from src.companion.avatar_store import (
@@ -124,6 +129,8 @@ class DefaultAvatarConfig:
     license_url: str
     author: str
     source_url: str
+    archive_root: str = ""
+    model_entry: str = ""
     problem: str | None = None
 
     @property
@@ -154,6 +161,30 @@ def _url_problem(value: str) -> str | None:
     return "download_url_not_https"
 
 
+def _preset_problem(archive_root: str, model_entry: str) -> str | None:
+    """内置默认形象预设：两个字段要么都空（走包内 avatar.json），要么都合法。"""
+    if not archive_root and not model_entry:
+        return None
+    if not archive_root or not model_entry:
+        return "preset_fields_incomplete"
+    if "/" in archive_root or "\\" in archive_root or archive_root in (".", ".."):
+        return "archive_root_invalid"
+    if not _AVATAR_ID_RE.fullmatch(archive_root):
+        return "archive_root_invalid"
+    text = model_entry
+    if (
+        not text
+        or text.startswith("/")
+        or "\\" in text
+        or "\x00" in text
+        or "://" in text
+        or any(part == ".." for part in text.split("/"))
+        or not text.lower().endswith(".model3.json")
+    ):
+        return "model_entry_invalid"
+    return None
+
+
 def _string(raw: dict, key: str, default: str = "") -> str:
     value = raw.get(key, default)
     return value if isinstance(value, str) else default
@@ -179,10 +210,15 @@ def parse_default_avatar(raw: object) -> DefaultAvatarConfig:
     license_url = _string(raw, "license_url", "").strip()
     author = _string(raw, "author", "").strip()
     source_url = _string(raw, "source_url", "").strip()
+    archive_root = _string(raw, "archive_root", "").strip()
+    model_entry = _string(raw, "model_entry", "").strip()
 
     problems: list[str] = []
     if not _AVATAR_ID_RE.fullmatch(avatar_id):
         problems.append("avatar_id_invalid")
+    preset_problem = _preset_problem(archive_root, model_entry)
+    if preset_problem:
+        problems.append(preset_problem)
     if enabled:
         url_problem = _url_problem(download_url)
         if url_problem:
@@ -212,6 +248,8 @@ def parse_default_avatar(raw: object) -> DefaultAvatarConfig:
         license_url=license_url,
         author=author,
         source_url=source_url,
+        archive_root=archive_root,
+        model_entry=model_entry,
         problem=",".join(problems) if problems else None,
     )
 
@@ -778,8 +816,11 @@ class DefaultAvatarService:
         try:
             await self._download(config, archive)
             data = await asyncio.to_thread(archive.read_bytes)
+            preset = self._manifest_preset(config)
             try:
-                await asyncio.to_thread(import_avatar_zip, self._store, data)
+                await asyncio.to_thread(
+                    import_avatar_zip, self._store, data, preset=preset
+                )
             except AvatarDuplicateError:
                 # 并发/人工导入抢先发布了同 id：视为已就绪，永不覆盖。
                 async with self._lock:
@@ -860,6 +901,22 @@ class DefaultAvatarService:
 
     # ---------------------------------------------------------- 发布后处理
 
+    @staticmethod
+    def _manifest_preset(config: DefaultAvatarConfig) -> AvatarManifestPreset | None:
+        """官方样例多根包 → 预设（仅在配置显式给出 archive_root/model_entry 时）。"""
+        if not config.archive_root or not config.model_entry:
+            return None
+        return AvatarManifestPreset(
+            archive_root=config.archive_root,
+            avatar_id=config.avatar_id,
+            display_name=config.display_name,
+            model_entry=config.model_entry,
+            license=config.license,
+            author=config.author,
+            source_url=config.source_url,
+            version=config.version,
+        )
+
     def _is_fresh_install(self) -> bool:
         """全新安装：零形象目录、未选择过形象。"""
         return not self._has_avatar_dirs() and not self._store.active_id()
@@ -881,8 +938,15 @@ class DefaultAvatarService:
             lines.append(f"来源：{config.source_url}")
         lines.append("")
         lines.append(
+            "This content uses sample data owned and copyrighted by Live2D Inc. "
+            "The sample data are utilized in accordance with terms and conditions "
+            "set by Live2D Inc. This content itself is created at the author's "
+            "sole discretion."
+        )
+        lines.append("")
+        lines.append(
             "本文件由服务端默认形象下载流程生成；模型文件本体不在代码仓库中，"
-            "运行时下载并按配置的 SHA-256 校验。"
+            "运行时从 Live2D 官方样例数据地址下载并按配置的 SHA-256 校验。"
         )
         try:
             _config_io.atomic_write_text(

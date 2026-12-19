@@ -1,71 +1,171 @@
 # 初始形象「日和」首次启动后台下载（服务端）
 
-状态：服务端实现完成；出厂配置**未启用**，等待产品/法务补齐可自动下载的固定包与校验值。
-代码：`src/companion/default_avatar.py`、`src/adapters/web/routers/companion.py`。
-测试：`tests/companion/test_default_avatar.py`、`tests/integration/test_companion_default_avatar_http.py`。
+状态：服务端实现完成并已启用官方样例数据下载。
+代码：`src/companion/default_avatar.py`、`src/companion/avatar_import.py`、`src/adapters/web/routers/companion.py`。
+测试：`tests/companion/test_default_avatar.py`、`tests/companion/test_default_avatar_official_package.py`、`tests/integration/test_companion_default_avatar_http.py`。
 
 ## 1. 目标与边界
 
 - 应用第一次启动时在服务端后台下载初始形象，不阻塞对话与界面。
-- 模型文件与压缩包**不进仓库**；运行时下载，按配置的大小与 SHA-256 校验。
-- 下载、结构校验、原子发布完全复用现有 `avatar_import.import_avatar_zip`：
+- 模型文件与压缩包**不进仓库**；运行时从 Live2D 官方样例数据地址下载，按配置的大小与 SHA-256 校验。
+- 下载、结构校验、原子发布复用 `avatar_import.import_avatar_zip`：
   - 先解压到 `avatars/` 根下的隐藏临时目录（`.default-avatar-*`，扫描天然忽略）；
-  - ZIP 路径/条目类型/文件数/总量/压缩比与 `avatar.json`/`model_entry`/
-    `FileReferences` 规则复用现有实现；
+  - 官方样例包有多个顶层目录且没有 `avatar.json`，因此**只对内置默认形象**使用
+    `AvatarManifestPreset`：选定单一顶层目录、按已知元数据生成 `avatar.json`；
+  - 用户手动上传（`preset=None`）仍走原有单根/自带 manifest/VTS 严格规则，未放宽；
   - 校验通过后 `os.replace` 原子发布为 `avatars/<id>`，永不覆盖既有目录。
 - 本服务不接收客户端传入的下载地址；客户端只能选择“确保开始 / 跳过 / 手动重试”。
 
-## 2. 配置（`configs/companion.yaml`）
+## 2. 条款事实（仅陈述，不构成法律意见）
+
+页面：
+- [Live2D Cubism Sample Data Terms of Use](https://www.live2d.com/eula/live2d-sample-model-terms_en.html)（Version 1.7，2026-01-29）
+- [Free Material License Agreement](https://www.live2d.com/eula/live2d-free-material-license-agreement_en.html)
+- [Hiyori Momose 样例数据页](https://www.live2d.com/en/learn/sample/momose-hiyori/)
+
+与本次下载直接相关的事实：
+
+1. **同意方式**：Free Material License Agreement 写明
+   “By checking the box with links to this Agreement, clicking ‘accept’ or by
+   downloading, installing or using the Material …, you are agreeing …”。
+   样例数据页同时写明使用需同意 Free Material License Agreement 与
+   Sample Data Terms of Use。
+2. **使用与改动**：2.1.3 对 Live2D Original Character 授权
+   “use, alter and Distribute … for Purpose of Use only”。
+3. **商用范围**：2.1.3.1 对 General User / Small-Scale Enterprise
+   （最近财年或过去一年销售额低于 1000 万日元）的 Purpose of Use 为
+   “irrespective of commercial or Non-commercial purposes”；2.1.3.2 对
+   其他主体仅限 Internal or Supervision Purpose（特定推广需 Live2D 书面批准）。
+4. **禁止再分发**：4.1.1 “Except as expressly permitted in this Agreement,
+   the Customer may not Redistribute all or part of the Material to third party.”
+   即禁止把模型本体复制分发给第三方；本项目不在仓库/安装包中托管模型。
+5. **日和角色限制**：Sample Data Terms of Use 对 Miara、Hiyori Momose 等写明
+   “No changes of any kind to the design of this character are permitted.”
+   本流程不改模型/角色设计，只生成 `avatar.json` 元数据。
+6. **署名要求**：使用 Live2D Original Character 的作品需展示指定版权声明。
+   长文本版本原文：
+   “This content uses sample data owned and copyrighted by Live2D Inc. The
+   sample data are utilized in accordance with terms and conditions set by
+   Live2D Inc. This content itself is created at the author’s sole discretion.”
+   简短版本：“This content uses sample data owned and copyrighted by Live2D Inc.”
+   服务端把长文本写入形象目录的 `LICENSE.txt`；界面展示/首次启动条款提示属于
+   桌面/安卓 UI 范围，本次未实现。
+
+对本实现的含义（事实层面）：代码只请求 Live2D 官方地址，模型落在该用户自己的
+数据目录并只服务该用户自己的客户端；仓库和发布包不分发模型本体，因此不属于
+条款 4.1.1 所指的“向第三方再分发”。条款没有单独写“自动化下载”四个字；是否
+还需要在首次启动前增加显式同意界面，属于产品/法务确认项，本文不代为判断。
+
+## 3. 官方直链与校验值（2026-12-19 实测）
+
+- 地址：`https://cubism.live2d.com/sample-data/bin/hiyori/hiyori_zh-Hans.zip`
+- 获取方式：样例页 `Download` 按钮由官方 `download.js` 拼出上述静态地址；
+  无需登录、无需点击确认、无 query 签名/过期参数。
+- 实测响应：HTTP 200，**无重定向**；`Content-Type: application/zip`；
+  `Content-Length: 46203600`；`Cache-Control: no-cache, no-store`；Cloudflare。
+- SHA-256：`598ca2e9aeae2ec3d40fd7fdc7a1a66989aa621c34ffabbc4f6dfee14577a7bf`
+- 大小：`46,203,600` 字节；连续下载两次逐字节一致。
+- 官方可能更新同一 URL 的包内容；因此校验值写死，内容变化会安全失败，
+  不会覆盖已有形象，由产品确认新包后再更新配置。
+
+### 包结构（实测）
+
+ZIP 有两个顶层目录，均**没有** `avatar.json`：
+
+```
+hiyori_pro/...
+hiyori_free/
+  ReadMe.txt
+  hiyori_free_t03.can3
+  hiyori_free_t08.cmo3
+  runtime/
+    hiyori_free_t08.model3.json      ← 实际模型入口
+    hiyori_free_t08.moc3
+    hiyori_free_t08.physics3.json
+    hiyori_free_t08.cdi3.json
+    hiyori_free_t08.2048/texture_00.png
+    motion/hiyori_m01..m08.motion3.json
+```
+
+内置默认形象选择 `hiyori_free`（Free Plan 运行时，1 张贴图、8 个动作，资源更轻）；
+`hiyori_pro` 整根忽略。发布后目录只保留所选根的内容：
+
+```
+avatars/hiyori/
+  avatar.json                        ← 程序按已知元数据生成
+  runtime/hiyori_free_t08.model3.json
+  runtime/hiyori_free_t08.moc3
+  runtime/...（贴图、动作、物理等）
+  LICENSE.txt / SOURCE.txt
+```
+
+生成的最小 `avatar.json`：
+
+```json
+{
+  "id": "hiyori",
+  "display_name": "日和",
+  "model_dir": "hiyori",
+  "model_entry": "runtime/hiyori_free_t08.model3.json",
+  "canvas": {"scale": 1.0, "x": 0, "y": 0},
+  "params": {
+    "angle_x": "ParamAngleX",
+    "angle_y": "ParamAngleY",
+    "mouth_open": "ParamMouthOpenY"
+  },
+  "states": {"idle": {"group": "Idle", "index": 0}},
+  "emotions": {},
+  "hit_areas": ["Body"],
+  "license": "Live2D Cubism Sample Data Terms of Use / Free Material License Agreement",
+  "author": "插画：Kani Biimu；模型：Live2D Inc.",
+  "source_url": "https://www.live2d.com/en/learn/sample/momose-hiyori/",
+  "source": {
+    "type": "live2d_sample",
+    "archive_root": "hiyori_free",
+    "version": "hiyori_free_t08"
+  }
+}
+```
+
+## 4. 配置（`configs/companion.yaml`）
 
 ```yaml
 default_avatar:
-  enabled: false
+  enabled: true
   id: hiyori
   display_name: "日和"
-  version: ""
-  download_url: ""
-  size_bytes: 0
-  sha256: ""
-  license: "Live2D Cubism Sample Data Terms of Use"
+  version: "hiyori_free_t08"
+  download_url: "https://cubism.live2d.com/sample-data/bin/hiyori/hiyori_zh-Hans.zip"
+  size_bytes: 46203600
+  sha256: "598ca2e9aeae2ec3d40fd7fdc7a1a66989aa621c34ffabbc4f6dfee14577a7bf"
+  archive_root: "hiyori_free"
+  model_entry: "runtime/hiyori_free_t08.model3.json"
+  license: "Live2D Cubism Sample Data Terms of Use / Free Material License Agreement"
   license_url: "https://www.live2d.com/eula/live2d-sample-model-terms_en.html"
-  author: "Live2D Inc."
+  author: "插画：Kani Biimu；模型：Live2D Inc."
   source_url: "https://www.live2d.com/en/learn/sample/momose-hiyori/"
 ```
 
 | 键 | 语义 |
 | --- | --- |
 | `enabled` | 总开关。`false` = 不自动下载，接口返回 `idle` + `reason=disabled` |
-| `id` | 目录名/形象 id，必须是安全目录名，且与包内 `avatar.json` 的 `id` 一致 |
+| `id` | 目录名/形象 id，必须是安全目录名 |
 | `display_name` | 展示名 |
-| `download_url` | 只接受 `https://`；`127.0.0.1`/`localhost` 回环地址额外允许 `http://`（本地假源测试/内网自建） |
+| `download_url` | 只接受 `https://`；回环地址额外允许 `http://`（本地假源测试/内网自建） |
 | `size_bytes` | 下载包字节数；下载中超过即中止，完成后必须完全相等 |
-| `sha256` | 下载包 SHA-256（64 位小写十六进制）；不符即删除临时文件并计为失败 |
-| `version` | 包版本标识，写入 `SOURCE.txt` 便于对账 |
+| `sha256` | 下载包 SHA-256（64 位小写十六进制） |
+| `version` | 包版本标识，写入 `SOURCE.txt` 与生成 manifest 的 `source.version` |
+| `archive_root` | 官方多根包中要导入的单一顶层目录（仅内置默认形象；与 `model_entry` 成对） |
+| `model_entry` | 相对 `archive_root` 的 `model3.json` 路径（仅内置默认形象） |
 | `license` | 许可名称，写入 `LICENSE.txt` 与 `avatar.json` 可选键 `license` |
-| `license_url` | 许可原文链接（可选，写入来源信息） |
+| `license_url` | 许可原文链接（可选） |
 | `author` | 作者/权利方，写入来源信息与 `avatar.json` 可选键 `author` |
 | `source_url` | 来源页面（启用时必须是 https） |
 
-本机差异只写 `configs/companion.local.yaml`（子块逐键合并，不丢出厂许可/来源信息）；
-tracked 面保持出厂默认。配置更新后运行
-`python -m src.common.config_lifecycle check`：启用但缺 URL/大小/哈希/许可/来源会
-报告待处理项。
+本机差异只写 `configs/companion.local.yaml`（子块逐键合并，不丢出厂许可/来源信息）。
+配置更新后运行 `python -m src.common.config_lifecycle check`。
 
-### 当前阻塞项（未编造值）
-
-出厂 `enabled: false`，因为以下事实无法在本仓库内确认：
-
-1. 官方样例数据页面（`https://www.live2d.com/en/learn/sample/momose-hiyori/`）要求
-   接受使用条款后由用户下载，没有可自动直连的稳定文件 URL；
-2. 官方没有发布该样例包的 SHA-256，`size_bytes`/`sha256` 无法凭空填写；
-3. 官方样例包**不含**本服务要求的 `avatar.json`（目录注册权威），需要产品/法务
-   确认后发布一个可导入的固定 ZIP（或提供受控转换产物）；
-4. 自动下载属于分发行为，需要确认已满足 Live2D 样例数据的使用条款与署名要求。
-
-在上述 1–4 确认前，`download_url`/`size_bytes`/`sha256` 保持为空，避免把未经验证
-的地址或哈希写进产品。
-
-## 3. HTTP 契约
+## 5. HTTP 契约
 
 所有端点沿用 web 感官的 Bearer Token 认证；`default_avatar_service` 缺席时统一
 `503 {"error":"default_avatar_unavailable"}`。
@@ -77,23 +177,23 @@ tracked 面保持出厂默认。配置更新后运行
 | POST | `/companion/default-avatar/skip` | 跳过并持久生效（幂等） |
 | POST | `/companion/default-avatar/retry` | 手动重试/清除跳过（幂等；配置不完整 → 409） |
 
-### 3.1 状态模型
+### 5.1 状态模型
 
 ```json
 {
   "status": "idle",
   "avatar_id": "hiyori",
   "display_name": "日和",
-  "configured": false,
-  "enabled": false,
-  "source_version": "",
-  "progress": {"downloaded_bytes": 0, "total_bytes": 0, "percent": 0.0},
+  "configured": true,
+  "enabled": true,
+  "source_version": "hiyori_free_t08",
+  "progress": {"downloaded_bytes": 0, "total_bytes": 46203600, "percent": 0.0},
   "attempts": 0,
   "max_attempts": 6,
   "next_retry_at": null,
   "retry_exhausted": false,
   "error": null,
-  "reason": "disabled",
+  "reason": null,
   "skipped": false,
   "auto_activated": false,
   "updated_at": null,
@@ -107,16 +207,15 @@ tracked 面保持出厂默认。配置更新后运行
 
 - `status ∈ idle | downloading | ready | failed | skipped`；
 - `progress.percent` 按配置的 `size_bytes` 计算（0–100）；
-- `error = {code, message}`，稳定短码包括：
+- `error = {code, message}`，稳定短码：
   `http_status`、`network_error`、`size_mismatch`、`checksum_mismatch`、
   `invalid_avatar_archive`、`storage_error`、`interrupted`、`download_failed`；
 - `reason`：`avatar_present`、`avatars_present`、`active_skin_set`、`user_skipped`、
   `disabled`、`not_configured`、配置问题码、`downloaded_activated` 等；
 - `next_retry_at`：下一次自动重试时间（UTC ISO8601）；`null` = 不计划重试；
-- `retry_exhausted`：连续失败达到 `max_attempts`（6）后为 `true`，此后只能
-  `POST retry` 或 `POST skip`。
+- `retry_exhausted`：连续失败达到 6 次后为 `true`，此后只能 `POST retry` 或 `POST skip`。
 
-### 3.2 错误码
+### 5.2 错误码
 
 | 场景 | 状态码 | body |
 | --- | --- | --- |
@@ -127,7 +226,7 @@ tracked 面保持出厂默认。配置更新后运行
 | `retry` 已就绪/下载中 | 200 | 当前状态（幂等） |
 | 路径/方法错误 | 405/404 | FastAPI 标准响应 |
 
-## 4. 状态机与重试
+## 6. 状态机与重试
 
 ```
 idle ──ensure──► downloading ──成功──► ready
@@ -145,7 +244,7 @@ idle ──ensure──► downloading ──成功──► ready
 - 手动 `retry` 清空 `attempts` 与 `skipped`，重新开始；
 - `skip` 取消在飞下载并持久写入 `skipped`；之后 `ensure` 不再自动开始。
 
-## 5. 持久化与重启恢复
+## 7. 持久化与重启恢复
 
 - 状态文件：`<data_root>/state/default_avatar.json`（同目录 tmp + `os.replace`
   原子替换；随备份的 `state/` 目录一起走）；
@@ -157,7 +256,7 @@ idle ──ensure──► downloading ──成功──► ready
   - `skipped` 与 `failed` 原样恢复；
 - 隐藏临时目录 `.default-avatar-*` 启动时清理；扫描/列表天然忽略。
 
-## 6. 不覆盖用户选择
+## 8. 不覆盖用户选择
 
 1. `avatars/<id>` 已存在（含坏目录）→ `ready` + `reason=avatar_present`，不重下、不覆盖；
 2. `avatars/` 存在任何非隐藏目录，或 `active_skin` 非空 → `skipped` +
@@ -169,20 +268,29 @@ idle ──ensure──► downloading ──成功──► ready
    - 状态里此前从未 `auto_activated`。
    否则只发布、不激活；用户可继续用既有 `POST /companion/avatars/{id}/activate`。
 
-## 7. 数据与许可
+## 9. 数据与许可
 
 - 下载包只在隐藏临时目录存在；校验失败/取消/崩溃都不发布，列表不可见；
 - 发布后写：
-  - `LICENSE.txt`：形象、版本、作者、许可名称、许可链接、来源页面、下载校验说明；
+  - `LICENSE.txt`：形象、版本、作者、许可名称、许可链接、来源页面、下载校验说明，
+    以及 Live2D 要求的英文版权声明长文本；
   - `SOURCE.txt`：来源页面、作者、下载版本、`sha256:<hash>`；
-  - `avatar.json` 仅在键缺席时追加 `license` / `author` / `source_url`
-    （用户自带值优先；现有 manifest 校验忽略未知键，不破坏校验）。
-- 本流程不写入模型文件本身到仓库，也不把压缩包提交进 git。
+  - `avatar.json`：内置默认形象由 `AvatarManifestPreset` 生成，含 `license` /
+    `author` / `source_url` 与 `source` 元数据；用户自带值不经过该路径。
+- 本流程不把模型文件或压缩包提交进 git。
 
-## 8. 兼容性
+## 10. 兼容性
 
 - 新增端点与配置子块，均为增量；旧客户端不看新端点不受影响；
 - 新客户端连旧服务端：四个端点 404，客户端按“服务端不支持”降级；
 - 数据库无迁移；`avatars/` 目录结构与既有注册权威不变；
-- 出厂 `enabled:false` 时服务零下载、零写入（除启动恢复已有状态外），
-  与当前“无人和形象时 `/companion/config` 503”行为一致。
+- 首次启动会在后台下载约 46 MB；离线/失败按 30s→24h 退避重试 6 次，之后停在
+  `failed`，客户端可展示重试/跳过；用户已有形象时直接跳过，不下载不覆盖。
+
+## 11. 仍未验证/需产品确认
+
+- 首次启动自动下载前是否还需显式展示并让用户接受条款（条款写明“下载/使用即
+  视为同意”，但 UI 同意流程属于客户端范围）；
+- 界面署名位置与文案（服务端已写入 `LICENSE.txt`，客户端需展示）；
+- 商用范围按用户主体规模判断（<1000 万日元年销售额可商用/非商用；更大主体仅
+  内部/监督用途），产品是否需要在界面上提示该限制。

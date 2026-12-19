@@ -30,6 +30,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
@@ -77,6 +78,63 @@ class AvatarDuplicateError(AvatarImportError):
 
 class AvatarInUseError(AvatarImportError):
     """当前活动形象不可删除（409 avatar_in_use）。"""
+
+
+@dataclass(frozen=True)
+class AvatarManifestPreset:
+    """仅内置默认形象使用的 manifest 预设（用户手动上传不走此路径）。
+
+    官方样例 ZIP 常含多个顶层目录且没有 ``avatar.json``；预设指定要导入的
+    唯一顶层目录与模型入口，并在临时解压目录内生成 ``avatar.json``。结构校验
+    与原子发布仍复用本模块既有规则；预设不放松用户上传的路径/限额/歧义校验。
+    """
+
+    archive_root: str                 # 要导入的单一顶层目录（如 hiyori_free）
+    avatar_id: str                    # 发布目录名/形象 id
+    display_name: str
+    model_entry: str                  # 相对 archive_root 的 model3.json
+    license: str = ""
+    author: str = ""
+    source_url: str = ""
+    version: str = ""
+    canvas: dict = field(default_factory=lambda: {"scale": 1.0, "x": 0, "y": 0})
+    params: dict = field(default_factory=lambda: {
+        "angle_x": "ParamAngleX",
+        "angle_y": "ParamAngleY",
+        "mouth_open": "ParamMouthOpenY",
+    })
+    states: dict = field(default_factory=lambda: {
+        "idle": {"group": "Idle", "index": 0},
+    })
+    emotions: dict = field(default_factory=dict)
+    hit_areas: list = field(default_factory=lambda: ["Body"])
+
+    def manifest(self) -> dict:
+        """已知元数据 → 完整 manifest（含可选许可/来源追加键）。"""
+        payload = {
+            "id": self.avatar_id,
+            "display_name": self.display_name,
+            "model_dir": self.avatar_id,
+            "model_entry": self.model_entry,
+            "canvas": dict(self.canvas),
+            "params": dict(self.params),
+            "states": dict(self.states),
+            "emotions": dict(self.emotions),
+            "hit_areas": list(self.hit_areas),
+            "source": {
+                "type": "live2d_sample",
+                "archive_root": self.archive_root,
+                "version": self.version,
+            },
+        }
+        for key, value in (
+            ("license", self.license),
+            ("author", self.author),
+            ("source_url", self.source_url),
+        ):
+            if value:
+                payload[key] = value
+        return payload
 
 
 # ---------------------------------------------------------------- 条目校验
@@ -187,6 +245,34 @@ def _strip_prefix(path: PurePosixPath, prefix: str) -> PurePosixPath:
     return PurePosixPath(*rest)
 
 
+def _preset_files(
+    files: list[tuple[zipfile.ZipInfo, PurePosixPath]],
+    preset: AvatarManifestPreset,
+) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
+    """只取预设的单一顶层目录（官方样例包可能同时含 pro/free 两个根）。
+
+    其他顶层目录整体忽略；条目仍先经 ``_safe_member_path``（调用方已完成），
+    取出的相对路径仍接受后续限额与 manifest/引用规则复检。
+    """
+    root = _safe_member_path(preset.archive_root)
+    if len(root.parts) != 1:
+        raise AvatarArchiveError(
+            f"预设 archive_root 必须是单一目录名：{preset.archive_root!r}"
+        )
+    root_name = root.parts[0]
+    selected: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
+    for info, path in files:
+        parts = path.parts
+        if not parts or parts[0] != root_name or len(parts) < 2:
+            continue
+        selected.append((info, PurePosixPath(*parts[1:])))
+    if not selected:
+        raise AvatarArchiveError(
+            f"ZIP 中缺少预设模型目录：{preset.archive_root!r}"
+        )
+    return selected
+
+
 def _check_limits(files: list[tuple[zipfile.ZipInfo, PurePosixPath]]) -> None:
     total_declared = sum(info.file_size for info, _rel in files)
     total_compressed = sum(info.compress_size for info, _rel in files)
@@ -285,8 +371,18 @@ def _publish_directory(source: Path, target: Path) -> None:
 # ---------------------------------------------------------------- 导入
 
 
-def import_avatar_zip(store: AvatarStore, data: bytes) -> AvatarEntry:
-    """安全导入 ZIP → 发布 ``avatars/<id>``，返回新 AvatarEntry（不激活）。"""
+def import_avatar_zip(
+    store: AvatarStore,
+    data: bytes,
+    *,
+    preset: AvatarManifestPreset | None = None,
+) -> AvatarEntry:
+    """安全导入 ZIP → 发布 ``avatars/<id>``，返回新 AvatarEntry（不激活）。
+
+    ``preset`` 只供内置默认形象使用：从官方多根样例包中选定单一顶层目录，
+    并在临时目录生成 ``avatar.json``；用户手动上传（preset=None）仍走原有的
+    单根/自带 manifest/VTS 严格规则，行为逐字节不变。
+    """
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise AvatarArchiveError("ZIP 内容为空")
     payload = bytes(data)
@@ -300,8 +396,11 @@ def import_avatar_zip(store: AvatarStore, data: bytes) -> AvatarEntry:
 
     with archive:
         files = _inspect_archive(archive)
-        prefix = _determine_prefix([path for _info, path in files])
-        resolved = [(info, _strip_prefix(path, prefix)) for info, path in files]
+        if preset is not None:
+            resolved = _preset_files(files, preset)
+        else:
+            prefix = _determine_prefix([path for _info, path in files])
+            resolved = [(info, _strip_prefix(path, prefix)) for info, path in files]
         _check_limits(resolved)
         _check_model_entry_ambiguity(resolved)
 
@@ -313,7 +412,17 @@ def import_avatar_zip(store: AvatarStore, data: bytes) -> AvatarEntry:
             candidate.mkdir(mode=0o700)
             _extract(archive, resolved, candidate)
 
-            if not (candidate / _MANIFEST_NAME).is_file():
+            if preset is not None:
+                manifest_path = candidate / _MANIFEST_NAME
+                if manifest_path.is_file():
+                    raw = {**_read_manifest(candidate), **preset.manifest()}
+                else:
+                    raw = preset.manifest()
+                manifest_path.write_text(
+                    json.dumps(raw, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            elif not (candidate / _MANIFEST_NAME).is_file():
                 from src.companion.vts_import import (
                     build_vts_manifest,
                     find_vts_config,

@@ -474,6 +474,7 @@ def _default_avatar_problems(doc: dict) -> list[str]:
     allowed = {
         "enabled", "id", "display_name", "version", "download_url",
         "size_bytes", "sha256", "license", "license_url", "author", "source_url",
+        "archive_root", "model_entry",
     }
     out = [f"default_avatar 含未知键 {key}" for key in sorted(set(section) - allowed)]
     enabled = section.get("enabled", False)
@@ -481,7 +482,8 @@ def _default_avatar_problems(doc: dict) -> list[str]:
         out.append("default_avatar.enabled 必须是布尔")
         enabled = False
     for key in ("id", "display_name", "version", "download_url", "sha256",
-                "license", "license_url", "author", "source_url"):
+                "license", "license_url", "author", "source_url",
+                "archive_root", "model_entry"):
         if key in section and not isinstance(section[key], str):
             out.append(f"default_avatar.{key} 必须是字符串")
     size = section.get("size_bytes", 0)
@@ -493,6 +495,20 @@ def _default_avatar_problems(doc: dict) -> list[str]:
         r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", avatar_id
     ):
         out.append("default_avatar.id 必须是安全的形象目录名")
+    archive_root = str(section.get("archive_root") or "").strip()
+    model_entry = str(section.get("model_entry") or "").strip()
+    if bool(archive_root) != bool(model_entry):
+        out.append("default_avatar.archive_root 与 model_entry 必须同时填写或同时留空")
+    elif archive_root:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", archive_root):
+            out.append("default_avatar.archive_root 必须是单一安全目录名")
+        if (
+            model_entry.startswith("/") or "\\" in model_entry
+            or "://" in model_entry
+            or any(part == ".." for part in model_entry.split("/"))
+            or not model_entry.lower().endswith(".model3.json")
+        ):
+            out.append("default_avatar.model_entry 必须是包内安全的 .model3.json 相对路径")
     if not enabled:
         return out
 
