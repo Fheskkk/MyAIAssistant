@@ -488,6 +488,8 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
             store, vector_store, embedding_client, reranker=reranker,
             plans=load_library_plans(), plan_provider=load_library_plans,
             vector_store_provider=service.recall_store if can_embed else None,
+            # 向量空间暂停闸：已暂停时启动补嵌 / 上传钩子 / 逐库重建都不发请求
+            embedding_pause_gate=service.active_pause,
             rerank_enabled=(
                 (lambda: read_rerank_enabled(dsn, schema)) if can_embed or reranker else None
             ),
@@ -858,6 +860,7 @@ def _quality_sources(retriever, embedding_client):
             "embedding_job_source": admin.job,
             "embedding_switch_source": admin.switch,
             "embedding_retry_source": admin.retry,
+            "embedding_probe_source": admin.probe,
             "rerank_status_source": admin.get_rerank,
             "rerank_update_source": admin.set_rerank,
         })

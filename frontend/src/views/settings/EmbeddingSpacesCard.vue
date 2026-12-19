@@ -55,7 +55,9 @@ const busy = ref('')
 const payload = ref<SpacesPayload | null>(null)
 const rerank = ref<RerankState>({ enabled: true })
 const remoteNotice = ref(DEFAULT_EGRESS_NOTICE)
-const form = ref({ provider: '', model: '', batch_size: '64' })
+// 批大小默认 1：与服务端出厂默认同值（EMBEDDING_BATCH_SIZE / memory.yaml）。
+// 标签与「检测」按钮属另一项前端任务，这里只对齐默认值。
+const form = ref({ provider: '', model: '', batch_size: '1' })
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 
 const spaces = computed<SpaceRow[]>(() => payload.value?.spaces ?? [])

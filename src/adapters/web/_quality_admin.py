@@ -12,6 +12,11 @@ knowledge/llm——只做请求校验 + 结果信封。
 A7 命名收口（docs/design/observability.md）：知识向量空间端点的规范路径是
 `/knowledge/embeddings/*`；`/memory/embedding/*` 保留为 deprecated 兼容面
 （同一实现、同一响应形状），至少一个发布周期。
+
+向量空间构建的暂停语义（docs/design/knowledge-libraries-architecture.md §1.5）：
+构建失败于渠道级原因（超时/鉴权/限流/5xx）后空间进入「已暂停」，构建与重试
+都被拒绝（400 `embedding_paused`），只有本组的 `.../spaces/{space_id}/probe`
+（手动检测）成功才解除。检测失败返回 200 + `ok=false` + 原因，不是服务端故障。
 """
 from __future__ import annotations
 
@@ -119,6 +124,24 @@ def register(app, adapter):
         except Exception:
             return JSONResponse({'error': 'retry_failed'}, status_code=503)
 
+    def probe_body(space_id: str) -> JSONResponse:
+        """手动检测：成功解除暂停/失败保持暂停。
+
+        检测失败是**结果**（200 + ``ok=false`` + 原因码），不是服务端故障；
+        只有数据源缺席（503）、空间不存在（404）与参数非法（400）走错误码。
+        """
+        runner = source('embedding_probe_source')
+        if runner is None:
+            return unavailable('embedding_spaces_unavailable')
+        try:
+            return JSONResponse(runner(space_id))
+        except KeyError:
+            return JSONResponse({'error': 'not_found'}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({'error': str(exc) or 'invalid_space'}, status_code=400)
+        except Exception:
+            return JSONResponse({'error': 'probe_failed'}, status_code=503)
+
     @app.get('/knowledge/embeddings/spaces')
     async def knowledge_embedding_spaces():
         """GET /knowledge/embeddings/spaces：向量空间清单（规范路径，A7 起）。"""
@@ -143,6 +166,14 @@ def register(app, adapter):
     async def knowledge_embedding_retry(job_id: str):
         """POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建作业。"""
         return retry_body(job_id)
+
+    @app.post('/knowledge/embeddings/spaces/{space_id}/probe')
+    async def knowledge_embedding_probe(space_id: str):
+        """POST /knowledge/embeddings/spaces/{space_id}/probe：手动检测模型可用性。
+
+        成功 = 解除该空间的「已暂停」；失败 = 保持暂停并更新原因（超时/鉴权/限流等）。
+        """
+        return probe_body(space_id)
 
     @app.get('/memory/embedding/spaces', deprecated=True)
     async def embedding_spaces():
@@ -169,6 +200,11 @@ def register(app, adapter):
     async def embedding_retry(job_id: str):
         """POST /memory/embedding/jobs/{job_id}/retry（**deprecated**，同上）。"""
         return retry_body(job_id)
+
+    @app.post('/memory/embedding/spaces/{space_id}/probe', deprecated=True)
+    async def embedding_probe(space_id: str):
+        """POST /memory/embedding/spaces/{space_id}/probe（**deprecated**，同上）。"""
+        return probe_body(space_id)
 
     # ------------------------------------------- 精排独立开关（不触发重嵌）
     @app.get('/config/rerank')

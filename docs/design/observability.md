@@ -42,7 +42,7 @@
 | 领域 | 规范路径（新） | 旧路径（兼容，OpenAPI `deprecated`） | 响应形状 |
 | --- | --- | --- | --- |
 | 对话原文索引（用来回查原话） | `GET /recall/status` | `GET /memory/status` | `{conversation_index?: {...}}`，键缺席 = 数据源缺席 |
-| 知识向量空间（embedding 空间/作业） | `GET /knowledge/embeddings/spaces`<br>`POST /knowledge/embeddings/spaces`<br>`GET /knowledge/embeddings/jobs/{job_id}`<br>`POST /knowledge/embeddings/spaces/{space_id}/switch`<br>`POST /knowledge/embeddings/jobs/{job_id}/retry` | `GET/POST /memory/embedding/spaces`<br>`GET /memory/embedding/jobs/{job_id}`<br>`POST /memory/embedding/spaces/{space_id}/switch`<br>`POST /memory/embedding/jobs/{job_id}/retry` | 不变（错误码与 503 声明式缺席同旧路径） |
+| 知识向量空间（embedding 空间/作业） | `GET /knowledge/embeddings/spaces`<br>`POST /knowledge/embeddings/spaces`<br>`GET /knowledge/embeddings/jobs/{job_id}`<br>`POST /knowledge/embeddings/spaces/{space_id}/switch`<br>`POST /knowledge/embeddings/jobs/{job_id}/retry`<br>`POST /knowledge/embeddings/spaces/{space_id}/probe` | `GET/POST /memory/embedding/spaces`<br>`GET /memory/embedding/jobs/{job_id}`<br>`POST /memory/embedding/spaces/{space_id}/switch`<br>`POST /memory/embedding/jobs/{job_id}/retry`<br>`POST /memory/embedding/spaces/{space_id}/probe` | 不变（错误码与 503 声明式缺席同旧路径；构建暂停后 `probe` 是唯一恢复入口） |
 | 数据来源擦除（治理台账） | 无（产品未定是否给用户入口） | `POST /memory/sensitive/*`、`GET /memory/sensitive/assets`、`POST /memory/sensitive/erase` | 不变 |
 
 补充约定：

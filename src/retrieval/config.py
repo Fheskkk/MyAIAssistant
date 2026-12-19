@@ -50,7 +50,7 @@ class RetrievalConfig:
     rerank_path: str = ""            # 路径覆盖（空 = 按协议缺省）
     rerank_auth: str = "bearer"      # 鉴权：bearer / header / none
     rerank_auth_header: str = ""     # auth=header 时的头名
-    embedding_batch_size: int = 64   # 单次 /embeddings 请求的文本条数上限
+    embedding_batch_size: int = 1    # 单次 /embeddings 请求的文本条数上限（出厂 1）
     # A8 知识零点击召回：只在未显式选库的轮、对已授权库做小 k 检索。
     # 默认关闭——关闭时行为与今天完全一致；未授权库永不检索。
     auto_recall: bool = False

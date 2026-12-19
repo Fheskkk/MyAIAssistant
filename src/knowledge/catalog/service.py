@@ -370,6 +370,16 @@ class LibraryService:
             logger.warning("知识库重建失败：{}（{}）：{!r}", job_id, library_id, exc)
             return self._store.set_job(
                 job_id, status="failed", error=f"{exc.__class__.__name__}: {exc}") or job
+        if report.get("paused"):
+            # 向量空间已暂停：不向上游发请求，也不把没做事报到 ready
+            pause = dict(report.get("pause") or {})
+            reason = str(pause.get("code") or "embedding_paused")
+            logger.warning("知识库重建因向量空间暂停而未执行：{}（{}）：{}", job_id, library_id, reason)
+            label = str(pause.get("label") or "").strip()
+            return self._store.set_job(
+                job_id, status="failed",
+                error=f"embedding_paused: {reason}" + (f"（{label}）" if label else ""),
+            ) or job
         return self._store.set_job(
             job_id, status="ready",
             processed=int(report.get("embedded") or 0),
