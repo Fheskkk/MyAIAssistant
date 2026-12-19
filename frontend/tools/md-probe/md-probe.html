@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>日记 Markdown 渲染探针</title>
+    <style>
+      body { font-family: system-ui, "Noto Sans CJK SC", sans-serif; margin: 16px; background: #fff; color: #222; }
+      .case { border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
+      .case h3 { margin: 0 0 6px; font-size: 15px; }
+      .case pre.src { background: #f4f4f5; padding: 6px 8px; font-size: 12px; white-space: pre-wrap; margin: 0 0 8px; }
+      .editor-box { border: 1px solid #ccc; border-radius: 6px; min-height: 60px; }
+      .editor-box .ProseMirror { padding: 8px 10px; outline: none; }
+      .out { font-size: 12px; white-space: pre-wrap; background: #eef6ff; padding: 6px 8px; margin-top: 6px; }
+      .note { font-size: 12px; color: #666; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="./md-probe.ts"></script>
+  </body>
+</html>
