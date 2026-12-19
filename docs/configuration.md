@@ -101,6 +101,8 @@ roles:
 | `ASSISTANT_WEB_HOST` / `ASSISTANT_WEB_PORT` | Web 监听地址与端口，默认 `127.0.0.1:8800` |
 | `ASSISTANT_API_TOKEN` | Web/WS 访问令牌；未设置时只允许本机 loopback 访问 |
 | `ASSISTANT_WEB_CORS_ORIGINS` | 精确 origin 白名单，逗号分隔；桌面端需 `http://tauri.localhost`，安卓端需 `http://localhost` |
+| `ASSISTANT_WEB_STATIC_DIR` | 可选：让后端同源托管一个已构建的前端目录（须含 `index.html`）。默认关闭，服务端只提供 API |
+| `ASSISTANT_WEB_DOCS` | 设为 `1` 才注册 `/docs`、`/redoc`、`/openapi.json`（开发排查用；默认关闭，打开后仍要令牌） |
 | `ASSISTANT_HEADLESS` / `ASSISTANT_TERMINAL` | `ASSISTANT_HEADLESS=1` 或 `ASSISTANT_TERMINAL=0` 关闭终端 stdin 感官，systemd/容器/后台运行应设置 |
 | `ASSISTANT_ENABLE_FEISHU` | 设为 `1` 启用飞书渠道 |
 | `ASSISTANT_PROFILE` | 运行身份：`dev`（默认）、`test`、`prod` |

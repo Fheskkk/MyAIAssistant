@@ -1811,15 +1811,14 @@ def _str_env(name: str, default: str) -> str:
 
 
 def _resolve_web_static_dir() -> str | None:
-    """静态托管根解析（装配面）：ASSISTANT_WEB_STATIC_DIR 显式设置
-    （空串 = 强制不挂载 → None）优先；缺席回落缺省 <仓库根>/frontend/dist
-    （main.py 所在 src/ 的上级）——存在与否交给 static_dir setter 校验
-    （不存在/无 index.html = 未挂载 + warning）。"""
+    """静态托管根解析（装配面）：未设置 ASSISTANT_WEB_STATIC_DIR = None（不托管
+    任何网页——服务端只提供 API）；显式空串同样 = None；显式路径交给 static_dir
+    setter 校验（不存在/无 index.html = 未挂载 + warning）。托管网页属于可选
+    开发/兼容形态，需要时由部署者显式指定目录。"""
     raw = os.environ.get("ASSISTANT_WEB_STATIC_DIR")
-    if raw is not None:
-        stripped = raw.strip()
-        return stripped or None
-    return str(Path(__file__).resolve().parent.parent / "frontend" / "dist")
+    if raw is None:
+        return None
+    return raw.strip() or None
 
 
 def _build_speech_tts():
@@ -2293,9 +2292,9 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
         #  认证面装配：ASSISTANT_API_TOKEN 透传——缺席/空串 = 未配置
         # （loopback 豁免 + 非本机声明式拒绝，功能降级哲学）；远程接入必填
         web_sensory.api_token = _str_env("ASSISTANT_API_TOKEN", "") or None
-        #  静态托管面装配：缺省 <仓库根>/frontend/dist（存在且含
-        # index.html 才挂载——缺席 = 不挂载 + 一行 warning）；显式空串 =
-        # 强制不挂载；显式路径不存在 = 不挂载 + warning（降级不阻断）
+        #  静态托管面装配：缺省不挂载（服务端只提供 API，不托管网页）；
+        # 显式 ASSISTANT_WEB_STATIC_DIR 才挂载（存在且含 index.html 才生效，
+        # 缺席 = 不挂载 + 一行 warning；降级不阻断）
         web_sensory.static_dir = _resolve_web_static_dir()
         #  CORS 白名单装配：逗号分隔 → strip → 空段过滤；出厂空 =
         # 不挂 CORSMiddleware（零跨源头）——独立托管前端的进阶场景才配置

@@ -2,6 +2,16 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（部署暴露面收口，只保留 API）：
+  * 默认不托管网页：`ASSISTANT_WEB_STATIC_DIR` 未设置时静态目录为空（此前缺省自动挂载 `<仓库>/frontend/dist`）；需要后端同源分发已构建前端目录时必须显式配置。未挂载时不再有任何 SPA 回退，未知路径统一回 404 JSON。
+  * 接口文档面默认关闭：`/docs`、`/redoc`、`/openapi.json` 三条路由出厂不注册（新增开发开关 `ASSISTANT_WEB_DOCS=1` 才追加；打开后仍要求 Bearer token，不再享受静态面免鉴权）。`docs_url`/`redoc_url`/`openapi_url` 均为 `None` 时 FastAPI 不会生成对应路由。
+  * 新增 `GET /healthz`：只回 `{"status":"ok"}`，不查 PostgreSQL、不调模型、不读配置、不要求 token，但仅回环客户端可达（非回环一律 404，不宣告存在）。`compose.yaml` 的 healthcheck 从 `GET /monitor/storage` 换成 `/healthz`，容器健康不再依赖令牌与存储可用性。
+  * 自部署反代 `scripts/web_proxy.py` 改为全量透传：删除 `API_PREFIXES` 仅转发清单与「静态优先」分支，任何路径原样转发后端；请求/响应头（含 `Authorization`、`X-Client-Version`、`Content-Disposition`、`Cache-Control`、`Range` 等）除逐跳头外一律保留；客户端自带的 `Forwarded` / `X-Forwarded-*` / `X-Real-IP` 不透传（后端信任本机来源的转发头，透传等于允许伪造「我来自本机」），代理也不臆造；响应体流式转发（无 `Content-Length` 时按 chunked 重新编码）；WebSocket 任意路径按原始字节隧道。代理不再实现 CORS、也不再终止 OPTIONS 预检（交给后端 CORSMiddleware），避免两套白名单漂移；此前漏登记的 `/diary`、`/accounting`、`/version` 由此自动恢复。新增 `ASSISTANT_PROXY_TIMEOUT`（缺省 120s，语义为流式响应下相邻数据块的最大间隔）；上游不可达回 `502 {"error":"bad_gateway"}`（此前是直接断连）。
+  * `scripts/delivery.py doctor --frontend` 不再把「`frontend/dist` 未构建」当告警：服务端不托管静态面，产物只与客户端打包有关。
+* 契约文档：`docs/design/api-inventory.md`（文档面与 `/healthz` 说明）、`docs/design/observability.md`（前缀清单同步条款作废）。
+* 是否不兼容：对**直接依赖「后端会发网页」的部署**是不兼容变更——升级后访问 `http://<后端>/` 会得到 404 JSON；如果此前用浏览器打开后端地址当作临时网页版，需要改用桌面端/安卓端，或显式设置 `ASSISTANT_WEB_STATIC_DIR`。自动化脚本若抓取 `/openapi.json` 需临时设 `ASSISTANT_WEB_DOCS=1`。API 路径、请求/响应字段、鉴权语义与事件流零变化；第一方客户端不受影响。
+* 用户操作：常规升级无需操作。若确实需要后端托管前端产物，在 `.env` 写 `ASSISTANT_WEB_STATIC_DIR=/path/to/dist`；若需要接口文档排查，临时写 `ASSISTANT_WEB_DOCS=1` 并在排查后移除。容器部署执行 `docker compose up -d --build` 后健康检查会自动改用 `/healthz`。
+
 * 变更内容（UI3）：`GET /knowledge/files` 与 `GET /knowledge/libraries/{id}/files` 的 `Document` 增量返回 `updated_at`（最近一次入库版本的时间；没有版本行时回退 `created_at`，都没有 = `null`）。只增键，既有键字面值不变；不新增端点、不改表结构、零迁移。桌面记忆页的「更新时间」列据此显示，连旧服务端时降级为「—」。
 * 契约文档：`docs/design/knowledge-api.md` §2.1 记录该增量键与语义。
 * 是否不兼容：否。

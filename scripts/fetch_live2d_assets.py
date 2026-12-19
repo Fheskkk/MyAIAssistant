@@ -4,8 +4,9 @@
 
 运维 CLI（不在 pytest 内）：把形象运行库 Cubism Core（live2dcubismcore.min.js）
 下载到前端静态目录（默认 frontend/public/live2d/，gitignored——绝不入库）。
-构建前端时它随 public/ 进入 frontend/dist/，由后端同源托管并列入客户端的资源
-清单；缺少它时形象功能降级为不可用，不影响其余功能。
+构建前端时它随 public/ 进入 frontend/dist/，打进桌面客户端安装包并列入客户端的
+资源清单（后端不再默认托管该目录）；缺少它时形象功能降级为不可用，不影响其余
+功能。
 形象模型不走本脚本：模型放在 <数据根>/avatars/<形象 id>/（在设置页导入 ZIP，
 或手动放入该目录）。
 

@@ -250,7 +250,8 @@ def test_assets_accept_bearer_header_and_query_token(tmp_path):
 def test_legacy_files_routes_are_marked_deprecated(tmp_path):
     client = TestClient(_adapter(tmp_path).app)
 
-    paths = client.get("/openapi.json").json()["paths"]
+    # 文档面出厂不注册（ASSISTANT_WEB_DOCS 默认关）：直接读 app 的 schema
+    paths = client.app.openapi()["paths"]
 
     assert paths["/files"]["post"]["deprecated"] is True
     assert paths["/files/{kb_id}"]["get"]["deprecated"] is True
