@@ -196,11 +196,12 @@ git ls-remote origin
 
 原则：**不破坏现有目录契约，不把模型塞进仓库，不做静默联网下载**。
 
-### 方案 A：给“示例形象”一个显式入口（推荐，优先级最高）
+### 方案 A：给“示例形象”一个显式入口（推荐，优先级最高；详细设计见第 8 节）
 
-- 扩展现有运维脚本：`python scripts/fetch_live2d_assets.py --sample hiyori`，从 Live2D 官方样例地址下载到临时目录，校验 SHA-256 后写入 `<数据根>/avatars/hiyori/`，并生成 `avatar.json`。
-- 首次启动**不自动执行**，避免无网络/未同意许可时的失败与合规争议；由设置页空态提供一句“可运行命令获取官方示例形象”的说明，或由用户主动点“获取示例形象”。
-- 若产品坚持“一键”，再加一个后端 `POST /companion/avatars/install-sample`，但需要固定允许的 URL、校验和、失败回滚；这是新增网络依赖，成本高于脚本方案。
+- 最小形态可以是运维脚本：`python scripts/fetch_live2d_assets.py --sample hiyori`，从 Live2D 官方样例地址下载到临时目录，校验 SHA-256 后写入 `<数据根>/avatars/hiyori/`，并生成 `avatar.json`。
+- 更推荐产品化形态：由服务端提供“示例形象状态/确保下载”能力，电脑端在形象页显示“获取示例形象/使用示例形象/跳过”，下载在服务端后台执行，复用现有 `import_avatar_zip` 做安全校验与原子发布。
+- 首次启动**不静默下载**；如果发行版要“装完即用”，用配置显式打开后台预取，且下载后仍不覆盖用户已选形象。
+- 无论哪种形态，都需要固定允许的 URL、SHA-256、大小和失败回滚；不能接受客户端传入任意下载地址。
 
 ### 方案 B：列表补缩略图（小改动，收益直接）
 
@@ -250,4 +251,250 @@ git ls-remote origin
 
 1. **现在没有“日和”，也没有默认下载**；新装用户必须自己导入模型，看到空态是正常的。
 2. **多形象和目录规范已经具备，主要在 PC 端**；安卓端目前只是头像页，不是 Live2D。
-3. **最小、最稳的补法是“显式获取示例形象 + 列表缩略图 + 授权信息”，而不是把模型塞进仓库或静默首启下载。**
+3. **最小、最稳的补法是“可配置的后台下载 + 用户显式启用 + 列表缩略图 + 授权信息”，而不是把模型塞进仓库，也不是覆盖用户已经选好的形象。**
+
+---
+
+## 7. 追问一：现在还必须每个形象都有 `avatar.json` 吗？VTS 支持到什么程度？
+
+### 7.1 直接回答
+
+- **注册时必须有 `avatar.json`**：`<数据根>/avatars/<id>/avatar.json` 是唯一注册权威，没有它，目录不会被扫描进形象列表。
+- **用户上传 ZIP 时不一定必须自己带**：
+  - 如果 ZIP 里**没有 `avatar.json`，但有唯一的 `.vtube.json`**（VTube Studio 导出的模型配置），应用会自动生成 `avatar.json`；
+  - 如果既没有 `avatar.json` 也没有 `.vtube.json`，导入会被拒绝；
+  - 如果 ZIP 里已经带了 `avatar.json`，应用就直接用它，**不会**再根据 `.vtube.json` 合并或补字段；这个 `avatar.json` 缺必填字段会直接失败。
+- **这是“VTS 导出文件导入兼容”，不是“VTS 软件协议兼容”**：支持导入模型、表情、动作、待机；不支持 VTS 的实时面捕、道具加载和完整热键生态。
+
+### 7.2 代码里的实际路径
+
+ZIP 导入入口是 [import_avatar_zip](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_import.py#L288-L347)：
+
+1. 先校验 ZIP 结构、路径、文件数、总大小、压缩比（[限额](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_import.py#L48-L53)）。
+2. 判断 ZIP 是“扁平根”还是“单层包裹目录”，并确定唯一根（[`_determine_prefix`](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_import.py#L137-L175)）。
+3. 解压到 `avatars/` 根下的隐藏临时目录，保证失败不留半成品。
+4. **关键分支**（[同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_import.py#L316-L329)）：
+   - 临时目录里**有** `avatar.json`：读取它，走既有 manifest 校验；
+   - **没有** `avatar.json`：查找唯一的 `.vtube.json`；找到就调用 `build_vts_manifest` 生成 `avatar.json` 和 `runtime/model3.json`；找不到就报错“ZIP 中缺少 avatar.json 或 .vtube.json”。
+5. 用 [AvatarStore 的原有规则](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L149-L192) 复检 manifest、`model_entry`、模型引用和路径安全。
+6. 原子发布为 `avatars/<id>`；失败清理临时目录。
+
+### 7.3 三种 ZIP 的具体结果
+
+| ZIP 内容 | 结果 | 用户是否需要自己写 `avatar.json` |
+|---|---|---|
+| 标准 Live2D 项目：有 `avatar.json` + 模型文件 | 正常导入 | 需要，包内必须带 |
+| 原始 VTS 导出：有唯一 `.vtube.json`，没有 `avatar.json` | 自动生成 `avatar.json` + `runtime/model3.json` 后注册 | 不需要 |
+| 只有模型文件，既没有 `avatar.json` 也没有 `.vtube.json` | 400 拒绝，提示缺少形象配置 | 需要 |
+
+补充：ZIP 结构仍然只接受“扁平根”或“单层包裹目录”；`.vtube.json` 通常放在模型根目录。多层嵌套、多个 `.vtube.json`、多个 `avatar.json` 或多根目录都会被拒绝，避免猜错（见 [avatar_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_import.py#L137-L175)、[vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L46-L55)）。
+
+对应测试：
+
+- 缺失 `avatar.json` 且没有 `.vtube.json` 被拒绝：[test_avatar_import.py](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_avatar_import.py#L222-L230)。
+- 原始 VTS ZIP 自动生成清单和运行时模型：[test_vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_vts_import.py#L106-L142)。
+- 生成后原始文件不被改写，且目录内确实多出 `avatar.json`：[同文件](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_vts_import.py#L217-L228)。
+
+### 7.4 缺文件、缺字段、字段非法分别怎么处理
+
+| 情况 | 处理 | 证据 |
+|---|---|---|
+| 缺 `avatar.json` 且没有 `.vtube.json` | 400，拒绝导入 | [avatar_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_import.py#L316-L329) |
+| 有 `avatar.json`，但缺必填键（`id`、`display_name`、`model_entry`、`canvas`、`params`、`states`、`emotions`、`hit_areas`） | 400，拒绝导入 | [skins.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/skins.py#L44-L55)、[同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/skins.py#L124-L140) |
+| `model_dir` 缺失 | 允许；目录形态默认等于目录名 | [avatar_store.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L157-L166) |
+| `id` 缺失、不是字符串、与目录名不一致，或不符合安全字符规则 | 400，拒绝 | [avatar_store.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L40-L48)、[同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L149-L166) |
+| `model_entry` 缺失、文件不存在、绝对路径、`..` 逃逸、远程 URL | 400，拒绝 | [avatar_store.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L99-L129)、[同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L164-L191) |
+| `model3.json` 的 `FileReferences` 指向的文件不存在 | 400，拒绝；不会发布半成品 | [avatar_store.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L178-L191)、[test_avatar_import.py](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_avatar_import.py#L233-L251) |
+| `canvas` / `params` / `states` / `emotions` / `hit_areas` 类型不对（例如不是字典/列表） | 不报错，按空字典/空列表降级 | [skins.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/skins.py#L146-L155) |
+| `capabilities` 结构非法（缺 id/kind/name、kind 不支持、重复 id） | 400，拒绝导入 | [skins.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/skins.py#L90-L121) |
+| 多余的未知字段（例如以后加的 `license`） | 忽略，不影响导入 | [skins.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/skins.py#L124-L166) |
+| 同名形象已存在 | 409，不覆盖旧目录 | [avatar_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_import.py#L278-L282) |
+
+HTTP 状态映射见 [routers/companion.py](file:///workspace/MyAIAssistant-tibfgmjh/src/adapters/web/routers/companion.py#L90-L146)：`AvatarArchiveError` / `AvatarManifestError` → 400，重复/使用中 → 409，未知 → 404。
+
+### 7.5 目录名与 id 的强制关系
+
+- **扫描时**：目录名就是形象 id，`avatar.json.id` 必须与目录名完全一致；不一致的目录会被判坏并忽略（见 [avatar_store.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L149-L166)）。
+- **导入时**：ZIP 外层的包裹目录名**不决定** id；真正决定的是 `avatar.json.id`（或自动生成出来的 id），发布目录固定为 `avatars/<id>`。所以导入后一定满足“目录名 = id”。
+- **重复 id**：同一 id 多个目录（含符号链接别名）会被拒绝，避免歧义（见 [avatar_store.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_store.py#L244-L253)）。
+
+### 7.6 自动生成 `avatar.json` 时，默认值从哪里来
+
+生成逻辑在 [build_vts_manifest](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L202-L437)，写入在 [write_generated_manifest](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L440-L447)。
+
+| 字段 | 默认来源 |
+|---|---|
+| `id` | 优先用 VTS 的 `ModelID`，转成 `vts-<小写 ModelID>`；如果 ModelID 缺失或不符合安全 id 规则，就用“VTS 配置相对路径 + 模型相对路径”的 SHA-256 前 16 位，生成 `vts-<16位哈希>`（见 [vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L58-L67)） |
+| `display_name` | 优先用 VTS 的 `Name`；为空、空白或不是字符串时，用模型文件名去掉最后一个 `.json` 后缀的结果（例如 `Hiyori.model3.json` → `Hiyori.model3`，见 [同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L215-L218)） |
+| `model_dir` | 等于生成的 `id` |
+| `model_entry` | 固定为 `runtime/model3.json` |
+| `canvas` | 固定默认 `{scale: 1.0, x: 0, y: 0, fit: true}` |
+| `params.mouth_open` / `mouth_params` | 从 VTS `ParameterSettings` 中 `Input` 为 `MouthOpen` / `MouthOpenY` / `VoiceMouthOpen` 的 `OutputLive2D` 取；再补模型 `Groups` 里 `LipSync` 的参数（见 [vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L166-L188)） |
+| `params.angle_x` / `angle_y` | 从 VTS `ParameterSettings` 的 `FaceAngleX` / `FaceAngleY` 映射到 `OutputLive2D`（见 [同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L191-L199)） |
+| `states.idle` | 优先普通待机 `IdleAnimation`；没有时才回退 `IdleAnimationWhenTrackingLost`；都没有则为空（见 [同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L334-L384)） |
+| `emotions` / `action_map` / `hit_areas` / `hidden_drawables` | 空对象/空列表（表情和动作放在 `capabilities` 与 `runtime/model3.json` 里） |
+| `capabilities` | 从 VTS `Hotkeys` 生成：`ToggleExpression`、`TriggerAnimation`、`RemoveAllExpressions`、待机；不支持的动作用 `warnings` 记录（见 [vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L228-L384)） |
+| `source` | `type: "vts"`，并记录 VTS 配置路径、模型路径、警告列表（见 [同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L417-L436)） |
+
+> 小问题（可作为后续优化）：`display_name` 的兜底用的是 `Path.stem`，所以 `Hiyori.model3.json` 会得到 `Hiyori.model3`，而不是 `Hiyori`。这不影响导入和运行，但如果产品要求默认显示名干净，生成逻辑应额外去掉 `.model3`。
+
+生成结果里，原始模型、贴图、动作文件**保持原样不动**；只新增 `avatar.json` 和 `runtime/model3.json`，后者的引用用 `../` 指回原文件（见 [test_vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_vts_import.py#L144-L154)、[同文件](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_vts_import.py#L217-L228)）。
+
+### 7.7 VTS 兼容到底支持到什么程度
+
+**支持：**
+
+- 唯一 `.vtube.json` 的模型配置发现；多个配置会拒绝，避免猜错（见 [vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L46-L55)）。
+- 模型文件、贴图、物理、显示信息等 `FileReferences` 的路径校验与运行时重写。
+- 表情热键：`ToggleExpression`；表情合成支持 `Add`、`Multiply`、`Overwrite`。
+- 动作热键：`TriggerAnimation`。
+- 清除表情：`RemoveAllExpressions`。
+- 待机：普通待机优先，无面捕待机作为回退。
+- 记住 VTS 中已激活的表情（`SavedActiveExpressions`）。
+- 口型/视线参数从 VTS `ParameterSettings` 和模型 `LipSync` 组映射。
+- 原始 VTS 文件保留，导出后可以再次导入，生成文件不会被重复改写（见 [test_vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_vts_import.py#L245-L258)）。
+
+**不支持或只做降级：**
+
+- 不连接 VTS 软件、不做实时面捕；只做“文件导入 + 内置运行时播放”。
+- 不支持的热键动作（例如 `LoadItem`）不会变成可用能力，只在 `source.warnings` 里记录（见 [test_vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_vts_import.py#L136-L142)）。
+- 不支持的表达式混合方式（如 `Subtract`）会标记 `supported: false` 并写警告，不会假装能用（见 [同文件](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_vts_import.py#L275-L285)）。
+- 热键引用的文件缺失、显式目录找不到、同名文件有歧义，都会让导入失败，不会猜路径（见 [同文件](file:///workspace/MyAIAssistant-tibfgmjh/tests/companion/test_vts_import.py#L288-L318)）。
+- 没有 `.vtube.json` 的普通 Live2D ZIP 仍必须自带 `avatar.json`，不会自动从 `model3.json` 推导完整 manifest。
+
+结构非法也会直接失败，例如 `.vtube.json` / `model3.json` 不是 JSON 映射、缺 `FileReferences`、缺 `Model`、`Hotkeys` 不是列表、引用文件缺失或有歧义；失败会清理临时目录，不会留下半成品（见 [vts_import.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L34-L55)、[同文件](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/vts_import.py#L202-L232)）。
+
+**一句话**：VTS 兼容是“把 VTS 导出包安全地变成项目形象”，不是“运行 VTS 本身”。用户上传原始 VTS ZIP 时可以不带 `avatar.json`；上传普通 Live2D ZIP 时仍必须带。
+
+---
+
+## 8. 追问二：「日和首次启动默认下载」的最小设计建议
+
+> 这一节只给设计，不写实现；以下“建议/推荐”都不是现状。现状见第 1–7 节。目标：让新用户少走“自己去哪找模型”的弯路，同时不覆盖用户选择、不阻塞启动、不反复打扰。
+
+### 8.1 推荐触发时机：首次进入形象页，服务端后台下载
+
+**推荐：首次进入“形象”页（或设置 → 外观 → 形象卡）时触发；服务端后台下载；不阻塞页面。**
+
+理由：
+
+- 服务端是唯一数据权威，下载一次，PC/安卓/AI 都共用；不会每个客户端各下一份。
+- 用户已经在“形象”上下文里，能自然看到许可说明、进度和“跳过/手动导入”，不会在启动时被网络或失败卡住。
+- 首次启动只做“轻量检查”，**不在启动关键路径下载**；避免无网络、服务器无外网、用户没同意许可时产生黑盒失败。
+- 如果产品明确要“装完即用”，可以增加一个 `auto_download_on_first_start` 配置（默认关闭），由发行版或高级用户显式打开；仍然后台执行、失败不影响启动。
+
+**不推荐：首次启动同步下载并阻塞。** 这会把“服务器能不能连外网”变成“App 能不能启动”的前置条件，和现有“增强能力失败不连坐聊天”的原则冲突。
+
+| 决策 | 推荐值 |
+|---|---|
+| 触发时机 | 首次进入形象页（或设置 → 形象卡） |
+| 执行位置 | 服务端后台任务 |
+| 是否阻塞启动/页面 | 否 |
+| 首次启动 | 只做轻量检查，不下载 |
+| 可选加速 | `auto_download_on_first_start`，默认关闭，发行版可显式打开 |
+| 失败影响 | 只影响示例形象，不影响聊天和其他功能 |
+
+### 8.2 下载源与可配置性
+
+- **由服务端下载，不能让客户端传任意 URL**：避免 SSRF、避免把访问令牌发给外域。
+- 默认只允许 **Live2D 官方样例地址**，按版本固定；建议放在独立的 `configs/sample_avatar.yaml`（或 `companion.yaml` 的只追加 `sample_avatar` 块），字段至少包括：
+  - `enabled`：是否允许该发行版提供示例下载；
+  - `id`：固定 `hiyori`（也用于防止重复导入）；
+  - `display_name`：`日和`；
+  - `url`：官方 ZIP 地址；
+  - `size` / `sha256` / `version`：完整性与版本；
+  - `license_url` / `license_name`：许可说明；
+  - `auto_download`：是否允许后台自动预取（默认建议 `false`，由首次进入形象页的显式动作触发）。
+- 本机覆盖层可关闭或改镜像；但“客户端不能直接指定 URL”这条不要放开。
+
+### 8.3 完整性校验
+
+建议按“下载前、下载后、导入前”三层校验：
+
+1. **下载前**：只接受 HTTPS；检查配置里的 `size`、`sha256`、`version` 是否存在且格式合法。
+2. **下载后**：先写临时文件，校验实际大小和 SHA-256；不一致立即删除临时文件并记失败原因。
+3. **导入前**：把 ZIP 交给现有 [import_avatar_zip](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/avatar_import.py#L288-L347) 走同一套结构校验（路径逃逸、文件数、总大小、压缩比、模型引用、原子发布）。不要为示例形象另写一套解压逻辑。
+
+发布成功后，把 `sha256`、`version`、`source_url`、`downloaded_at` 记进该形象的元数据；以后判断“是否已安装/是否过期”都以这份记录为准，不再只靠文件名。
+
+### 8.4 失败重试、退避与界面表现
+
+建议状态机：
+
+```
+absent → checking → downloading → verifying → registered → active
+                                   ↘ failed（可重试/可跳过）
+                                   ↘ skipped（用户选择不要）
+                                   ↘ offline（等网络恢复）
+```
+
+- **退避**：例如 30 秒、2 分钟、10 分钟、1 小时、6 小时、24 小时，带随机抖动；连续失败 6 次后**停止自动重试**，只保留手动“重试”。
+- **长期失败**：形象页显示一张内联卡片：“示例形象下载失败（原因）｜重试｜跳过｜手动导入”，不弹全屏弹窗，不在每次启动/每次进页面重复弹。
+- **离线**：状态显示“当前离线，稍后会自动重试”，不报错、不阻塞；用户仍可手动导入 ZIP。
+- **日志**：记录状态和原因码（HTTP 状态、哈希不匹配、解压失败），不记录许可文本里的敏感内容，不刷屏。
+
+### 8.5 离线、用户已导入并启用其他模型时怎么办
+
+这是设计里最重要的“不打扰、不覆盖”规则：
+
+- **触发前先检查**：如果 `avatars/` 已经非空，或 `active_skin` 非空，直接**跳过示例下载**，不提示、不下载、不激活；在状态里记 `skipped: user_has_avatar`。
+- **下载中用户导入了新模型并启用**：示例下载可以继续完成，但**绝不自动激活**；如果 `avatars/hiyori` 已存在，保留用户现有目录，不覆盖；状态记 `skipped: user_chose_other`。
+- **用户点“跳过”**：记住 `skipped`，以后不再自动提示；设置页永远保留一个手动“获取示例形象”入口。
+- **用户删除了示例形象**：记住 `deleted_by_user`，**不要自动重新下载**；否则会变成“删了又回来”。只有用户手动点“重新下载”才恢复。
+- **不能反复打扰**：每个安装只主动提示一次；失败后只在内联卡片显示，不每次启动弹窗。
+
+### 8.6 下载完成后的注册与是否自动激活
+
+- **注册**：走现有 `AvatarStore` + `import_avatar_zip` 的原子发布；成功后 `avatars/hiyori/` 就是普通形象，和用户导入的形象没有区别。
+- **默认不自动激活**：下载完成只增加一张“使用示例形象”的卡片；用户点击后才调用 `POST /companion/avatars/hiyori/activate`（内部走 `set_active`，会写 `active_skin` 并把 `enabled` 置为 true）。这样不会改变“形象出厂关闭”的现有语义。
+- **唯一例外（可选）**：如果产品明确要“全新安装开箱即用”，只允许在以下条件同时成立时自动激活一次：
+  1. 形象目录为空；
+  2. `active_skin` 为空；
+  3. 用户从未做过形象选择（有持久标记）；
+  4. 用户已同意示例许可（或该发行版已统一处理许可）。
+  之后永不覆盖用户选择。
+- **许可未同意时**：如果许可条款要求“下载前同意”，就先展示许可再下载；如果只要求“使用前同意”，可以先下载，但“使用示例形象”按钮在用户确认前不可用。确认后记录 `license_accepted_at`。
+
+### 8.7 许可证与来源信息怎么保存
+
+建议把“来源”和“许可”作为形象元数据的一部分，而不是只写日志：
+
+- 在 `avatar.json` 增加**可选** `license` 对象：
+  - `name`、`url`、`version`、`source_url`、`sha256`、`downloaded_at`、`license_accepted_at`；
+- 在形象目录放一份 `LICENSE.txt` / `NOTICE`（如果官方许可要求随附）；
+- 设置页预览显示“作者/许可/来源/版本”，不把许可藏进日志；
+- 现有 manifest 校验只读取已知键，**新增键会被忽略，不会破坏旧形象**（见 [skins.py](file:///workspace/MyAIAssistant-tibfgmjh/src/companion/skins.py#L124-L166)），所以这是 append-only 的安全扩展。
+
+注意：Live2D Cubism Core 的许可和示例模型的许可要分开记录；Core 仍然由现有 `fetch_live2d_assets.py` 负责，不混进示例模型的许可文件。
+
+### 8.8 存储位置、清理与重新下载
+
+- **服务端存储**：`<数据根>/avatars/hiyori/`；下载临时文件放 `<数据根>/avatars/.download-*` 或独立临时目录，成功/失败都清理，扫描面不可见。
+- **桌面端缓存**：启用后由现有资源缓存自动同步到 `应用数据目录/resources/<server_id>/...`；清理走“设置 → 连接 → 清理当前后端缓存”，不影响服务端原件。
+- **安卓端**：当前不保存模型，只显示状态/头像；将来上 Live2D 时复用服务端资产，不在 APK 内置。
+- **清理**：用户删除示例形象走现有 `DELETE /companion/avatars/{id}`（活动形象不可删，需先切换）；删除后写 `deleted_by_user`，不自动复活。
+- **重新下载**：设置页提供手动“重新下载示例形象”；需要二次确认，先下载到临时目录、校验通过后再替换；如果示例正在使用，先提示“会停止当前形象并替换”，不要静默覆盖。注意现有普通导入对同名形象是 409，重新下载不能直接复用这条路径，需要显式的“替换”语义（先备份/改名，失败可回滚）。
+- **版本更新**：默认不自动升级；如果配置里的 `version` 变了，只在设置页提示“有新版本”，用户确认后再替换。用户改过的形象不自动覆盖。
+
+### 8.9 哪些逻辑必须在服务端、哪些在电脑端、哪些在安卓端
+
+| 逻辑 | 服务端 | 电脑端 | 安卓端 |
+|---|---|---|---|
+| 下载示例 ZIP | **必须**（唯一出口，避免 SSRF/重复下载） | 不直接下 | 不直接下 |
+| 完整性校验、解压、注册 | **必须**（复用 `import_avatar_zip`） | 只展示结果 | 只展示结果 |
+| 许可/来源元数据 | **必须**（写 `avatar.json` / `LICENSE.txt`） | 展示 | 展示 |
+| `active_skin` 与启用 | **必须**（原子写本机覆盖层） | 触发/确认 | 触发/确认（若需要） |
+| 下载状态、进度、重试、跳过 | 提供状态 API/任务 | **主要 UI** | 只读状态/简单提示 |
+| 模型文件缓存 | 原件在数据根 | 现有资源缓存 | 当前不缓存模型 |
+| Live2D 渲染 | 不参与 | 现有运行时 | 当前不支持 |
+
+这样分工的好处：**只下载一次、只注册一次、许可只记录一次**；PC 和安卓不会各自维护一套资产和状态机。安卓即使先打开，也只是触发服务端状态，不需要自己下载模型。
+
+### 8.10 最小落地顺序（建议）
+
+1. **P0**：`sample_avatar` 配置 + 服务端“状态/确保下载”能力（复用 `import_avatar_zip`）+ 电脑端形象页的下载/启用/跳过卡片。
+2. **P1**：SHA-256/大小/版本校验、退避重试、失败内联提示、`deleted_by_user` / `skipped` 持久标记。
+3. **P1**：`license` / `source` 元数据与 `LICENSE.txt`，设置页预览展示。
+4. **P2**：安卓端只读状态与大立绘；真正的 Live2D 仍按原计划放第二期。
+
+**一句话总结**：示例形象应该“服务端下载一次、校验后注册、用户显式启用”；下载可以后台，但启用不能偷偷替用户做；用户已有形象或明确跳过时，系统必须安静地尊重。
