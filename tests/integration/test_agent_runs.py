@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.events import new_event
+from src.projections.conversations import message_view
 from src.storage.runs import PgRunStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -109,7 +110,8 @@ def test_pg_kernel_restart_and_idempotency(postgres_dsn, tmp_path):
     try:
         from src.storage.pg_event_store import OutboxQueue, PgEventStore
 
-        store = PgEventStore(postgres_dsn, root=tmp_path, schema=schema)
+        store = PgEventStore(
+            postgres_dsn, root=tmp_path, schema=schema, message_view=message_view)
         run_store = PgRunStore(postgres_dsn, schema=schema)
 
         from src.kernel.kernel import Kernel
@@ -168,7 +170,9 @@ def test_pg_kernel_restart_and_idempotency(postgres_dsn, tmp_path):
             return kernel, user, chunks, duplicate
 
         kernel, user, chunks, duplicate = asyncio.run(scenario())
-        assert "".join(getattr(c, "delta", "") for c in chunks) == ""
+        # 工具被拒后模型仍会收到 tool_result 并给出最终回复；这里保护的是首轮
+        # 正常收尾、重复投递被忽略，而不是首轮没有文本。
+        assert "".join(getattr(c, "delta", "") for c in chunks) == "已经记下"
         assert duplicate == []
         assert run_store.get_by_turn(user.event_id).state == "completed"
     finally:

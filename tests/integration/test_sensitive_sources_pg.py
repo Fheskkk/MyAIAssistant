@@ -20,6 +20,7 @@ import psycopg
 import pytest
 
 from src.events import Event, new_event
+from src.projections.conversations import message_view
 from src.storage.pg_event_store import PgEventStore
 from src.storage.pg_source_locator import PgSourceLocator
 from src.storage.sensitive_sources import SensitiveGovernance
@@ -93,7 +94,8 @@ def _message(event_id: str, role: str, session_id: str = "ses_1") -> Event:
 def seeded(postgres_dsn, schema, tmp_path):
     """合成数据：两条被选中的消息 + 一条无关消息，对应的 chunk/向量/拒收，摄取与旧记忆事件，
     以及知识库里的普通文档、孤儿向量和日记文档（所有向量空间都有数据）。"""
-    store = PgEventStore(postgres_dsn, root=tmp_path, schema=schema)
+    store = PgEventStore(
+        postgres_dsn, root=tmp_path, schema=schema, message_view=message_view)
 
     def append(event):
         asyncio.run(store.append(event))

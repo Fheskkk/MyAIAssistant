@@ -24,6 +24,7 @@ import pytest
 
 import src.recall.store as store_module
 from src.events import Event, new_event
+from src.projections.conversations import message_view
 from src.llm import health
 from src.llm.health import LLMUpstreamError
 from src.recall.chunking import split_message
@@ -89,7 +90,8 @@ def schema(postgres_dsn):
 
 @pytest.fixture
 def events(postgres_dsn, schema, tmp_path):
-    return PgEventStore(postgres_dsn, root=tmp_path, schema=schema)
+    return PgEventStore(
+        postgres_dsn, root=tmp_path, schema=schema, message_view=message_view)
 
 
 @pytest.fixture

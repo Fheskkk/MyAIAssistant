@@ -26,6 +26,7 @@ import psycopg
 import pytest
 
 from src.events import Event, new_event, new_event_id
+from src.projections.conversations import message_view
 from src.kernel.agent_runner import (
     ERROR_REPLY_TEXT,
     MAX_TOOL_CALLS_PER_TURN,
@@ -210,7 +211,7 @@ class World:
 
 def _build_world(dsn: str, root: Path) -> World:
     schema = f"recall_e2e_{uuid.uuid4().hex[:10]}"
-    events = PgEventStore(dsn, root=root, schema=schema)
+    events = PgEventStore(dsn, root=root, schema=schema, message_view=message_view)
     stream = _stream()
 
     async def append_all():

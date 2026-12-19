@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from src.projections.conversations import message_view
 from src.storage.assets import (
     AssetConflict,
     AssetStore,
@@ -119,7 +120,8 @@ def test_filesystem_http_image_and_audio_roundtrip(store, postgres_dsn, schema, 
     from src.adapters.web import WebAdapter
     from src.storage.pg_event_store import OutboxQueue, PgEventStore
 
-    events = PgEventStore(postgres_dsn, root=tmp_path, schema=schema)
+    events = PgEventStore(
+        postgres_dsn, root=tmp_path, schema=schema, message_view=message_view)
 
     class ASR:
         provider = "fake"
@@ -177,7 +179,8 @@ def test_pg_knowledge_and_shared_assets_keep_reference_safety(store, postgres_ds
     event_knowledge = knowledge.ingest(
         "event-ref.md", "聊天事件共享资产引用测试正文。".encode("utf-8"))
     event_asset = event_knowledge["asset_id"]
-    events = PgEventStore(postgres_dsn, root=store.root, schema=schema)
+    events = PgEventStore(
+        postgres_dsn, root=store.root, schema=schema, message_view=message_view)
     asyncio.run(events.append(Event(
         event_id="evt_asset_reference", ts="2026-12-07T10:00:00+08:00",
         version=1, type="message", session_id="ses_asset_reference",
@@ -224,6 +227,8 @@ def test_filesystem_joint_backup_restore_and_corruption_gate(
     report = restore_backup(
         backup_dir=backup, data_root=restored, dsn=postgres_dsn,
         schema=schema, configs_dir=restored_configs,
+        # 本测试只覆盖文件系统联合备份/恢复；知识域对账端口由恢复装配根注入。
+        knowledge_check=lambda *_: {"status": "ok"},
     )
     assert report["ok"] is True, report
     assert (restored / "diary" / diary.name).read_text(encoding="utf-8") == diary.read_text(encoding="utf-8")

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from src.events import new_event
+from src.projections.conversations import message_view
 from src.storage.errors import DuplicateEventError
 from src.storage.pg_event_store import OutboxQueue, PgEventStore
 from src.storage.reader import iter_events
@@ -73,7 +74,8 @@ def postgres_dsn():
 @pytest.fixture
 def store(postgres_dsn, tmp_path):
     schema = f"task03_{uuid.uuid4().hex[:12]}"
-    instance = PgEventStore(postgres_dsn, root=tmp_path, schema=schema)
+    instance = PgEventStore(
+        postgres_dsn, root=tmp_path, schema=schema, message_view=message_view)
     yield instance
     import psycopg
 
@@ -163,7 +165,8 @@ def test_duplicate_append_and_concurrent_chain(store, postgres_dsn, tmp_path):
     with pytest.raises(DuplicateEventError):
         asyncio.run(store.append(event))
 
-    other = PgEventStore(postgres_dsn, root=tmp_path, schema=store.schema)
+    other = PgEventStore(
+        postgres_dsn, root=tmp_path, schema=store.schema, message_view=message_view)
     events = [_user("ses_chain", f"消息 {index}") for index in range(8)]
 
     def append_at(index: int):
