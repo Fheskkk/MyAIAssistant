@@ -15,8 +15,9 @@
 #   providers.<名>: display / protocol / base_url_shape（端点 URL 或 null）/
 #                   extra_body_dialect?（缺省 openai_strict）/ notes_measured /
 #                   models.<通配>: {caps: {能力位: bool}}
-#   能力位：vision / tool_use / embedding / tts / asr；协议：openai_compatible（工厂已覆盖）/
-#   anthropic_messages（登记未覆盖——命中即显式报错，不静默换协议）。
+#   能力位：vision / tool_use / embedding / tts / asr；协议：openai_compatible（聊天工厂已覆盖）/
+#   anthropic_messages（登记未覆盖——命中即显式报错，不静默换协议）/
+#   rerank_cohere 与 rerank_tei（重排客户端覆盖；重排条目 base_url_shape 必为 null）
 #
 # 通配判定：fnmatch、大小写不敏感（模式一律小写书写）、匹配模型名末段（"vendor/model"
 # 路由器形态取最后一段）；跨全部条目汇总——某能力位任一命中条目声明 false = false
@@ -45,7 +46,12 @@ dialects:
 
 tiers:
   chat:
-    roles: [chat, soul_refine, task_runner, compress, injection_guard, rerank]
+    roles: [chat, soul_refine, task_runner, compress, injection_guard]
+    requires: []
+  # 重排（标准 Rerank 协议；专用重排模型，**不是**聊天模型打分——聊天模型
+  # 永不进入本 tier，也就不可能被当成重排模型）
+  rerank:
+    roles: [rerank]
     requires: []
   vision:
     roles: [vision]
@@ -169,3 +175,29 @@ providers:
       "*-vision*": {caps: {vision: true}}
       "*-vl": {caps: {vision: true}}
       "*-vl-*": {caps: {vision: true}}
+
+  # 重排模型族（协议条目：只承载「这类模型名走哪种重排回包形态」的知识，不参与
+  # base_url 端点对表——同一 host 可能同时提供聊天与重排端点）。协议值：
+  # rerank_cohere = 回包 {"results":[{"index","relevance_score"}]}（Cohere / Jina /
+  #   SiliconFlow / vLLM 的 /v1/rerank）；rerank_tei = 裸数组 [{"index","score"}]
+  #   （自建 TEI 的 /rerank，需在 memory.yaml 显式 rerank_protocol: tei）。
+  rerank_cohere_family:
+    display: 标准 Rerank 端点族（results 回包）
+    protocol: rerank_cohere
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 按 Cohere / Jina / SiliconFlow / vLLM 官方文档的 /rerank 回包形态校准；本实现离线未真机复验
+    models:
+      "rerank-*": {caps: {vision: false}}
+      "jina-reranker-*": {caps: {vision: false}}
+      "bge-reranker-*": {caps: {vision: false}}
+      "gte-rerank*": {caps: {vision: false}}
+
+  rerank_tei_family:
+    display: 自建 TEI 重排端点族（裸数组回包）
+    protocol: rerank_tei
+    base_url_shape: null
+    extra_body_dialect: openai_strict
+    notes_measured: 按 HuggingFace TEI 的 /rerank 回包形态（[{"index","score"}]）校准；本实现离线未真机复验
+    models:
+      "*-tei-rerank*": {caps: {vision: false}}

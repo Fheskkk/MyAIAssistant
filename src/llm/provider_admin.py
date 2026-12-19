@@ -90,7 +90,7 @@ DEFAULT_KNOWN_ROLES = frozenset({
     "injection_guard", "task_runner",
     "vision", #  第七角色（图片转写；缺席 = POST /images 走半面或 503）
     "embedding", #  第八角色（向量库；热载经 _sync_retrieval_enhancers 换入）
-    "rerank", # 检索精排（缺失回退 task_runner）
+    "rerank", # 检索重排（须绑定「重排」类模型；缺席 = 不重排，不回退聊天模型）
 })
 
 # overlay / tracked 固定文件名（tracked = overlay 同级）
@@ -797,6 +797,14 @@ class ProviderAdminBridge:
             return self._reject(
                 f"模型 {ref} 不在模型库；用途配置只能选择已入库模型，"
                 "请先在「模型库」添加，或在渠道拉取时勾选该模型")
+        if role == "rerank":
+            # 重排是标准 Rerank 协议 + 专用重排模型：聊天/向量等生成模型永远不是
+            # 重排模型（不做 LLM 打分精排，也不回退），写面直接拒绝并说明怎么改。
+            category = str(library_entry.get("category") or "其他")
+            if category != "重排":
+                return self._reject(
+                    f"重排用途只能绑定「重排」类模型：{ref} 在模型库的分类是「{category}」——"
+                    "请先把该模型的分类改为「重排」再绑定；聊天/向量模型不能做重排")
         roles = self._attached_section(overlay, "roles")
         roles[role] = ref
         self._persist_overlay(overlay)

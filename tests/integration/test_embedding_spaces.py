@@ -607,7 +607,8 @@ def test_rerank_toggle_does_not_embed_or_write_vectors(env):
     assert vector_store.count() == vectors
 
     retriever.retrieve("服务器维护", 5)
-    assert retriever.retrieval_status()["rerank"] == "absent"
+    # 关闭开关 = 明确报 off（不是故障，也不是「看起来在重排」）
+    assert retriever.retrieval_status()["rerank"] == "off"
 
     enabled = env.service.set_rerank({"enabled": True})
     assert enabled["enabled"] is True

@@ -50,9 +50,9 @@ knowledge:
     rrf_k: 60                # RRF 常数（正整数）
     bm25_k1: 1.5             # BM25 词频饱和参数（非负）
     bm25_b: 0.75             # BM25 文档长度归一（0–1）
-    rerank: true             # 精排开关（失败/超时回退融合序）
-    rerank_candidates: 10    # 送精排候选上限
-    rerank_oversample: 3     # 精排在场时每腿召回放大倍数
+    rerank: true             # 重排开关（逐库；关闭 = 该库不重排；失败/超时回退融合序）
+    rerank_candidates: 10    # 送重排候选上限（也是请求体 top_n 的来源）
+    rerank_oversample: 3     # 重排在位时每腿召回放大倍数
     top_k: 5                 # 该方案默认返回条数（调用方 k 只能收紧）
   # ——知识生成方案（逐库可覆盖；role 须在 models.yaml roles 中声明）
   generation:

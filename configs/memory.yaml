@@ -1,4 +1,4 @@
-# configs/memory.yaml ——共享检索配置出厂默认（精排开关与预算、embedding 批量上限）。
+# configs/memory.yaml ——共享检索配置出厂默认（重排协议/开关与预算、embedding 批量上限）。
 #
 # 命名说明（A7）：文件名里的 memory 指“共享检索/embedding 配置家族”，与 HTTP 前缀
 # `/memory/*` 无关；A7 已把对话原文索引端点改为 `/recall/status`、知识向量空间端点
@@ -9,13 +9,19 @@
 # 文件缺席/键缺席/值非法一律回落代码内同值默认。
 config_version: 1
 retrieval:
-  # ——精排（模型绑定在 models.yaml：roles.rerank 优先，缺席回退 task_runner；
-  #    预算在 models.yaml budgets.roles.rerank）。默认 = 开启但克制：每次检索 +1 次
-  #    小预算 LLM 调用；失败/超时/缺席一律融合序直出（检索永不因精排而炸）。
-  rerank: true             # 精排开关（false = 永不调用精排模型）
-  rerank_candidates: 10    # 送精排的候选上限（融合序截断；正整数）
-  rerank_oversample: 3     # 精排在场时每腿召回 k × 本值（正整数；精排缺席不放大）
-  rerank_timeout: 8        # 精排墙钟护栏（秒，正数；到点放弃 = 融合序直出——同步检索路径，上限按对话轮可感知时长收紧）
+  # ——重排（标准 Rerank 协议；专用重排模型绑定在 models.yaml roles.rerank）。
+  #    要求：① roles.rerank 绑定的模型在模型库里分类为「重排」；② 协议能解析出来
+  #    （本段 rerank_protocol，或注册表按模型名登记的 rerank_cohere/rerank_tei）。
+  #    两条缺一 = 不做重排，状态报 unconfigured（**不回退聊天模型**、绝不发
+  #    /chat/completions）；失败/超时/冷却一律融合序直出（检索永不因重排而炸）。
+  rerank: true             # 重排总开关（false = 用户关闭：零调用，状态报 off）
+  rerank_protocol: ""      # 重排协议："" 未配置 / cohere / tei（cohere → /v1/rerank；tei → /rerank）
+  rerank_path: ""          # 路径覆盖（拼在渠道 base_url 之后，如 /v1/rerank；空 = 按协议缺省）
+  rerank_auth: bearer      # 鉴权：bearer（Authorization: Bearer）/ header（自定义头名）/ none
+  rerank_auth_header: ""   # auth=header 时的头名（如 api-key）；其余模式留空
+  rerank_candidates: 10    # 送重排的候选上限（融合序截断；也是请求体 top_n 的来源；正整数）
+  rerank_oversample: 3     # 重排在位时每腿召回 k × 本值（正整数；重排关闭/未配置不放大）
+  rerank_timeout: 8        # 重排墙钟护栏（秒，正数；到点放弃 = 融合序直出——同步检索路径，上限按对话轮可感知时长收紧）
   # ——embedding（模型绑定在 models.yaml roles.embedding，须显式绑定）
   embedding_batch_size: 64 # 单次 /embeddings 请求的文本条数上限（正整数）
   # ——知识零点击召回（A8；默认关闭）

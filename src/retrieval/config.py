@@ -1,10 +1,18 @@
-"""retrieval/config.py ——共享检索配置：精排开关与预算、embedding 批量上限。
+"""retrieval/config.py ——共享检索配置：重排协议/开关与预算、embedding 批量上限。
 
-我是：configs/memory.yaml `retrieval:` 段的五个键（rerank、rerank_candidates、
-rerank_oversample、rerank_timeout、embedding_batch_size）的唯一装载点——装配根据此
-构造精排器、embedding 客户端与精排总开关。我不是：各领域检索器自己的参数（RRF
-常数、BM25 各腿参数归各领域，知识库的在 knowledge.yaml）；也不是配置体检与迁移
+我是：configs/memory.yaml `retrieval:` 段的唯一装载点——装配根据此构造重排客户端
+（协议、路径、鉴权、超时）与总开关。我不是：各领域检索器自己的参数（RRF 常数、
+BM25 各腿参数归各领域，知识库的在 knowledge.yaml）；也不是配置体检与迁移
 （归 src/common/config_lifecycle）。
+
+重排协议键（全部带出厂默认，缺省 = 不做重排，绝不偷偷回退聊天模型）：
+  rerank            总开关（false = 用户关闭，零调用、状态报 off）
+  rerank_protocol   重排协议：""（未配置）/ cohere / tei；空 = 未配置（状态报
+                    unconfigured；注册表能按模型名认出协议时以注册表为准）
+  rerank_path       路径覆盖（拼在渠道 base_url 之后；空 = 按协议缺省：
+                    cohere → /v1/rerank，tei → /rerank）
+  rerank_auth       鉴权：bearer（缺省）/ header（自定义头名）/ none
+  rerank_auth_header  auth=header 时的头名（如 api-key）
 
 来源与覆盖语义：tracked（configs/memory.yaml）⊕ 本机覆盖层（memory.local.yaml，
 v1 部分覆盖层）的 retrieval: 段逐键继承，文件定位经 config_sources.memory（体检
@@ -12,7 +20,7 @@ v1 部分覆盖层）的 retrieval: 段逐键继承，文件定位经 config_sou
 要求本机改配置）；非法值只落日志、只报键名不回显值；声明了未来 config_version 的
 文件拒绝装载（ConfigVersionError，不可降级）。
 
-rerank 是全局总开关：关闭 = 装配根不构造精排客户端，融合序直出；逐库方案与设置页
+rerank 是全局总开关：关闭 = 装配根不构造重排客户端，融合序直出；逐库方案与设置页
 开关在其之外另行叠加（见 src/main.py 与 knowledge/retrieve_pg）。
 """
 
@@ -25,15 +33,23 @@ from loguru import logger
 
 from src.common import config_sources, config_version
 
+# 重排协议/鉴权值域（与 src/llm/rerank 同口径；此处复刻避免反向依赖）
+RERANK_PROTOCOLS = ("cohere", "tei")
+RERANK_AUTH_MODES = ("bearer", "header", "none")
+
 
 @dataclass(frozen=True)
 class RetrievalConfig:
     """共享检索配置（memory.yaml retrieval: 段；全部键带出厂默认）。"""
 
-    rerank: bool = True              # 精排总开关（默认 = 开启但克制）
-    rerank_candidates: int = 10      # 送精排的候选上限（融合序截断）
-    rerank_oversample: int = 3       # 精排在场时每腿召回 k × 本值
-    rerank_timeout: float = 8.0      # 精排墙钟护栏（秒）
+    rerank: bool = True              # 重排总开关（默认 = 开启；协议未配置时状态报 unconfigured）
+    rerank_candidates: int = 10      # 送重排的候选上限（融合序截断）
+    rerank_oversample: int = 3       # 重排在场时每腿召回 k × 本值
+    rerank_timeout: float = 8.0      # 重排墙钟护栏（秒）
+    rerank_protocol: str = ""        # 重排协议："" 未配置 / cohere / tei
+    rerank_path: str = ""            # 路径覆盖（空 = 按协议缺省）
+    rerank_auth: str = "bearer"      # 鉴权：bearer / header / none
+    rerank_auth_header: str = ""     # auth=header 时的头名
     embedding_batch_size: int = 64   # 单次 /embeddings 请求的文本条数上限
     # A8 知识零点击召回：只在未显式选库的轮、对已授权库做小 k 检索。
     # 默认关闭——关闭时行为与今天完全一致；未授权库永不检索。
@@ -65,11 +81,19 @@ def _positive_int(value) -> bool:
     return not isinstance(value, bool) and isinstance(value, int) and value > 0
 
 
+def _text(value) -> bool:
+    return isinstance(value, str)
+
+
 _CHECKS = {
     "rerank": lambda v: isinstance(v, bool),
     "rerank_candidates": _positive_int,
     "rerank_oversample": _positive_int,
     "rerank_timeout": lambda v: not isinstance(v, bool) and isinstance(v, (int, float)) and v > 0,
+    "rerank_protocol": lambda v: _text(v) and (v == "" or v in RERANK_PROTOCOLS),
+    "rerank_path": lambda v: _text(v) and (v == "" or v.startswith("/")),
+    "rerank_auth": lambda v: _text(v) and v in RERANK_AUTH_MODES,
+    "rerank_auth_header": _text,
     "embedding_batch_size": _positive_int,
     "auto_recall": lambda v: isinstance(v, bool),
     "auto_recall_k": _positive_int,

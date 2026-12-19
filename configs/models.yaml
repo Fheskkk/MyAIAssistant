@@ -56,9 +56,11 @@ roles:                # 第二层：角色 → 模型（全局统一，不分渠
   # /memory/embedding/spaces 构建新向量空间并切换（不同模型的向量分空间存放、
   # 不混用）。
   # embedding: openai/text-embedding-3-small
-  # 检索 LLM 精排：删掉/不写此行 = 回退 task_runner 绑定；两者皆缺 =
-  # 精排缺席（融合序直出）。开关与候选截断在 configs/memory.yaml retrieval.rerank*。
-  # rerank: openai/gpt-4o-mini
+  # 检索重排（第九角色）：**专用重排模型**（模型库里分类为「重排」的模型），走标准
+  # Rerank 协议（`{base}/rerank` 或 `{base}/v1/rerank`，协议/路径/鉴权在
+  # configs/memory.yaml retrieval.rerank_*）。出厂缺席——**不回退聊天模型**；
+  # 未绑定或协议未配置 = 不做重排（状态 unconfigured），聊天模型永远不做打分精排。
+  # rerank: siliconflow/BAAI/bge-reranker-v2-m3
 
 budgets: # 调用预算（每次调用必带 budget + timeout；本段可整段缺席 = 程序出厂常量）
   # 解析：budgets.roles.<role> 逐键 > budgets.defaults > 程序出厂常量
@@ -76,9 +78,8 @@ budgets: # 调用预算（每次调用必带 budget + timeout；本段可整段�
     vision:
       max_tokens: 1024 # 图片转写是一段描述文本
       timeout: 60              # 与 /images 转写护栏 60s 同口径
-    rerank:
-      max_tokens: 256 # 精排回包只是候选编号数组（克制档）
-      timeout: 8               # 与 memory.yaml retrieval.rerank_timeout 同口径（同步对话路径，克制档）
+    # 重排的预算不在此段：重排请求的超时归 configs/memory.yaml
+    # retrieval.rerank_timeout（重排不走 chat/completions，无 max_tokens 概念）。
     embedding:
       timeout: 30 # /embeddings 单请求超时（embedding 无 max_tokens 概念，只认 timeout）
 

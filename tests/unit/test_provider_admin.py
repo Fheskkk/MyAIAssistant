@@ -67,6 +67,35 @@ def test_set_role_accepts_model_added_to_library(tmp_path):
     assert overlay["roles"]["chat"] == "custom/manual-model"
 
 
+def test_set_role_rejects_a_chat_model_for_the_rerank_purpose(tmp_path):
+    """重排是标准 Rerank 协议 + 专用重排模型：聊天/向量类模型写面直接拒绝。"""
+    bridge, callbacks = _bridge(tmp_path)
+    assert bridge.upsert_model({"provider": "custom", "model": "chat-model",
+                                "category": "文本"})[0] == 201
+
+    status, body = bridge.set_role("rerank", "custom/chat-model")
+
+    assert status == 400, body
+    assert "重排" in body["error"] and "文本" in body["error"]
+    overlay = yaml.safe_load(
+        (tmp_path / "models.local.yaml").read_text(encoding="utf-8"))
+    assert overlay["roles"] == {}
+    assert callbacks == []
+
+
+def test_set_role_accepts_a_rerank_category_model_for_the_rerank_purpose(tmp_path):
+    bridge, _callbacks = _bridge(tmp_path)
+    assert bridge.upsert_model({"provider": "custom", "model": "bge-reranker-v2-m3",
+                                "category": "重排"})[0] == 201
+
+    status, body = bridge.set_role("rerank", "custom/bge-reranker-v2-m3")
+
+    assert status == 200, body
+    overlay = yaml.safe_load(
+        (tmp_path / "models.local.yaml").read_text(encoding="utf-8"))
+    assert overlay["roles"]["rerank"] == "custom/bge-reranker-v2-m3"
+
+
 def test_provider_and_model_views_expose_channel_health(tmp_path):
     from src.llm import health
 
