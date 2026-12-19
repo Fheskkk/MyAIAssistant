@@ -8,6 +8,7 @@
 import { computed, onUnmounted, ref } from 'vue'
 import RoleModelSelect from '../../components/RoleModelSelect.vue'
 import EmbeddingSpacesCard from './EmbeddingSpacesCard.vue'
+import RerankStatusCard from './RerankStatusCard.vue'
 import SpeechServiceCard from './SpeechServiceCard.vue'
 import {
   findLibraryModel,
@@ -16,6 +17,8 @@ import {
   libraryGroups,
   loadRoles,
   priceSummary,
+  rerankLibraryGroups,
+  roleAvailability,
   roles,
   rolesError,
   rolesLoading,
@@ -40,7 +43,7 @@ const PURPOSES: PurposeDef[] = [
   { token: 'task_runner', name: '任务执行', icon: '⚙', desc: '后台任务与定时工作的自主执行模型' },
   { token: 'vision', name: '识图', icon: '👁', desc: '图片理解与截图读取 · 发图能力的前置绑定' },
   { token: 'embedding', name: 'embedding', icon: '🧩', desc: '构建与检索知识库和对话原文的向量 · 更换后需要重嵌' },
-  { token: 'rerank', name: 'rerank', icon: '🎯', desc: '检索结果重排序 · 缺席回退任务执行绑定' },
+  { token: 'rerank', name: '重排', icon: '🎯', desc: '检索结果重排序 · 使用专用重排服务，不再用聊天模型打分 · 没配或关闭时按普通排序，不报错' },
 ]
 
 interface PurposeRow extends PurposeDef {
@@ -59,6 +62,63 @@ const purposeRows = computed<PurposeRow[]>(() =>
     return { ...def, binding, model: findLibraryModel(binding) }
   }),
 )
+
+const rerankRow = computed(() => purposeRows.value.find((row) => row.token === 'rerank') ?? null)
+/** 当前重排绑定不在「重排」分类（典型：旧配置里绑了聊天模型）。 */
+const rerankWrongCategory = computed(() => {
+  const row = rerankRow.value
+  return Boolean(row?.binding && row.model && row.model.category !== '重排')
+})
+const rerankMissingModel = computed(() => {
+  const row = rerankRow.value
+  return Boolean(row?.binding && !row.model)
+})
+const rerankAvailability = computed<Record<string, unknown> | null>(() => {
+  const raw = roleAvailability.value.rerank
+  return raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : null
+})
+const rerankRefreshKey = ref(0)
+const rerankSelectRef = ref<{ open?: () => Promise<void> } | null>(null)
+
+function setRerankSelect(el: unknown): void {
+  rerankSelectRef.value = (el as { open?: () => Promise<void> } | null) ?? null
+}
+function openRerankSelect(): void {
+  void rerankSelectRef.value?.open?.()
+}
+/** 页头刷新：角色绑定与重排状态一起重读（两者共同决定重排是否生效）。 */
+function refreshAll(): void {
+  void loadRoles()
+  rerankRefreshKey.value += 1
+}
+
+function apiBody(error: unknown): Record<string, unknown> | null {
+  const body = (error as { body?: unknown } | null)?.body
+  return body && typeof body === 'object' && !Array.isArray(body)
+    ? (body as Record<string, unknown>)
+    : null
+}
+
+/** 保存被拒时的可读原因：重排优先解释分类错误，其余保留后端原文。 */
+function bindErrorText(token: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (token !== 'rerank') return message
+  const body = apiBody(error)
+  const code = typeof body?.error === 'string' ? body.error : ''
+  const category = typeof body?.category === 'string'
+    ? body.category
+    : typeof body?.model_category === 'string' ? body.model_category : ''
+  if (code === 'wrong_category' || category) {
+    const current = category ? `该模型在模型库里的分类是「${category}」，` : ''
+    return `保存被拒绝：${current}重排只能绑定分类为「重排」的模型。请把模型分类改为「重排」后重试，或改选其他重排模型。`
+  }
+  if (code === 'unbound') {
+    return '保存被拒绝：请先选择一个分类为「重排」的模型。'
+  }
+  return message
+}
 
 function modelTitle(row: PurposeRow): string {
   return row.model?.model ?? ''
@@ -96,11 +156,12 @@ async function bind(token: string, value: string): Promise<void> {
   ok.value = { ...ok.value, [token]: false }
   try {
     await persistRole(token, value)
+    if (token === 'rerank') rerankRefreshKey.value += 1
     markOk(token)
   } catch (error) {
     errors.value = {
       ...errors.value,
-      [token]: error instanceof Error ? error.message : String(error),
+      [token]: bindErrorText(token, error),
     }
   } finally {
     busy.value = ''
@@ -121,7 +182,7 @@ onUnmounted(() => {
         <p class="mm-sub">为 Agent 的每项职责指定模型：先选渠道，再选该渠道的模型；选中后展示模态与价格。</p>
       </div>
       <div class="mm-head-actions">
-        <button type="button" class="mm-btn mm-btn--ghost" :disabled="rolesLoading" @click="loadRoles">
+        <button type="button" class="mm-btn mm-btn--ghost" :disabled="rolesLoading" @click="refreshAll">
           {{ rolesLoading ? '刷新中…' : '刷新' }}
         </button>
       </div>
@@ -138,68 +199,119 @@ onUnmounted(() => {
 
     <div class="mm-subhead">Agent 模型用途</div>
     <div class="mm-purpose-list">
-      <article
-        v-for="row in purposeRows"
-        :key="row.token"
-        class="mm-card mm-purpose"
-        :class="{ 'is-hero': row.token === 'chat' }"
-        :data-role="row.token"
-      >
-        <div class="mm-purpose-top">
-          <span class="mm-p-icon" aria-hidden="true">{{ row.icon }}</span>
-          <div class="mm-p-main">
-            <div class="mm-p-name">
-              {{ row.name }}<span class="mm-p-token">{{ row.token }}</span>
-              <span v-if="row.token === 'vision'" class="mm-tag is-vision">发图前置</span>
-            </div>
-            <div class="mm-p-desc">{{ row.desc }}</div>
-          </div>
-          <div class="mm-p-side">
-            <RoleModelSelect
-              :token="row.token"
-              :model-value="row.binding"
-              :groups="libraryGroups"
-              :disabled="busy === row.token"
-              @choose="bind(row.token, $event)"
-              @add="emit('open-channels')"
-            />
-          </div>
-        </div>
-
-        <div v-if="row.model" class="mm-summary">
-          <span class="mm-summary-name">{{ modelTitle(row) }}</span>
-          <span class="mm-modality">
-            <span class="mm-mod">{{ modelIn(row) }}</span>
-            <span class="mm-arrow" aria-hidden="true">→</span>
-            <span class="mm-mod">{{ modelOut(row) }}</span>
-          </span>
-          <span class="mm-summary-price">{{ modelPrice(row) }}</span>
-          <span class="mm-summary-src">{{ modelProvider(row) }}</span>
-        </div>
-        <div v-else-if="row.binding" class="mm-summary-empty">
-          当前绑定 <span class="mm-mono">{{ row.binding }}</span> 不在渠道模型列表。请先到渠道管理添加该模型后重新选择，或直接改选其他已有模型；重新保存前保留原绑定。
-          <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理</button>
-        </div>
-        <div v-else class="mm-summary-empty">
-          尚未选择模型——点右侧下拉，先选渠道再选模型；候选来自渠道管理里已添加的模型。
-        </div>
-
-        <div
-          v-if="row.model?.health && row.model.health.status !== 'ok'"
-          class="mm-banner mm-banner--err"
-          role="alert"
-          data-testid="purpose-health-alert"
+      <template v-for="row in purposeRows" :key="row.token">
+        <article
+          class="mm-card mm-purpose"
+          :class="{ 'is-hero': row.token === 'chat' }"
+          :data-role="row.token"
         >
-          该模型当前不可用：{{ modelHealthText(row) }}
-        </div>
+          <div class="mm-purpose-top">
+            <span class="mm-p-icon" aria-hidden="true">{{ row.icon }}</span>
+            <div class="mm-p-main">
+              <div class="mm-p-name">
+                {{ row.name }}<span class="mm-p-token">{{ row.token }}</span>
+                <span v-if="row.token === 'vision'" class="mm-tag is-vision">发图前置</span>
+              </div>
+              <div class="mm-p-desc">{{ row.desc }}</div>
+            </div>
+            <div class="mm-p-side">
+              <RoleModelSelect
+                :ref="row.token === 'rerank' ? setRerankSelect : undefined"
+                :token="row.token"
+                :model-value="row.binding"
+                :groups="row.token === 'rerank' ? rerankLibraryGroups : libraryGroups"
+                :disabled="busy === row.token"
+                :empty-hint="row.token === 'rerank'
+                  ? '模型库里还没有分类为「重排」的模型——先去渠道管理加入，并把类型标为「重排」'
+                  : undefined"
+                @choose="bind(row.token, $event)"
+                @add="emit('open-channels')"
+              />
+            </div>
+          </div>
 
-        <div class="mm-p-status">
-          <span v-if="busy === row.token" class="mm-hint">正在保存…</span>
-          <span v-else-if="ok[row.token]" class="mm-ok">✓ 已保存</span>
-          <span v-else class="mm-hint">{{ row.binding ? `当前：${row.binding}` : '未绑定' }}</span>
-          <span v-if="errors[row.token]" class="mm-hint is-danger">{{ errors[row.token] }}</span>
-        </div>
-      </article>
+          <div v-if="row.model" class="mm-summary">
+            <span class="mm-summary-name">{{ modelTitle(row) }}</span>
+            <span class="mm-modality">
+              <span class="mm-mod">{{ modelIn(row) }}</span>
+              <span class="mm-arrow" aria-hidden="true">→</span>
+              <span class="mm-mod">{{ modelOut(row) }}</span>
+            </span>
+            <span class="mm-summary-price">{{ modelPrice(row) }}</span>
+            <span class="mm-summary-src">{{ modelProvider(row) }}</span>
+          </div>
+          <div v-else-if="row.binding" class="mm-summary-empty">
+            当前绑定 <span class="mm-mono">{{ row.binding }}</span> 不在渠道模型列表。请先到渠道管理添加该模型后重新选择，或直接改选其他已有模型；重新保存前保留原绑定。
+            <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理</button>
+          </div>
+          <div v-else class="mm-summary-empty">
+            尚未选择模型——点右侧下拉，先选渠道再选模型；候选来自渠道管理里已添加的模型。
+          </div>
+
+          <div
+            v-if="row.token === 'rerank' && rerankWrongCategory"
+            class="mm-banner mm-banner--warn"
+            role="alert"
+            data-testid="rerank-wrong-category"
+          >
+            当前绑定的模型不是重排模型，重排不会生效。它现在的分类是「{{ row.model?.category }}」；请重新选择一个分类为「重排」的模型。系统不会自动改动你的绑定。
+            <div class="mm-banner-actions">
+              <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="openRerankSelect">重新选择</button>
+            </div>
+          </div>
+          <div
+            v-else-if="row.token === 'rerank' && rerankMissingModel"
+            class="mm-banner mm-banner--warn"
+            role="alert"
+            data-testid="rerank-missing-model"
+          >
+            当前绑定的模型不在模型库，重排不会生效。请重新选择一个分类为「重排」的模型；系统不会自动改动你的绑定。
+            <div class="mm-banner-actions">
+              <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="openRerankSelect">重新选择</button>
+            </div>
+          </div>
+          <div
+            v-if="row.token === 'rerank' && !rerankLibraryGroups.length"
+            class="mm-banner mm-banner--info"
+            data-testid="rerank-no-models"
+          >
+            重排下拉只接受分类为「重排」的模型，现在模型库里还没有这一类。请到渠道管理添加重排模型，并把它在模型编辑里的类型标为「重排」。
+            <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理 →</button>
+          </div>
+
+          <div
+            v-if="row.model?.health && row.model.health.status !== 'ok'"
+            class="mm-banner mm-banner--err"
+            role="alert"
+            data-testid="purpose-health-alert"
+          >
+            该模型当前不可用：{{ modelHealthText(row) }}
+          </div>
+
+          <div class="mm-p-status">
+            <span v-if="busy === row.token" class="mm-hint">正在保存…</span>
+            <span v-else-if="ok[row.token]" class="mm-ok">✓ 已保存</span>
+            <span v-else class="mm-hint">{{ row.binding ? `当前：${row.binding}` : '未绑定' }}</span>
+          </div>
+          <div
+            v-if="errors[row.token]"
+            class="mm-banner mm-banner--err"
+            role="alert"
+            data-testid="role-save-error"
+          >
+            {{ errors[row.token] }}
+          </div>
+        </article>
+
+        <RerankStatusCard
+          v-if="row.token === 'rerank'"
+          :binding="row.binding"
+          :availability="rerankAvailability"
+          :refresh-key="rerankRefreshKey"
+          :show-rechoose="!rerankWrongCategory && !rerankMissingModel"
+          @rechoose="openRerankSelect"
+        />
+      </template>
     </div>
 
     <div class="mm-subhead">语音配置</div>
