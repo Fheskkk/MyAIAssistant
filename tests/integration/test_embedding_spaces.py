@@ -15,6 +15,7 @@ import json
 import os
 import socket
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -23,6 +24,7 @@ import pytest
 
 from src.knowledge.retrieve_pg import PgKnowledgeRetriever
 from src.knowledge.documents import PGKnowledgeStore
+from src.llm import health as health_unit
 from src.storage.pg_vector_store import (
     PgVectorStore,
     SpaceReadOnlyError,
@@ -692,3 +694,209 @@ def test_http_embedding_space_endpoints_secret_free(env, tmp_path):
         assert "api_key" not in text
         assert "secret" not in text
         assert "sk-" not in text
+
+
+# ------------------------------------------------------------------ 批大小 / 暂停 / 取代
+
+
+class ControllableEmbedder:
+    """可控假 embedding：可注入渠道级失败、可在指定批次卡住（模拟上游卡死）。
+
+    维度固定 8；每次调用记录一批文本（用来对账「有没有重复嵌入」）。
+    """
+
+    def __init__(self, model: str = "fake-flaky", dim: int = 8) -> None:
+        self.model = model
+        self.dim = dim
+        self.provider = "fake"
+        self.error: BaseException | None = None
+        self.block_on_call: int | None = None
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.batches: list[list[str]] = []
+        self._lock = threading.Lock()
+
+    @property
+    def calls(self) -> int:
+        return len(self.batches)
+
+    @property
+    def text_count(self) -> int:
+        return sum(len(batch) for batch in self.batches)
+
+    def embed(self, texts) -> list[list[float]]:
+        batch = [str(text) for text in texts]
+        with self._lock:
+            self.batches.append(batch)
+            index = len(self.batches)
+        if self.block_on_call == index:
+            self.entered.set()
+            self.release.wait(timeout=10)
+        if self.error is not None:
+            raise self.error
+        return [[0.1] * self.dim for _ in batch]
+
+
+def _pause_error(code: str = "upstream_timeout") -> BaseException:
+    """渠道级失败（pause=True）：构建面据此把空间标为「已暂停」。"""
+    return health_unit.LLMTransportError(
+        "upstream down", provider="fake", model="fake-flaky",
+        info=health_unit.FailureInfo(
+            error_code=code, error_source="network", retryable=True, pause=True,
+            message="connect timeout"),
+    )
+
+
+def _service(env, factory):
+    from src.storage.pg_embedding_spaces import EmbeddingSpaceService
+
+    return EmbeddingSpaceService(
+        env.dsn, schema=env.schema, knowledge_store=env.store,
+        embedder_factory=factory, background=False,
+    )
+
+
+def _space_by_id(service, space_id: str) -> dict:
+    return next(
+        item for item in service.list_spaces()["spaces"] if item["space_id"] == space_id)
+
+
+def test_default_batch_size_is_one(env):
+    """不传 batch_size 时作业按出厂默认 1 跑（用户要求：不再是 64）。"""
+    job = env.service.start_build({"provider": "fake", "model": "fake-8"})
+    assert job["batch_size"] == 1
+    done = env.service.run_job(job["job_id"])
+    assert done["status"] == "ready"
+    # 3 个 chunk、每批 1 条 = 3 次请求
+    assert env.fake8.calls == 3
+
+
+def test_channel_failure_pauses_then_probe_recovers_across_restart(env):
+    """有限重试用尽 → 暂停并落库；暂停期间零请求；重启不丢；检测成功才恢复。"""
+    embedder = ControllableEmbedder()
+    embedder.error = _pause_error()
+    service = _service(env, lambda provider, model, dimensions: (
+        embedder if model == "fake-flaky" else None))
+
+    job = service.start_build({"provider": "fake", "model": "fake-flaky", "batch_size": 1})
+    done = service.run_job(job["job_id"])
+    space_id = done["space_id"]
+    assert done["status"] == "failed"
+    assert done["error_code"] == "upstream_timeout"
+    assert "上游超时" in done["error"]
+    paused_space = _space_by_id(service, space_id)
+    assert paused_space["status"] == "failed"
+    assert paused_space["pause"]["code"] == "upstream_timeout"
+    assert paused_space["pause"]["label"] == "上游超时"
+
+    calls = embedder.calls
+    with pytest.raises(ValueError) as start_error:
+        service.start_build({"provider": "fake", "model": "fake-flaky"})
+    assert str(start_error.value) == "embedding_paused"
+    with pytest.raises(ValueError) as retry_error:
+        service.retry(job["job_id"])
+    assert str(retry_error.value) == "embedding_paused"
+    assert embedder.calls == calls, "暂停后不得再向上游发请求"
+
+    # 「重启」= 同一 PG 上新建服务实例（进程内缓存/锁全丢）：暂停状态仍在
+    restarted = _service(env, lambda provider, model, dimensions: (
+        embedder if model == "fake-flaky" else None))
+    assert _space_by_id(restarted, space_id)["pause"]["code"] == "upstream_timeout"
+    with pytest.raises(ValueError):
+        restarted.start_build({"provider": "fake", "model": "fake-flaky"})
+    assert embedder.calls == calls
+
+    # 检测失败：保持暂停并更新原因（只发一条最小请求）
+    failed_probe = restarted.probe(space_id)
+    assert failed_probe["ok"] is False
+    assert failed_probe["resumed"] is False
+    assert failed_probe["reason"]["code"] == "upstream_timeout"
+    assert failed_probe["pause"]["last_probe_at"]
+    assert failed_probe["pause"]["last_probe_ok"] is False
+    assert embedder.calls == calls + 1
+
+    # 上游恢复 → 检测通过 → 解除暂停，重试从已完成进度继续到 ready
+    embedder.error = None
+    ok_probe = restarted.probe(space_id)
+    assert ok_probe["ok"] is True and ok_probe["resumed"] is True
+    assert ok_probe["dimensions"] == 8
+    assert restarted.pause(space_id) is None
+    assert _space_by_id(restarted, space_id)["pause"] is None
+
+    queued = restarted.retry(job["job_id"])
+    assert queued["status"] == "queued"
+    resumed = restarted.run_job(job["job_id"])
+    assert resumed["status"] == "ready"
+    assert resumed["processed"] == resumed["total"] == 3
+
+
+def test_changing_batch_size_supersedes_the_running_job_and_reuses_progress(env):
+    """上游卡住时改批大小再点开始构建：旧作业被取消、新作业用新批大小，
+    已完成片段不重复嵌入，绝不出现两个构建同时写同一空间。"""
+    embedder = ControllableEmbedder(model="fake-slow")
+    embedder.block_on_call = 2  # 第二批开始前「卡住」
+    service = _service(env, lambda provider, model, dimensions: (
+        embedder if model == "fake-slow" else None))
+
+    first = service.start_build({"provider": "fake", "model": "fake-slow", "batch_size": 1})
+    worker = threading.Thread(target=service.run_job, args=(first["job_id"],))
+    worker.start()
+    assert embedder.entered.wait(10), "第一批应已完成、第二批卡住"
+
+    second = service.start_build({"provider": "fake", "model": "fake-slow", "batch_size": 2})
+    assert second["job_id"] != first["job_id"]
+    assert second["batch_size"] == 2
+    assert service.job(first["job_id"])["status"] == "canceled"
+    assert service.job(first["job_id"])["error_code"] == "canceled_by_new_build"
+
+    embedder.release.set()
+    worker.join(10)
+    assert not worker.is_alive()
+    # 旧线程收尾时看到 canceled：不得把它改写为 failed/ready，也不得把空间标 ready
+    assert service.job(first["job_id"])["status"] == "canceled"
+    assert _space_by_id(service, second["space_id"])["status"] != "ready"
+
+    done = service.run_job(second["job_id"])
+    assert done["status"] == "ready"
+    assert done["processed"] == done["total"] == 3
+    # 3 个 chunk 一共只嵌入了 3 条文本：前两条在旧作业完成，第三条由新作业补
+    assert embedder.text_count == 3
+    assert len(embedder.batches) == 3
+
+
+def test_concurrent_start_build_clicks_start_only_one_job(env):
+    """并发点两次「开始构建」（同参数）= 同一个作业，不重复启动。"""
+    results: list[dict] = []
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(2)
+
+    def click() -> None:
+        barrier.wait()
+        try:
+            results.append(env.service.start_build(
+                {"provider": "fake", "model": "fake-16", "batch_size": 2}))
+        except BaseException as exc:  # noqa: BLE001 — 断言里显式报出
+            errors.append(exc)
+
+    threads = [threading.Thread(target=click) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert errors == []
+    assert len(results) == 2
+    assert results[0]["job_id"] == results[1]["job_id"]
+    assert results[0]["space_id"] == results[1]["space_id"]
+
+    import psycopg
+
+    with psycopg.connect(env.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env.schema}", public')
+        active = conn.execute(
+            "SELECT count(*) FROM vector_space_jobs "
+            "WHERE space_id = %s AND status IN ('queued', 'running')",
+            (results[0]["space_id"],),
+        ).fetchone()[0]
+    assert active == 1
+    assert env.fake16.calls == 0, "登记作业本身不得触发 embedding"

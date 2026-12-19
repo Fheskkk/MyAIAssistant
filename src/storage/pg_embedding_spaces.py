@@ -5,13 +5,30 @@
 不完整的空间永远不会激活。旧空间只读保留，不自动删除，切回时只补
 缺失/变更 chunk（文本不一致 = 变更），复用既有向量。
 
-构建作业持久化在 vector_space_jobs（queued/running/ready/failed），同一空间
-同一时刻只允许一个构建/重试；重试从既有向量继续（差集重算）。embedding 文本
-只经注入的 embedder 外发；作业错误只记录异常类名，不记录正文/密钥/URL。
+构建作业持久化在 vector_space_jobs（queued/running/ready/failed/canceled），
+同一空间同一时刻只有一个构建在跑：
+
+- 同参数（同一空间 + 同一批大小）重复点击「开始构建」= 幂等，返回既有的
+  queued/running 作业，不重复启动；
+- 批大小变了 = 取代：旧作业落 ``canceled``（原因 ``superseded``），新作业带新
+  批大小排队；旧线程在下一批开始前看到取消即退出，已完成批的向量原样保留，
+  新作业按差集继续（不重复嵌入已入库片段）；
+- 有作业在跑时不会再启动第二个（进程内启动闸 + 每批复查作业状态）。
+
+embedding 文本只经注入的 embedder 外发；作业错误进 vector_space_jobs.error
+（``<code>（<中文标签>）``）与 error_code，不记录正文/密钥/URL。
+
+暂停（vector_space_pauses）：单批请求在客户端内有限重试（2 次、短退避）后仍
+失败，且失败属于渠道级（超时/鉴权/限流/5xx/额度/模型不存在）时，本服务把该
+空间连同其模型记为「已暂停」并落库：作业落 failed 并带分类原因，之后
+start_build / retry / switch / 构建线程一律不再向上游发请求（重启不丢，因为
+状态在 PG 里）。只有手动 ``probe()``（对模型发一条最小 embedding 请求）成功
+才解除暂停；失败则保持暂停并更新原因。
 
 本模块不 import knowledge 单元（避免环）：知识 chunk 读面由装配根注入
 （``knowledge_store.iter_chunks()``），embedding 协议为 ``embed(texts)`` +
-``model``/``dim`` 鸭子面。
+``model``/``dim`` 鸭子面；失败分类只读异常上的 ``error_code``/``pause``/
+``http_status``/``info`` 属性（llm.health 归一化面），不 import llm。
 """
 
 from __future__ import annotations
@@ -39,13 +56,20 @@ _SPACE_KEYS = (
 )
 _JOB_KEYS = (
     "job_id", "space_id", "status", "processed", "total", "batch_size", "error",
-    "created_at", "updated_at",
+    "created_at", "updated_at", "error_code",
+)
+_PAUSE_KEYS = (
+    "space_id", "provider", "model", "reason_code", "reason_label", "http_status",
+    "detail", "paused_at", "last_probe_at", "last_probe_ok",
 )
 REMOTE_EGRESS_NOTICE = (
     "构建或切换向量空间时，知识片段正文会发送到所绑定的远程 embedding 服务商；"
     "请确认文本外发符合你的隐私要求。"
 )
 _RERANK_KEY = "rerank"
+# 检测用的最小请求文本（一条、短、中性）：只验证「这个模型现在能不能出向量」，
+# 不掺业务内容。与 recall 索引器的探针同性质，但用途独立（手动检测）。
+PROBE_TEXT = "这是一条用于确认 embedding 模型可用的检测文本。"
 
 
 def _iso(value):
@@ -67,6 +91,66 @@ def _job_dict(row) -> dict:
     item["created_at"] = _iso(item.get("created_at"))
     item["updated_at"] = _iso(item.get("updated_at"))
     return item
+
+
+def _pause_dict(row) -> dict:
+    """暂停行 → 客户端视图（原因码 + 中文标签 + 时间；不含正文/密钥/URL）。"""
+    item = dict(zip(_PAUSE_KEYS, row))
+    item["http_status"] = int(item["http_status"]) if item.get("http_status") else None
+    item["paused_at"] = _iso(item.get("paused_at"))
+    item["last_probe_at"] = _iso(item.get("last_probe_at"))
+    item["last_probe_ok"] = item.get("last_probe_ok")
+    item["code"] = str(item.pop("reason_code") or "embedding_paused")
+    item["label"] = str(item.pop("reason_label") or "")
+    item["detail"] = str(item.pop("detail") or "")
+    item["since"] = item.pop("paused_at")
+    return item
+
+
+def _failure_detail(exc: BaseException) -> dict:
+    """异常 → 可落库的失败描述：渠道错误取归一化分类码/中文标签/HTTP 状态。
+
+    ``pause`` 只认 llm.health 归一化异常的 ``pause`` 属性（鉴权/额度/限流/超时/
+    5xx/模型不存在等渠道级失败）；回包校验失败（``EmbeddingResponseError`` 带
+    ``code`` 无 ``pause``）与其它异常不暂停，只把原因写进作业。
+    """
+    info = getattr(exc, "info", None)
+    code = getattr(exc, "error_code", None) or getattr(info, "error_code", None) \
+        or getattr(exc, "code", None)
+    label = str(getattr(info, "label", "") or "") if info is not None else ""
+    http_status = getattr(exc, "http_status", None)
+    if http_status is None and info is not None:
+        http_status = getattr(info, "http_status", None)
+    detail = str(getattr(info, "message", "") or "") if info is not None else ""
+    return {
+        "code": str(code or exc.__class__.__name__),
+        "label": label,
+        "http_status": http_status if isinstance(http_status, int) else None,
+        "pause": bool(getattr(exc, "pause", False)),
+        # 有没有走出分类（渠道错误才带 error_code/label）：非分类失败只记类名，
+        # 不把 "RuntimeError" 之类塞进 error_code 冒充错误码。
+        "classified": info is not None or getattr(exc, "error_code", None) is not None,
+        "detail": detail[:300],
+    }
+
+
+def _error_text(detail: dict) -> str:
+    """作业 error 文案：``<code>（<中文标签>）``；没有标签时只留 code。"""
+    code = str(detail.get("code") or "unknown_error")
+    label = str(detail.get("label") or "").strip()
+    return f"{code}（{label}）" if label else code
+
+
+class _JobCanceled(Exception):
+    """作业已被更新的构建取代（superseded）：不再写状态、不再请求上游。"""
+
+
+class _SpacePaused(Exception):
+    """空间处于「已暂停」：本次构建停止，不向上游发请求；原因随异常携带。"""
+
+    def __init__(self, pause: dict) -> None:
+        super().__init__(str((pause or {}).get("code") or "embedding_paused"))
+        self.pause = dict(pause or {})
 
 
 def read_rerank_enabled(dsn: str, schema: str = "public") -> bool:
@@ -96,7 +180,7 @@ class EmbeddingSpaceService:
     """向量空间管理面（构建/切换/作业/精排设置）；线程内单作业、进程内锁。"""
 
     def __init__(self, dsn: str, *, schema: str = "public", knowledge_store,
-                 embedder=None, embedder_factory=None, batch_size: int = 64,
+                 embedder=None, embedder_factory=None, batch_size: int = 1,
                  background: bool = True, rerank_status_fn=None) -> None:
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
@@ -114,6 +198,9 @@ class EmbeddingSpaceService:
         self._stores_guard = threading.Lock()
         self._space_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        # 启动决策闸（只护「查在跑 + 取消 + 插入作业」这三步，毫秒级，绝不在
+        # 持有时发上游请求）：并发点击「开始构建」不会各插一条作业。
+        self._start_guard = threading.Lock()
         apply_migrations(dsn, schema)
 
     # ------------------------------------------------------------------ 连接
@@ -139,6 +226,86 @@ class EmbeddingSpaceService:
                 "SELECT domain FROM vector_spaces WHERE space_id = %s", (space_id,),
             ).fetchone()
         return str(row[0]) if row is not None else None
+
+    # ------------------------------------------------------------------ 暂停（持久化）
+
+    def _pause_row(self, space_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT {', '.join(_PAUSE_KEYS)} FROM vector_space_pauses "
+                "WHERE space_id = %s",
+                (str(space_id),),
+            ).fetchone()
+        return _pause_dict(row) if row is not None else None
+
+    def pause(self, space_id: str) -> dict | None:
+        """该空间当前的暂停状态（无 = None）。"""
+        return self._pause_row(str(space_id))
+
+    def pause_for_model(self, provider: str, model: str) -> dict | None:
+        """按模型找暂停状态：维度探测之前也要先拦住（探测本身就是一次上游请求）。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT {', '.join(_PAUSE_KEYS)} FROM vector_space_pauses "
+                "WHERE provider = %s AND model = %s ORDER BY paused_at DESC LIMIT 1",
+                (str(provider or ""), str(model or "")),
+            ).fetchone()
+        return _pause_dict(row) if row is not None else None
+
+    def active_pause(self) -> dict | None:
+        """知识域当前 active 空间的暂停状态（上传钩子/启动补嵌/逐库重建的闸）。
+
+        active 空间缺席、读失败一律返回 None：闸只用于「已知暂停」这一确定事实，
+        不把读取失败伪造成暂停（否则会静默停掉补嵌）。
+        """
+        try:
+            active = self.active_space()
+        except Exception:  # noqa: BLE001 — 读失败不当成暂停
+            return None
+        if not active:
+            return None
+        return self._pause_row(str(active["space_id"]))
+
+    def _record_pause(self, space: dict, detail: dict, *, probe: bool = False) -> dict:
+        """落暂停：原因码/标签/HTTP 状态/安全摘要；probe=True 时同时记检测结果。"""
+        space_id = str(space["space_id"])
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO vector_space_pauses(
+                    space_id, provider, model, reason_code, reason_label,
+                    http_status, detail, paused_at, last_probe_at, last_probe_ok
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, now(),
+                    CASE WHEN %s::boolean THEN now() ELSE NULL END,
+                    CASE WHEN %s::boolean THEN false ELSE NULL END
+                )
+                ON CONFLICT (space_id) DO UPDATE SET
+                    provider = EXCLUDED.provider,
+                    model = EXCLUDED.model,
+                    reason_code = EXCLUDED.reason_code,
+                    reason_label = EXCLUDED.reason_label,
+                    http_status = EXCLUDED.http_status,
+                    detail = EXCLUDED.detail,
+                    paused_at = now(),
+                    last_probe_at = EXCLUDED.last_probe_at,
+                    last_probe_ok = EXCLUDED.last_probe_ok
+                """,
+                (space_id, str(space.get("provider") or "unknown"),
+                 str(space["model"]), str(detail.get("code") or "upstream_error"),
+                 str(detail.get("label") or ""), detail.get("http_status"),
+                 str(detail.get("detail") or "")[:300], bool(probe), bool(probe)),
+            )
+        logger.warning(
+            "向量空间已暂停（不再自动请求上游）：space={} model={} 原因={}",
+            space_id, space.get("model"), _error_text(detail),
+        )
+        return self._pause_row(space_id) or {}
+
+    def _clear_pause(self, space_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM vector_space_pauses WHERE space_id = %s", (str(space_id),))
 
     # ------------------------------------------------------------------ 读面
 
@@ -168,12 +335,18 @@ class EmbeddingSpaceService:
                 ORDER BY space_id, created_at DESC, job_id DESC
                 """
             ).fetchall()
+            pauses = conn.execute(
+                f"SELECT {', '.join(_PAUSE_KEYS)} FROM vector_space_pauses"
+            ).fetchall()
         by_space = {_job_dict(row)["space_id"]: _job_dict(row) for row in jobs}
+        pause_by_space = {item["space_id"]: item for item in map(_pause_dict, pauses)}
         spaces = []
         for row in rows:
             item = _space_dict(row)
             item["chunks"] = int(counts.get(item["space_id"], 0))
             item["job"] = by_space.get(item["space_id"])
+            # 已暂停 = 停止自动重试，等待手动「检测」（前端据此禁用开始构建并显示原因）
+            item["pause"] = pause_by_space.get(item["space_id"])
             spaces.append(item)
         active = next(
             (item for item in spaces if item["status"] == "active"), None,
@@ -190,6 +363,8 @@ class EmbeddingSpaceService:
         if item is None:
             raise KeyError(job_id)
         item["space"] = load_space(self.dsn, schema=self.schema, space_id=item["space_id"])
+        # 暂停状态随作业一起给出：客户端不必再拉一次空间清单就能显示原因
+        item["pause"] = self._pause_row(item["space_id"])
         return item
 
     def _load_job(self, job_id: str) -> dict | None:
@@ -308,6 +483,12 @@ class EmbeddingSpaceService:
     # ------------------------------------------------------------------ 构建
 
     def start_build(self, payload: dict | None) -> dict:
+        """登记并启动构建作业；返回作业 + 空间。
+
+        ``batch_size`` 只影响这一个作业（不参与空间身份）：同参数重复点击 = 幂等
+        （返回既有在跑作业），参数变了 = 取消旧作业、新作业从已完成进度继续。
+        该模型/空间已暂停时直接拒绝（``embedding_paused``），一次上游请求都不发。
+        """
         payload = dict(payload or {})
         model = str(payload.get("model") or "").strip()
         if not model:
@@ -315,6 +496,9 @@ class EmbeddingSpaceService:
         provider = str(payload.get("provider") or "").strip()
         if not provider:
             provider = str(getattr(self.embedder, "provider", "") or "unknown")
+        # 暂停检查在维度探测之前：探测本身就是一次真实 embedding 请求。
+        if self.pause_for_model(provider, model) is not None:
+            raise ValueError("embedding_paused")
         dimensions = payload.get("dimensions")
         if dimensions is None:
             # 维度随模型固定：构建面自动探测，不再由用户选择/传入。
@@ -324,6 +508,9 @@ class EmbeddingSpaceService:
             try:
                 dimensions = self._probe_dimensions(client)
             except Exception as exc:  # noqa: BLE001 — 探测失败 = 维度未知，拒绝构建
+                # 维度未知时还没有空间身份（space_id 由 dimensions 派生），暂停
+                # 没有可挂靠的行，也无法用 .../probe 解除；因此这里只报错不落暂停
+                # （用户每次点击才会发这一次探测，不是后台自动重试）。
                 raise ValueError("dimensions_unavailable") from exc
         if isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions <= 0:
             raise ValueError("invalid_dimensions")
@@ -344,25 +531,50 @@ class EmbeddingSpaceService:
             raise ValueError("space_archived")
         if self._resolve_embedder({**space.__dict__, "space_id": space_id}) is None:
             raise ValueError("embedder_unavailable")
-        running = self._running_job(space_id)
-        if running is not None:
-            raise ValueError("job_running")
+        if self._pause_row(space_id) is not None:
+            raise ValueError("embedding_paused")
 
-        self._ensure_space_row(space, existing)
-        job_id = "vsj_" + uuid.uuid4().hex
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO vector_space_jobs(
-                    job_id, space_id, status, processed, total, batch_size
-                ) VALUES (%s, %s, 'queued', 0, 0, %s)
-                """,
-                (job_id, space_id, int(batch_size)),
-            )
+        with self._start_guard:
+            running = self._running_job(space_id)
+            if running is not None:
+                job = self._load_job(running)
+                if job is not None and int(job["batch_size"]) == int(batch_size):
+                    # 幂等：同空间同批大小的重复点击（含并发点击）不重复启动
+                    item = self.job(running)
+                    item["space"] = load_space(
+                        self.dsn, schema=self.schema, space_id=space_id)
+                    return item
+                # 批大小变了（或旧作业参数不同）：安全取代——旧作业落 canceled，
+                # 其在飞批次结束后看到状态即退出；已入库的向量保留给新作业复用。
+                self._cancel_running_jobs(space_id, reason="已被新的构建取代")
+
+            self._ensure_space_row(space, existing)
+            job_id = "vsj_" + uuid.uuid4().hex
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO vector_space_jobs(
+                        job_id, space_id, status, processed, total, batch_size
+                    ) VALUES (%s, %s, 'queued', 0, 0, %s)
+                    """,
+                    (job_id, space_id, int(batch_size)),
+                )
         self._spawn(job_id)
         item = self.job(job_id)
         item["space"] = load_space(self.dsn, schema=self.schema, space_id=space_id)
         return item
+
+    def _cancel_running_jobs(self, space_id: str, *, reason: str) -> int:
+        """把该空间在排队/在跑的作业落 canceled（不删向量、不动空间状态）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "UPDATE vector_space_jobs SET status = 'canceled', error = %s, "
+                "error_code = 'canceled_by_new_build', updated_at = now() "
+                "WHERE space_id = %s AND status IN ('queued', 'running') "
+                "RETURNING job_id",
+                (str(reason), str(space_id)),
+            ).fetchall()
+        return len(rows)
 
     def _ensure_space_row(self, space: VectorSpace, existing: dict | None) -> None:
         if existing is None:
@@ -420,16 +632,17 @@ class EmbeddingSpaceService:
         job = self._load_job(str(job_id))
         if job is None:
             raise KeyError(job_id)
-        if job["status"] == "ready":
+        if job["status"] in ("ready", "canceled"):
             return self.job(job_id)
         space_id = job["space_id"]
         with self._space_lock(space_id):
             job = self._load_job(str(job_id))
             if job is None:
                 raise KeyError(job_id)
-            if job["status"] == "ready":
+            # 排队期间被新构建取代：不改成 running，也不动空间状态
+            if job["status"] in ("ready", "canceled"):
                 return self.job(job_id)
-            self._update_job(job_id, status="running", error=None)
+            self._update_job(job_id, status="running", error=None, error_code=None)
             space = load_space(self.dsn, schema=self.schema, space_id=space_id)
             if space is None:
                 return self._fail_job(job_id, space_id, "space_missing")
@@ -439,10 +652,25 @@ class EmbeddingSpaceService:
                 self._set_status(space_id, "building")
             try:
                 return self._run_build(job_id, space)
+            except _JobCanceled:
+                return self.job(job_id)  # 已被新构建取代：保持 canceled，不写 failed
+            except _SpacePaused as exc:
+                return self._fail_paused_job(
+                    job_id, space_id, exc.pause,
+                    keep_active=space["status"] == "active",
+                )
             except Exception as exc:  # noqa: BLE001 — 作业失败可重试（不激活）
+                detail = _failure_detail(exc)
+                if detail["pause"]:
+                    pause = self._record_pause(space, detail)
+                    return self._fail_paused_job(
+                        job_id, space_id, pause,
+                        keep_active=space["status"] == "active",
+                    )
                 return self._fail_job(
                     job_id, space_id, exc.__class__.__name__,
                     keep_active=space["status"] == "active",
+                    error_code=str(detail["code"]) if detail["classified"] else None,
                 )
 
     def _run_build(self, job_id: str, space: dict) -> dict:
@@ -451,6 +679,9 @@ class EmbeddingSpaceService:
         embedder = self._resolve_embedder(space)
         if embedder is None:
             return self._fail_job(job_id, space_id, "embedder_unavailable")
+        pause = self._pause_row(space_id)
+        if pause is not None:
+            raise _SpacePaused(pause)
 
         # 先读已有向量，再取 chunk 快照：清理（existing - expected）只会碰「取快照
         # 之前就在库」的向量。快照之后才写入的向量（上传钩子的 reindex、仍绑定本
@@ -476,8 +707,17 @@ class EmbeddingSpaceService:
             store = self.vector_store(space_id, embedder=embedder)
             batch_size = max(1, int(self._load_job(job_id)["batch_size"]))
             for start in range(0, len(missing), batch_size):
+                # 每批开始前的一次复查：被新构建取代（canceled）或已暂停都在这里停手，
+                # 不会再有第二批请求发往上游。
+                self._check_before_batch(job_id, space_id)
                 batch = missing[start:start + batch_size]
-                vectors = embedder.embed([str(row["text"]) for _key, row in batch])
+                try:
+                    vectors = embedder.embed([str(row["text"]) for _key, row in batch])
+                except Exception as exc:  # noqa: BLE001 — 渠道级失败 = 暂停，其余照常上抛
+                    detail = _failure_detail(exc)
+                    if detail["pause"]:
+                        raise _SpacePaused(self._record_pause(space, detail)) from exc
+                    raise
                 if len(vectors) != len(batch):
                     raise RuntimeError("embedding_count_mismatch")
                 chunks = [
@@ -487,6 +727,9 @@ class EmbeddingSpaceService:
                 processed += len(batch)
                 self._update_job(job_id, processed=processed)
 
+        # 最后一批之后、把空间标 ready 之前再确认一次：被取代的旧作业不得把空间
+        # 状态改成 ready（新作业还在跑）。
+        self._check_before_batch(job_id, space_id)
         if not self._validate_space(space_id, dims, expected):
             return self._fail_job(job_id, space_id, "validation_failed")
 
@@ -553,10 +796,31 @@ class EmbeddingSpaceService:
                 params,
             )
 
+    def _check_before_batch(self, job_id: str, space_id: str) -> None:
+        """批间复查（一次查询）：作业仍须是 running 且空间未暂停，否则立刻停手。
+
+        取消（被新构建取代）与暂停都必须在「下一批请求之前」生效——这是
+        「暂停后不发请求 / 不出现两个构建抢上游」的落点。
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT j.status, p.space_id
+                FROM vector_space_jobs j
+                LEFT JOIN vector_space_pauses p ON p.space_id = j.space_id
+                WHERE j.job_id = %s
+                """,
+                (str(job_id),),
+            ).fetchone()
+        if row is None or str(row[0]) != "running":
+            raise _JobCanceled(str(job_id))
+        if row[1] is not None:
+            raise _SpacePaused(self._pause_row(space_id) or {"code": "embedding_paused"})
+
     def _fail_job(self, job_id: str, space_id: str, error: str, *,
-                  keep_active: bool = False) -> dict:
+                  keep_active: bool = False, error_code: str | None = None) -> dict:
         """失败落 failed；building 空间同步置 failed（active 保持原状态）。"""
-        self._update_job(job_id, status="failed", error=str(error))
+        self._update_job(job_id, status="failed", error=str(error), error_code=error_code)
         if not keep_active:
             info = load_space(self.dsn, schema=self.schema, space_id=space_id)
             if info is not None and info["status"] != "archived":
@@ -564,6 +828,16 @@ class EmbeddingSpaceService:
         item = self.job(job_id)
         item["space"] = load_space(self.dsn, schema=self.schema, space_id=space_id)
         return item
+
+    def _fail_paused_job(self, job_id: str, space_id: str, pause: dict, *,
+                         keep_active: bool = False) -> dict:
+        """已暂停导致作业停下：error 写明分类原因，作业不可自动重试（retry 会拒绝）。"""
+        code = str((pause or {}).get("code") or "embedding_paused")
+        return self._fail_job(
+            job_id, space_id, _error_text({"code": code,
+                                           "label": (pause or {}).get("label")}),
+            keep_active=keep_active, error_code=code,
+        )
 
     def retry(self, job_id: str) -> dict:
         job = self._load_job(str(job_id))
@@ -577,10 +851,13 @@ class EmbeddingSpaceService:
         info = load_space(self.dsn, schema=self.schema, space_id=job["space_id"])
         if info is not None and info["status"] == "archived":
             raise ValueError("space_archived")
+        # 暂停期间拒绝重试：先手动「检测」通过（POST .../probe），否则又会打上游
+        if self._pause_row(str(job["space_id"])) is not None:
+            raise ValueError("embedding_paused")
         with self._connect() as conn:
             conn.execute(
                 "UPDATE vector_space_jobs SET status = 'queued', error = NULL, "
-                "updated_at = now() WHERE job_id = %s",
+                "error_code = NULL, updated_at = now() WHERE job_id = %s",
                 (job_id,),
             )
         self._spawn(str(job_id))
@@ -618,6 +895,9 @@ class EmbeddingSpaceService:
         embedded = 0
         previous_status = target["status"]
         if missing:
+            # 暂停期间不补齐：切换本身也会向上游发请求，先要人工「检测」通过
+            if self._pause_row(space_id) is not None:
+                raise ValueError("embedding_paused")
             embedder = self._resolve_embedder(target)
             if embedder is None:
                 raise ValueError("embedder_unavailable")
@@ -625,6 +905,10 @@ class EmbeddingSpaceService:
             try:
                 store = self.vector_store(space_id, embedder=embedder)
                 for start in range(0, len(missing), self.batch_size):
+                    # 补齐途中被标暂停（例如另一条构建失败）：立即停手
+                    pause = self._pause_row(space_id)
+                    if pause is not None:
+                        raise _SpacePaused(pause)
                     batch = missing[start:start + self.batch_size]
                     vectors = embedder.embed(
                         [str(row["text"]) for _key, row in batch]
@@ -638,8 +922,15 @@ class EmbeddingSpaceService:
                     embedded += len(batch)
                 if not self._validate_space(space_id, dims, expected):
                     raise RuntimeError("validation_failed")
+            except _SpacePaused as exc:  # 暂停期间不补嵌：还原状态，绝不激活
+                self._set_status(space_id, previous_status)
+                raise ValueError("embedding_paused") from exc
             except Exception as exc:  # noqa: BLE001 — 失败还原状态，绝不激活
                 self._set_status(space_id, previous_status)
+                detail = _failure_detail(exc)
+                if detail["pause"]:
+                    self._record_pause(target, detail)
+                    raise ValueError("embedding_paused") from exc
                 raise RuntimeError("switch_failed") from exc
 
         # 目标空间可能是在上次归档之后，才有文档被删除或在同版本下收缩 chunk 数：
@@ -669,6 +960,73 @@ class EmbeddingSpaceService:
                 )
         item = load_space(self.dsn, schema=self.schema, space_id=space_id)
         return {"active_space_id": space_id, "space": item, "embedded": embedded}
+
+    # ------------------------------------------------------------------ 手动检测
+
+    def probe(self, space_id: str) -> dict:
+        """对空间绑定的模型发一条最小 embedding 请求（手动「检测」）。
+
+        - 成功：解除该空间的暂停（返回 ``ok=True``、``resumed`` 表示此前确在暂停），
+          之后用户可以继续「开始构建 / 重试 / 切换」；
+        - 失败：保持暂停并把原因更新为这次失败（超时/鉴权/限流等分类），
+          返回 ``ok=False`` 与原因，不抛业务异常（检测结果不是服务端故障）。
+
+        检测请求走 ``retry_session``：暂停/冷却期间也要真的发这一次，否则
+        「检测」永远不可能通过。除这一条探针外不再发任何请求。
+        """
+        space_id = str(space_id)
+        space = load_space(self.dsn, schema=self.schema, space_id=space_id)
+        if space is None or self._space_domain(space_id) != "knowledge":
+            raise KeyError(space_id)
+        if int(space["dimensions"]) <= 0:
+            raise ValueError("invalid_dimensions")
+        paused_before = self._pause_row(space_id) is not None
+        client = self._resolve_embedder(space)
+        if client is None:
+            detail = {"code": "embedder_unavailable", "label": "模型不可用",
+                      "http_status": None,
+                      "detail": "该空间绑定的 embedding 模型当前无法装配"}
+            return self._probe_result(space, False, None, detail, paused_before)
+        try:
+            from src.llm import health as llm_health  # 局部导入：仅为绕过冷却窗口
+
+            with llm_health.retry_session():
+                vectors = client.embed([PROBE_TEXT])
+        except Exception as exc:  # noqa: BLE001 — 检测失败是结果，不是服务端故障
+            detail = _failure_detail(exc)
+            detail["pause"] = True  # 检测失败一律保持/进入暂停
+            return self._probe_result(space, False, None, detail, paused_before)
+        dims = len(vectors[0]) if vectors and vectors[0] else 0
+        if dims <= 0 or dims != int(space["dimensions"]):
+            detail = {"code": "embedding_dimension_mismatch", "label": "维度与空间不一致",
+                      "http_status": None,
+                      "detail": f"空间 {space['dimensions']} 维，模型本次返回 {dims} 维"}
+            return self._probe_result(space, False, dims, detail, paused_before)
+        self._clear_pause(space_id)
+        logger.info("向量空间检测通过，已解除暂停：space={} model={}",
+                    space_id, space.get("model"))
+        return self._probe_result(space, True, dims, None, paused_before)
+
+    def _probe_result(self, space: dict, ok: bool, dims: int | None,
+                      detail: dict | None, paused_before: bool) -> dict:
+        space_id = str(space["space_id"])
+        pause = None
+        if detail is not None:
+            pause = self._record_pause(space, detail, probe=True)
+        latest = load_space(self.dsn, schema=self.schema, space_id=space_id) or space
+        return {
+            "space_id": space_id,
+            "ok": bool(ok),
+            "dimensions": dims,
+            "resumed": bool(ok and paused_before),
+            "pause": pause,
+            "reason": None if ok else {
+                "code": str((detail or {}).get("code") or "embedding_probe_failed"),
+                "label": str((detail or {}).get("label") or ""),
+                "detail": str((detail or {}).get("detail") or ""),
+            },
+            "space": latest,
+        }
 
     # ------------------------------------------------------------------ 精排设置
 

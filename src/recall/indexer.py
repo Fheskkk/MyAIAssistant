@@ -36,7 +36,7 @@ from src.recall.chunking import split_message
 from src.recall.scope import visible_text
 from src.recall.types import ChunkRow, ConversationStore
 
-DEFAULT_EMBED_BATCH = 64  # embedder 没有 batch_size 属性时的单次请求条数
+DEFAULT_EMBED_BATCH = 1  # embedder 没有 batch_size 属性时的单次请求条数（出厂 1）
 # 确定性失败后用来确认服务仍接受请求的无害文本：实际内容以中文为主，探针也用一句中性的中文
 PROBE_TEXT = "这是一条用于确认向量服务可用的探针文本。"
 

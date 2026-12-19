@@ -34,7 +34,7 @@ class RetrievalConfig:
     rerank_candidates: int = 10      # 送精排的候选上限（融合序截断）
     rerank_oversample: int = 3       # 精排在场时每腿召回 k × 本值
     rerank_timeout: float = 8.0      # 精排墙钟护栏（秒）
-    embedding_batch_size: int = 64   # 单次 /embeddings 请求的文本条数上限
+    embedding_batch_size: int = 1    # 单次 /embeddings 请求的文本条数上限（出厂 1）
     # A8 知识零点击召回：只在未显式选库的轮、对已授权库做小 k 检索。
     # 默认关闭——关闭时行为与今天完全一致；未授权库永不检索。
     auto_recall: bool = False

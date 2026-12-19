@@ -91,6 +91,65 @@ def test_knowledge_embeddings_match_deprecated_memory_embedding_paths(tmp_path, 
         "space_id": "sp_1"}
 
 
+# ---------------------------------------------------------------- 手动检测（暂停 → 恢复）
+
+
+def test_probe_route_maps_success_failure_and_errors(tmp_path, monkeypatch):
+    adapter, client = _client(tmp_path, monkeypatch)
+
+    # 数据源缺席：新旧路径都 503
+    for path in ("/knowledge/embeddings/spaces/sp_1/probe",
+                 "/memory/embedding/spaces/sp_1/probe"):
+        response = client.post(path)
+        assert response.status_code == 503
+        assert response.json() == {"error": "embedding_spaces_unavailable"}
+
+    seen: list[str] = []
+
+    def probe(space_id: str) -> dict:
+        seen.append(space_id)
+        return {"space_id": space_id, "ok": True, "resumed": True, "pause": None}
+
+    adapter.embedding_probe_source = probe
+    for path in ("/knowledge/embeddings/spaces/sp_1/probe",
+                 "/memory/embedding/spaces/sp_1/probe"):
+        response = client.post(path)
+        assert response.status_code == 200, response.text
+        assert response.json()["ok"] is True
+        assert response.json()["resumed"] is True
+    assert seen == ["sp_1", "sp_1"], "新旧路径共用同一实现"
+
+    # 检测失败是结果（200 + ok=false + 原因），不是服务端故障
+    adapter.embedding_probe_source = lambda space_id: {
+        "space_id": space_id, "ok": False, "resumed": False,
+        "pause": {"code": "upstream_timeout", "label": "上游超时"},
+        "reason": {"code": "upstream_timeout", "label": "上游超时"},
+    }
+    failed = client.post("/knowledge/embeddings/spaces/sp_1/probe")
+    assert failed.status_code == 200
+    assert failed.json()["ok"] is False
+    assert failed.json()["reason"]["code"] == "upstream_timeout"
+
+    # 空间不存在 → 404；参数非法 → 400；其它异常 → 503
+    def missing(space_id: str) -> dict:
+        raise KeyError(space_id)
+
+    adapter.embedding_probe_source = missing
+    assert client.post("/knowledge/embeddings/spaces/nope/probe").status_code == 404
+
+    def invalid(space_id: str) -> dict:
+        raise ValueError("invalid_space")
+
+    adapter.embedding_probe_source = invalid
+    assert client.post("/knowledge/embeddings/spaces/sp_1/probe").status_code == 400
+
+    def broken(space_id: str) -> dict:
+        raise RuntimeError("pg down")
+
+    adapter.embedding_probe_source = broken
+    assert client.post("/knowledge/embeddings/spaces/sp_1/probe").status_code == 503
+
+
 # ---------------------------------------------------------------- OpenAPI 标记
 
 
@@ -105,6 +164,7 @@ def test_only_legacy_paths_are_marked_deprecated(tmp_path, monkeypatch):
         ("/memory/embedding/jobs/{job_id}", "get"),
         ("/memory/embedding/spaces/{space_id}/switch", "post"),
         ("/memory/embedding/jobs/{job_id}/retry", "post"),
+        ("/memory/embedding/spaces/{space_id}/probe", "post"),
     ]
     for path, method in legacy_ops:
         assert paths[path][method].get("deprecated") is True, (path, method)
@@ -116,6 +176,7 @@ def test_only_legacy_paths_are_marked_deprecated(tmp_path, monkeypatch):
         ("/knowledge/embeddings/jobs/{job_id}", "get"),
         ("/knowledge/embeddings/spaces/{space_id}/switch", "post"),
         ("/knowledge/embeddings/jobs/{job_id}/retry", "post"),
+        ("/knowledge/embeddings/spaces/{space_id}/probe", "post"),
     ]
     for path, method in canonical_ops:
         assert not paths[path][method].get("deprecated"), (path, method)

@@ -220,11 +220,13 @@
 | GET | `/knowledge/embeddings/jobs/{job_id}` | `knowledge_embedding_job` |
 | POST | `/knowledge/embeddings/spaces/{space_id}/switch` | `knowledge_embedding_switch` |
 | POST | `/knowledge/embeddings/jobs/{job_id}/retry` | `knowledge_embedding_retry` |
+| POST | `/knowledge/embeddings/spaces/{space_id}/probe` | `knowledge_embedding_probe` |
 | GET | `/memory/embedding/spaces`（deprecated） | `embedding_spaces` |
 | POST | `/memory/embedding/spaces`（deprecated） | `embedding_build` |
 | GET | `/memory/embedding/jobs/{job_id}`（deprecated） | `embedding_job` |
 | POST | `/memory/embedding/spaces/{space_id}/switch`（deprecated） | `embedding_switch` |
 | POST | `/memory/embedding/jobs/{job_id}/retry`（deprecated） | `embedding_retry` |
+| POST | `/memory/embedding/spaces/{space_id}/probe`（deprecated） | `embedding_probe` |
 | GET | `/config/rerank` | `rerank_status` |
 | PUT | `/config/rerank` | `rerank_update` |
 | POST | `/memory/sensitive/preview`（内部诊断） | `preview` |

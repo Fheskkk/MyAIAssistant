@@ -69,6 +69,9 @@ _TABLES = (
     "knowledge_gallery_items",
     "knowledge_gallery_item_tags",
     "vector_space_jobs",
+    # 构建暂停状态（migrations/016）：纯运行状态，但必须随库一起备份/恢复，
+    # 否则恢复到新机后「已暂停」会丢失、后台又去打上游。
+    "vector_space_pauses",
     "retrieval_settings",
     "agent_runs",
     "background_tasks",

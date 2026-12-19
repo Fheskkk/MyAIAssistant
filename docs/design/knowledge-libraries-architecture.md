@@ -134,14 +134,47 @@
 
 | 方法 路径 | 请求 | 响应 | 错误码 |
 |---|---|---|---|
-| `GET /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | — | `{spaces:[…], active, …}`（`EmbeddingSpaceService.list_spaces`） | 503 |
-| `POST /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | `{model, provider?, dimensions?, batch_size?, metric?, normalization?, preprocess_version?}` | 作业 + 空间 | 400 `invalid_model`/`embedder_unavailable`/`dimensions_unavailable`/`invalid_dimensions`/`invalid_batch_size`/`space_archived`/`job_running`/`space_identity_mismatch`；503 |
-| `GET /knowledge/embeddings/jobs/{job_id}`（旧 `/memory/embedding/jobs/{job_id}`） | — | 作业状态 | 404；503 |
-| `POST /knowledge/embeddings/spaces/{space_id}/switch`（旧 `/memory/embedding/spaces/{space_id}/switch`） | — | 切换结果 | 404；400；503 |
-| `POST /knowledge/embeddings/jobs/{job_id}/retry`（旧 `/memory/embedding/jobs/{job_id}/retry`） | — | 作业 | 404；400；503 |
+| `GET /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | — | `{spaces:[…], active, …}`（`EmbeddingSpaceService.list_spaces`）；每个空间带 `pause`（无暂停 = `null`） | 503 |
+| `POST /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | `{model, provider?, dimensions?, batch_size?, metric?, normalization?, preprocess_version?}` | 作业 + 空间（含 `batch_size`/`error_code`/`pause`） | 400 `invalid_model`/`embedder_unavailable`/`dimensions_unavailable`/`invalid_dimensions`/`invalid_batch_size`/`space_archived`/`space_identity_mismatch`/`embedding_paused`；503 |
+| `GET /knowledge/embeddings/jobs/{job_id}`（旧 `/memory/embedding/jobs/{job_id}`） | — | 作业状态（含 `error_code`、`pause`） | 404；503 |
+| `POST /knowledge/embeddings/spaces/{space_id}/switch`（旧 `/memory/embedding/spaces/{space_id}/switch`） | — | 切换结果 | 404；400（含 `embedding_paused`）；503 |
+| `POST /knowledge/embeddings/jobs/{job_id}/retry`（旧 `/memory/embedding/jobs/{job_id}/retry`） | — | 作业 | 404；400（含 `embedding_paused`）；503 |
+| `POST /knowledge/embeddings/spaces/{space_id}/probe`（旧 `/memory/embedding/spaces/{space_id}/probe`） | — | `{space_id, ok, dimensions, resumed, pause, reason, space}`；检测失败仍是 200 + `ok=false` | 404；400；503 |
 | `GET/PUT /config/rerank` | `{enabled}` | 开关视图 | 400；503 |
 
-证据：[_quality_admin.py:54-137](file:///workspace/MyAIAssistant-f3giek6p/src/adapters/web/_quality_admin.py#L54-L137)、[pg_embedding_spaces.py:310-365](file:///workspace/MyAIAssistant-f3giek6p/src/storage/pg_embedding_spaces.py#L310-L365)。
+证据：[_quality_admin.py:54-190](file:///workspace/MyAIAssistant-f3giek6p/src/adapters/web/_quality_admin.py#L54-L190)、[pg_embedding_spaces.py:310-365](file:///workspace/MyAIAssistant-f3giek6p/src/storage/pg_embedding_spaces.py#L310-L365)。
+
+**三个构建输入的含义（前端标签用）**
+
+| 字段 | 界面含义 | 后端作用 | 是否参与空间身份 |
+|---|---|---|---|
+| `provider` | 渠道（截图里显示为 `zero_embedding` 的下拉） | 在模型配置里解析该模型的 `base_url` 与密钥；不是空间名字，也没有用户可编辑的「空间名称」 | 是 |
+| `model` | embedding 模型（如 `bge-large-zh-v1.5`） | 决定向量语义与维度 | 是 |
+| `batch_size` | 批大小（截图里没有标签的数字框） | **仅本次作业**每批送几条文本；写入 `vector_space_jobs.batch_size`，不改变空间身份 | 否 |
+| `dimensions` | （界面已不提供） | 不传 = 自动探测：客户端已观测过维度就直接用，否则对模型发**一次**真实 embedding 请求取返回长度 | 是 |
+
+`batch_size` 出厂默认 **1**（`EMBEDDING_BATCH_SIZE` / `RetrievalConfig.embedding_batch_size` /
+`memory.yaml` / `vector_space_jobs.batch_size` 列默认值同值）。批大小只影响「单次请求条数」，
+不影响正确性；调大减少请求数、提高吞吐，但单批失败会一次损失更多片段、卡死时单次等待更长。
+
+**暂停 / 检测 / 并发（构建语义）**
+
+1. 单批请求在客户端内**有限重试**：总尝试次数封顶 3（1 次首发 + 2 次重试），退避 0.25s 起、
+   封顶 2s（`llm/embedding.py`）。参考 OpenAI SDK 默认 2 次重试、LangChain `max_retries=2`。
+2. 用尽仍失败且失败属于渠道级（超时 `upstream_timeout`、鉴权 `authentication_failed`、
+   限流 `rate_limited`、5xx `upstream_unavailable`、额度/模型不存在等，`pause=true`）→
+   作业落 `failed`，`error` 形如 `upstream_timeout（上游超时）`，`error_code` 给分类码；
+   同时把该空间+模型写入 `vector_space_pauses`（**持久化，重启不丢**）。
+3. 暂停期间 `start_build` / `retry` / `switch` 一律 400 `embedding_paused`，构建线程在每批
+   开始前复查、立即停手；启动补嵌、上传钩子与逐库重建经检索器的暂停闸（`embedding_pause_gate`）跳过，
+   **不会在后台偷偷继续打上游**。
+4. 恢复只能手动：`POST .../spaces/{space_id}/probe` 对模型发一条最小 embedding 请求。
+   成功 → 删除暂停行（`resumed=true`）并允许继续构建；失败 → 保持暂停并更新原因与
+   `last_probe_at`/`last_probe_ok`。
+5. 批大小可在暂停/失败后改：新作业使用新 `batch_size`；同一空间同一时刻只有一个作业在跑
+   （进程内启动闸 + 每批复查状态）。同参数重复点击 = 幂等返回既有作业；参数变了 = 旧作业
+   落 `canceled`（`error_code=canceled_by_new_build`），新作业按差集继续，**已入库片段不重嵌**。
+   被取代的旧线程在飞批次会跑完（HTTP 请求不可中断），但不会再发下一批、也不会改写空间状态。
 
 ### 1.6 权限模型
 
