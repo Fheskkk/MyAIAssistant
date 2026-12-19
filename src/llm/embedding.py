@@ -15,6 +15,13 @@ config, "embedding")（单一工厂）。密钥只进 Authorization 头、只发
 embedding.timeout）> 出厂常量 EMBEDDING_TIMEOUT；显式 None = ValueError。
 embedding 无生成长度，max_tokens 不适用（请求体不带）。
 
+重试（有限、只在本批内）：单批请求遇到超时/网络/限流/5xx 时当场重试，
+总尝试次数封顶 EMBEDDING_MAX_ATTEMPTS（含首发），退避取 health.retry_delay
+（0.25s 起、封顶 2s）；鉴权/额度/模型不存在这类重试无益的失败也仍按同一
+上限尝试（短、有界），用尽后原样上抛。回包校验失败（EmbeddingResponseError、
+EmbeddingDimensionError）是确定性坏结果，一次都不重试。重试不再向"下次"
+蔓延：调用方（向量空间构建面）在尝试用尽后暂停该模型并停止自动重试。
+
 维度校验（规格「embedding 维度不一致」裁量）：同一客户端实例输出维度必须恒定——
 单次回包内条目维度不一致、或与本实例首次观测维度不同 = EmbeddingDimensionError
 （不归一化、不截断：维度变 = 换了模型，混入同一向量空间即污染，换维度需
@@ -28,6 +35,8 @@ index 非法、向量为空或含非数值）= EmbeddingResponseError：RuntimeE
 
 from __future__ import annotations
 
+import time
+
 import httpx
 
 from src.llm import dialects as _dialects
@@ -35,9 +44,13 @@ from src.llm import health as _health
 
 # 出厂预算（命名常量——R2：调用点禁裸数字覆盖）
 EMBEDDING_TIMEOUT = 30.0
-# 单请求批量上限（OpenAI 兼容端普遍接受数十至数千条；保守取 64，dashscope 兼容端
-# 文档上限更低时经构造参数下调——memory.yaml retrieval.embedding_batch_size）
-EMBEDDING_BATCH_SIZE = 64
+# 单请求批量上限（出厂默认 1 = 一条文本一次请求：上游/网关最容易卡死的是大包，
+# 小包让单次失败只损失一条，也便于把「哪条文本出问题」定位到片段。经构造参数
+# 覆盖——memory.yaml retrieval.embedding_batch_size，或构建作业的 batch_size）
+EMBEDDING_BATCH_SIZE = 1
+# 单批尝试次数上限（含首发）：2 次重试封顶，与 OpenAI SDK（默认 2 次重试）/
+# LangChain（max_retries 默认 2）同量级。用尽即失败，不在进程里无限重打上游。
+EMBEDDING_MAX_ATTEMPTS = 3
 
 _UNSET: object = globals().get("_UNSET", object())
 
@@ -57,6 +70,14 @@ class EmbeddingResponseError(RuntimeError):
     def __init__(self, message: str, *, code: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    """当场重试只针对归一化的渠道/传输失败（超时、网络、限流、5xx 等）。
+
+    回包校验失败（EmbeddingResponseError / EmbeddingDimensionError）与其它非渠道
+    异常都是同一输入的确定性结果，重试一次都不会变好，直接上抛。"""
+    return _health.is_channel_error(exc) and _health.is_retryable_failure(exc)
 
 
 class EmbeddingClient:
@@ -82,8 +103,10 @@ class EmbeddingClient:
         self.dialect = dialect
 
     def embed(self, texts) -> list[list[float]]:
-        """文本列表 → 向量列表（顺序与输入一致）；空输入 = []。HTTP/传输异常原样上抛
-        （处置权在检索面：向量腿降级）。"""
+        """文本列表 → 向量列表（顺序与输入一致）；空输入 = []。
+
+        每批请求按 ``EMBEDDING_MAX_ATTEMPTS`` 有限重试（超时/网络/限流/5xx，短退避）；
+        用尽后 HTTP/传输异常原样上抛（处置权在调用方：向量腿降级、构建面暂停该模型）。"""
         items = [str(t) for t in texts]
         if not items:
             return []
@@ -95,21 +118,51 @@ class EmbeddingClient:
         with httpx.Client(base_url=self._config.base_url, timeout=self._timeout, **extra) as client:
             for start in range(0, len(items), self.batch_size):
                 batch = items[start:start + self.batch_size]
-                try:
-                    response = client.post(
-                        "/embeddings", json={"model": self.model, "input": batch},
-                        headers=headers)
-                except httpx.TransportError as exc:
-                    raise _health.transport_error(
-                        exc, provider=provider, model=self.model) from exc
-                _health.check_response(response, provider=provider, model=self.model)
-                try:
-                    payload = response.json()
-                except ValueError as exc:  # JSONDecodeError 与编码错误都是 ValueError
-                    raise EmbeddingResponseError(
-                        "embedding 回包不是合法 JSON", code="invalid_upstream_response") from exc
-                out.extend(self._parse(payload, len(batch)))
+                out.extend(self._embed_batch(client, batch, provider, headers))
         return out
+
+    def _embed_batch(self, client, batch, provider, headers) -> list[list[float]]:
+        """单批有限重试：可重试失败当场退避重试，其余（含回包校验失败）立即上抛。"""
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                if attempt > 1:
+                    # 同一次逻辑调用的重试窗口：不被首次失败打开的渠道冷却短路
+                    with _health.retry_session():
+                        return self._post_batch(client, batch, provider, headers)
+                return self._post_batch(client, batch, provider, headers)
+            except Exception as exc:  # noqa: BLE001 — 只重试渠道/传输类，其余原样上抛
+                if attempt >= self._max_attempts(exc) or not _is_retryable(exc):
+                    raise
+                delay = _health.retry_delay(exc, attempt)
+                if delay > 0:
+                    time.sleep(delay)
+
+    @staticmethod
+    def _max_attempts(exc: BaseException) -> int:
+        """本次失败允许的总尝试次数：渠道错误取自身预算，封顶出厂上限。"""
+        if not _health.is_channel_error(exc):
+            return 1
+        return min(EMBEDDING_MAX_ATTEMPTS,
+                   _health.retry_budget(exc, default=EMBEDDING_MAX_ATTEMPTS))
+
+    def _post_batch(self, client, batch, provider, headers) -> list[list[float]]:
+        """一次 HTTP 尝试：传输失败归一化上抛，非 2xx 分类上抛，回包校验后返回向量。"""
+        try:
+            response = client.post(
+                "/embeddings", json={"model": self.model, "input": batch},
+                headers=headers)
+        except httpx.TransportError as exc:
+            raise _health.transport_error(
+                exc, provider=provider, model=self.model) from exc
+        _health.check_response(response, provider=provider, model=self.model)
+        try:
+            payload = response.json()
+        except ValueError as exc:  # JSONDecodeError 与编码错误都是 ValueError
+            raise EmbeddingResponseError(
+                "embedding 回包不是合法 JSON", code="invalid_upstream_response") from exc
+        return self._parse(payload, len(batch))
 
     def _parse(self, payload, expected: int) -> list[list[float]]:
         data = payload.get("data") if isinstance(payload, dict) else None

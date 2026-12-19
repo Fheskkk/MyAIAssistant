@@ -168,7 +168,8 @@ def _build_profile(skin_id: str, raw: object) -> SkinProfile:
 
 def _merge_overlay(base: dict, overlay: dict) -> dict:
     """覆盖层合并（叠加不是替换面）：enabled/active_skin 标量 local 在场才
-    覆盖；lexicon 按族拼接去重（本机扩词不丢出厂词）。"""
+    覆盖；lexicon 按族拼接去重（本机扩词不丢出厂词）；default_avatar 子块
+    逐键合并（本机只改下载地址/开关时不丢出厂许可与来源信息）。"""
     merged = dict(base)
     for key in ("enabled", "active_skin"):
         if key in overlay:
@@ -181,6 +182,12 @@ def _merge_overlay(base: dict, overlay: dict) -> dict:
         seen = lex.get(family, [])
         lex[family] = seen + [w for w in words if w not in seen]
     merged["lexicon"] = lex
+    base_default = merged.get("default_avatar")
+    overlay_default = overlay.get("default_avatar")
+    if isinstance(base_default, dict) and isinstance(overlay_default, dict):
+        merged["default_avatar"] = {**base_default, **overlay_default}
+    elif overlay_default is not None:
+        merged["default_avatar"] = overlay_default
     return merged
 
 
@@ -222,7 +229,9 @@ def _resolve_paths(configs_dir: str | Path | None = None) -> tuple[Path, Path]:
 
 
 def _parse(raw: dict) -> dict:
-    """合并产物 → 全量配置 dict（enabled/active_skin/lexicon；其他键被忽略）。"""
+    """合并产物 → 全量配置 dict（enabled/active_skin/lexicon/default_avatar；
+    其他键被忽略）。default_avatar 保持原始子块，由 default_avatar.py 做字段
+    校验（装载层不把可选下载能力变成 companion 的硬依赖）。"""
     active_skin = str(raw.get("active_skin") or "")
     lexicon_raw = raw.get("lexicon") or {}
     lexicon: dict[str, list[str]] = {}
@@ -230,10 +239,12 @@ def _parse(raw: dict) -> dict:
         for family, words in lexicon_raw.items():
             if isinstance(words, list):
                 lexicon[str(family)] = [str(w) for w in words]
+    default_avatar = raw.get("default_avatar")
     return {
         "enabled": bool(raw.get("enabled", False)),
         "active_skin": active_skin,
         "lexicon": lexicon,
+        "default_avatar": default_avatar if isinstance(default_avatar, dict) else None,
     }
 
 

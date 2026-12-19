@@ -61,9 +61,9 @@ src/main.py（唯一装配根）
     缺席 = `/mcp/*` 503。
 - 仍保留的构造期本地缺省（单实例、按数据根构建、失败即声明式降级，不是跨单元
   运行时自装）：`asset_store`、`knowledge_store`、`diary_service`、
-  `accounting_service`、`brand_store`、`avatar_store`、`companion` 配置、
-  `api_token`、`static_dir`、`cors_origins`。`main` 在启动路径上显式注入/覆盖，
-  库级直接构造（测试、脚本）时按数据根降级。
+  `accounting_service`、`brand_store`、`avatar_store`、`default_avatar_service`、
+  `companion` 配置、`api_token`、`static_dir`、`cors_origins`。`main` 在启动路径上
+  显式注入/覆盖，库级直接构造（测试、脚本）时按数据根降级。
 
 ## 中间件与路由顺序
 

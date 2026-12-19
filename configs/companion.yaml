@@ -17,6 +17,57 @@ config_version: 1          # 配置格式版本（src/common/config_version；�
 enabled: false            # 出厂关闭——干净环境零影响（新增配置键带出厂默认值约定）
 active_skin: ""           # 当前选中的形象 id（avatars/<id>/ 的目录名）；空 = 未选形象
 
+# 初始形象（日和）首次启动后台下载。
+#
+# 下载源 = Live2D 官方样例数据直链（cubism.live2d.com），项目不在仓库中分发模型；
+# 运行时下载到本机 avatars/<id>/，只供当前用户使用。官方样例 ZIP 同时含
+# hiyori_pro / hiyori_free 两个顶层目录且没有 avatar.json，因此内置默认形象
+# 通过 archive_root + model_entry 选定单一顶层目录，并由程序按已知元数据生成
+# avatar.json（用户手动上传 ZIP 的严格校验不受影响）。
+#
+# 许可事实（服务端只陈述，不构成法律意见）：
+#   - 使用需同意 Live2D《Free Material License Agreement》与
+#     《Live2D Cubism Sample Data Terms of Use》；
+#   - 普通用户/小规模企业（年销售额 < 1000 万日元）可商用或非商用；
+#   - 日和个人角色条款：不得对角色设计做任何修改；
+#   - 作品需展示 Live2D 指定版权声明（写入 LICENSE.txt）。
+#   - 条款禁止再分发（Redistribute）模型本体；本项目不托管/不再分发，只触发
+#     官方地址下载。
+#
+# 字段语义（运行时见 src/companion/default_avatar.py）：
+#   enabled       总开关；false = 不自动下载，接口按 idle/disabled 返回
+#   id            目录名/形象 id（avatars/<id>/）
+#   display_name  展示名
+#   download_url  只接受 https；回环地址（127.0.0.1/localhost）允许 http 供本地测试
+#   size_bytes    下载包字节数（流式下载时超过即中止，完成后必须相等）
+#   sha256        下载包 SHA-256（小写十六进制 64 位）；不符即删除临时文件并失败
+#   version       下载包版本标识（写入来源信息，便于对账）
+#   archive_root  官方多根包中要导入的单一顶层目录（仅内置默认形象）
+#   model_entry   相对 archive_root 的 model3.json 路径（仅内置默认形象）
+#   license       许可名称（写入 LICENSE.txt 与 avatar.json 可选键 license）
+#   license_url   许可原文链接
+#   author        作者/权利方（写入来源信息与 avatar.json 可选键 author）
+#   source_url    来源页面（写入来源信息与 avatar.json 可选键 source_url）
+#
+# 校验值对应 2026-12-19 实测下载：46203600 字节，
+# sha256 598ca2e9aeae2ec3d40fd7fdc7a1a66989aa621c34ffabbc4f6dfee14577a7bf。
+# 官方若更新同一 URL 的包内容，校验会失败并停在 failed（不会覆盖已有形象），
+# 由产品确认新包后更新本块。
+default_avatar:
+  enabled: true
+  id: hiyori
+  display_name: "日和"
+  version: "hiyori_free_t08"
+  download_url: "https://cubism.live2d.com/sample-data/bin/hiyori/hiyori_zh-Hans.zip"
+  size_bytes: 46203600
+  sha256: "598ca2e9aeae2ec3d40fd7fdc7a1a66989aa621c34ffabbc4f6dfee14577a7bf"
+  archive_root: "hiyori_free"
+  model_entry: "runtime/hiyori_free_t08.model3.json"
+  license: "Live2D Cubism Sample Data Terms of Use / Free Material License Agreement"
+  license_url: "https://www.live2d.com/eula/live2d-sample-model-terms_en.html"
+  author: "插画：Kani Biimu；模型：Live2D Inc."
+  source_url: "https://www.live2d.com/en/learn/sample/momose-hiyori/"
+
 # 五族语义占位词表（通用中性功能示意词；分类 = 词典子串匹配，词表可扩）
 lexicon:
   joy: ["好棒", "太好了", "哈哈"]

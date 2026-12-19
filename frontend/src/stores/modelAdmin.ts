@@ -115,6 +115,9 @@ export const providers = ref<ModelProviderRow[]>([])
 export const registryVendors = ref<RegistryVendor[]>([])
 export const library = ref<LibraryModel[]>([])
 export const roles = ref<Record<string, string>>({})
+/** GET /config/roles 的 availability 段（目前含 rerank）：状态卡的后备来源，
+ *  主来源仍是 GET /config/rerank；字段缺失一律按未知处理，不臆造。 */
+export const roleAvailability = ref<Record<string, unknown>>({})
 
 export const providersLoading = ref(false)
 export const libraryLoading = ref(false)
@@ -207,10 +210,16 @@ const HEALTH_LABELS: Record<string, string> = {
   unknown_error: '未知错误',
 }
 
+/** 错误码 → 中文标签；未收录的码原样返回（界面据此改用兜底文案，把码放详情）。 */
+export function errorCodeLabel(code?: string | null): string {
+  const key = typeof code === 'string' ? code.trim() : ''
+  if (!key) return ''
+  return HEALTH_LABELS[key] ?? key
+}
+
 export function healthLabel(health?: ModelHealth | null): string {
   if (!health || health.status === 'ok') return ''
-  const code = health.error_code || 'unknown_error'
-  return HEALTH_LABELS[code] || code
+  return errorCodeLabel(health.error_code || 'unknown_error')
 }
 
 export function formatHealthTime(value?: string | null): string {
@@ -363,6 +372,10 @@ export async function loadRoles(): Promise<void> {
       }
     }
     roles.value = map
+    const availability = (data as { availability?: unknown } | null)?.availability
+    roleAvailability.value = availability && typeof availability === 'object' && !Array.isArray(availability)
+      ? { ...(availability as Record<string, unknown>) }
+      : {}
   } catch (error) {
     rolesError.value = errText(error)
   } finally {
@@ -435,7 +448,7 @@ export const ROLE_LABELS: Record<string, string> = {
   task_runner: '任务执行',
   vision: '识图',
   embedding: 'embedding',
-  rerank: 'rerank',
+  rerank: '重排',
 }
 
 export function roleLabel(token: string): string {
@@ -484,14 +497,21 @@ export function channelUnavailable(row: ModelProviderRow | undefined): boolean {
   return status === 'error' || status === 'paused'
 }
 
-/** 渠道模型按渠道分组（用途配置两级下拉的候选组）。 */
-export const libraryGroups = computed(() =>
-  Object.entries(
-    library.value.reduce<Record<string, string[]>>((groups, model) => {
+function groupByProvider(models: LibraryModel[]): Array<{ provider: string; models: string[] }> {
+  return Object.entries(
+    models.reduce<Record<string, string[]>>((groups, model) => {
       ;(groups[model.provider] ??= []).push(model.model)
       return groups
     }, {}),
-  ).map(([provider, models]) => ({ provider, models })),
+  ).map(([provider, names]) => ({ provider, models: names }))
+}
+
+/** 渠道模型按渠道分组（用途配置两级下拉的候选组）。 */
+export const libraryGroups = computed(() => groupByProvider(library.value))
+
+/** 重排用途专用候选：只含模型库里分类为「重排」的模型（后端同样只接受这一类）。 */
+export const rerankLibraryGroups = computed(() =>
+  groupByProvider(library.value.filter((model) => model.category === '重排')),
 )
 
 export function formatPrice(value: number | null | undefined): string {

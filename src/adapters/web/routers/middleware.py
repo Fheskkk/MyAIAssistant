@@ -17,11 +17,14 @@ from __future__ import annotations
 from loguru import logger
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from src.adapters.web import (
     _CLIENT_PLATFORM_HEADER,
     _CLIENT_VERSION_HEADER,
+    HEALTHZ_PATH,
     _is_api_like_path,
+    _is_loopback,
     _sanitize_client_header,
 )
 
@@ -34,8 +37,15 @@ def register_middleware(app: FastAPI, web: "WebAdapter") -> None:
         改签名）：@app.middleware("http") 是 FastAPI 的单点形态——全部
         HTTP 路由（含未来新增）一个判定点，路由体与签名零改动；中间件
         只对 http scope 生效，WS 握手天然不经过（4401 deny-before-accept
-        面由两条 /stream 端点内的 _check_ws_token 承接）。静态面豁免
-        静态面豁免先于认证判定——页面/资产/SPA 深链不带 token。"""
+        面由两条 /stream 端点内的 _check_ws_token 承接）。健康探针先于
+        一切判定：仅回环放行、非回环一律 404（不宣告路径存在），且不要求
+        token。静态面豁免先于认证判定——页面/资产/SPA 深链不带 token。"""
+        if str(request.scope.get("path", "")) == HEALTHZ_PATH:
+            client = getattr(request, "client", None)
+            host = getattr(client, "host", "") if client is not None else ""
+            if _is_loopback(host):
+                return await call_next(request)
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
         if web._static_exempts_auth(request):
             return await call_next(request)
         rejected = web._check_http_auth(request)
@@ -65,12 +75,11 @@ def register_middleware(app: FastAPI, web: "WebAdapter") -> None:
 def register_spa_fallback(app: FastAPI, web: "WebAdapter") -> None:
     """注册SPA 404 重写中间件（最后安装 = 最外层，路由顺序契约不变）。"""
     # -------------------------------------------  静态托管 + SPA fallback
-    # 路由顺序契约：不加 catch-all 路由（scripts/web_proxy.py 的
-    # API_PREFIXES 是反代转发到后端的顶层前缀清单，新增顶层路由前缀时要同步
-    # 维护），SPA fallback 走 404
+    # 路由顺序契约：不加 catch-all 路由（反代只做全量透传，不再维护资源
+    # 前缀清单——见 scripts/web_proxy.py），SPA fallback 走 404
     # 重写中间件：API/WS 路由与 API 首段形态的 404 一律原样透传（逐字节
     # 等价现状），仅非 API 首段的 GET/HEAD 404 重写到静态面（文件 →
-    # index.html）；未挂载 = 纯透传零行为差。
+    # index.html）；未挂载 = 纯透传零行为差（静态托管出厂关闭）。
     @app.middleware("http")
     async def _static_spa_fallback(request, call_next):
         response = await call_next(request)

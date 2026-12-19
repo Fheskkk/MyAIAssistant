@@ -85,6 +85,96 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return JSONResponse({"error": "resource_manifest_unavailable"}, status_code=503)
         return JSONResponse(payload)
 
+    # ------------------------------- /companion/default-avatar 初始形象下载
+
+    def _default_avatar_service():
+        return getattr(web, "default_avatar_service", None)
+
+    def _default_avatar_unavailable() -> JSONResponse:
+        return JSONResponse(
+            {"error": "default_avatar_unavailable"}, status_code=503
+        )
+
+    @app.get("/companion/default-avatar/status")
+    async def companion_default_avatar_status() -> JSONResponse:
+        """GET /companion/default-avatar/status：初始形象下载状态。
+
+        body = {status: idle|downloading|ready|failed|skipped, avatar_id,
+        display_name, configured, enabled, progress{downloaded_bytes,
+        total_bytes, percent}, attempts, max_attempts, next_retry_at,
+        retry_exhausted, error{code,message}, reason, skipped,
+        auto_activated, ...}。服务未装配 → 503 声明式缺席；只读，不触下载。
+        """
+        service = _default_avatar_service()
+        if service is None:
+            return _default_avatar_unavailable()
+        try:
+            return JSONResponse(service.snapshot())
+        except Exception as exc:  # noqa: BLE001 — 只读面故障声明式缺席
+            logger.warning("默认形象状态读取失败：{!r}", exc)
+            return _default_avatar_unavailable()
+
+    @app.post("/companion/default-avatar/ensure")
+    async def companion_default_avatar_ensure() -> JSONResponse:
+        """POST /companion/default-avatar/ensure：确保开始（幂等）。
+
+        重复调用不重复下载；已在下载/已就绪/已跳过/重试耗尽均返回当前状态。
+        配置关闭或字段不完整 → 200 当前状态（configured=false + reason）；
+        服务未装配 → 503。客户端不能传下载地址。
+        """
+        service = _default_avatar_service()
+        if service is None:
+            return _default_avatar_unavailable()
+        try:
+            return JSONResponse(await service.ensure())
+        except Exception as exc:  # noqa: BLE001 — 开始失败只进状态机/日志
+            logger.warning("默认形象 ensure 失败：{!r}", exc)
+            return JSONResponse(
+                {"error": "default_avatar_unavailable"}, status_code=503
+            )
+
+    @app.post("/companion/default-avatar/skip")
+    async def companion_default_avatar_skip() -> JSONResponse:
+        """POST /companion/default-avatar/skip：跳过并持久生效（幂等）。
+
+        取消在飞下载；之后 ensure 不再自动开始。已就绪 → 原样返回 ready。
+        """
+        service = _default_avatar_service()
+        if service is None:
+            return _default_avatar_unavailable()
+        try:
+            return JSONResponse(await service.skip())
+        except Exception as exc:  # noqa: BLE001 — 状态写盘失败仍返回当前内存态
+            logger.warning("默认形象 skip 失败：{!r}", exc)
+            return JSONResponse(
+                {"error": "default_avatar_unavailable"}, status_code=503
+            )
+
+    @app.post("/companion/default-avatar/retry")
+    async def companion_default_avatar_retry() -> JSONResponse:
+        """POST /companion/default-avatar/retry：手动重试/清除跳过。
+
+        仅在下载源配置完整时可用（否则 409 default_avatar_unconfigured）；
+        会清空尝试计数与跳过标记后立即开始。已就绪/下载中 → 幂等返回。
+        """
+        from src.companion.default_avatar import DefaultAvatarUnconfigured
+
+        service = _default_avatar_service()
+        if service is None:
+            return _default_avatar_unavailable()
+        try:
+            return JSONResponse(await service.retry())
+        except DefaultAvatarUnconfigured as exc:
+            return JSONResponse(
+                {"error": "default_avatar_unconfigured", "detail": str(exc)},
+                status_code=409,
+            )
+        except Exception as exc:  # noqa: BLE001 — 下载启动失败只进状态机/日志
+            logger.warning("默认形象 retry 失败：{!r}", exc)
+            return JSONResponse(
+                {"error": "default_avatar_unavailable"}, status_code=503
+            )
+
     # ------------------------------- /companion/avatars 目录形象管理
 
     def _avatar_error(exc: Exception) -> JSONResponse:

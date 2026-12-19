@@ -32,8 +32,10 @@ python -m src.common.config_lifecycle check
 默认配置 `configs/models.yaml` 提供出厂模型绑定：
 
 - `providers`：厂商与 OpenAI 兼容接口地址，默认预置 `openai`、`dashscope`，密钥分别引用 `.env` 中的 `OPENAI_API_KEY`、`DASHSCOPE_API_KEY`。
-- `roles`：全局角色到模型的绑定，例如 `chat`（对话）、`soul_refine`（灵魂提炼）、`soul_review`（灵魂修改复核）、`compress`（上下文压缩）、`injection_guard`（注入检测）、`task_runner`（定时任务）、`vision`（图片理解，出厂缺席）、`embedding`（检索向量，需显式绑定）、`rerank`（检索精排，可选）。
-- `budgets`：各角色的最大输出 token 与超时，缺省使用程序内置值。
+- `roles`：全局角色到模型的绑定，例如 `chat`（对话）、`soul_refine`（灵魂提炼）、`soul_review`（灵魂修改复核）、`compress`（上下文压缩）、`injection_guard`（注入检测）、`task_runner`（定时任务）、`vision`（图片理解，出厂缺席）、`embedding`（检索向量，需显式绑定）、`rerank`（检索重排，出厂缺席；**必须是模型库里分类为「重排」的专用重排模型**，走标准 Rerank 协议，不回退聊天模型）。
+- `budgets`：各角色的最大输出 token 与超时，缺省使用程序内置值（重排不走 chat/completions，超时归 `memory.yaml retrieval.rerank_timeout`）。
+
+**重排（Rerank）配置**：默认开启但需要显式绑定才生效。绑定后还要能解析出协议——`configs/memory.yaml` 的 `retrieval.rerank_protocol`（`cohere` → `{base}/v1/rerank`，`tei` → `{base}/rerank`），或注册表按模型名登记的重排协议（`rerank-*`、`jina-reranker-*`、`bge-reranker-*`、`gte-rerank*` 走 `results` 回包）。协议/路径/鉴权可用 `retrieval.rerank_path`、`rerank_auth`、`rerank_auth_header` 覆盖。未绑定、协议未配置、模型分类不符都**不做重排**（`GET /config/rerank` 的 `state=unconfigured` 并给出原因），不会偷偷改用聊天模型打分，也不会发 `/chat/completions`。
 
 **首次启动前必须绑定 `roles.embedding`**。后端只使用 PostgreSQL/pgvector 检索，没有本地默认 embedding 模型；`embedding` 缺席、渠道悬空或密钥缺失时，后端会拒绝启动（不会静默降级到对话模型）。在 `configs/models.local.yaml` 写差异键即可，例如：
 
@@ -101,6 +103,8 @@ roles:
 | `ASSISTANT_WEB_HOST` / `ASSISTANT_WEB_PORT` | Web 监听地址与端口，默认 `127.0.0.1:8800` |
 | `ASSISTANT_API_TOKEN` | Web/WS 访问令牌；未设置时只允许本机 loopback 访问 |
 | `ASSISTANT_WEB_CORS_ORIGINS` | 精确 origin 白名单，逗号分隔；桌面端需 `http://tauri.localhost`，安卓端需 `http://localhost` |
+| `ASSISTANT_WEB_STATIC_DIR` | 可选：让后端同源托管一个已构建的前端目录（须含 `index.html`）。默认关闭，服务端只提供 API |
+| `ASSISTANT_WEB_DOCS` | 设为 `1` 才注册 `/docs`、`/redoc`、`/openapi.json`（开发排查用；默认关闭，打开后仍要令牌） |
 | `ASSISTANT_HEADLESS` / `ASSISTANT_TERMINAL` | `ASSISTANT_HEADLESS=1` 或 `ASSISTANT_TERMINAL=0` 关闭终端 stdin 感官，systemd/容器/后台运行应设置 |
 | `ASSISTANT_ENABLE_FEISHU` | 设为 `1` 启用飞书渠道 |
 | `ASSISTANT_PROFILE` | 运行身份：`dev`（默认）、`test`、`prod` |

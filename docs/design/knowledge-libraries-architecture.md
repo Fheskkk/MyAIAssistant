@@ -126,7 +126,7 @@
 | `POST /audio` | multipart `file`、`session_id` | `{session_id,event_id,content,asset_id?,transcribed,degraded?}` | 400 白名单外；413 >10MB 或 wav >60s；503 ASR 缺席 |
 | `GET /assets/{ast_id}` | — | 字节流 + content-type | 404 |
 
-#### embedding / 向量空间 / 精排
+#### embedding / 向量空间 / 重排
 
 > A7 命名收口：规范路径为 `/knowledge/embeddings/*`；下表旧 `/memory/embedding/*`
 > 为 deprecated 兼容面（同一实现、同一错误码，保留一个发布周期），映射见
@@ -134,14 +134,72 @@
 
 | 方法 路径 | 请求 | 响应 | 错误码 |
 |---|---|---|---|
-| `GET /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | — | `{spaces:[…], active, …}`（`EmbeddingSpaceService.list_spaces`） | 503 |
-| `POST /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | `{model, provider?, dimensions?, batch_size?, metric?, normalization?, preprocess_version?}` | 作业 + 空间 | 400 `invalid_model`/`embedder_unavailable`/`dimensions_unavailable`/`invalid_dimensions`/`invalid_batch_size`/`space_archived`/`job_running`/`space_identity_mismatch`；503 |
-| `GET /knowledge/embeddings/jobs/{job_id}`（旧 `/memory/embedding/jobs/{job_id}`） | — | 作业状态 | 404；503 |
-| `POST /knowledge/embeddings/spaces/{space_id}/switch`（旧 `/memory/embedding/spaces/{space_id}/switch`） | — | 切换结果 | 404；400；503 |
-| `POST /knowledge/embeddings/jobs/{job_id}/retry`（旧 `/memory/embedding/jobs/{job_id}/retry`） | — | 作业 | 404；400；503 |
-| `GET/PUT /config/rerank` | `{enabled}` | 开关视图 | 400；503 |
+| `GET /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | — | `{spaces:[…], active, …}`（`EmbeddingSpaceService.list_spaces`）；每个空间带 `pause`（无暂停 = `null`） | 503 |
+| `POST /knowledge/embeddings/spaces`（旧 `/memory/embedding/spaces`） | `{model, provider?, dimensions?, batch_size?, metric?, normalization?, preprocess_version?}` | 作业 + 空间（含 `batch_size`/`error_code`/`pause`） | 400 `invalid_model`/`embedder_unavailable`/`dimensions_unavailable`/`invalid_dimensions`/`invalid_batch_size`/`space_archived`/`space_identity_mismatch`/`embedding_paused`；503 |
+| `GET /knowledge/embeddings/jobs/{job_id}`（旧 `/memory/embedding/jobs/{job_id}`） | — | 作业状态（含 `error_code`、`pause`） | 404；503 |
+| `POST /knowledge/embeddings/spaces/{space_id}/switch`（旧 `/memory/embedding/spaces/{space_id}/switch`） | — | 切换结果 | 404；400（含 `embedding_paused`）；503 |
+| `POST /knowledge/embeddings/jobs/{job_id}/retry`（旧 `/memory/embedding/jobs/{job_id}/retry`） | — | 作业 | 404；400（含 `embedding_paused`）；503 |
+| `POST /knowledge/embeddings/spaces/{space_id}/probe`（旧 `/memory/embedding/spaces/{space_id}/probe`） | — | `{space_id, ok, dimensions, resumed, pause, reason, space}`；检测失败仍是 200 + `ok=false` | 404；400；503 |
+| `GET/PUT /config/rerank` | `{enabled}` | `{enabled, state, model, protocol, reason, error, retry_at, cooldown_seconds, available, source}` | 400；503 |
 
-证据：[_quality_admin.py:54-137](file:///workspace/MyAIAssistant-f3giek6p/src/adapters/web/_quality_admin.py#L54-L137)、[pg_embedding_spaces.py:310-365](file:///workspace/MyAIAssistant-f3giek6p/src/storage/pg_embedding_spaces.py#L310-L365)。
+证据：[_quality_admin.py:54-190](file:///workspace/MyAIAssistant-f3giek6p/src/adapters/web/_quality_admin.py#L54-L190)、[pg_embedding_spaces.py:310-365](file:///workspace/MyAIAssistant-f3giek6p/src/storage/pg_embedding_spaces.py#L310-L365)。
+
+**重排契约（标准 Rerank 协议，不做 LLM 打分）**
+
+- 客户端：`src/llm/rerank.py` 的 `RerankClient`，`POST {base_url}{path}`，请求体
+  `{model, query, documents[], top_n}`，鉴权 `bearer` / 自定义头 / `none` 可配。
+  路径缺省按协议：`cohere` → `/v1/rerank`，`tei` → `/rerank`，可经
+  `retrieval.rerank_path` 覆盖（兼容 base_url 自带 `/v1` 的渠道）。
+- 回包：`{"results":[{"index","relevance_score"}]}`（cohere 族）或裸数组
+  `[{"index","score"}]`（TEI）；`index` 是 **0-based**，映射回内部候选后按分数降序，
+  上游未返回的候选按融合序垫后。
+- 装配条件（缺一即不做重排，状态 `unconfigured` + `reason`）：`retrieval.rerank`
+  开启、`roles.rerank` 绑定、绑定模型在模型库分类为「重排」、协议可解析。**不回退
+  task_runner/chat**，也**不存在** `/chat/completions` 打分路径。
+- 错误面：非 2xx / 传输失败 / 回包不合协议（`invalid_upstream_response`、
+  `rerank_empty_result`、`rerank_index_invalid`、`rerank_score_invalid`）/ 超时
+  （`rerank_timeout`）都进 `state`+`error`+`retry_at`，同时经
+  `GET /config/capabilities` 的 `retrieval` 段与 `GET /config/roles` 的
+  `availability.rerank` 透出；失败后进入 60s 短冷却（`state=cooldown`，到点自动
+  重试，改对配置后立即可恢复），不使用「永久错误等到次日零点」的长冷却。
+- 用户关闭（`retrieval.rerank: false` 或设置页开关）= `state=off`，零调用。
+
+证据：[rerank.py](file:///workspace/MyAIAssistant-ddlttlhl/src/llm/rerank.py)、
+[retrieval/rerank.py](file:///workspace/MyAIAssistant-ddlttlhl/src/retrieval/rerank.py)、
+[pg_embedding_spaces.py](file:///workspace/MyAIAssistant-ddlttlhl/src/storage/pg_embedding_spaces.py#L675-L711)、
+[_quality_admin.py:54-137](file:///workspace/MyAIAssistant-f3giek6p/src/adapters/web/_quality_admin.py#L54-L137)。
+
+**三个构建输入的含义（前端标签用）**
+
+| 字段 | 界面含义 | 后端作用 | 是否参与空间身份 |
+|---|---|---|---|
+| `provider` | 渠道（截图里显示为 `zero_embedding` 的下拉） | 在模型配置里解析该模型的 `base_url` 与密钥；不是空间名字，也没有用户可编辑的「空间名称」 | 是 |
+| `model` | embedding 模型（如 `bge-large-zh-v1.5`） | 决定向量语义与维度 | 是 |
+| `batch_size` | 批大小（截图里没有标签的数字框） | **仅本次作业**每批送几条文本；写入 `vector_space_jobs.batch_size`，不改变空间身份 | 否 |
+| `dimensions` | （界面已不提供） | 不传 = 自动探测：客户端已观测过维度就直接用，否则对模型发**一次**真实 embedding 请求取返回长度 | 是 |
+
+`batch_size` 出厂默认 **1**（`EMBEDDING_BATCH_SIZE` / `RetrievalConfig.embedding_batch_size` /
+`memory.yaml` / `vector_space_jobs.batch_size` 列默认值同值）。批大小只影响「单次请求条数」，
+不影响正确性；调大减少请求数、提高吞吐，但单批失败会一次损失更多片段、卡死时单次等待更长。
+
+**暂停 / 检测 / 并发（构建语义）**
+
+1. 单批请求在客户端内**有限重试**：总尝试次数封顶 3（1 次首发 + 2 次重试），退避 0.25s 起、
+   封顶 2s（`llm/embedding.py`）。参考 OpenAI SDK 默认 2 次重试、LangChain `max_retries=2`。
+2. 用尽仍失败且失败属于渠道级（超时 `upstream_timeout`、鉴权 `authentication_failed`、
+   限流 `rate_limited`、5xx `upstream_unavailable`、额度/模型不存在等，`pause=true`）→
+   作业落 `failed`，`error` 形如 `upstream_timeout（上游超时）`，`error_code` 给分类码；
+   同时把该空间+模型写入 `vector_space_pauses`（**持久化，重启不丢**）。
+3. 暂停期间 `start_build` / `retry` / `switch` 一律 400 `embedding_paused`，构建线程在每批
+   开始前复查、立即停手；启动补嵌、上传钩子与逐库重建经检索器的暂停闸（`embedding_pause_gate`）跳过，
+   **不会在后台偷偷继续打上游**。
+4. 恢复只能手动：`POST .../spaces/{space_id}/probe` 对模型发一条最小 embedding 请求。
+   成功 → 删除暂停行（`resumed=true`）并允许继续构建；失败 → 保持暂停并更新原因与
+   `last_probe_at`/`last_probe_ok`。
+5. 批大小可在暂停/失败后改：新作业使用新 `batch_size`；同一空间同一时刻只有一个作业在跑
+   （进程内启动闸 + 每批复查状态）。同参数重复点击 = 幂等返回既有作业；参数变了 = 旧作业
+   落 `canceled`（`error_code=canceled_by_new_build`），新作业按差集继续，**已入库片段不重嵌**。
+   被取代的旧线程在飞批次会跑完（HTTP 请求不可中断），但不会再发下一批、也不会改写空间状态。
 
 ### 1.6 权限模型
 
@@ -194,7 +252,7 @@ state/library_access.json                      LibraryReadGate.snapshot()
                        ▼
               RetrievalPipeline（RRF，rrf_k 可配）
                        ▼
-              RerankGate（可选 LLM 精排，失败回退融合序）
+              RerankGate（可选重排：标准 Rerank 协议；关闭/未配置/失败均回退融合序）
                        ▼
               RetrievalResult（chunk + metadata + chain）
 ```

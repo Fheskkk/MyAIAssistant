@@ -42,7 +42,7 @@
 | 领域 | 规范路径（新） | 旧路径（兼容，OpenAPI `deprecated`） | 响应形状 |
 | --- | --- | --- | --- |
 | 对话原文索引（用来回查原话） | `GET /recall/status` | `GET /memory/status` | `{conversation_index?: {...}}`，键缺席 = 数据源缺席 |
-| 知识向量空间（embedding 空间/作业） | `GET /knowledge/embeddings/spaces`<br>`POST /knowledge/embeddings/spaces`<br>`GET /knowledge/embeddings/jobs/{job_id}`<br>`POST /knowledge/embeddings/spaces/{space_id}/switch`<br>`POST /knowledge/embeddings/jobs/{job_id}/retry` | `GET/POST /memory/embedding/spaces`<br>`GET /memory/embedding/jobs/{job_id}`<br>`POST /memory/embedding/spaces/{space_id}/switch`<br>`POST /memory/embedding/jobs/{job_id}/retry` | 不变（错误码与 503 声明式缺席同旧路径） |
+| 知识向量空间（embedding 空间/作业） | `GET /knowledge/embeddings/spaces`<br>`POST /knowledge/embeddings/spaces`<br>`GET /knowledge/embeddings/jobs/{job_id}`<br>`POST /knowledge/embeddings/spaces/{space_id}/switch`<br>`POST /knowledge/embeddings/jobs/{job_id}/retry`<br>`POST /knowledge/embeddings/spaces/{space_id}/probe` | `GET/POST /memory/embedding/spaces`<br>`GET /memory/embedding/jobs/{job_id}`<br>`POST /memory/embedding/spaces/{space_id}/switch`<br>`POST /memory/embedding/jobs/{job_id}/retry`<br>`POST /memory/embedding/spaces/{space_id}/probe` | 不变（错误码与 503 声明式缺席同旧路径；构建暂停后 `probe` 是唯一恢复入口） |
 | 数据来源擦除（治理台账） | 无（产品未定是否给用户入口） | `POST /memory/sensitive/*`、`GET /memory/sensitive/assets`、`POST /memory/sensitive/erase` | 不变 |
 
 补充约定：
@@ -51,9 +51,9 @@
   `operationId` 不变），新路径使用 `recall_status` / `knowledge_embedding_*`。
 - 弃用窗口：至少一个发布周期（与 `/files`、`/history/{sid}` 同口径）。旧路径在 OpenAPI
   标 `deprecated`，行为、鉴权、错误码不变；删旧路径前需两端确认无调用。
-- 反代与前端回壳清单同步：`scripts/web_proxy.py` 的 `API_PREFIXES` 与
-  `src/adapters/web/__init__.py` 的 `_API_FIRST_SEGMENTS` 都加入 `/recall`，否则自部署
-  反代会把 `/recall/status` 当成静态页面回 `index.html`。
+- 反代不再维护资源前缀清单：`scripts/web_proxy.py` 已改为全量透传（任何路径都转发
+  后端），新增顶层路由只在 `src/adapters/web/__init__.py` 的 `_API_FIRST_SEGMENTS`
+  补一行，决定「未命中时回 404 JSON 而不是 SPA 壳」。
 
 ## 4. 半成品端点处置
 

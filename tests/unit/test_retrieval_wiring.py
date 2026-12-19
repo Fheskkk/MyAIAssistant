@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.retrieval import LLMReranker, RetrievalConfig
+from src.retrieval import Reranker, RetrievalConfig
 
 
 @pytest.fixture
@@ -31,31 +31,101 @@ def test_reranker_takes_budget_from_the_shared_config_and_keeps_a_swappable_clie
     _use_config(monkeypatch, main_module, rerank_candidates=4, rerank_oversample=2,
                 rerank_timeout=3.5)
     client = object()
-    monkeypatch.setattr(main_module, "_build_rerank_client", lambda pa=None, doc=None: client)
+    monkeypatch.setattr(
+        main_module, "_rerank_binding",
+        lambda pa=None, doc=None: (client, None, "rerank-v3.5", "cohere"))
 
     reranker = main_module._build_reranker()
 
-    assert isinstance(reranker, LLMReranker)
+    assert isinstance(reranker, Reranker)
     assert (reranker.client, reranker.candidates, reranker.oversample, reranker.timeout) == (
         client, 4, 2, 3.5)
 
 
 def test_rerank_switch_in_the_config_wins_before_any_role_is_resolved(main_module, monkeypatch):
     resolved = []
-    monkeypatch.setattr(
-        main_module, "_pa_role_config",
-        lambda *args, **kwargs: resolved.append("role") or SimpleNamespace(model="r"))
-    monkeypatch.setattr(
-        main_module.llm_providers, "make_client",
-        lambda config, role: ("client", config.model, role))
 
+    def _role_config(*args, **kwargs):
+        resolved.append("role")
+        return SimpleNamespace(provider="custom", base_url="https://x", api_key="k",
+                               model="rerank-v3.5", timeout=None)
+
+    monkeypatch.setattr(main_module, "_pa_role_config", _role_config)
     _use_config(monkeypatch, main_module, rerank=False)
-    assert main_module._build_rerank_client() is None
+    assert main_module._rerank_binding() == (None, "disabled", None, None)
     assert resolved == []
 
-    _use_config(monkeypatch, main_module, rerank=True)
-    assert main_module._build_rerank_client() == ("client", "r", "rerank")
+    _use_config(monkeypatch, main_module, rerank=True, rerank_protocol="cohere")
+    client, reason, model, protocol = main_module._rerank_binding()
+    assert reason is None and model == "rerank-v3.5" and protocol == "cohere"
+    assert client.model == "rerank-v3.5" and client.path == "/v1/rerank"
     assert resolved == ["role"]
+
+
+def test_rerank_binding_rejects_a_chat_model_and_never_falls_back(main_module, monkeypatch):
+    """role=rerank 只接受「重排」类模型：聊天模型 = wrong_category（不回退 task_runner）。"""
+    _use_config(monkeypatch, main_module, rerank=True, rerank_protocol="cohere")
+    monkeypatch.setattr(
+        main_module, "_pa_role_config",
+        lambda *args, **kwargs: SimpleNamespace(
+            provider="openai", base_url="https://api.openai.com/v1", api_key="k",
+            model="gpt-4o-mini", timeout=None))
+    pa = SimpleNamespace(view_models=lambda: [
+        {"ref": "openai/gpt-4o-mini", "category": "文本"}])
+
+    assert main_module._rerank_binding(pa) == (None, "wrong_category", "gpt-4o-mini", None)
+
+
+def test_rerank_binding_reports_unbound_and_protocol_unconfigured(main_module, monkeypatch):
+    _use_config(monkeypatch, main_module, rerank=True, rerank_protocol="")
+
+    def _missing(*args, **kwargs):
+        raise RuntimeError("角色未绑定")
+
+    monkeypatch.setattr(main_module, "_pa_role_config", _missing)
+    assert main_module._rerank_binding() == (None, "unbound", None, None)
+
+    monkeypatch.setattr(
+        main_module, "_pa_role_config",
+        lambda *args, **kwargs: SimpleNamespace(
+            provider="custom", base_url="https://x", api_key="k",
+            model="custom-unknown-model", timeout=None))
+    pa = SimpleNamespace(view_models=lambda: [
+        {"ref": "custom/custom-unknown-model", "category": "重排"}])
+    assert main_module._rerank_binding(pa) == (
+        None, "protocol_unconfigured", "custom-unknown-model", None)
+
+
+def test_rerank_binding_uses_the_registry_protocol_for_known_rerank_models(
+        main_module, monkeypatch):
+    _use_config(monkeypatch, main_module, rerank=True, rerank_protocol="")
+    monkeypatch.setattr(
+        main_module, "_pa_role_config",
+        lambda *args, **kwargs: SimpleNamespace(
+            provider="siliconflow", base_url="https://api.siliconflow.cn/v1",
+            api_key="k", model="BAAI/bge-reranker-v2-m3", timeout=None))
+    pa = SimpleNamespace(view_models=lambda: [
+        {"ref": "siliconflow/BAAI/bge-reranker-v2-m3", "category": "重排"}])
+
+    client, reason, _model, protocol = main_module._rerank_binding(pa)
+
+    assert reason is None and protocol == "cohere"
+    # 渠道 base_url 已带 /v1：路径不再重复版本段
+    assert client.path == "/rerank"
+
+
+def test_rerank_availability_maps_the_retriever_status(main_module):
+    retriever = SimpleNamespace(retrieval_status=lambda: {
+        "rerank": "cooldown", "rerank_model": "rerank-v3.5",
+        "rerank_protocol": "cohere", "rerank_reason": None,
+        "rerank_error": {"code": "rate_limited"}, "rerank_retry_at": "2026-01-01T00:00:00+00:00",
+    })
+
+    assert main_module._rerank_availability(retriever) == {
+        "state": "cooldown", "model": "rerank-v3.5", "protocol": "cohere",
+        "reason": None, "error": {"code": "rate_limited"},
+        "retry_at": "2026-01-01T00:00:00+00:00",
+    }
 
 
 def test_embedding_client_gets_the_configured_batch_size(main_module, monkeypatch):
@@ -108,6 +178,10 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
         def active_space(self):
             return None
 
+        def active_pause(self):
+            # 检索器的暂停闸：真实实现读 vector_space_pauses，这里恒「未暂停」
+            return None
+
         def recall_store(self):
             return None
 
@@ -127,6 +201,10 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
 
         def retry(self, job_id):
             return {"job_id": job_id}
+
+        def probe(self, space_id):
+            calls.append(("probe", space_id))
+            return {"space_id": space_id, "ok": True, "resumed": True}
 
         def get_rerank(self):
             calls.append("get_rerank")
@@ -157,6 +235,9 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
         SimpleNamespace(root=tmp_path), asyncio.Queue(), SimpleNamespace(), SimpleNamespace(),
         tts_client=None, asr_client=None, quality_sources=sources)
     client = TestClient(dict(pairs)["web"].app)
+    # 该用例只验证装配根注入的数据源；用途查询的绑定面用替身（provider 桥不在本用例范围）
+    dict(pairs)["web"]._provider_admin = SimpleNamespace(
+        view_roles=lambda: {"rerank": "custom/rerank-v3.5"})
 
     spaces = client.get("/memory/embedding/spaces")
     assert spaces.status_code == 200, spaces.text
@@ -164,6 +245,9 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     build = client.post("/memory/embedding/spaces", json={"model": "m"})
     assert build.status_code == 200, build.text
     assert build.json() == {"job_id": "job_wired"}
+    probe = client.post("/memory/embedding/spaces/sp_wired/probe")
+    assert probe.status_code == 200, probe.text
+    assert probe.json() == {"space_id": "sp_wired", "ok": True, "resumed": True}
 
     rerank = client.get("/config/rerank")
     assert rerank.status_code == 200, rerank.text
@@ -171,7 +255,8 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     assert rerank.json()["status"]["plan"] == retriever.retrieval_status()["plan"]
     update = client.put("/config/rerank", json={"enabled": False})
     assert update.status_code == 200, update.text
-    assert calls == ["list_spaces", ("start_build", {"model": "m"}), "get_rerank",
+    assert calls == ["list_spaces", ("start_build", {"model": "m"}),
+                     ("probe", "sp_wired"), "get_rerank",
                      ("set_rerank", {"enabled": False})]
 
     # 能力声明也由装配根接成「未绑定 embedding + 知识检索器自己的 retrieval_status」
@@ -179,3 +264,11 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     assert capabilities.status_code == 200, capabilities.text
     assert capabilities.json()["embedding"] == {"model": "unconfigured"}
     assert capabilities.json()["retrieval"]["plan"] == retriever.retrieval_status()["plan"]
+    # 重排状态在能力声明里可见（未装配重排器 = unconfigured，不是「看起来正常」）
+    assert capabilities.json()["retrieval"]["rerank"] == "unconfigured"
+
+    # 用途查询同时返回绑定与可用性（GET /config/roles 的加法字段）
+    roles = client.get("/config/roles")
+    assert roles.status_code == 200, roles.text
+    assert "roles" in roles.json()
+    assert roles.json()["availability"]["rerank"]["state"] == "unconfigured"

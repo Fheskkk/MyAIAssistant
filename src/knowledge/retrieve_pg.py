@@ -165,7 +165,7 @@ class PgKnowledgeRetriever:
     def __init__(self, knowledge_store, vector_store=None, embedder=None, *,
                  plans: dict[str, LibraryPlan] | None = None,
                  plan_provider=None, reranker=None, vector_store_provider=None,
-                 rerank_enabled=None) -> None:
+                 rerank_enabled=None, embedding_pause_gate=None) -> None:
         self._store = knowledge_store
         self._vector_store = vector_store
         self._embedder = embedder
@@ -174,6 +174,9 @@ class PgKnowledgeRetriever:
         self._plan_provider = plan_provider
         self._base_reranker = reranker
         self._rerank_enabled = rerank_enabled
+        # 向量空间暂停闸（() -> 暂停描述 | None；装配根注入）：暂停期间上传钩子、
+        # 启动补嵌与逐库重建一律不向上游发请求，返回 paused 报告由调用方落作业状态。
+        self._embedding_pause_gate = embedding_pause_gate
         self._last_pipeline: RetrievalPipeline | None = None
         self._last_plan: LibraryPlan | None = None
         self._default_pipeline = self._build_pipeline(
@@ -266,7 +269,20 @@ class PgKnowledgeRetriever:
         ``library_ids`` 在场 = 只处理这些库的切片（A9a 逐库重建：重建一个库
         不动其他库的向量）；缺省 = 全量，行为与 A1 后逐字一致。
         ``full=True`` = 先删这些文档在当前空间的向量再重嵌（``mode=full``）。
+
+        当前空间处于「已暂停」时直接返回 ``{"paused": True, "pause": {...}}`` 且
+        不发任何 embedding 请求（不删向量、不写库）：暂停语义是「停手等人工检测」，
+        后台路径（启动补嵌、上传钩子、逐库重建）都必须尊重它。
         """
+        pause = None
+        if self._embedding_pause_gate is not None:
+            try:
+                pause = self._embedding_pause_gate()
+            except Exception:  # noqa: BLE001 — 暂停状态读失败不冒充已暂停（照常补嵌）
+                pause = None
+        if pause is not None:
+            return {"chunks": 0, "existing": 0, "embedded": 0, "space_id": None,
+                    "paused": True, "pause": dict(pause)}
         ids = _library_set(library_ids)
         rows = self._store.iter_chunks()
         if ids is not None:
@@ -296,7 +312,7 @@ class PgKnowledgeRetriever:
         report["existing"] = len(rows) - len(missing)
         if not missing:
             return report
-        batch_size = max(1, int(getattr(embedder, "batch_size", 64) or 64))
+        batch_size = max(1, int(getattr(embedder, "batch_size", 1) or 1))
         space_id = vector_store.space_id
         embedded = 0
         for start in range(0, len(missing), batch_size):

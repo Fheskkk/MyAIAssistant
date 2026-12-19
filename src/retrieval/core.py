@@ -86,7 +86,12 @@ def normalize_score(leg: str, score: float, top: float) -> float:
 
 
 class RerankGate:
-    """精排开关门（每次检索读取外部开关；关闭 = available False，零调用）。"""
+    """精排开关门（每次检索读取外部开关；关闭 = available False，零调用）。
+
+    状态面：关闭时 `status()` 恒报 state=off（明确是「用户关掉的」，不是故障）；
+    开启时透传底层重排器的 status（enabled / cooldown / failed_last /
+    unconfigured + 原因）。
+    """
 
     def __init__(self, reranker, enabled=None) -> None:
         self._reranker = reranker
@@ -96,8 +101,7 @@ class RerankGate:
     def last_outcome(self):
         return getattr(self._reranker, "last_outcome", None)
 
-    @property
-    def available(self) -> bool:
+    def _allowed(self) -> bool:
         if self._enabled is not None:
             try:
                 allowed = bool(self._enabled())
@@ -105,6 +109,12 @@ class RerankGate:
                 allowed = False
             if not allowed:
                 return False
+        return True
+
+    @property
+    def available(self) -> bool:
+        if not self._allowed():
+            return False
         if self._reranker is None:
             return False
         return getattr(self._reranker, "available", True) is not False
@@ -120,6 +130,30 @@ class RerankGate:
     @property
     def model(self):
         return getattr(self._reranker, "model", None)
+
+    @property
+    def protocol(self):
+        return getattr(self._reranker, "protocol", None)
+
+    def status(self) -> dict:
+        """管理面状态：关闭 = off；其余透传底层（未装配 = unconfigured）。"""
+        if not self._allowed():
+            return {"state": "off", "model": self.model, "protocol": self.protocol,
+                    "reason": "disabled", "last_error": None,
+                    "cooldown_seconds": 0.0, "retry_at": None}
+        status = getattr(self._reranker, "status", None)
+        if callable(status):
+            try:
+                return dict(status())
+            except Exception:  # noqa: BLE001 — 状态读失败按未配置（不拖垮检索面）
+                pass
+        if self._reranker is None:
+            return {"state": "unconfigured", "model": None, "protocol": None,
+                    "reason": "reranker_absent", "last_error": None,
+                    "cooldown_seconds": 0.0, "retry_at": None}
+        return {"state": "enabled", "model": self.model, "protocol": self.protocol,
+                "reason": None, "last_error": None, "cooldown_seconds": 0.0,
+                "retry_at": None}
 
     def __call__(self, query, candidates):
         return self._reranker(query, candidates)
@@ -230,10 +264,11 @@ class RetrievalPipeline:
                 rerank = "ok"
                 reranked_n = len(head)
                 chain_parts.append("rerank")
-            except Exception as exc:  # noqa: BLE001 — 精排失败 = 融合序直出
+            except Exception as exc:  # noqa: BLE001 — 重排失败 = 融合序直出
                 rerank_ms = round((time.perf_counter() - started) * 1000, 2)
-                logger.warning("检索精排失败，融合序直出：{}", exc)
-                rerank = "error"
+                code = str(getattr(exc, "code", "") or "rerank_failed")
+                rerank = "cooldown" if code == "cooldown" else "error"
+                logger.warning("检索重排未生效（{}），融合序直出：{}", code, exc)
         chain = {
             "chain": "+".join(chain_parts) if ok else "none",
             "legs": legs,
@@ -243,6 +278,12 @@ class RetrievalPipeline:
         }
         if rerank_on:
             chain.update(recall_k=leg_k, reranked=reranked_n)
+            status = getattr(reranker, "status", None)
+            if callable(status):
+                try:
+                    chain["rerank_state"] = str(status().get("state") or "")
+                except Exception:  # noqa: BLE001 — 观测面失败不拖垮检索
+                    pass
         self._last_phase_timings = {"legs": legs_ms, "fusion": fusion_ms, "rerank": rerank_ms}
         return candidates, chain
 
@@ -267,24 +308,38 @@ class RetrievalPipeline:
                    "recall": recall_ms, "total": total_ms}
         self.last_timings = timings
         ok = (all(state != "error" for state in chain.get("legs", {}).values())
-              and chain.get("rerank") != "error")
+              and chain.get("rerank") not in ("error", "cooldown"))
         self._observations.append({"ts": time.time(), "timings": timings, "ok": ok,
                                    "candidates": chain.get("candidates", len(out))})
         self.last_chain = chain
         return RetrievalResult(out, chain)
 
     def status(self) -> dict:
+        """检索面状态：腿状态 + 精排状态（off / unconfigured / enabled /
+        cooldown / failed_last + 原因与错误码——管理面据此外显，不只落日志）。"""
         reranker = self._reranker
-        if reranker is None or getattr(reranker, "available", True) is False:
-            rerank = "absent"
-        elif getattr(reranker, "last_outcome", None) == "error":
-            rerank = "failed_last"
-        else:
-            rerank = "enabled"
+        detail = None
+        status_fn = getattr(reranker, "status", None)
+        if callable(status_fn):
+            try:
+                detail = dict(status_fn())
+            except Exception:  # noqa: BLE001 — 状态读失败按未配置
+                detail = None
+        if detail is None:
+            available = (reranker is not None
+                         and getattr(reranker, "available", True) is not False)
+            detail = {"state": "enabled" if available else "unconfigured",
+                      "model": getattr(reranker, "model", None) if available else None,
+                      "protocol": None, "reason": None, "last_error": None,
+                      "cooldown_seconds": 0.0, "retry_at": None}
         return {
             "legs": dict(self._leg_state),
-            "rerank": rerank,
-            "rerank_model": getattr(reranker, "model", None) if rerank != "absent" else None,
+            "rerank": detail.get("state") or "unconfigured",
+            "rerank_model": detail.get("model"),
+            "rerank_protocol": detail.get("protocol"),
+            "rerank_reason": detail.get("reason"),
+            "rerank_error": detail.get("last_error"),
+            "rerank_retry_at": detail.get("retry_at"),
             "fusion_k": self._rrf_k,
             "last": self.last_chain.get("chain") if self.last_chain else None,
             "observation": self.observation(),

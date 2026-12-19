@@ -4,6 +4,9 @@
  * 只启用 CommonMark/GFM、历史、剪贴板、缩进和监听插件；不启用代码高亮、
  * 公式、AI、图片上传或块级菜单。原文始终通过 getMarkdown/setMarkdown 以
  * Markdown 形式交换，ProseMirror 负责即时渲染与安全的 DOM 解析。
+ *
+ * GFM 预置只带任务列表的 schema 与命令，勾选框需要单独注册
+ * taskCheckboxPlugin，否则 `- [ ]` 会退化成普通列表项。
  */
 import {
   defaultValueCtx,
@@ -14,12 +17,15 @@ import {
 } from '@milkdown/kit/core'
 import { clipboard } from '@milkdown/kit/plugin/clipboard'
 import { history } from '@milkdown/kit/plugin/history'
-import { indent } from '@milkdown/kit/plugin/indent'
+import { indent, indentConfig, type IndentConfigOptions } from '@milkdown/kit/plugin/indent'
 import { listener, listenerConfigCtx, listenerCtx } from '@milkdown/kit/plugin/listener'
 import { trailing } from '@milkdown/kit/plugin/trailing'
 import { commonmark } from '@milkdown/kit/preset/commonmark'
-import { gfm } from '@milkdown/kit/preset/gfm'
+import { gfm, taskCheckboxPlugin } from '@milkdown/kit/preset/gfm'
 import { getMarkdown, setMarkdown as applyMarkdown } from '@milkdown/kit/utils'
+
+/** Tab 与 Markdown 的 4 空格缩进保持一致；列表内 Tab 仍由列表快捷键嵌套。 */
+const INDENT_WIDTH = 4
 
 const EXTERNAL_UPDATE_ORIGIN = 'diary-markdown-external'
 
@@ -41,9 +47,14 @@ export async function createDiaryMarkdownEditor(
       // 未修改的块尽量沿用原始 Markdown，避免一次小改动导致全文格式规范化。
       ctx.set(preserveSourceCtx, true)
       ctx.set(listenerConfigCtx, { debounce: 0 })
+      ctx.set<IndentConfigOptions, 'indentConfig'>(indentConfig.key, {
+        type: 'space',
+        size: INDENT_WIDTH,
+      })
     })
     .use(commonmark)
     .use(gfm)
+    .use(taskCheckboxPlugin)
     .use(history)
     .use(clipboard)
     .use(indent)

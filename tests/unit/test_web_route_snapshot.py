@@ -26,10 +26,9 @@ class _Knowledge:
 
 
 ROUTE_SNAPSHOT = [
-    ('Route', 'GET,HEAD', '/openapi.json', 'openapi'),
-    ('Route', 'GET,HEAD', '/docs', 'swagger_ui_html'),
-    ('Route', 'GET,HEAD', '/docs/oauth2-redirect', 'swagger_ui_redirect'),
-    ('Route', 'GET,HEAD', '/redoc', 'redoc_html'),
+    # 接口文档面（/openapi.json、/docs、/docs/oauth2-redirect、/redoc）
+    # 出厂不注册：服务端只提供 API，不暴露可交互接口清单；开发态
+    # ASSISTANT_WEB_DOCS=1 才追加这四条（见 test_web_api_docs_toggle.py）。
     ('APIRoute', 'POST', '/chat', 'chat'),
     ('APIRoute', 'POST', '/chat/stop', 'chat_stop'),
     ('APIRoute', 'POST', '/tasks', 'create_task'),
@@ -154,11 +153,14 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/knowledge/embeddings/jobs/{job_id}', 'knowledge_embedding_job'),
     ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/switch', 'knowledge_embedding_switch'),
     ('APIRoute', 'POST', '/knowledge/embeddings/jobs/{job_id}/retry', 'knowledge_embedding_retry'),
+    # 暂停后的人工检测（成功解除暂停 / 失败保持并更新原因）
+    ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/probe', 'knowledge_embedding_probe'),
     ('APIRoute', 'GET', '/memory/embedding/spaces', 'embedding_spaces'),
     ('APIRoute', 'POST', '/memory/embedding/spaces', 'embedding_build'),
     ('APIRoute', 'GET', '/memory/embedding/jobs/{job_id}', 'embedding_job'),
     ('APIRoute', 'POST', '/memory/embedding/spaces/{space_id}/switch', 'embedding_switch'),
     ('APIRoute', 'POST', '/memory/embedding/jobs/{job_id}/retry', 'embedding_retry'),
+    ('APIRoute', 'POST', '/memory/embedding/spaces/{space_id}/probe', 'embedding_probe'),
     ('APIRoute', 'GET', '/config/rerank', 'rerank_status'),
     ('APIRoute', 'PUT', '/config/rerank', 'rerank_update'),
     ('APIRoute', 'POST', '/memory/sensitive/preview', 'preview'),
@@ -174,6 +176,8 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/soul', 'soul_view'),
     ('APIRoute', 'GET', '/identity', 'identity'),
     ('APIRoute', 'GET', '/version', 'version'),
+    # 存活探针：仅回环可达（非回环由认证中间件回 404），不要求 token
+    ('APIRoute', 'GET', '/healthz', 'healthz'),
     ('APIRoute', 'GET', '/monitor/storage', 'monitor_storage'),
     ('APIRoute', 'GET', '/monitor/eventstream', 'monitor_eventstream'),
     ('APIRoute', 'GET', '/monitor/projections', 'monitor_projections'),
@@ -185,6 +189,11 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/monitor/speech', 'monitor_speech'),
     ('APIRoute', 'GET', '/companion/config', 'companion_config'),
     ('APIRoute', 'GET', '/companion/resources/manifest', 'companion_resource_manifest'),
+    # 初始形象（日和）后台下载：状态/确保/跳过/手动重试（幂等只增）
+    ('APIRoute', 'GET', '/companion/default-avatar/status', 'companion_default_avatar_status'),
+    ('APIRoute', 'POST', '/companion/default-avatar/ensure', 'companion_default_avatar_ensure'),
+    ('APIRoute', 'POST', '/companion/default-avatar/skip', 'companion_default_avatar_skip'),
+    ('APIRoute', 'POST', '/companion/default-avatar/retry', 'companion_default_avatar_retry'),
     ('APIRoute', 'GET', '/companion/avatars', 'companion_avatars'),
     ('APIRoute', 'GET', '/companion/avatars/{avatar_id}', 'companion_avatar_descriptor'),
     ('APIRoute', 'POST', '/companion/avatars/{avatar_id}/activate', 'companion_avatar_activate'),

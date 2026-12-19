@@ -153,13 +153,23 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.get("/config/roles")
     async def roles_view() -> JSONResponse:
         """GET /config/roles（端点族）：全角色绑定合并视图
-        {role: "provider/model"}（local > tracked）。桥缺席 = 503。"""
+        {role: "provider/model"}（local > tracked）。顶层另附只读 `availability`
+        （加法字段：当前重排用途的可用性 {state, model, protocol, reason, error,
+        retry_at}——state ∈ enabled / cooldown / failed_last / unconfigured / off；
+        装配根未注入该数据源时不出此键）。桥缺席 = 503。"""
         pa = web._provider_admin
         if pa is None:
             return JSONResponse(
                 {"error": "provider_admin_disabled"}, status_code=503
             )
-        return JSONResponse({"roles": pa.view_roles()})
+        body: dict = {"roles": pa.view_roles()}
+        availability = getattr(web, "role_availability_source", None)
+        if callable(availability):
+            try:
+                body["availability"] = availability()
+            except Exception:  # noqa: BLE001 — 状态读失败不拖垮绑定视图
+                body["availability"] = None
+        return JSONResponse(body)
 
     @app.put("/config/roles/{role}")
     async def role_set(role: str, payload: dict | None = None) -> JSONResponse:
