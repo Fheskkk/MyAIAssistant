@@ -1,8 +1,8 @@
-"""retrieval/ ——知识与对话原文共用的检索内核（BM25 关键词、召回、RRF、精排、观测）。
+"""retrieval/ ——知识与对话原文共用的检索内核（BM25 关键词、召回、RRF、重排、观测）。
 
 领域入口（PgKnowledgeRetriever 与 recall/ 的对话原文检索）各自负责表选择与领域
-过滤；本包只提供与领域无关的候选契约、融合、精排门与管线执行，以及精排器
-（rerank）和共享检索配置（config）。
+过滤；本包只提供与领域无关的候选契约、融合、重排门与管线执行，以及重排器
+（rerank：标准 Rerank 协议）和共享检索配置（config）。
 """
 
 from src.retrieval.bm25 import DEFAULT_B, DEFAULT_K1, BM25Index, tokenize
@@ -18,7 +18,7 @@ from src.retrieval.core import (
     RerankGate,
     rrf_fuse,
 )
-from src.retrieval.rerank import LLMReranker
+from src.retrieval.rerank import Reranker
 
 __all__ = [
     "DEFAULT_B",
@@ -29,7 +29,7 @@ __all__ = [
     "SOURCE_FUSED",
     "BM25Index",
     "Candidate",
-    "LLMReranker",
+    "Reranker",
     "RetrievalConfig",
     "RetrievalPipeline",
     "RetrievalResult",

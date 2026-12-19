@@ -521,6 +521,18 @@ def _memory_problems(doc: dict) -> list[str]:
         elif key == "rerank_timeout":
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 out.append("retrieval.rerank_timeout 必须是正数")
+        elif key == "rerank_protocol":
+            if not isinstance(value, str) or value not in ("", "cohere", "tei"):
+                out.append("retrieval.rerank_protocol 只能是空 / cohere / tei")
+        elif key == "rerank_path":
+            if not isinstance(value, str) or (value and not value.startswith("/")):
+                out.append("retrieval.rerank_path 必须为空或以 / 开头")
+        elif key == "rerank_auth":
+            if not isinstance(value, str) or value not in ("bearer", "header", "none"):
+                out.append("retrieval.rerank_auth 只能是 bearer / header / none")
+        elif key == "rerank_auth_header":
+            if not isinstance(value, str):
+                out.append("retrieval.rerank_auth_header 必须是字符串")
         else:
             out.append(f"retrieval 含未知键 {key}")
     return out

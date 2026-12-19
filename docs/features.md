@@ -31,7 +31,7 @@
 
 ### 检索与向量空间
 
-- 知识使用单一逻辑集合（按 `library_id` 过滤，不为每个知识库单独建表），检索结合关键词与向量召回，并可选择 LLM 精排。
+- 知识使用单一逻辑集合（按 `library_id` 过滤，不为每个知识库单独建表），检索结合关键词与向量召回，并可选专用重排模型（标准 Rerank 协议；未绑定/未配置时不重排）。
 - 知识库逐库方案在 `configs/knowledge.yaml` 配置：`knowledge.retrieval` / `knowledge.generation` 为全局默认，`knowledge.libraries.<library_id>` 可只写差异键（例如某库关闭 rerank、限制 top_k，或绑定独立生成角色与提示词）。
 - 上传资料时可选 `library_id`（缺省 `default`），聊天输入区可选择知识库范围；选中库使用该库的检索与生成方案，未选择时使用全局默认，并且只在已授权 AI 访问的库内检索。
 - 单个向量空间不可用时，该检索路径降级为同一 PostgreSQL 权威文本的关键词检索。

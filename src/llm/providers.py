@@ -154,9 +154,6 @@ DEFAULT_MAX_TOKENS = 4096
 GUARD_MAX_TOKENS = 256
 DEFAULT_TIMEOUT = 120.0
 GUARD_TIMEOUT = 30.0
-# 精排出厂预算（克制档：回包只是候选序号数组）——角色预算缺席时生效
-RERANK_MAX_TOKENS = 256
-RERANK_TIMEOUT = 8.0
 _BUDGET_KEYS = ("max_tokens", "timeout")
 # R3 显式角色回退表（唯一面；main 装配根引用同一对象）：角色缺席 →
 # 回退目标角色（None = 无回退：chat 缺席即报错，injection_guard 缺席 = 声明式
@@ -175,9 +172,10 @@ ROLE_FALLBACKS: Mapping[str, str | None] = {
     # 第八角色：embedding 缺席不回退（chat 模型不是 embedding 模型——缺席 =
     # 后端启动失败，必须显式绑定 embedding）
     "embedding": None,
-    # 精排位（「经 task 角色或独立 tier」）：rerank 独立绑定优先，
-    # 缺席回退 task_runner 绑定（一跳）；两者皆缺 = 精排缺席（粗排直出，零新 503）
-    "rerank": "task_runner",
+    # 精排位：只接受专用重排模型（标准 Rerank 协议，装配归 llm/rerank 的
+    # RerankClient）。**不回退聊天模型**——缺席/协议未配置 = 重排不启用（状态
+    # unconfigured），聊天模型永远不做打分精排。
+    "rerank": None,
 }
 
 
@@ -1108,8 +1106,9 @@ def make_client(config: ChatModelConfig, role: str = _DEFAULT_ROLE, *,
          未命中 = openai_compatible（默认形态）；命中但协议
          未覆盖 = ProtocolNotCoveredError（显式拒绝）。
       ② 角色——injection_guard → LLMInjectionGuard；vision → VisionClient；embedding →
-         EmbeddingClient；rerank → OpenAICompatClient（精排克制预算兜底）；其余
-         （chat/soul_refine/task_runner/compress…）→ OpenAICompatClient。
+         EmbeddingClient；rerank → ProtocolNotCoveredError（重排走 llm/rerank 的
+         RerankClient，不经本工厂）；其余（chat/soul_refine/task_runner/compress…）→
+         OpenAICompatClient。
     方言取端点条目的 extra_body_dialect（未命中 = openai_strict 基线），经构造参数注入，
     请求形态适配唯一面在 llm/dialects。新增服务商 = 注册表加条目（协议已覆盖时零代码）。
 
@@ -1117,6 +1116,10 @@ def make_client(config: ChatModelConfig, role: str = _DEFAULT_ROLE, *,
     产出，本工厂不读 models.yaml、不改模型名——client.model 恒等于绑定模型。注册表
     缺失/损坏 = RegistryError 上抛（装配期拒绝，不静默空表）。transport 仅测试缝。
     """
+    if role == _RERANK_ROLE:
+        raise ProtocolNotCoveredError(
+            "rerank 角色不走聊天模型工厂（聊天模型永远不是重排模型）："
+            "请经 llm/rerank.RerankClient 装配，或检查装配根是否仍在使用旧的 LLM 精排路径")
     reg = registry if registry is not None else _registry.get_registry()
     entry = reg.provider_for_base_url(config.base_url)
     protocol = entry.protocol if entry is not None else _registry.DEFAULT_PROTOCOL
@@ -1139,11 +1142,6 @@ def make_client(config: ChatModelConfig, role: str = _DEFAULT_ROLE, *,
         from src.llm import embedding as _embedding #  第八角色（embeddings 端点）
 
         return _embedding.EmbeddingClient(config, **kwargs)
-    if role == _RERANK_ROLE:
-        #  精排：角色预算（budgets.roles.rerank / 回退 task_runner 的解析值）在场
-        # 用之，缺席取精排出厂克制档（命名常量，R2 合规）
-        kwargs["max_tokens"] = config.max_tokens if config.max_tokens is not None else RERANK_MAX_TOKENS
-        kwargs["timeout"] = config.timeout if config.timeout is not None else RERANK_TIMEOUT
     return OpenAICompatClient(config, **kwargs)
 
 

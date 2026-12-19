@@ -70,7 +70,7 @@ def _job_dict(row) -> dict:
 
 
 def read_rerank_enabled(dsn: str, schema: str = "public") -> bool:
-    """精排开关（retrieval_settings.rerank.enabled；缺席/读失败 = 出厂开启）。"""
+    """重排开关（retrieval_settings.rerank.enabled；缺席/读失败 = 出厂开启）。"""
     if not _SCHEMA_RE.fullmatch(schema):
         raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
     try:
@@ -670,9 +670,16 @@ class EmbeddingSpaceService:
         item = load_space(self.dsn, schema=self.schema, space_id=space_id)
         return {"active_space_id": space_id, "space": item, "embedded": embedded}
 
-    # ------------------------------------------------------------------ 精排设置
+    # ------------------------------------------------------------------ 重排设置
 
     def get_rerank(self) -> dict:
+        """重排设置 + 运行状态（GET /config/rerank）。
+
+        `enabled` = 设置页开关（PG retrieval_settings）；`state` = 重排器真实状态
+        （enabled / cooldown / failed_last / unconfigured / off），`reason` 说明
+        为什么没在重排（如未绑定重排模型、协议未配置、模型类别不符），`error` 是
+        最近一次失败的错误码与原因，`retry_at`/`cooldown_seconds` 是恢复时间——
+        错误不只落日志，管理面可读。"""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT value FROM retrieval_settings WHERE key = %s",
@@ -681,14 +688,26 @@ class EmbeddingSpaceService:
         enabled = True
         if row is not None and isinstance(row[0], dict):
             enabled = bool(row[0].get("enabled", True))
-        out = {"enabled": enabled, "source": "database"}
+        out: dict = {"enabled": enabled, "source": "database", "model": None,
+                     "protocol": None, "state": None, "reason": None,
+                     "error": None, "retry_at": None, "cooldown_seconds": 0.0,
+                     "available": False}
         if self.rerank_status_fn is not None:
             try:
                 status = self.rerank_status_fn() or {}
-                out["model"] = status.get("rerank_model")
-                out["state"] = status.get("rerank")
+                state = status.get("rerank")
+                out.update(
+                    model=status.get("rerank_model"),
+                    protocol=status.get("rerank_protocol"),
+                    state=state,
+                    reason=status.get("rerank_reason"),
+                    error=status.get("rerank_error"),
+                    retry_at=status.get("rerank_retry_at"),
+                    available=(state == "enabled" and enabled),
+                )
             except Exception:  # noqa: BLE001 — 观测失败不拖垮设置面
-                out["model"] = None
+                out["error"] = {"code": "status_unreadable",
+                                "message": "重排状态读取失败", "at": None}
         return out
 
     def set_rerank(self, payload: dict | None) -> dict:

@@ -1086,6 +1086,8 @@ class WebAdapter:
         # 能力声明管理注入缝（装配根注入；None = 端点 503 声明式缺席）
         self.capability_status_source = None    # () -> 声明能力/embedding 绑定视图
         self.capability_probe_source = None     # (role) -> 显式合成自检分类
+        # 用途配置可用性（装配根注入；None = GET /config/roles 不出 availability 键）
+        self.role_availability_source = None    # () -> {"rerank": {state/model/protocol/...}}
         # 敏感治理控制面（装配根注入；None = 503 声明式缺席）
         self.sensitive_governance = None        # 级联预览/停止使用请求/状态/重试/撤销
         self.sensitive_assets_source = None     # () -> 受管理资产盘点

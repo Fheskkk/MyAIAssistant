@@ -59,6 +59,9 @@ def test_local_overlay_wins_per_key_and_inherits_the_rest_from_tracked(tmp_path)
         ("rerank_candidates", 0), ("rerank_candidates", True), ("rerank_candidates", 2.5),
         ("rerank_oversample", -1), ("rerank_oversample", "3"),
         ("rerank_timeout", 0), ("rerank_timeout", "8"), ("rerank_timeout", False),
+        ("rerank_protocol", "cohere2"), ("rerank_protocol", 1),
+        ("rerank_path", "v1/rerank"), ("rerank_path", 3),
+        ("rerank_auth", "token"), ("rerank_auth_header", 7),
         ("embedding_batch_size", None), ("embedding_batch_size", "64"),
     ],
 )
@@ -75,6 +78,20 @@ def test_invalid_value_falls_back_for_that_key_only_and_never_echoes_the_value(t
     assert any(f"retrieval.{key} " in message for message in messages)
     if isinstance(bad, str):
         assert not any(bad in message for message in messages)
+
+
+def test_rerank_protocol_keys_default_to_off_and_are_loaded_verbatim(tmp_path):
+    """缺省 = 未配置（协议空串），绝不默认成聊天模型打分；显式配置原样装载。"""
+    assert RetrievalConfig().rerank_protocol == ""
+    assert RetrievalConfig().rerank_path == ""
+    assert RetrievalConfig().rerank_auth == "bearer"
+
+    config = _load(tmp_path, tracked={
+        "rerank_protocol": "tei", "rerank_path": "/rerank",
+        "rerank_auth": "header", "rerank_auth_header": "api-key"})
+
+    assert (config.rerank_protocol, config.rerank_path, config.rerank_auth,
+            config.rerank_auth_header) == ("tei", "/rerank", "header", "api-key")
 
 
 def test_a_broken_tracked_file_degrades_to_defaults_and_the_overlay_still_applies(tmp_path):

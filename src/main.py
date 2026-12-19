@@ -141,8 +141,9 @@ from src import knowledge as knowledge_unit
 from src.proactive import config as proactive_config_unit # 主动性编排（出厂关闭）
 from src.proactive import orchestrator as proactive_orchestrator_unit
 from src.projections import intention_view as intention_view_unit
-from src.retrieval import config as retrieval_config_unit # 共享检索配置（精排/embedding 键）
-from src.retrieval import rerank as retrieval_rerank_unit # LLM 精排器
+from src.llm import rerank as llm_rerank_unit # 标准 Rerank 端点客户端（专用重排模型）
+from src.retrieval import config as retrieval_config_unit # 共享检索配置（重排/embedding 键）
+from src.retrieval import rerank as retrieval_rerank_unit # 重排器（协议精排）
 from src.soul import render as soul_render_unit
 from src.storage import spool as spool_unit
 from src.storage.errors import DuplicateEventError
@@ -185,7 +186,7 @@ _PA_ASSEMBLED_ROLES = frozenset(
     {"chat", "soul_refine", "task_runner", "injection_guard",
      "compress", "vision",
      # 用途配置面板九宫格：embedding/rerank 可写绑定（热载经
-     # _sync_retrieval_enhancers 换入向量库/精排客户端）
+     # _sync_retrieval_enhancers 换入向量库/重排客户端）
      "embedding", "rerank"})
 # 热载重扫角色序（chat 首位——PUT /config 内存覆盖重放的主绑定）
 _PA_RELOAD_ROLES = (
@@ -820,11 +821,32 @@ def _capability_status_source(embedding_client, retriever):
     return _status
 
 
+def _rerank_availability(retriever) -> dict:
+    """重排用途的可用性视图（GET /config/roles 的加法字段数据源）——与
+    /config/rerank、/config/capabilities 同源（检索器状态），不另做探测。"""
+    status_fn = getattr(retriever, "retrieval_status", None)
+    try:
+        status = status_fn() if callable(status_fn) else {}
+    except Exception:  # noqa: BLE001 — 状态读失败 = 未知（不炸查询面）
+        status = {}
+    status = status if isinstance(status, dict) else {}
+    return {
+        "state": status.get("rerank"),
+        "model": status.get("rerank_model"),
+        "protocol": status.get("rerank_protocol"),
+        "reason": status.get("rerank_reason"),
+        "error": status.get("rerank_error"),
+        "retry_at": status.get("rerank_retry_at"),
+    }
+
+
 def _quality_sources(retriever, embedding_client):
-    """管理面数据源集合（能力声明、向量空间与精排），装配根一次构造；
-    retriever 即知识检索器，向量空间与精排端点取它挂载的 embedding_admin。"""
+    """管理面数据源集合（能力声明、向量空间与重排），装配根一次构造；
+    retriever 即知识检索器，向量空间与重排端点取它挂载的 embedding_admin。"""
     sources = {
         "capability_status_source": _capability_status_source(embedding_client, retriever),
+        # 用途配置的可用性（当前只对 rerank 有独立状态：off/unconfigured/cooldown…）
+        "role_availability_source": lambda: {"rerank": _rerank_availability(retriever)},
     }
     # 知识检索器挂载的向量空间生命周期/构建作业/精排设置数据源；
     # 检索器缺 embedding_admin → 端点 503 声明式缺席。
@@ -925,39 +947,87 @@ def _build_embedder_factory(pa=None):
     return _factory
 
 
-def _build_rerank_client(pa=None, doc: dict | None = None):
-    """精排客户端装配：memory.yaml retrieval.rerank 关闭 =
-    None；roles.rerank 绑定优先、缺席回退 task_runner（ROLE_FALLBACKS 一跳，落日志）；
-    两者皆缺 = None（精排缺席，粗排直出零新 503）；配置故障 = None + warning。
-    doc（热载面）在场 = 按合并视图解析。预算：budgets.roles.rerank > 回退角色解析值 >
-    RERANK_MAX_TOKENS / RERANK_TIMEOUT（make_client 内）。"""
-    if not retrieval_config_unit.load_retrieval_config().rerank:
-        logger.info("精排已在 memory.yaml 关闭（retrieval.rerank: false）——融合序直出")
+def _rerank_model_category(pa, ref: str) -> str | None:
+    """模型库分类（模型库是用户数据，桥缺席 = None 不校验）。
+
+    「重排」分类是设置页用途绑定的唯一事实源（写面同样据此拒绝聊天/向量模型）；
+    直编 YAML 时装配面据此判定，不符 = 不做重排（不回退聊天模型）。"""
+    if pa is None or not ref:
         return None
     try:
+        for row in pa.view_models():
+            if str(row.get("ref") or "") == ref:
+                return str(row.get("category") or "")
+    except Exception as exc:  # noqa: BLE001 — 模型库读失败 = 不校验（装配不因此失败）
+        logger.warning("重排模型分类读取失败（跳过类别校验）：{!r}", exc)
+    return None
+
+
+def _rerank_binding(pa=None, doc: dict | None = None):
+    """重排客户端装配 → (client | None, reason, model, protocol)。
+
+    reason（状态面透出，不回退任何别的模型）：
+      None                    已装配
+      "disabled"              memory.yaml retrieval.rerank=false（用户关闭）
+      "unbound"               roles.rerank 未绑定 / 配置坏
+      "wrong_category"        绑定模型在模型库不是「重排」类
+      "protocol_unconfigured" 协议既没配置、注册表也没登记该模型
+      "client_invalid"        协议/路径/鉴权配置非法（构造拒绝）
+    数据来源：memory.yaml（开关/协议/路径/鉴权/超时）+ models.yaml（roles.rerank）。
+    doc（热载面）在场 = 按合并视图解析绑定。"""
+    cfg = retrieval_config_unit.load_retrieval_config()
+    if not cfg.rerank:
+        logger.info("重排在 memory.yaml 关闭（retrieval.rerank: false）——融合序直出")
+        return None, "disabled", None, None
+    try:
         if doc is not None:
-            config = _pa_config_from_doc(doc, "rerank", _PA_ROLE_FALLBACKS.get("rerank"))
+            config = _pa_config_from_doc(doc, "rerank", None)
         else:
-            config = _pa_role_config("rerank", fallback_role=_PA_ROLE_FALLBACKS.get("rerank"), pa=pa)
+            config = _pa_role_config("rerank", fallback_role=None, pa=pa)
     except config_version.ConfigVersionError:
         raise
-    except Exception as exc:  # noqa: BLE001 — 角色缺席/配置坏 = 精排缺席（检索粗排直出）
-        logger.info("精排未装配（rerank/task_runner 未绑定或配置坏）——融合序直出：{!r}", exc)
-        return None
-    return llm_providers.make_client(config, "rerank") #  单一工厂（精排克制预算）
+    except Exception as exc:  # noqa: BLE001 — 角色缺席/配置坏 = 重排未配置（不回退）
+        logger.info("重排未配置（roles.rerank 未绑定或配置坏）——不做重排：{!r}", exc)
+        return None, "unbound", None, None
+    ref = f"{config.provider}/{config.model}"
+    category = _rerank_model_category(pa, ref)
+    if category is not None and category != "重排":
+        logger.warning(
+            "重排绑定模型 {} 在模型库分类为「{}」而非「重排」——不做重排"
+            "（聊天/向量模型永远不是重排模型，不回退）", ref, category or "未分类")
+        return None, "wrong_category", config.model, None
+    protocol, origin = llm_rerank_unit.resolve_protocol(cfg.rerank_protocol, config.model)
+    if not protocol:
+        logger.info(
+            "重排协议未配置（memory.yaml retrieval.rerank_protocol 为空，注册表也未登记模型 "
+            "{} 的重排协议）——不做重排", config.model)
+        return None, "protocol_unconfigured", config.model, None
+    try:
+        client = llm_rerank_unit.RerankClient(
+            config, protocol=protocol, path=cfg.rerank_path or None,
+            auth=cfg.rerank_auth, auth_header=cfg.rerank_auth_header or None,
+            timeout=cfg.rerank_timeout)
+    except Exception as exc:  # noqa: BLE001 — 协议/路径/鉴权非法 = 未配置（不猜）
+        logger.warning("重排客户端构造失败（按未配置处理）：{!r}", exc)
+        return None, "client_invalid", config.model, protocol
+    logger.info("重排已装配：{}（协议 {}，来源 {}，路径 {}）",
+                ref, protocol, origin, client.path)
+    return client, None, config.model, protocol
 
 
 def _build_reranker(pa=None):
-    """精排器装配：LLMReranker 恒构造（客户端可热换入），参数取 memory.yaml。"""
+    """重排器装配：Reranker 恒构造（客户端可热换入），参数取 memory.yaml。"""
     cfg = retrieval_config_unit.load_retrieval_config()
-    return retrieval_rerank_unit.LLMReranker(
-        _build_rerank_client(pa), candidates=cfg.rerank_candidates,
-        oversample=cfg.rerank_oversample, timeout=cfg.rerank_timeout)
+    client, reason, model, _protocol = _rerank_binding(pa)
+    return retrieval_rerank_unit.Reranker(
+        client, candidates=cfg.rerank_candidates,
+        oversample=cfg.rerank_oversample, timeout=cfg.rerank_timeout,
+        reason=reason, bound_model=model)
 
 
 def _sync_retrieval_enhancers(cells: dict) -> None:
     """provider 热载的检索增强换入换出（speech 热载先例同构）：
-    精排客户端按合并视图重建换入（None = 换出 → 精排缺席）；embedding 客户端
+    重排客户端按合并视图重建换入（None = 换出 → 状态报未配置原因）；embedding 客户端
     重建后换入对话原文索引器（知识库的向量空间由 /memory/embedding/* 按空间管理，
     不在这里换）。任何故障 = 保留旧端 + warning（重启自愈）。"""
     pa = cells.get("bridge")
@@ -967,9 +1037,13 @@ def _sync_retrieval_enhancers(cells: dict) -> None:
     reranker = cells.get("reranker")
     if reranker is not None:
         try:
-            reranker.client = _build_rerank_client(pa, doc=doc)
+            client, reason, model, _protocol = _rerank_binding(pa, doc=doc)
+            reranker.client = client
+            reranker.reason = reason
+            reranker.bound_model = model
+            reranker.reset_cooldown()  # 改对配置即可立刻恢复（不用等冷却到点）
         except Exception as exc:  # noqa: BLE001 — 热载失败保留旧端
-            logger.warning("精排热载失败，保留旧客户端：{!r}", exc)
+            logger.warning("重排热载失败，保留旧客户端：{!r}", exc)
     try:
         client = _build_embedding_client(pa)
         old = cells.get("embedding")
@@ -1568,7 +1642,7 @@ def _pa_reload_hook(cells: dict):
                 # guard/vision 缺席/配置坏 = None 换入（与重启语义一致——build_injection_
                 # guard 对缺席/错误恒降级 None，热载不保留旧端避免 live≠restart）
                 _pa_swap_client(cells, role, client)
-        _sync_retrieval_enhancers(cells) # 精排/embedding 随绑定换入换出
+        _sync_retrieval_enhancers(cells) # 重排/embedding 随绑定换入换出
         logger.info(
             "provider 管理热载：全角色客户端重扫完成（内存覆盖重放={}）",
             bool(override),

@@ -39,7 +39,10 @@ from src.common import paths as _paths
 
 SCHEMA_VERSION = 1
 # 协议值域（登记 ≠ 覆盖：工厂只覆盖 COVERED_PROTOCOLS，其余命中即显式报错）
-PROTOCOLS = ("openai_compatible", "anthropic_messages")
+# 重排协议（rerank_cohere = results/index/relevance_score 回包；rerank_tei = 裸数组
+# 回包）登记给重排客户端消费面（llm/rerank），聊天工厂不覆盖。
+RERANK_PROTOCOLS = ("rerank_cohere", "rerank_tei")
+PROTOCOLS = ("openai_compatible", "anthropic_messages") + RERANK_PROTOCOLS
 COVERED_PROTOCOLS = frozenset({"openai_compatible"})
 # 能力位键集
 CAPABILITY_KEYS = ("vision", "tool_use", "embedding", "tts", "asr")
@@ -192,6 +195,21 @@ class Registry:
                  "notes_measured": p.notes_measured}
                 for p in self.providers.values()]
 
+    def rerank_protocol_for_model(self, model: str) -> str | None:
+        """模型名 → 注册表登记的重排协议（未命中 = None，由调用方按未配置处理）。
+
+        只认 protocol 属于重排协议的条目（rerank_cohere / rerank_tei）——聊天模型
+        永远不会命中，因此不可能把聊天模型当重排模型用（禁静默回退）。"""
+        name = model_tail(model)
+        if not name:
+            return None
+        for provider in self.providers.values():
+            if provider.protocol not in RERANK_PROTOCOLS:
+                continue
+            if any(fnmatch.fnmatchcase(name, entry.pattern) for entry in provider.models):
+                return provider.protocol
+        return None
+
     def requirements_for_role(self, role: str) -> tuple[str, ...]:
         for tier in self.tiers.values():
             if role in tier.roles:
@@ -333,6 +351,10 @@ def _parse_provider(name, body, dialects: Mapping) -> ProviderEntry:
     if protocol not in PROTOCOLS:
         raise RegistryError(f"{where}.protocol 值域外：{protocol!r}（{'/'.join(PROTOCOLS)}）")
     shape = body["base_url_shape"]
+    if protocol in RERANK_PROTOCOLS and shape is not None:
+        raise RegistryError(
+            f"{where}.protocol={protocol} 时 base_url_shape 须为 null——重排条目不得参与"
+            "端点对表（同一 host 可能同时是聊天与重排端点，对表会把聊天请求误判为协议未覆盖）")
     if shape is not None:
         shape = _require_text(shape, f"{where}.base_url_shape")
         if _endpoint_key(shape) is None:

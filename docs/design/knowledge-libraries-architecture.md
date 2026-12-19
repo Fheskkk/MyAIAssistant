@@ -126,7 +126,7 @@
 | `POST /audio` | multipart `file`、`session_id` | `{session_id,event_id,content,asset_id?,transcribed,degraded?}` | 400 白名单外；413 >10MB 或 wav >60s；503 ASR 缺席 |
 | `GET /assets/{ast_id}` | — | 字节流 + content-type | 404 |
 
-#### embedding / 向量空间 / 精排
+#### embedding / 向量空间 / 重排
 
 > A7 命名收口：规范路径为 `/knowledge/embeddings/*`；下表旧 `/memory/embedding/*`
 > 为 deprecated 兼容面（同一实现、同一错误码，保留一个发布周期），映射见
@@ -139,9 +139,32 @@
 | `GET /knowledge/embeddings/jobs/{job_id}`（旧 `/memory/embedding/jobs/{job_id}`） | — | 作业状态 | 404；503 |
 | `POST /knowledge/embeddings/spaces/{space_id}/switch`（旧 `/memory/embedding/spaces/{space_id}/switch`） | — | 切换结果 | 404；400；503 |
 | `POST /knowledge/embeddings/jobs/{job_id}/retry`（旧 `/memory/embedding/jobs/{job_id}/retry`） | — | 作业 | 404；400；503 |
-| `GET/PUT /config/rerank` | `{enabled}` | 开关视图 | 400；503 |
+| `GET/PUT /config/rerank` | `{enabled}` | `{enabled, state, model, protocol, reason, error, retry_at, cooldown_seconds, available, source}` | 400；503 |
 
-证据：[_quality_admin.py:54-137](file:///workspace/MyAIAssistant-f3giek6p/src/adapters/web/_quality_admin.py#L54-L137)、[pg_embedding_spaces.py:310-365](file:///workspace/MyAIAssistant-f3giek6p/src/storage/pg_embedding_spaces.py#L310-L365)。
+**重排契约（标准 Rerank 协议，不做 LLM 打分）**
+
+- 客户端：`src/llm/rerank.py` 的 `RerankClient`，`POST {base_url}{path}`，请求体
+  `{model, query, documents[], top_n}`，鉴权 `bearer` / 自定义头 / `none` 可配。
+  路径缺省按协议：`cohere` → `/v1/rerank`，`tei` → `/rerank`，可经
+  `retrieval.rerank_path` 覆盖（兼容 base_url 自带 `/v1` 的渠道）。
+- 回包：`{"results":[{"index","relevance_score"}]}`（cohere 族）或裸数组
+  `[{"index","score"}]`（TEI）；`index` 是 **0-based**，映射回内部候选后按分数降序，
+  上游未返回的候选按融合序垫后。
+- 装配条件（缺一即不做重排，状态 `unconfigured` + `reason`）：`retrieval.rerank`
+  开启、`roles.rerank` 绑定、绑定模型在模型库分类为「重排」、协议可解析。**不回退
+  task_runner/chat**，也**不存在** `/chat/completions` 打分路径。
+- 错误面：非 2xx / 传输失败 / 回包不合协议（`invalid_upstream_response`、
+  `rerank_empty_result`、`rerank_index_invalid`、`rerank_score_invalid`）/ 超时
+  （`rerank_timeout`）都进 `state`+`error`+`retry_at`，同时经
+  `GET /config/capabilities` 的 `retrieval` 段与 `GET /config/roles` 的
+  `availability.rerank` 透出；失败后进入 60s 短冷却（`state=cooldown`，到点自动
+  重试，改对配置后立即可恢复），不使用「永久错误等到次日零点」的长冷却。
+- 用户关闭（`retrieval.rerank: false` 或设置页开关）= `state=off`，零调用。
+
+证据：[rerank.py](file:///workspace/MyAIAssistant-ddlttlhl/src/llm/rerank.py)、
+[retrieval/rerank.py](file:///workspace/MyAIAssistant-ddlttlhl/src/retrieval/rerank.py)、
+[pg_embedding_spaces.py](file:///workspace/MyAIAssistant-ddlttlhl/src/storage/pg_embedding_spaces.py#L675-L711)、
+[_quality_admin.py:54-137](file:///workspace/MyAIAssistant-f3giek6p/src/adapters/web/_quality_admin.py#L54-L137)。
 
 ### 1.6 权限模型
 
@@ -194,7 +217,7 @@ state/library_access.json                      LibraryReadGate.snapshot()
                        ▼
               RetrievalPipeline（RRF，rrf_k 可配）
                        ▼
-              RerankGate（可选 LLM 精排，失败回退融合序）
+              RerankGate（可选重排：标准 Rerank 协议；关闭/未配置/失败均回退融合序）
                        ▼
               RetrievalResult（chunk + metadata + chain）
 ```
