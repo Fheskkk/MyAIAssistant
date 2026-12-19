@@ -12,6 +12,7 @@ import UpdateBanner from './components/UpdateBanner.vue'
 import { appError, clearAppError } from './stores/app-error'
 import { loadBrand } from './stores/brand'
 import { disposeCompanion, initCompanion } from './stores/companion'
+import { disposeDefaultAvatar, ensureDefaultAvatar } from './stores/defaultAvatar'
 import { connectionEpoch, connectionState, probeConnection } from './stores/connection'
 import { resetRefineStatus } from './stores/refineStatus'
 import { disposeUpdater, initUpdater } from './stores/updater'
@@ -70,6 +71,8 @@ onMounted(() => {
   if (!panelMode.value) void initCompanion()
   if (!bareMode.value) {
     void refreshBackendStatus()
+    // 内置形象默认下载：启动只 ensure 一次，静默且不阻塞界面。
+    void ensureDefaultAvatar()
     window.addEventListener('focus', refreshBackendStatus)
     void initUpdater()
   }
@@ -77,12 +80,17 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('focus', refreshBackendStatus)
   disposeCompanion()
+  disposeDefaultAvatar()
   disposeUpdater()
 })
 
-// 任一入口把连接探测为 connected（启动/重试/换档）→ 核对最低版本要求
+// 任一入口把连接探测为 connected（启动/重试/换档）→ 核对最低版本要求；
+// 首次连接成功也补一次内置形象 ensure（全新安装时启动那一次会因未配置而静默跳过）。
 watch(connectionState, (state) => {
-  if (!bareMode.value && state === 'connected') void checkVersionCompatibility()
+  if (!bareMode.value && state === 'connected') {
+    void checkVersionCompatibility()
+    void ensureDefaultAvatar()
+  }
 }, { immediate: true })
 
 // 切换连接档案 → 旧品牌的迟到响应作废，形象按新后端重新装载。
@@ -94,6 +102,8 @@ watch(connectionEpoch, () => {
   void loadBrand()
   disposeCompanion()
   void initCompanion()
+  // 换后端：旧服务器的下载状态不得留在设置页；打开形象页时按新后端重新查询。
+  disposeDefaultAvatar()
   void refreshBackendStatus()
 })
 </script>

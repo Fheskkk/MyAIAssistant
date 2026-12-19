@@ -945,7 +945,65 @@
   .m-search { width: 100%; margin-left: 0; }
   .ce-step { width: 100%; }
 }
+/* ── 内置形象默认下载状态卡（设置 → 外观 → 形象）──
+ * 只在下载中/失败/已跳过/服务端自动激活时出现；无横幅、无弹窗。 */
+.default-avatar-card {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-dim);
+  border-left: 3px solid var(--accent-dim);
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
+}
+.default-avatar-card--failed { border-left-color: var(--danger); }
+.default-avatar-card--skipped { border-left-color: var(--text-dim); }
+.default-avatar-card--ready { border-left-color: var(--accent); }
+.default-avatar-head { display: flex; align-items: flex-start; gap: 14px; }
+.default-avatar-head .tg { flex: 1; min-width: 0; }
+.default-avatar-progress { margin-top: 10px; }
+.default-avatar-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--card-border);
+}
+.default-avatar-progress-bar {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width var(--dur-mid);
+}
+.default-avatar-progress-bar.is-indeterminate { width: 40% !important; animation: default-avatar-indeterminate 1.4s var(--ease-soft) infinite; }
+@keyframes default-avatar-indeterminate {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(260%); }
+}
+.default-avatar-failure { color: var(--danger); }
+.default-avatar-card .avatar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  justify-content: flex-start;
+}
+.avatar-attribution {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-dim);
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
+}
+.avatar-attribution-title { color: var(--text); font-size: 12px; font-weight: 600; }
+.avatar-attribution .form-note { margin-top: 4px; }
+.avatar-attribution a { color: var(--accent); text-decoration: underline; }
+.avatar-attribution a:hover { color: var(--text-hi); }
+.attribution-license-text { max-height: 96px; overflow: auto; white-space: pre-line; }
+@media (max-width: 720px) {
+  .default-avatar-head { flex-wrap: wrap; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .settings-page-body, .modal, .spin, .skel-chip, .status-dot.blink { animation: none !important; }
+  .settings-page-body, .modal, .spin, .skel-chip, .status-dot.blink, .default-avatar-progress-bar { animation: none !important; }
   .settings-tab, .ch-item, .preset, .switch, .switch::after, .rc-saved, .side-status-tip { transition-duration: .01ms !important; }
 }
