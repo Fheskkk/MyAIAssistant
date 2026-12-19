@@ -26,10 +26,9 @@ class _Knowledge:
 
 
 ROUTE_SNAPSHOT = [
-    ('Route', 'GET,HEAD', '/openapi.json', 'openapi'),
-    ('Route', 'GET,HEAD', '/docs', 'swagger_ui_html'),
-    ('Route', 'GET,HEAD', '/docs/oauth2-redirect', 'swagger_ui_redirect'),
-    ('Route', 'GET,HEAD', '/redoc', 'redoc_html'),
+    # 接口文档面（/openapi.json、/docs、/docs/oauth2-redirect、/redoc）
+    # 出厂不注册：服务端只提供 API，不暴露可交互接口清单；开发态
+    # ASSISTANT_WEB_DOCS=1 才追加这四条（见 test_web_api_docs_toggle.py）。
     ('APIRoute', 'POST', '/chat', 'chat'),
     ('APIRoute', 'POST', '/chat/stop', 'chat_stop'),
     ('APIRoute', 'POST', '/tasks', 'create_task'),
@@ -174,6 +173,8 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/soul', 'soul_view'),
     ('APIRoute', 'GET', '/identity', 'identity'),
     ('APIRoute', 'GET', '/version', 'version'),
+    # 存活探针：仅回环可达（非回环由认证中间件回 404），不要求 token
+    ('APIRoute', 'GET', '/healthz', 'healthz'),
     ('APIRoute', 'GET', '/monitor/storage', 'monitor_storage'),
     ('APIRoute', 'GET', '/monitor/eventstream', 'monitor_eventstream'),
     ('APIRoute', 'GET', '/monitor/projections', 'monitor_projections'),

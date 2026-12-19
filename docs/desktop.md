@@ -1,6 +1,6 @@
 # 桌面客户端
 
-Tauri 桌面客户端是唯一正式 PC 前端，安装包从 [GitHub Releases](https://github.com/Fheskkk/MyAIAssistant/releases) 获取。后端仍提供 HTTP/WS 接口（默认 `127.0.0.1:8800`），但普通浏览器 URL、同源反代页面和构建期 API base 不在支持范围内；浏览器没有操作系统安全存储，访问令牌只应在 Tauri 客户端中保存。
+Tauri 桌面客户端是唯一正式 PC 前端，安装包从 [GitHub Releases](https://github.com/Fheskkk/MyAIAssistant/releases) 获取。后端只提供 HTTP/WS 接口（默认 `127.0.0.1:8800`），默认不托管网页、不暴露接口文档页；普通浏览器 URL、同源反代页面和构建期 API base 不在支持范围内（`ASSISTANT_WEB_STATIC_DIR` 只是给确实需要同源分发前端目录的部署留的可选开关）。浏览器没有操作系统安全存储，访问令牌只应在 Tauri 客户端中保存。
 
 ## 主要能力
 

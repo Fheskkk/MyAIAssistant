@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from src.adapters.web import (
+    HEALTHZ_PATH,
     _MIN_ANDROID_VERSION_ENV_VAR,
     _MIN_PC_VERSION_ENV_VAR,
     _load_min_client_version,
@@ -134,3 +135,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                     _MIN_ANDROID_VERSION_ENV_VAR, MIN_ANDROID_VERSION),
             }
         )
+
+    @app.get(HEALTHZ_PATH)
+    async def healthz() -> JSONResponse:
+        """GET /healthz：进程存活探针（容器/落地探针专用）。
+
+        刻意保持轻量——只看 HTTP 服务能否应答，不查 PostgreSQL、不调模型、
+        不读配置，避免把存储抖动或模型渠道故障误判成「进程已死」。不要求
+        token（token 是远程访问控制，探针只在本机/容器内部发起），但仅回环
+        客户端可达：非回环请求由认证中间件统一回 404（不宣告该路径存在）。
+        响应体只有 status 一个键，不携带版本或依赖细节。"""
+        return JSONResponse({"status": "ok"})

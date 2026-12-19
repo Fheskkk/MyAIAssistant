@@ -96,7 +96,8 @@ def test_knowledge_embeddings_match_deprecated_memory_embedding_paths(tmp_path, 
 
 def test_only_legacy_paths_are_marked_deprecated(tmp_path, monkeypatch):
     _adapter, client = _client(tmp_path, monkeypatch)
-    paths = client.get("/openapi.json").json()["paths"]
+    # 文档面出厂不注册：直接读 app 的 schema（/openapi.json 需开发开关）
+    paths = client.app.openapi()["paths"]
 
     legacy_ops = [
         ("/memory/status", "get"),
@@ -137,6 +138,6 @@ def test_sensitive_endpoints_stay_internal_without_inventing_deletion(tmp_path, 
     assert erase.json() == {"error": "hard_delete_unavailable"}
 
     # 内部面保留：没有改路径，也没有新增用户入口
-    paths = client.get("/openapi.json").json()["paths"]
+    paths = client.app.openapi()["paths"]
     assert "/memory/sensitive/assets" in paths
     assert "/privacy/sources/assets" not in paths

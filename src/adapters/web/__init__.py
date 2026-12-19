@@ -191,12 +191,12 @@ loopback 客户端全放行，非 loopback 一律声明式
 响应体/错误详情（脱敏，命中只报类别）；X-Forwarded-For 不信任（只看
 request.client.host）。
 
- 同源静态托管 + CORS 白名单：Web 默认 =
-后端同源托管 frontend/dist——ASSISTANT_WEB_STATIC_DIR 注入 static_dir
-属性缝（None = 缺席零行为差；显式空串 = 强制不挂载；目录存在且含
-index.html 才挂载，否则视为未挂载 + warning），SPA fallback = 404 重写中间件
-（不加 catch-all 路由；scripts/web_proxy.py 的 API_PREFIXES 是反代转发到后端的顶层
-前缀清单，新增顶层路由前缀时要同步维护；行为面仍满足既定路由顺序语义：API/WS > 静态 > SPA 兜底）：
+ 同源静态托管 + CORS 白名单：静态托管默认关闭（服务端只提供 API，
+不托管网页）——ASSISTANT_WEB_STATIC_DIR 显式设置才挂载（注入 static_dir
+属性缝；空串 = 不挂载；目录存在且含 index.html 才挂载，否则视为未挂载 +
+warning），SPA fallback = 404 重写中间件，仅在挂载态生效
+（不加 catch-all 路由；scripts/web_proxy.py 已改为全量透传，反代侧不再维护
+资源前缀清单；行为面仍满足既定路由顺序语义：API/WS > 静态 > SPA 兜底）：
 GET/HEAD 未命中且首段不命中 API 前缀（精确或编辑距离≤1 的拼写错误形态）
 → 重写为静态面响应（文件命中 → 按扩展名 Content-Type 直返；缺席 →
 index.html）；首段命中 API 前缀的 404 一律原样透传（回 404 JSON 不回 HTML——
@@ -207,13 +207,19 @@ index.html）；首段命中 API 前缀的 404 一律原样透传（回 404 JSON
 承接，get_asset 404 支内联静态回退）。CORS = ASSISTANT_WEB_CORS_ORIGINS
 逗号分隔白名单（cors_origins 属性缝，出厂 []：不挂 CORSMiddleware 零跨源
 头；非空才挂且精确匹配禁 *，空段/空白/非串成员过滤）；CORS 中间件先于
-认证中间件安装（预检不经认证——token 透传语义归反代面）。index.html 不
-作 immutable 强缓存。
+认证中间件安装（预检不经认证；反代只做全量透传，不再自己实现 CORS 或终止
+预检——跨源头只有这一处裁决）。index.html 不作 immutable 强缓存。
 
-OpenAPI 契约冻结：FastAPI 自带 schema 即冻结面——/chat、
-/history、/config（GET+PUT）；/history/{session_id}、/sessions 与
-DELETE /sessions/{session_id} 标记 deprecated（兼容/内部面）；WS /stream 不进 OpenAPI
-属常态。app 对象经 WebAdapter.app 属性暴露（契约约定的发现形态之一）。
+OpenAPI 契约冻结：FastAPI 自带 schema 即冻结面（仅在 ASSISTANT_WEB_DOCS=1
+的开发态注册；出厂 docs_url/redoc_url/openapi_url 全为 None，服务端不暴露
+可交互接口清单）——/chat、/history、/config（GET+PUT）；/history/{session_id}、
+/sessions 与 DELETE /sessions/{session_id} 标记 deprecated（兼容/内部面）；
+WS /stream 不进 OpenAPI 属常态。app 对象经 WebAdapter.app 属性暴露
+（契约约定的发现形态之一）。
+
+ 健康探针：GET /healthz 只回 {"status":"ok"}，不查 PostgreSQL/模型、
+不要求 token，但仅回环客户端可访问（非回环一律 404，不宣告存在）——
+供容器/落地探针使用，避免把带鉴权的重查询 /monitor/storage 当探针。
 
  资料：POST /files（multipart → file_parser
 解析 → 知识面三档路由 → {kb_id, mode}）、GET /files/{kb_id}（元信息）、
@@ -367,7 +373,8 @@ def _is_loopback(host: str) -> bool:
     """loopback 判定：IP 形态 host 只放行
     127.0.0.1/::1 字面量；非 IP 形态 host（测试合成主机名/未设置）按本机
     测试语义放行（视同 loopback 豁免族——真实部署 client host 恒为 IP，非 IP
-    主机名只可能来自测试夹具，无安全面缺口）。判定只在 token 未配置时参与。"""
+    主机名只可能来自测试夹具，无安全面缺口）。参与两处判定：token 未配置时的
+    放行豁免，以及 /healthz 探针的回环门槛（该路径恒按来源裁决，与 token 无关）。"""
     value = str(host or "").strip()
     try:
         ipaddress.ip_address(value)
@@ -390,6 +397,11 @@ def _token_matches(supplied: str, expected: str) -> bool:
 # 属性装配缝（构造 3 参冻结零改动），env 缺省自装载 + 装配根注入双承面。
 _STATIC_DIR_ENV_VAR = "ASSISTANT_WEB_STATIC_DIR"
 _CORS_ORIGINS_ENV_VAR = "ASSISTANT_WEB_CORS_ORIGINS"
+# 接口文档界面开关（/docs、/redoc、/openapi.json）：出厂关闭——服务端只提供
+# API，不暴露可交互的接口清单；仅开发排查时显式 ASSISTANT_WEB_DOCS=1 打开。
+_DOCS_ENV_VAR = "ASSISTANT_WEB_DOCS"
+# 健康探针路径（免 token、仅回环可访问；轻量不查存储/模型）
+HEALTHZ_PATH = "/healthz"
 # 客户端最低版本门槛的本机覆盖面（缺省值在 src/version.py 代码声明；空串 = 不限制）
 _MIN_PC_VERSION_ENV_VAR = "ASSISTANT_MIN_PC_VERSION"
 _MIN_ANDROID_VERSION_ENV_VAR = "ASSISTANT_MIN_ANDROID_VERSION"
@@ -404,6 +416,9 @@ _API_FIRST_SEGMENTS = (
     "/chat", "/session", "/sessions", "/tasks", "/stream", "/history", "/config",
     "/files", "/knowledge", "/assets", "/audio", "/images", "/mcp", "/memory", "/soul",
     "/monitor", "/companion", "/identity", "/version", "/diary", "/accounting", "/recall",
+    # 健康探针与接口文档面同样按 API 面处理：未命中时回 404 JSON，且不享受
+    # 静态面免鉴权（/docs 打开时仍需 token；/healthz 的放行由中间件单独判回环）。
+    HEALTHZ_PATH, "/docs", "/redoc", "/openapi.json",
 )
 # 目录形象模型文件是静态投递面（Live2D 渲染库直接 fetch，不带
 # Authorization）——只豁免 GET/HEAD 文件子路径，列表/预览/切换仍走认证。
@@ -434,8 +449,8 @@ def _load_min_client_version(env_var: str, declared: str) -> str:
 
 def _load_static_dir_env() -> str | None:
     """ASSISTANT_WEB_STATIC_DIR 缺省自装载（env 自装载同型）：
-    未设置 = None（缺席，装配根可再注入缺省路径）；显式空串/纯空白 = 强制
-    不挂载（None）；非空 = strip 后路径（存在性与 index.html 校验在挂载面做）。"""
+    未设置 = None（不托管网页，服务端只提供 API）；显式空串/纯空白同样 =
+    None；非空 = strip 后路径（存在性与 index.html 校验在挂载面做）。"""
     raw = os.environ.get(_STATIC_DIR_ENV_VAR)
     if not isinstance(raw, str):
         return None
@@ -465,6 +480,17 @@ def _load_cors_origins_env() -> list[str]:
     """ASSISTANT_WEB_CORS_ORIGINS 缺省自装载：逗号分隔 → strip → 空段过滤
     （出厂空/缺席 = []：不挂 CORSMiddleware，零跨源头）。"""
     return _normalize_cors_origins(os.environ.get(_CORS_ORIGINS_ENV_VAR, "").split(","))
+
+
+_TRUTHY_VALUES = ("1", "true", "yes", "on")
+
+
+def _load_docs_enabled_env() -> bool:
+    """ASSISTANT_WEB_DOCS 开关解析（出厂关闭）：只有显式真值才打开接口文档面，
+    未设置/空串/其它取值一律视为关闭——服务端默认不暴露 /docs、/redoc、
+    /openapi.json（可交互接口清单属于开发设施，不是产品面）。"""
+    raw = os.environ.get(_DOCS_ENV_VAR)
+    return isinstance(raw, str) and raw.strip().lower() in _TRUTHY_VALUES
 
 
 def _within_edit_distance_one(a: str, b: str) -> bool:
@@ -1235,9 +1261,20 @@ class WebAdapter:
         self._client_versions: dict[str, str] = {}
         from src.version import SERVER_VERSION
 
-        self._app = FastAPI(title="assistant", version=SERVER_VERSION)
-        #  静态托管面：env 缺省自装载（装配根 static_dir setter 注入
-        # 覆盖——缺省 <仓库根>/frontend/dist 的解析归装配根）
+        #  接口文档面：出厂关闭（docs_url/redoc_url/openapi_url = None →
+        # 三个路由不注册，客户端拿到 404 JSON 而不是 HTML 页面）；开发排查时
+        # 显式 ASSISTANT_WEB_DOCS=1 打开，且打开后仍走 token 认证闸
+        # （_API_FIRST_SEGMENTS 已含三条路径，不再享受静态面免鉴权）。
+        docs_enabled = _load_docs_enabled_env()
+        self._app = FastAPI(
+            title="assistant",
+            version=SERVER_VERSION,
+            docs_url="/docs" if docs_enabled else None,
+            redoc_url="/redoc" if docs_enabled else None,
+            openapi_url="/openapi.json" if docs_enabled else None,
+        )
+        #  静态托管面：env 缺省自装载（装配根 static_dir setter 注入覆盖——
+        # 缺省不挂载：服务端只提供 API，需要托管网页时显式设置目录）
         self._static_dir: str | None = None
         self.static_dir = _load_static_dir_env()
         self._register_routes()

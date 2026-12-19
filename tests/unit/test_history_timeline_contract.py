@@ -101,7 +101,8 @@ def test_invalid_cursor_limit_and_empty_scope_are_rejected(tmp_path):
 def test_legacy_session_routes_are_marked_deprecated_and_history_is_not(tmp_path):
     client = _client(tmp_path, [])
 
-    paths = client.get("/openapi.json").json()["paths"]
+    # 文档面出厂不注册：直接读 app 的 schema（/openapi.json 需开发开关）
+    paths = client.app.openapi()["paths"]
     assert paths["/history"]["get"].get("deprecated") is not True
     assert paths["/history/{session_id}"]["get"]["deprecated"] is True
     assert paths["/sessions"]["get"]["deprecated"] is True

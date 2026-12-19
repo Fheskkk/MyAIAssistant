@@ -18,6 +18,13 @@ sudo -u assistant python -m src.common.config_lifecycle check
 
 `check` 会真实探测 `secrets.local.yaml`、`models.local.yaml` 和 `speech.local.yaml` 的原子写入能力，不要求 `.env` 可写。不要使用 `chmod 777`；如果日志提示 `PermissionError`、`EROFS` 或 `EBUSY`，请检查服务用户、配置目录权限、只读文件系统和挂载方式。容器部署应挂载**整个运行目录**或它的 `configs/` 父目录；`.env` 可单独只读挂载，但 secrets 与覆盖层所在目录必须允许“临时文件 + rename”原子替换。
 
+## 服务端暴露面
+
+- **只提供 API**：服务端默认不托管任何网页——`ASSISTANT_WEB_STATIC_DIR` 未设置即不挂载静态目录，`frontend/dist` 不再是部署前置条件；`ASSISTANT_WEB_DOCS` 默认关闭，`/docs`、`/redoc`、`/openapi.json` 三条路由不注册（开发排查时才临时设为 `1`，且仍要求令牌）。
+- **存活探针**：`GET /healthz` 只返回 `{"status":"ok"}`，不查 PostgreSQL、不调模型、不读配置，也不需要令牌——给容器 `healthcheck`、systemd/负载均衡探针使用；它只允许本机回环访问（其它来源一律 404），不要把它当公网健康页。不要再用带鉴权的 `/monitor/storage` 当探针（存储抖动或令牌变更会把健康容器判成不健康）。
+- **反向代理全量透传**：`scripts/web_proxy.py` 不区分静态与 API，任何路径原样转发到后端（请求/响应头、流式响应、WebSocket 升级都保留，CORS 与 OPTIONS 预检交给后端；客户端自带的 `X-Forwarded-*` 不透传，代理也不臆造来源）。自行换用 nginx/Caddy 时按同一口径配置：一条 `location /` 转发到 `127.0.0.1:8800`，TLS 在反代终止，不在反代里按路径白名单挑资源。
+- **监听地址**：后端与反代缺省都只监听 `127.0.0.1`；需要局域网直连（安卓）时才显式改监听地址，并务必设置 `ASSISTANT_API_TOKEN`。
+
 ## 运维命令面
 
 生产部署准备（升级到批准提交、部署前快照与回滚）使用只读的运维命令面 `scripts/delivery.py`：它只体检、打印步骤和做快照，不会自动部署，也不会启动或停止服务。子命令逐条独立，占位值经带守卫的 shell 变量传入（未设置即报错退出，不会拼出半截命令）：

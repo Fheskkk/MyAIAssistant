@@ -48,7 +48,9 @@ services:
     volumes:
       - ${ASSISTANT_RUNTIME_HOST_DIR:-assistant-runtime}:/runtime
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import os,urllib.request; req=urllib.request.Request('http://127.0.0.1:8800/monitor/storage'); token=os.environ.get('ASSISTANT_API_TOKEN',''); req.add_header('Authorization','Bearer '+token) if token else None; urllib.request.urlopen(req, timeout=5)\""]
+      # 存活探针走 /healthz（只回 {"status":"ok"}，不查 PG/模型、不要 token、
+      # 仅容器内回环可达）；不要用带鉴权的重查询 /monitor/storage 当探针。
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8800/healthz', timeout=5)\""]
       interval: 15s
       timeout: 6s
       retries: 10
