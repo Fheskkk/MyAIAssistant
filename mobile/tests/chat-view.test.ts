@@ -3,6 +3,19 @@
 import { createApp, nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+/** 与移动端 ChatView 的时间格式化同口径：按运行环境本地时区计算。 */
+function localClock(iso: string): string {
+  const d = new Date(iso)
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+function localDateTime(iso: string): string {
+  const d = new Date(iso)
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 /**
  * 对话页上的“未完成”标记与打字光标。
  * 用真实的 chat store 状态驱动真实的 ChatView，只断言渲染出来的 DOM；
@@ -145,11 +158,11 @@ describe('ChatView 消息操作行与查找入口', () => {
     await flush()
 
     const meta = host.querySelector('.msg.user .meta') as HTMLElement
-    expect(meta.textContent).toContain('09:05')
+    expect(meta.textContent).toContain(localClock('2026-12-04T09:05:00+08:00'))
     const copy = meta.querySelector('[data-testid="message-copy"]') as HTMLButtonElement
     expect(copy, '消息下方应有复制按钮').not.toBeNull()
     const time = meta.querySelector('.meta-time') as HTMLElement
-    expect(time.getAttribute('title')).toBe('2026-12-04 09:05')
+    expect(time.getAttribute('title')).toBe(localDateTime('2026-12-04T09:05:00+08:00'))
   })
 
   it('点复制：写剪贴板并给出「已复制」反馈', async () => {
@@ -188,7 +201,7 @@ describe('ChatView 消息操作行与查找入口', () => {
     expect(actions.querySelector('[data-testid="message-retry"]')?.textContent).toContain('重试')
     expect(actions.querySelector('[data-testid="message-discard"]')?.textContent).toContain('移除')
     // 操作行高度常驻：即使没有按钮（如发送中）也保留一行
-    expect(actions.textContent).toContain('09:06')
+    expect(actions.textContent).toContain(localClock('2026-12-04T09:06:00+08:00'))
   })
 
   it('消息操作行在时间前保留复制图标，默认低对比度由样式控制', async () => {
@@ -199,7 +212,7 @@ describe('ChatView 消息操作行与查找入口', () => {
     await flush()
     const actions = host.querySelector('.msg.user .message-actions') as HTMLElement
     expect(actions.querySelector('[data-testid="message-copy"] svg')).not.toBeNull()
-    expect(actions.querySelector('.meta-time')?.textContent).toBe('09:05')
+    expect(actions.querySelector('.meta-time')?.textContent).toBe(localClock('2026-12-04T09:05:00+08:00'))
   })
 
   it('顶部「查找」入口打开覆盖全部历史的查找浮层，空查询给提示', async () => {

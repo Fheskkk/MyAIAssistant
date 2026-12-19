@@ -14,6 +14,13 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
 }))
 
+/** 与 MessageSearchPanel.formatWhen 同口径：按运行环境本地时区格式化。 */
+function localDateTime(iso: string): string {
+  const d = new Date(iso)
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>()
   return { ...actual, apiRequest: mocks.apiRequest }
@@ -95,11 +102,12 @@ describe('消息查找浮层', () => {
   })
 
   it('命中结果带角色、时间、关键词高亮与前后文，并显示总数', async () => {
+    const hitTs = '2026-12-18T09:05:00+08:00'
     mocks.apiRequest.mockResolvedValue({
       total: 3,
       items: [{
         event_id: 'evt_1',
-        ts: '2026-12-18T09:05:00+08:00',
+        ts: hitTs,
         session_id: 'ses_1',
         role: 'user',
         excerpt: '今天北京天气不错',
@@ -120,7 +128,7 @@ describe('消息查找浮层', () => {
     // 命中 3 条但只返回 1 条：讲清「显示前 1 条」，不让人以为能全部看到
     expect(document.body.textContent).toContain('共 3 条')
     expect(document.body.textContent).toContain('显示前 1 条')
-    expect(document.body.textContent).toContain('09:05')
+    expect(document.body.textContent).toContain(localDateTime(hitTs))
     expect(document.body.textContent).toContain('昨天聊到出行')
     expect(document.body.textContent).toContain('那明天呢')
     const marks = [...document.querySelectorAll('.hit-mark')].map((node) => node.textContent)
