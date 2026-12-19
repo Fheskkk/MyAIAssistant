@@ -126,23 +126,82 @@ function onFallbackInput(event: Event): void {
   padding: 0.9rem 1.1rem;
   outline: none;
 }
+/* 只作用于日记编辑区：Tailwind 预检会清空标题字号/字重与列表符号，
+   这里按 Markdown 语义补回，避免影响其他页面。 */
 .milkdown-host :deep(.ProseMirror h1),
 .milkdown-host :deep(.ProseMirror h2),
-.milkdown-host :deep(.ProseMirror h3) {
+.milkdown-host :deep(.ProseMirror h3),
+.milkdown-host :deep(.ProseMirror h4),
+.milkdown-host :deep(.ProseMirror h5),
+.milkdown-host :deep(.ProseMirror h6) {
   color: var(--text-hi);
+  font-weight: 650;
   line-height: 1.35;
-  margin: 1em 0 0.5em;
+  margin: 1.05em 0 0.5em;
 }
 .milkdown-host :deep(.ProseMirror h1) { font-size: 1.45rem; }
 .milkdown-host :deep(.ProseMirror h2) { font-size: 1.22rem; }
 .milkdown-host :deep(.ProseMirror h3) { font-size: 1.06rem; }
+.milkdown-host :deep(.ProseMirror h4) { font-size: 0.98rem; font-weight: 600; }
+.milkdown-host :deep(.ProseMirror h5) { font-size: 0.92rem; font-weight: 600; }
+.milkdown-host :deep(.ProseMirror h6) {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+}
 .milkdown-host :deep(.ProseMirror p) { margin: 0.55em 0; }
-.milkdown-host :deep(.ProseMirror a) { color: var(--accent); }
+.milkdown-host :deep(.ProseMirror strong) { font-weight: 650; }
+.milkdown-host :deep(.ProseMirror del) { color: var(--text-dim); }
+.milkdown-host :deep(.ProseMirror a) { color: var(--accent); text-decoration: underline; }
+.milkdown-host :deep(.ProseMirror ul),
+.milkdown-host :deep(.ProseMirror ol) {
+  margin: 0.55em 0;
+  padding-left: 1.55em;
+}
+.milkdown-host :deep(.ProseMirror ul) { list-style: disc outside; }
+.milkdown-host :deep(.ProseMirror ol) { list-style: decimal outside; }
+.milkdown-host :deep(.ProseMirror ul ul) { list-style-type: circle; }
+.milkdown-host :deep(.ProseMirror ul ul ul) { list-style-type: square; }
+.milkdown-host :deep(.ProseMirror li) { margin: 0.16em 0; }
+.milkdown-host :deep(.ProseMirror li::marker) { color: var(--accent-dim); }
+.milkdown-host :deep(.ProseMirror li > p) { margin: 0.1em 0; }
+.milkdown-host :deep(.ProseMirror li > ul),
+.milkdown-host :deep(.ProseMirror li > ol) { margin: 0.15em 0; }
+/* 任务列表：GFM 预置只给 schema，勾选框由 taskCheckboxPlugin 以行内控件插入。 */
+.milkdown-host :deep(.ProseMirror li[data-item-type="task"]) {
+  position: relative;
+  list-style: none;
+  padding-left: 1.5em;
+}
+.milkdown-host :deep(.ProseMirror li[data-item-type="task"] > input.milkdown-task-checkbox) {
+  position: absolute;
+  left: 0;
+  top: 0.42em;
+  width: 0.95em;
+  height: 0.95em;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.milkdown-host :deep(.ProseMirror li[data-item-type="task"][data-checked="true"] > p) {
+  color: var(--text-dim);
+}
 .milkdown-host :deep(.ProseMirror blockquote) {
   border-left: 3px solid var(--accent-dim);
   padding-left: 0.8rem;
   color: var(--text-dim);
   margin: 0.7em 0;
+}
+.milkdown-host :deep(.ProseMirror blockquote p) { margin: 0.25em 0; }
+.milkdown-host :deep(.ProseMirror hr) {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.1em 0;
+}
+.milkdown-host :deep(.ProseMirror img) {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.4rem;
 }
 .milkdown-host :deep(.ProseMirror code) {
   background: var(--bg-3);
