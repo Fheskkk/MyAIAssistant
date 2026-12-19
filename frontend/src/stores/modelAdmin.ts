@@ -207,10 +207,16 @@ const HEALTH_LABELS: Record<string, string> = {
   unknown_error: '未知错误',
 }
 
+/** 错误码 → 中文标签；未收录的码原样返回（界面据此改用兜底文案，把码放详情）。 */
+export function errorCodeLabel(code?: string | null): string {
+  const key = typeof code === 'string' ? code.trim() : ''
+  if (!key) return ''
+  return HEALTH_LABELS[key] ?? key
+}
+
 export function healthLabel(health?: ModelHealth | null): string {
   if (!health || health.status === 'ok') return ''
-  const code = health.error_code || 'unknown_error'
-  return HEALTH_LABELS[code] || code
+  return errorCodeLabel(health.error_code || 'unknown_error')
 }
 
 export function formatHealthTime(value?: string | null): string {
