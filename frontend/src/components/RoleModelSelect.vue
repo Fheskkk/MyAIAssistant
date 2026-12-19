@@ -18,6 +18,8 @@ const props = defineProps<{
   modelValue: string
   groups: RoleCandidateGroup[]
   disabled?: boolean
+  /** 候选全空时的说明（如重排只接受分类为「重排」的模型）。 */
+  emptyHint?: string
 }>()
 
 const emit = defineEmits<{
@@ -144,6 +146,9 @@ if (typeof document !== 'undefined') document.addEventListener('pointerdown', on
 onUnmounted(() => {
   if (typeof document !== 'undefined') document.removeEventListener('pointerdown', onDocumentPointerDown)
 })
+
+/** 供外部「重新选择」按钮直接展开候选（重排绑定放错类型时用）。 */
+defineExpose({ open: openDropdown })
 </script>
 
 <template>
@@ -195,7 +200,7 @@ onUnmounted(() => {
             <span class="dd-channel-count">{{ groupCount(group.provider) }}</span>
           </button>
           <div v-if="!filteredGroups.length" class="dd-zero">
-            {{ query ? '没有匹配的渠道' : '还没有可用模型，先去渠道管理添加' }}
+            {{ query ? '没有匹配的渠道' : (emptyHint || '还没有可用模型，先去渠道管理添加') }}
           </div>
         </div>
 
@@ -228,7 +233,7 @@ onUnmounted(() => {
           <div v-if="!rightModels.length" class="dd-zero">
             {{ query
               ? `这个渠道没有匹配「${query}」的模型`
-              : '这个渠道还没有模型——到渠道管理拉取或添加' }}
+              : (emptyHint || '这个渠道还没有模型——到渠道管理拉取或添加') }}
           </div>
         </div>
       </div>

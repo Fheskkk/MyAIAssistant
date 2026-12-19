@@ -67,7 +67,6 @@ const spacesPayload = {
       job: null,
     },
   ],
-  rerank: { enabled: true },
   remote_egress: {
     enabled: true,
     notice: '构建或切换时，知识片段正文会发送到远程 embedding 服务商。',
@@ -129,9 +128,6 @@ function mockBackend(overrides?: { spacesStatus?: number; payload?: unknown }): 
     if (method === 'POST' && path === 'knowledge/embeddings/jobs/job_c/retry') {
       return { job_id: 'job_c', space_id: 'vsp_c', status: 'queued', processed: 0, total: 4, error: null }
     }
-    if (method === 'PUT' && path === 'config/rerank') {
-      return { enabled: (body as { enabled?: boolean } | undefined)?.enabled ?? false }
-    }
     return {}
   })
 }
@@ -143,7 +139,6 @@ describe('EmbeddingSpacesCard', () => {
     await flush()
 
     expect(mockedRequest).toHaveBeenCalledWith('GET', 'knowledge/embeddings/spaces')
-    expect(mockedRequest).toHaveBeenCalledWith('GET', 'config/rerank')
     const text = host.textContent ?? ''
     expect(text).toContain('当前激活')
     expect(text).toContain('fake-8')
@@ -234,24 +229,6 @@ describe('EmbeddingSpacesCard', () => {
       'POST',
       'knowledge/embeddings/jobs/job_c/retry',
     )
-  })
-
-  it('精排开关独立提交且不触发构建', async () => {
-    mockBackend()
-    const { host } = mountCard()
-    await flush()
-
-    const toggle = host.querySelector('[data-testid="rerank-toggle"]') as HTMLInputElement
-    expect(toggle.checked).toBe(true)
-    toggle.click()
-    await flush()
-
-    expect(mockedRequest).toHaveBeenCalledWith('PUT', 'config/rerank', { enabled: false })
-    expect(
-      mockedRequest.mock.calls.some(
-        (call) => call[0] === 'POST' && call[1] === 'knowledge/embeddings/spaces',
-      ),
-    ).toBe(false)
   })
 
   it('后端未提供向量空间管理时声明式降级且仍展示外发提示', async () => {

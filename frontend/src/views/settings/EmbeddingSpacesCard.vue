@@ -23,16 +23,9 @@ interface SpaceRow {
   job?: SpaceJob | null
 }
 
-interface RerankState {
-  enabled: boolean
-  model?: string | null
-  state?: string | null
-}
-
 interface SpacesPayload {
   active_space_id?: string | null
   spaces?: SpaceRow[]
-  rerank?: RerankState
   remote_egress?: { enabled?: boolean; notice?: string }
 }
 
@@ -53,7 +46,6 @@ const error = ref('')
 const actionError = ref('')
 const busy = ref('')
 const payload = ref<SpacesPayload | null>(null)
-const rerank = ref<RerankState>({ enabled: true })
 const remoteNotice = ref(DEFAULT_EGRESS_NOTICE)
 // 批大小默认 1：与服务端出厂默认同值（EMBEDDING_BATCH_SIZE / memory.yaml）。
 // 标签与「检测」按钮属另一项前端任务，这里只对齐默认值。
@@ -118,14 +110,6 @@ function retryable(space: SpaceRow): boolean {
   return space.job?.status === 'failed'
 }
 
-async function loadRerank(): Promise<void> {
-  try {
-    rerank.value = await apiRequest<RerankState>('GET', 'config/rerank')
-  } catch {
-    // 精排设置在无 PG 管理面时天然缺席；保留声明式默认（不误报页面失败）
-  }
-}
-
 async function load(): Promise<void> {
   loading.value = true
   failed.value = false
@@ -134,7 +118,6 @@ async function load(): Promise<void> {
   try {
     const data = await apiRequest<SpacesPayload>('GET', 'knowledge/embeddings/spaces')
     payload.value = data
-    if (data.rerank) rerank.value = data.rerank
     if (data.remote_egress?.notice) remoteNotice.value = data.remote_egress.notice
     if (!form.value.model && activeSpace.value) {
       const active = activeSpace.value
@@ -153,7 +136,6 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false
   }
-  await loadRerank()
 }
 
 function reload(): void {
@@ -239,21 +221,6 @@ async function retryJob(jobId: string): Promise<void> {
     )
     await load()
     if (job.status === 'queued' || job.status === 'running') schedulePoll()
-  } catch (e) {
-    actionError.value = errText(e)
-  } finally {
-    busy.value = ''
-  }
-}
-
-async function toggleRerank(): Promise<void> {
-  if (busy.value) return
-  actionError.value = ''
-  busy.value = 'rerank'
-  try {
-    rerank.value = await apiRequest<RerankState>(
-      'PUT', 'config/rerank', { enabled: !rerank.value.enabled },
-    )
   } catch (e) {
     actionError.value = errText(e)
   } finally {
@@ -382,20 +349,6 @@ onUnmounted(() => {
       </div>
       <div class="hint">维度由所选 embedding 模型自动探测，无需手填。</div>
 
-      <label class="rerank-row">
-        <input
-          type="checkbox"
-          data-testid="rerank-toggle"
-          :checked="rerank.enabled"
-          :disabled="!!busy"
-          @change="toggleRerank"
-        />
-        <span>精排（rerank）</span>
-        <span class="hint">
-          {{ rerank.enabled ? '已开启 · 与 embedding 重嵌相互独立' : '已关闭 · 仅融合序，不触发重嵌' }}
-        </span>
-      </label>
-
       <div v-if="actionError" class="md-err" role="alert">{{ actionError }}</div>
     </template>
   </section>
@@ -491,11 +444,5 @@ onUnmounted(() => {
 }
 .build-row .build-model {
   width: 200px;
-}
-.rerank-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
 }
 </style>
