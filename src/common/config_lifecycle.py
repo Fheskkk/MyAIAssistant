@@ -28,6 +28,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -228,7 +229,14 @@ def effective_document(family: str, tracked_path: Path, local_path: Path,
         doc["knowledge"] = {**(tracked.get("knowledge") or {}), **(local.get("knowledge") or {})}
         return doc, "tracked⊕local（knowledge 段逐键继承）"
     if family == "companion":
-        return {**tracked, **local}, "tracked⊕local" if has_local else "tracked"
+        doc = {**tracked, **local}
+        # default_avatar 子块逐键合并（与 skins._merge_overlay 同语义：本机只改
+        # 下载地址/开关时不丢出厂许可与来源信息）。
+        tracked_default = tracked.get("default_avatar")
+        local_default = local.get("default_avatar")
+        if isinstance(tracked_default, dict) and isinstance(local_default, dict):
+            doc["default_avatar"] = {**tracked_default, **local_default}
+        return doc, "tracked⊕local" if has_local else "tracked"
     if family == "mcp":
         servers = {}
         for doc in (tracked, local):
@@ -438,9 +446,11 @@ def semantic_problems(family: str, doc: dict, env_names: set[str],
             return ["缺 backup.local_dir"]
         return []
     if family == "companion":
+        out = []
         if doc.get("enabled") and not str(doc.get("active_skin") or "").strip():
-            return ["enabled 为真但 active_skin 为空"]
-        return []
+            out.append("enabled 为真但 active_skin 为空")
+        out.extend(_default_avatar_problems(doc))
+        return out
     if family == "mcp":
         bad = [s.get("name") for s in doc.get("servers") or [] if not s.get("command")]
         return [f"servers.{n} 缺 command" for n in bad]
@@ -451,6 +461,79 @@ def semantic_problems(family: str, doc: dict, env_names: set[str],
     if family == "knowledge":
         return _knowledge_problems(doc)
     return []
+
+
+def _default_avatar_problems(doc: dict) -> list[str]:
+    """``default_avatar`` 子块体检（与 companion/default_avatar.py 同口径复刻——
+    common 不反向依赖 companion；只报告键名/问题码，不回显下载地址以外的值）。"""
+    section = doc.get("default_avatar")
+    if section is None:
+        return []
+    if not isinstance(section, dict):
+        return ["default_avatar 段必须是映射"]
+    allowed = {
+        "enabled", "id", "display_name", "version", "download_url",
+        "size_bytes", "sha256", "license", "license_url", "author", "source_url",
+        "archive_root", "model_entry",
+    }
+    out = [f"default_avatar 含未知键 {key}" for key in sorted(set(section) - allowed)]
+    enabled = section.get("enabled", False)
+    if not isinstance(enabled, bool):
+        out.append("default_avatar.enabled 必须是布尔")
+        enabled = False
+    for key in ("id", "display_name", "version", "download_url", "sha256",
+                "license", "license_url", "author", "source_url",
+                "archive_root", "model_entry"):
+        if key in section and not isinstance(section[key], str):
+            out.append(f"default_avatar.{key} 必须是字符串")
+    size = section.get("size_bytes", 0)
+    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        out.append("default_avatar.size_bytes 必须是非负整数")
+        size = 0
+    avatar_id = section.get("id", "hiyori")
+    if not isinstance(avatar_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", avatar_id
+    ):
+        out.append("default_avatar.id 必须是安全的形象目录名")
+    archive_root = str(section.get("archive_root") or "").strip()
+    model_entry = str(section.get("model_entry") or "").strip()
+    if bool(archive_root) != bool(model_entry):
+        out.append("default_avatar.archive_root 与 model_entry 必须同时填写或同时留空")
+    elif archive_root:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", archive_root):
+            out.append("default_avatar.archive_root 必须是单一安全目录名")
+        if (
+            model_entry.startswith("/") or "\\" in model_entry
+            or "://" in model_entry
+            or any(part == ".." for part in model_entry.split("/"))
+            or not model_entry.lower().endswith(".model3.json")
+        ):
+            out.append("default_avatar.model_entry 必须是包内安全的 .model3.json 相对路径")
+    if not enabled:
+        return out
+
+    if not str(section.get("display_name") or "").strip():
+        out.append("default_avatar.display_name 启用时不能为空")
+    if size <= 0:
+        out.append("default_avatar.size_bytes 启用时必须是正整数")
+    sha = str(section.get("sha256") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        out.append("default_avatar.sha256 启用时必须是 64 位小写十六进制")
+    url = str(section.get("download_url") or "").strip()
+    parts = urlsplit(url)
+    loopback_http = (
+        parts.scheme == "http"
+        and (parts.hostname or "").strip().lower()
+        in ("127.0.0.1", "::1", "localhost")
+    )
+    if not url or not parts.netloc or not (parts.scheme == "https" or loopback_http):
+        out.append("default_avatar.download_url 启用时必须是 https（回环地址可用 http）")
+    if not str(section.get("license") or "").strip():
+        out.append("default_avatar.license 启用时不能为空")
+    source_url = str(section.get("source_url") or "").strip()
+    if not source_url.startswith("https://"):
+        out.append("default_avatar.source_url 启用时必须是 https 链接")
+    return out
 
 
 def _proactive_problems(doc: dict) -> list[str]:

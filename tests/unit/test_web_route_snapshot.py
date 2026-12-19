@@ -189,6 +189,11 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/monitor/speech', 'monitor_speech'),
     ('APIRoute', 'GET', '/companion/config', 'companion_config'),
     ('APIRoute', 'GET', '/companion/resources/manifest', 'companion_resource_manifest'),
+    # 初始形象（日和）后台下载：状态/确保/跳过/手动重试（幂等只增）
+    ('APIRoute', 'GET', '/companion/default-avatar/status', 'companion_default_avatar_status'),
+    ('APIRoute', 'POST', '/companion/default-avatar/ensure', 'companion_default_avatar_ensure'),
+    ('APIRoute', 'POST', '/companion/default-avatar/skip', 'companion_default_avatar_skip'),
+    ('APIRoute', 'POST', '/companion/default-avatar/retry', 'companion_default_avatar_retry'),
     ('APIRoute', 'GET', '/companion/avatars', 'companion_avatars'),
     ('APIRoute', 'GET', '/companion/avatars/{avatar_id}', 'companion_avatar_descriptor'),
     ('APIRoute', 'POST', '/companion/avatars/{avatar_id}/activate', 'companion_avatar_activate'),

@@ -264,12 +264,16 @@
 
 ## `routers/companion.py` —— 形象与头像
 
-依赖注入面：`companion_config`（装配根装载注入）、`avatar_store`（目录型形象注册表）、`asset_store`（形象文件投递）。
+依赖注入面：`companion_config`（装配根装载注入）、`avatar_store`（目录型形象注册表）、`default_avatar_service`（初始形象后台下载/状态面）、`asset_store`（形象文件投递）。
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
 | GET | `/companion/config` | `companion_config` |
 | GET | `/companion/resources/manifest` | `companion_resource_manifest` |
+| GET | `/companion/default-avatar/status` | `companion_default_avatar_status` |
+| POST | `/companion/default-avatar/ensure` | `companion_default_avatar_ensure` |
+| POST | `/companion/default-avatar/skip` | `companion_default_avatar_skip` |
+| POST | `/companion/default-avatar/retry` | `companion_default_avatar_retry` |
 | GET | `/companion/avatars` | `companion_avatars` |
 | GET | `/companion/avatars/{avatar_id}` | `companion_avatar_descriptor` |
 | POST | `/companion/avatars/{avatar_id}/activate` | `companion_avatar_activate` |

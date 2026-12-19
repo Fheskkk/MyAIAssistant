@@ -1026,6 +1026,7 @@ class WebAdapter:
                  confirm_flow=None, asset_store=None, knowledge_store=None,
                  task_service=None, task_supervisor=None,
                  avatars_root=None, companion_configs_dir=None,
+                 default_avatar_service=None,
                  diary_service=None, accounting_service=None,
                  library_access=None, summary_refiner=None,
                  library_service=None, gallery_service=None) -> None:
@@ -1192,6 +1193,24 @@ class WebAdapter:
                 )
         except Exception as exc:  # noqa: BLE001 — 形象管理面缺席不拦启动
             logger.warning("avatar 注册表装配失败（形象管理面降级缺席）：{!r}", exc)
+        # 初始形象（日和）后台下载服务：显式注入优先（测试/装配根），否则在
+        # 目录注册表在场时按同一数据根自建（状态落 <data_root>/state/，下载
+        # 动作只在 ensure 被调用时启动）。缺席 = 端点族 503 声明式缺席。
+        self.default_avatar_service = default_avatar_service
+        if self.default_avatar_service is None and self._avatar_store is not None:
+            try:
+                from src.companion.default_avatar import DefaultAvatarService
+
+                data_root = self._assets_root or Path(self._avatar_store.root).parent
+                self.default_avatar_service = DefaultAvatarService(
+                    avatar_store=self._avatar_store,
+                    data_root=data_root,
+                    configs_dir=companion_configs_dir,
+                )
+            except Exception as exc:  # noqa: BLE001 — 下载面缺席不拦启动
+                logger.warning(
+                    "默认形象下载服务装配失败（端点族降级缺席）：{!r}", exc
+                )
         # render 累积的本轮文本（会话维度；flush 是轮边界——取用即复位，跨轮
         # 不串味；session_id=None 的 proactive 广播轮用 None 键）
         self._speech_text: dict[str | None, str] = {}
@@ -1708,8 +1727,27 @@ class WebAdapter:
         """装配根常驻任务：uvicorn 承载本感官（测试经 ASGI 直驱，不经此）。"""
         import uvicorn  # 装配期第三方依赖（pyproject 声明），惰性导入保持包体轻
 
+        # 初始形象首次启动后台下载（幂等；配置关闭/未配置 = 立即返回）。
+        # 不阻塞 uvicorn 启动，也不因下载失败影响对话面。
+        await self._autostart_default_avatar()
         config = uvicorn.Config(self._app, host=host, port=port, log_level="warning")
         await uvicorn.Server(config).serve()
+
+    async def _autostart_default_avatar(self) -> None:
+        """启动期触发一次 ensure（失败只记日志；客户端启动时可再次幂等调用）。"""
+        service = getattr(self, "default_avatar_service", None)
+        if service is None:
+            return
+        try:
+            state = await service.ensure()
+        except Exception as exc:  # noqa: BLE001 — 增强面失败不拦服务启动
+            logger.warning("默认形象启动检查失败（不影响对话面）：{!r}", exc)
+            return
+        if state.get("status") not in ("idle", None):
+            logger.info(
+                "默认形象状态：{}（avatar_id={}，reason={}）",
+                state.get("status"), state.get("avatar_id"), state.get("reason"),
+            )
 
     def _register_routes(self) -> None:
         """路由装配：按域委托到 routers/*（注册顺序与拆分前逐条一致）。
