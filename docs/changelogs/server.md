@@ -2,6 +2,11 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（初始形象后台下载，服务端部分）：新增 `configs/companion.yaml` 的 `default_avatar` 子块（`enabled`/`id`/`display_name`/`version`/`download_url`/`size_bytes`/`sha256`/`license`/`license_url`/`author`/`source_url`）与四个幂等端点：`GET /companion/default-avatar/status`、`POST /companion/default-avatar/ensure`、`POST /companion/default-avatar/skip`、`POST /companion/default-avatar/retry`。服务端在后台把配置的 ZIP 流式下载到 `avatars/` 下的隐藏临时目录，校验 HTTPS、声明大小与 SHA-256 后**复用既有 `import_avatar_zip`** 做结构校验并原子发布 `avatars/<id>`；下载中/失败/取消都不出现半成品形象。状态模型含 `status(idle|downloading|ready|failed|skipped)`、进度、`attempts`、`next_retry_at`、`error{code,message}`、`reason`、`skipped`、`auto_activated`。失败按 30s 起、24h 上限、带抖动的指数退避自动重试，连续失败 6 次后停止自动重试（只能手动 retry 或 skip）；状态与跳过标记持久化在 `<data_root>/state/default_avatar.json`，服务重启后恢复（`downloading` 残留按 `interrupted` 失败恢复）。`avatars/` 非空或 `active_skin` 非空时跳过并记录原因；同 id 目录已存在视为 `ready` 且永不覆盖；下载期间用户启用别的形象时允许下载完成但绝不自动切换；只有全新安装（零形象、未选择过、从未自动激活）才自动激活一次。发布后向形象目录写 `LICENSE.txt`/`SOURCE.txt`，并只在 `avatar.json` 缺席时追加 `license`/`author`/`source_url` 可选键。模型文件/压缩包不进入仓库。
+* 契约文档：`docs/design/default-avatar-download.md`（配置、状态模型、错误码、退避、持久化、不覆盖与许可）；路由清单同步 `docs/design/api-inventory.md`。
+* 是否不兼容：否。只新增配置子块与端点；不改既有 `/companion/avatars`、`/companion/config` 与数据库结构，零迁移。出厂 `default_avatar.enabled=false`，当前不触发任何下载。
+* 用户操作：无需操作。**当前出厂未启用**：官方样例数据没有可自动直连的稳定下载地址与官方 SHA-256，且官方样例包不含本服务要求的 `avatar.json`；待产品/法务确认固定包、校验值与许可后再在 `configs/companion.local.yaml` 开启或替换 tracked 默认值。启用前 `python -m src.common.config_lifecycle check` 会报告缺失字段。
+
 * 变更内容（UI3）：`GET /knowledge/files` 与 `GET /knowledge/libraries/{id}/files` 的 `Document` 增量返回 `updated_at`（最近一次入库版本的时间；没有版本行时回退 `created_at`，都没有 = `null`）。只增键，既有键字面值不变；不新增端点、不改表结构、零迁移。桌面记忆页的「更新时间」列据此显示，连旧服务端时降级为「—」。
 * 契约文档：`docs/design/knowledge-api.md` §2.1 记录该增量键与语义。
 * 是否不兼容：否。
