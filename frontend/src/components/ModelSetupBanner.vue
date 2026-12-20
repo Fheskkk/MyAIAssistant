@@ -2,14 +2,16 @@
 /**
  * ModelSetupBanner ——「模型未配置」提示条（桌面对话页顶部）。
  *
- * - ready=false：按 required_missing/missing 列出缺的角色。缺对话模型用醒目
- *   阻断样式（发送被禁用），缺向量模型只警告「记忆/知识库暂不可用」，重排/识图
- *   等 optional 项用次级样式；
+ * - ready=false：必需项（缺对话/向量）逐行醒目标注。缺对话模型用阻断样式
+ *   （发送被禁用），缺向量模型只警告「记忆/知识库暂不可用」；
+ * - 可选项（optional:true，如重排、识图）默认收成一条紧凑摘要
+ *   「另有 N 项可选能力未配置（重排、识图）」，点击展开再逐项查看/配置，
+ *   避免首次启动同屏四行；
  * - 每项都有一枚按钮，直接跳到「设置 · 模型设置 · 用途配置」里对应的用途卡；
  * - 正常文档流（不 absolute/fixed）：不遮挡消息与输入框，窄窗自动换行；
  * - ready=null / 状态接口失败：不显示阻断条，最多一行「状态不可用」。
  */
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { SETUP_ROLE_LABELS, missingRoles, type SetupStatusItem } from '../api/setupStatus'
 import { activeProfileId } from '../stores/connection'
@@ -57,10 +59,24 @@ const rows = computed<SetupRow[]>(() => {
 })
 
 const blocking = computed(() => rows.value.some((row) => row.blocking))
+/** 必需项逐行展示（缺对话/向量）。 */
+const requiredRows = computed(() => rows.value.filter((row) => !row.optional))
+/** 可选项默认折叠成一条摘要，点开再看。 */
+const optionalRows = computed(() => rows.value.filter((row) => row.optional))
+const optionalExpanded = ref(false)
+const optionalNames = computed(() => (
+  optionalRows.value.map((row) => row.label.replace(/模型$/, '')).join('、')
+))
+// 缺的可选能力集合变了（修好或新增）就回到默认折叠，避免保留过期展开态
+watch(
+  () => optionalRows.value.map((row) => row.role).join(','),
+  () => { optionalExpanded.value = false },
+)
 const headline = computed(() => {
-  // 标题只列必需项（required_missing 口径）；可选项只在下面用次级样式提示
-  const required = rows.value.filter((row) => !row.optional)
-  if (required.length) return `还没有配置${required.map((row) => row.label).join('、')}`
+  // 标题只列必需项（required_missing 口径）；可选项只在摘要里提示
+  if (requiredRows.value.length) {
+    return `还没有配置${requiredRows.value.map((row) => row.label).join('、')}`
+  }
   return rows.value.length ? '部分可选能力还没有配置' : ''
 })
 
@@ -83,9 +99,9 @@ function openRoleSettings(role: string): void {
     data-testid="setup-status-banner"
   >
     <p class="setup-headline">{{ headline }}</p>
-    <ul class="setup-rows">
+    <ul v-if="requiredRows.length" class="setup-rows">
       <li
-        v-for="row in rows"
+        v-for="row in requiredRows"
         :key="row.role"
         class="setup-row"
         :class="{ 'is-optional': row.optional, 'is-blocking-row': row.blocking }"
@@ -105,6 +121,42 @@ function openRoleSettings(role: string): void {
         </button>
       </li>
     </ul>
+    <!-- 可选项：默认一条摘要，点开才展开逐项（首次启动不再同屏四行） -->
+    <div v-if="optionalRows.length" class="setup-optional">
+      <button
+        type="button"
+        class="setup-optional-summary"
+        data-testid="setup-optional-summary"
+        :aria-expanded="optionalExpanded"
+        @click="optionalExpanded = !optionalExpanded"
+      >
+        <span class="setup-optional-text">
+          另有 {{ optionalRows.length }} 项可选能力未配置（{{ optionalNames }}）
+        </span>
+        <span class="setup-optional-toggle">{{ optionalExpanded ? '收起' : '展开' }}</span>
+      </button>
+      <ul v-if="optionalExpanded" class="setup-optional-list" data-testid="setup-optional-list">
+        <li
+          v-for="row in optionalRows"
+          :key="row.role"
+          class="setup-row is-optional"
+          :data-role="row.role"
+          :data-testid="`setup-status-${row.role}`"
+        >
+          <span class="setup-row-text">
+            <span class="setup-row-label">{{ row.label }}</span>：{{ row.text }}
+          </span>
+          <button
+            type="button"
+            class="setup-action"
+            :data-testid="`setup-action-${row.role}`"
+            @click="openRoleSettings(row.role)"
+          >
+            {{ row.action }}
+          </button>
+        </li>
+      </ul>
+    </div>
   </div>
   <p
     v-else-if="showUnavailable"
@@ -185,6 +237,41 @@ function openRoleSettings(role: string): void {
   color: var(--text-dim);
 }
 .setup-row.is-optional .setup-action:hover { color: var(--text-soft); }
+/* 可选项摘要：一条紧凑行，点开才展开列表 */
+.setup-optional { margin-top: 6px; min-width: 0; }
+.setup-optional-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.setup-optional-summary:hover { color: var(--text-soft); }
+.setup-optional-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.setup-optional-toggle { flex: none; color: var(--chip-accent-text); }
+.setup-optional-list {
+  margin: 6px 0 0;
+  padding: 0 0 0 8px;
+  list-style: none;
+  border-left: 2px solid var(--border-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .setup-unavailable {
   margin: 8px 20px 0;
   font-size: 12px;
