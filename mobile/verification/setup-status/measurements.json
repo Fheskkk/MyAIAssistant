@@ -1,0 +1,522 @@
+[
+  {
+    "name": "A-missing-both",
+    "width": 360,
+    "height": 640,
+    "viewport": {
+      "w": 360,
+      "h": 640
+    },
+    "docScrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "banner": {
+      "top": 61,
+      "bottom": 160.6,
+      "left": 0,
+      "right": 360,
+      "height": 99.6,
+      "width": 360
+    },
+    "bannerScroll": {
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "scrollHeight": 99,
+      "clientHeight": 99
+    },
+    "bannerText": "服务端还缺对话模型和向量模型，请在电脑端配置 | 暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。 | 聊天仍可正常使用；记忆/知识库暂不可用。",
+    "bannerTone": "setup-banner block",
+    "composer": {
+      "top": 521.8,
+      "bottom": 584,
+      "left": 0,
+      "right": 360,
+      "height": 62.3,
+      "width": 360
+    },
+    "tabbar": {
+      "top": 584,
+      "bottom": 640,
+      "left": 0,
+      "right": 360,
+      "height": 56,
+      "width": 360
+    },
+    "send": {
+      "top": 536,
+      "bottom": 576,
+      "left": 284,
+      "right": 350,
+      "height": 40,
+      "width": 66
+    },
+    "sendDisabled": true,
+    "placeholder": "暂时无法发送",
+    "overflowing": []
+  },
+  {
+    "name": "A-missing-both",
+    "width": 320,
+    "height": 568,
+    "viewport": {
+      "w": 320,
+      "h": 568
+    },
+    "docScrollWidth": 320,
+    "bodyScrollWidth": 320,
+    "banner": {
+      "top": 61,
+      "bottom": 178.8,
+      "left": 0,
+      "right": 320,
+      "height": 117.8,
+      "width": 320
+    },
+    "bannerScroll": {
+      "scrollWidth": 320,
+      "clientWidth": 320,
+      "scrollHeight": 117,
+      "clientHeight": 117
+    },
+    "bannerText": "服务端还缺对话模型和向量模型，请在电脑端配置 | 暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。 | 聊天仍可正常使用；记忆/知识库暂不可用。",
+    "bannerTone": "setup-banner block",
+    "composer": {
+      "top": 449.8,
+      "bottom": 512,
+      "left": 0,
+      "right": 320,
+      "height": 62.3,
+      "width": 320
+    },
+    "tabbar": {
+      "top": 512,
+      "bottom": 568,
+      "left": 0,
+      "right": 320,
+      "height": 56,
+      "width": 320
+    },
+    "send": {
+      "top": 464,
+      "bottom": 504,
+      "left": 244,
+      "right": 310,
+      "height": 40,
+      "width": 66
+    },
+    "sendDisabled": true,
+    "placeholder": "暂时无法发送",
+    "overflowing": []
+  },
+  {
+    "name": "B-embedding-only",
+    "width": 360,
+    "height": 640,
+    "viewport": {
+      "w": 360,
+      "h": 640
+    },
+    "docScrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "banner": {
+      "top": 61,
+      "bottom": 121.3,
+      "left": 0,
+      "right": 360,
+      "height": 60.3,
+      "width": 360
+    },
+    "bannerScroll": {
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "scrollHeight": 59,
+      "clientHeight": 59
+    },
+    "bannerText": "服务端还缺向量模型，请在电脑端配置 | 聊天仍可正常使用；记忆/知识库暂不可用。",
+    "bannerTone": "setup-banner warn",
+    "composer": {
+      "top": 521.8,
+      "bottom": 584,
+      "left": 0,
+      "right": 360,
+      "height": 62.3,
+      "width": 360
+    },
+    "tabbar": {
+      "top": 584,
+      "bottom": 640,
+      "left": 0,
+      "right": 360,
+      "height": 56,
+      "width": 360
+    },
+    "send": {
+      "top": 536,
+      "bottom": 576,
+      "left": 284,
+      "right": 350,
+      "height": 40,
+      "width": 66
+    },
+    "sendDisabled": false,
+    "placeholder": "输入消息…",
+    "overflowing": []
+  },
+  {
+    "name": "B-embedding-only",
+    "width": 320,
+    "height": 568,
+    "viewport": {
+      "w": 320,
+      "h": 568
+    },
+    "docScrollWidth": 320,
+    "bodyScrollWidth": 320,
+    "banner": {
+      "top": 61,
+      "bottom": 121.3,
+      "left": 0,
+      "right": 320,
+      "height": 60.3,
+      "width": 320
+    },
+    "bannerScroll": {
+      "scrollWidth": 320,
+      "clientWidth": 320,
+      "scrollHeight": 59,
+      "clientHeight": 59
+    },
+    "bannerText": "服务端还缺向量模型，请在电脑端配置 | 聊天仍可正常使用；记忆/知识库暂不可用。",
+    "bannerTone": "setup-banner warn",
+    "composer": {
+      "top": 449.8,
+      "bottom": 512,
+      "left": 0,
+      "right": 320,
+      "height": 62.3,
+      "width": 320
+    },
+    "tabbar": {
+      "top": 512,
+      "bottom": 568,
+      "left": 0,
+      "right": 320,
+      "height": 56,
+      "width": 320
+    },
+    "send": {
+      "top": 464,
+      "bottom": 504,
+      "left": 244,
+      "right": 310,
+      "height": 40,
+      "width": 66
+    },
+    "sendDisabled": false,
+    "placeholder": "输入消息…",
+    "overflowing": []
+  },
+  {
+    "name": "C-ready",
+    "width": 360,
+    "height": 640,
+    "viewport": {
+      "w": 360,
+      "h": 640
+    },
+    "docScrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "banner": null,
+    "bannerScroll": null,
+    "bannerText": "",
+    "bannerTone": "",
+    "composer": {
+      "top": 521.8,
+      "bottom": 584,
+      "left": 0,
+      "right": 360,
+      "height": 62.3,
+      "width": 360
+    },
+    "tabbar": {
+      "top": 584,
+      "bottom": 640,
+      "left": 0,
+      "right": 360,
+      "height": 56,
+      "width": 360
+    },
+    "send": {
+      "top": 536,
+      "bottom": 576,
+      "left": 284,
+      "right": 350,
+      "height": 40,
+      "width": 66
+    },
+    "sendDisabled": false,
+    "placeholder": "输入消息…",
+    "overflowing": []
+  },
+  {
+    "name": "D-unavailable",
+    "width": 360,
+    "height": 640,
+    "viewport": {
+      "w": 360,
+      "h": 640
+    },
+    "docScrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "banner": {
+      "top": 61,
+      "bottom": 115.9,
+      "left": 0,
+      "right": 360,
+      "height": 54.9,
+      "width": 360
+    },
+    "bannerScroll": {
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "scrollHeight": 54,
+      "clientHeight": 54
+    },
+    "bannerText": "模型配置状态不可用 | 暂时无法确认服务端是否已配置模型；聊天照常可用。",
+    "bannerTone": "setup-banner muted",
+    "composer": {
+      "top": 521.8,
+      "bottom": 584,
+      "left": 0,
+      "right": 360,
+      "height": 62.3,
+      "width": 360
+    },
+    "tabbar": {
+      "top": 584,
+      "bottom": 640,
+      "left": 0,
+      "right": 360,
+      "height": 56,
+      "width": 360
+    },
+    "send": {
+      "top": 536,
+      "bottom": 576,
+      "left": 284,
+      "right": 350,
+      "height": 40,
+      "width": 66
+    },
+    "sendDisabled": false,
+    "placeholder": "输入消息…",
+    "overflowing": []
+  },
+  {
+    "name": "E-optional-only",
+    "width": 360,
+    "height": 640,
+    "viewport": {
+      "w": 360,
+      "h": 640
+    },
+    "docScrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "banner": {
+      "top": 61,
+      "bottom": 118,
+      "left": 0,
+      "right": 360,
+      "height": 57,
+      "width": 360
+    },
+    "bannerScroll": {
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "scrollHeight": 56,
+      "clientHeight": 56
+    },
+    "bannerText": "部分可选模型未配置 | 语音模型未配置（可选，不影响使用）",
+    "bannerTone": "setup-banner muted",
+    "composer": {
+      "top": 521.8,
+      "bottom": 584,
+      "left": 0,
+      "right": 360,
+      "height": 62.3,
+      "width": 360
+    },
+    "tabbar": {
+      "top": 584,
+      "bottom": 640,
+      "left": 0,
+      "right": 360,
+      "height": 56,
+      "width": 360
+    },
+    "send": {
+      "top": 536,
+      "bottom": 576,
+      "left": 284,
+      "right": 350,
+      "height": 40,
+      "width": 66
+    },
+    "sendDisabled": false,
+    "placeholder": "输入消息…",
+    "overflowing": []
+  },
+  {
+    "name": "F-ready-after-refresh",
+    "width": 360,
+    "height": 640,
+    "before": {
+      "viewport": {
+        "w": 360,
+        "h": 640
+      },
+      "docScrollWidth": 360,
+      "bodyScrollWidth": 360,
+      "banner": {
+        "top": 61,
+        "bottom": 160.6,
+        "left": 0,
+        "right": 360,
+        "height": 99.6,
+        "width": 360
+      },
+      "bannerScroll": {
+        "scrollWidth": 360,
+        "clientWidth": 360,
+        "scrollHeight": 99,
+        "clientHeight": 99
+      },
+      "bannerText": "服务端还缺对话模型和向量模型，请在电脑端配置 | 暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。 | 聊天仍可正常使用；记忆/知识库暂不可用。",
+      "bannerTone": "setup-banner block",
+      "composer": {
+        "top": 521.8,
+        "bottom": 584,
+        "left": 0,
+        "right": 360,
+        "height": 62.3,
+        "width": 360
+      },
+      "tabbar": {
+        "top": 584,
+        "bottom": 640,
+        "left": 0,
+        "right": 360,
+        "height": 56,
+        "width": 360
+      },
+      "send": {
+        "top": 536,
+        "bottom": 576,
+        "left": 284,
+        "right": 350,
+        "height": 40,
+        "width": 66
+      },
+      "sendDisabled": true,
+      "placeholder": "暂时无法发送",
+      "overflowing": []
+    },
+    "after": {
+      "viewport": {
+        "w": 360,
+        "h": 640
+      },
+      "docScrollWidth": 360,
+      "bodyScrollWidth": 360,
+      "banner": null,
+      "bannerScroll": null,
+      "bannerText": "",
+      "bannerTone": "",
+      "composer": {
+        "top": 521.8,
+        "bottom": 584,
+        "left": 0,
+        "right": 360,
+        "height": 62.3,
+        "width": 360
+      },
+      "tabbar": {
+        "top": 584,
+        "bottom": 640,
+        "left": 0,
+        "right": 360,
+        "height": 56,
+        "width": 360
+      },
+      "send": {
+        "top": 536,
+        "bottom": 576,
+        "left": 284,
+        "right": 350,
+        "height": 40,
+        "width": 66
+      },
+      "sendDisabled": false,
+      "placeholder": "输入消息…",
+      "overflowing": []
+    }
+  },
+  {
+    "name": "G-503",
+    "width": 360,
+    "height": 640,
+    "chatPosts": 1,
+    "bubbles": [
+      "缺模型时发一句"
+    ],
+    "hasRetry": true,
+    "bannerTone": "setup-banner block",
+    "viewport": {
+      "w": 360,
+      "h": 640
+    },
+    "docScrollWidth": 360,
+    "bodyScrollWidth": 360,
+    "banner": {
+      "top": 61,
+      "bottom": 139.4,
+      "left": 0,
+      "right": 360,
+      "height": 78.4,
+      "width": 360
+    },
+    "bannerScroll": {
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "scrollHeight": 77,
+      "clientHeight": 77
+    },
+    "bannerText": "服务端还缺对话模型，请在电脑端配置 | 暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。",
+    "composer": {
+      "top": 521.8,
+      "bottom": 584,
+      "left": 0,
+      "right": 360,
+      "height": 62.3,
+      "width": 360
+    },
+    "tabbar": {
+      "top": 584,
+      "bottom": 640,
+      "left": 0,
+      "right": 360,
+      "height": 56,
+      "width": 360
+    },
+    "send": {
+      "top": 536,
+      "bottom": 576,
+      "left": 284,
+      "right": 350,
+      "height": 40,
+      "width": 66
+    },
+    "sendDisabled": true,
+    "placeholder": "暂时无法发送",
+    "overflowing": []
+  }
+]

@@ -4,13 +4,14 @@
  * 错误分级（UI 提示分叉依据）：
  * - auth（401）：令牌无效/缺失 → 引导去设置更新令牌；
  * - server-config（503 token_not_configured）：服务端未配置 ASSISTANT_API_TOKEN；
+ * - model-config（503 model_not_configured）：服务端缺模型配置 → 只读提示，不自动重试；
  * - http（其余非 2xx）：展示后端 error 文本；
  * - network（0）：不可达/超时/未配置地址。
  * 令牌只进 Authorization 头（HTTP）与 WS 查询参数，不进任何日志/文案。
  */
 import { settings } from '../stores/settings'
 
-export type ApiErrorKind = 'network' | 'http' | 'auth' | 'server-config'
+export type ApiErrorKind = 'network' | 'http' | 'auth' | 'server-config' | 'model-config'
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind
@@ -93,6 +94,15 @@ async function assertOk(response: Response): Promise<void> {
         'server-config',
         503,
         '服务端未配置访问令牌（ASSISTANT_API_TOKEN），请先在服务端 .env 配置',
+      )
+    }
+    if (response.status === 503 && detail.code === 'model_not_configured') {
+      throw new ApiError(
+        'model-config',
+        503,
+        '服务端还缺模型配置，请在电脑端配置后再发送',
+        detail.code,
+        detail.text,
       )
     }
     throw new ApiError(
@@ -186,6 +196,26 @@ export interface ConfigProbe {
 /** 探活/验令牌：GET /config（桌面端同款最轻探针）。 */
 export function probeConfig(base: string, token: string): Promise<ConfigProbe> {
   return apiRequest<ConfigProbe>('GET', 'config', undefined, { base, token, timeoutMs: 8000 })
+}
+
+/** 服务端模型配置状态：GET /config/setup-status（只读，不含密钥）。
+ *  ready=null 表示未知（旧服务端/无法判定）——调用方不得据此阻塞聊天。 */
+export interface SetupStatusPayload {
+  schema_version?: unknown
+  ready?: unknown
+  summary?: unknown
+  required_missing?: unknown
+  missing?: unknown
+  items?: unknown
+  config?: unknown
+  checked_at?: unknown
+}
+
+/** 模型配置状态：缺项、是否阻塞聊天都由调用方按 required/optional 判定。 */
+export function getSetupStatus(): Promise<SetupStatusPayload> {
+  return apiRequest<SetupStatusPayload>('GET', 'config/setup-status', undefined, {
+    timeoutMs: 8000,
+  })
 }
 
 /** 服务端持久身份：GET /identity → {server_id}。 */

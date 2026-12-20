@@ -32,6 +32,7 @@ import {
   stopCurrentRun,
   transcript,
 } from '../stores/chat'
+import { chatSendBlocked, setupNotice } from '../stores/setup'
 import { ApiError, searchHistory } from '../api/client'
 import type { HistorySearchHit } from '../api/client'
 
@@ -53,7 +54,15 @@ const LOAD_OLDER_THRESHOLD_PX = 60
 const SUPPORTED_SLASH_COMMANDS = new Set(['/ingest-status'])
 
 const canStop = computed(() => chat.running || chat.streaming)
+/** 服务端缺对话模型：只读提示已说明原因，这里禁用发送与回车。 */
+const sendBlocked = chatSendBlocked
+const setupBanner = setupNotice
 const callActive = computed(() => call.state.value !== 'idle')
+const composerPlaceholder = computed(() => {
+  if (callActive.value) return '通话中，可直接语音交流'
+  if (sendBlocked.value) return '暂时无法发送'
+  return '输入消息…'
+})
 const callStatus = computed(() => {
   switch (call.state.value) {
     case 'connecting': return '正在接通…'
@@ -173,6 +182,8 @@ watch(
 async function onSend(): Promise<void> {
   const text = draft.value.trim()
   if (!text) return
+  // 缺对话模型：保留草稿，不发也不清空（原因见顶部只读提示）
+  if (sendBlocked.value) return
   // 斜杠命令：手机端只接已支持的那几个；其余明确提示，避免“发了没反应”
   const command = text.split(/\s+/)[0]
   if (command.startsWith('/') && !SUPPORTED_SLASH_COMMANDS.has(command.toLowerCase())) {
@@ -430,6 +441,26 @@ onMounted(() => {
       </button>
     </header>
 
+    <!-- 模型未配置：只读提示（安卓没有模型配置入口，指路电脑端；不放设置跳转） -->
+    <section
+      v-if="setupBanner"
+      id="setup-banner"
+      class="setup-banner"
+      :class="setupBanner.tone"
+      :role="setupBanner.tone === 'block' ? 'alert' : 'status'"
+      :aria-live="setupBanner.tone === 'muted' ? 'off' : 'polite'"
+      data-testid="setup-banner"
+    >
+      <div class="setup-head">
+        <span class="setup-dot" aria-hidden="true"></span>
+        <strong class="setup-title">{{ setupBanner.title }}</strong>
+      </div>
+      <p v-for="line in setupBanner.lines" :key="line" class="setup-line">{{ line }}</p>
+      <ul v-if="setupBanner.optional.length" class="setup-optional" data-testid="setup-optional">
+        <li v-for="hint in setupBanner.optional" :key="hint">{{ hint }}</li>
+      </ul>
+    </section>
+
     <div v-if="chat.compatBlock" class="compat-block" role="alertdialog" aria-label="需要升级客户端">
       <div class="compat-card">
         <h2>需要升级客户端</h2>
@@ -627,11 +658,16 @@ onMounted(() => {
         class="input"
         rows="1"
         :disabled="callActive"
-        :placeholder="callActive ? '通话中，可直接语音交流' : '输入消息…'"
+        :placeholder="composerPlaceholder"
         enterkeyhint="send"
         @keydown.enter.exact.prevent="onSend"
       ></textarea>
-      <button class="send-btn" :disabled="!draft.trim() || callActive" @click="onSend">发送</button>
+      <button
+        class="send-btn"
+        :disabled="!draft.trim() || callActive || sendBlocked"
+        :aria-describedby="sendBlocked ? 'setup-banner' : undefined"
+        @click="onSend"
+      >发送</button>
     </footer>
 
     <!-- 消息查找浮层（覆盖全部历史；点结果跳到对应消息并短暂高亮） -->
