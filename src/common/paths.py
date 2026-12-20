@@ -17,8 +17,9 @@ src/common/config_lifecycle.py），不做任何写盘（标记文件写入只�
   .env   ASSISTANT_ENV_FILE       缺省 仓库根 .env
 
 新装与旧部署的缺省差异（不让升级把数据搬家）：
-  - 旧部署（仓库里已有 data/、logs/、.env 或 configs/*.local.yaml）保持原有
-    仓库内位置，不强制迁移；
+  - 旧部署（仓库里已有 data/、logs/、.env）保持原有仓库内位置，不强制迁移；
+    configs/*.local.yaml 不再单独作为判据（应用自身会写覆盖层），仅在统一运行根
+    尚不存在时作为预置旧配置的兜底；
   - 全新安装（上述痕迹都不存在）使用代码目录外的统一运行根（Linux
     XDG_DATA_HOME 或 ~/.local/share/MyAIAssistant、macOS
     ~/Library/Application Support/MyAIAssistant、Windows
@@ -112,21 +113,39 @@ def _platform_runtime_root(environ=None) -> Path:
 
 
 def legacy_layout_present() -> bool:
-    """仓库里是否已有旧部署痕迹（有则沿用原路径，绝不自动搬家）。
+    """仓库里是否已有旧部署的**核心**痕迹（有则沿用原路径，绝不自动搬家）。
 
-    痕迹 = `data/`、`logs/`、仓库根 `.env` 或任一 `configs/*.local.yaml`。这是
-    「升级不迁移」的唯一判定面：老用户什么都不用做，新用户默认落到平台运行根。
+    强信号 = `data/`、`logs/`、仓库根 `.env`。`configs/*.local.yaml` 不算：应用
+    自身（形象激活、语音模板播种、管理面写绑定）就会产生覆盖层，把它当旧部署会
+    让运行中的路径翻转——覆盖层只在「统一运行根尚不存在」时作为旧部署兜底，
+    见 default_runtime_root。
     """
-    if DEFAULT_DATA_ROOT.exists() or DEFAULT_ENV_FILE.exists():
-        return True
-    if (REPO_ROOT / "logs").exists():
-        return True
+    return _repo_core_legacy_present()
+
+
+def _repo_core_legacy_present() -> bool:
+    """旧部署核心痕迹：仓库 data/、logs/、根 .env（应用不会在仓库根新建这些）。"""
+    return (
+        DEFAULT_DATA_ROOT.exists()
+        or DEFAULT_ENV_FILE.exists()
+        or (REPO_ROOT / "logs").exists()
+    )
+
+
+def _repo_config_overlays_present() -> bool:
+    """仓库 configs/ 下是否已有本机覆盖层（可能是旧部署预置，也可能是旧版本误写）。"""
     return any(TRACKED_CONFIG_DIR.glob("*.local.yaml"))
 
 
 def default_runtime_root(environ=None) -> Path | None:
     """缺省统一运行根（dev 新装）；None = 保持旧位置/不适用。
 
+    判定顺序保证「运行中不翻转」：
+      1. 仓库已有 data/logs/.env = 旧部署 → 原路径；
+      2. 统一运行根（显式 .runtime/ 或平台目录）已存在 → 一直用它（应用写盘只会
+         创建它，不会反过来改变选择）；
+      3. 运行根尚不存在但仓库已有覆盖层 = 旧部署预置配置 → 原路径；
+      4. 否则新装 → 平台运行根。
     prod 必须显式给出运行位置（validate 会拒绝猜测）；test 由 conftest 显式
     指向临时目录，避免读写仓库真实运行时。
     """
@@ -135,9 +154,12 @@ def default_runtime_root(environ=None) -> Path | None:
         return None
     if legacy_layout_present():
         return None
-    if DEV_RUNTIME_DIR.is_dir():
-        return DEV_RUNTIME_DIR
-    return _platform_runtime_root(environ)
+    root = DEV_RUNTIME_DIR if DEV_RUNTIME_DIR.is_dir() else _platform_runtime_root(environ)
+    if root.is_dir():
+        return root
+    if _repo_config_overlays_present():
+        return None
+    return root
 
 
 def _abs(path: Path) -> Path:
@@ -208,19 +230,21 @@ def local_config_dir(environ=None) -> Path:
 
 
 def local_config_explicit(environ=None) -> bool:
-    """覆盖层根是否由运行环境显式指定（统一运行根同样视为外置根）。
+    """覆盖层根是否外置（显式 LOCAL_CONFIG_DIR / RUNTIME_DIR，或已解析的统一运行根）。
 
-    否则各配置家族会回落到代码目录 configs/，造成“管理面写运行根、装载器
-    读仓库根”的两态漂移。
+    统一运行根即使来自**缺省**（新装平台目录 / 仓库 `.runtime/`）也算外置：否则
+    各配置家族会回落到代码目录 configs/，造成「管理面/形象写运行根、装载器读
+    仓库根」的两态漂移（P1：companion.local.yaml 写进代码目录）。
     """
-    return bool(_env(ENV_LOCAL_CONFIG_DIR, environ) or _env(ENV_RUNTIME_DIR, environ))
+    if _env(ENV_LOCAL_CONFIG_DIR, environ) or _env(ENV_RUNTIME_DIR, environ):
+        return True
+    return runtime_dir(environ) is not None
 
 
 def local_overlay_path(name: str, fallback_dir, environ=None) -> Path:
-    """覆盖层文件定位（各装载器共用）：ASSISTANT_LOCAL_CONFIG_DIR 显式设置 →
-    该目录下同名文件；否则 fallback_dir（各装载器自己的口径：包锚定/cwd 相对/
-    家族配置目录变量）下同名文件。tests/conftest.py 目前不设隔离目录；
-    不想读到本机私有覆盖层的测试要自己设 ASSISTANT_LOCAL_CONFIG_DIR。"""
+    """覆盖层文件定位（各装载器共用）：外置覆盖层根 → 该目录下同名文件；
+    否则 fallback_dir（各装载器自己的口径：包锚定/cwd 相对/家族目录变量）下
+    同名文件。"""
     if local_config_explicit(environ):
         return local_config_dir(environ) / name
     return Path(fallback_dir) / name

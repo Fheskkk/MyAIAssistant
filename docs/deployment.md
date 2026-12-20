@@ -25,8 +25,10 @@ sudo -u assistant python -m src.common.config_lifecycle check
 
 升级到 0.11.0 不会改变已有部署的路径：
 
-- 仓库里已有 `data/`、`logs/`、`.env` 或任一 `configs/*.local.yaml` 时，继续使用
-  原有的仓库内位置；不会自动建立平台运行根，也不要求迁移数据。
+- 仓库里已有 `data/`、`logs/` 或根 `.env` 时，继续使用原有的仓库内位置；不会自动
+  建立平台运行根，也不要求迁移数据。`configs/*.local.yaml` 不再单独作为旧部署判据：
+  应用自身会写覆盖层（如形象激活），只有统一运行根尚不存在时才把它当预置旧配置的
+  兜底；运行根一旦存在，应用写盘不会让路径翻转。
 - 只有在**全新安装**（上述痕迹都不存在）且 `ASSISTANT_PROFILE=dev` 时，才默认使用
   代码目录外的统一运行根；生产（`prod`）仍必须显式提供
   `ASSISTANT_RUNTIME_DIR` 或四项路径。
