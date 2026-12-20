@@ -48,6 +48,22 @@ def _routed_iter_session_events(root, session_id):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_test_runtime(monkeypatch, tmp_path_factory):
+    """固定测试身份与临时运行路径：不读本机 `*.local.yaml`，不写仓库运行时。
+
+    显式四项路径（数据/日志/覆盖层/.env）都指向临时目录（独立于 tmp_path，
+    避免影响断言「tmp_path 为空」的用例），满足 paths 的「测试身份不得落在
+    仓库真实运行时位置」哨兵；配置来源只剩 tracked 默认与测试自己写的文件。
+    """
+    runtime = tmp_path_factory.mktemp("runtime")
+    monkeypatch.setenv("ASSISTANT_PROFILE", "test")
+    monkeypatch.setenv("ASSISTANT_DATA_DIR", str(runtime / "data"))
+    monkeypatch.setenv("ASSISTANT_LOG_DIR", str(runtime / "logs"))
+    monkeypatch.setenv("ASSISTANT_LOCAL_CONFIG_DIR", str(runtime / "configs"))
+    monkeypatch.setenv("ASSISTANT_ENV_FILE", str(runtime / ".env"))
+
+
+@pytest.fixture(autouse=True)
 def _memory_event_store_routing(monkeypatch):
     """为使用 MemoryEventStore(tmp_path) 的非 PG 单元测试路由事件读取。
 

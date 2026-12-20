@@ -2,6 +2,18 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（首次安装允许空模型/空密钥，0.11.0）：
+  * 删除「缺对话模型/缺向量模型就拒绝启动」的硬失败：空 `.env`、空 `models` 配置下服务照常启动并完成数据库迁移。缺对话模型时装配根使用显式未配置占位（`UnconfiguredChatClient`，调用即抛 `ModelNotConfiguredError`，不伪造模型能力）；缺向量模型时装配根返回 `None`，知识库与记忆检索自动只走关键词腿。
+  * 新增只读 `GET /config/setup-status`（需鉴权，空配置也可调用）：返回 `ready`、`missing`、`items`、`required_missing`、`config`、`checked_at`；每项含 `role/label/required/optional/state/code/reason/provider/model/fix`，只出现渠道名、模型名与环境变量名，不返回密钥值。必需项为对话模型与向量模型，重排与图片理解为 `optional`。数据源不可用时 `ready=null`（未知），不冒充缺失。字段与错误码见 `docs/design/setup-status.md`，路由已登记进 `docs/design/api-inventory.md`。
+  * `POST /chat` 在对话模型缺失时返回 503 `{"error":"model_not_configured","code":"model_not_configured","reason":…,"setup_status":"/config/setup-status"}`，在消息落账前拒绝，不吐堆栈；斜杠命令与 `interactive_action` 不受影响。配置补齐后经既有热载换入真实客户端，无需重启。
+  * 检索状态显式标注降级：`GET /recall/status` 的 `conversation_index` 增加 `embedding_configured` / `vector_search` / `embedding_reason`；知识检索状态同样增加 `embedding_configured` / `vector_search` / `embedding_reason`。关键词腿始终可用。
+  * `python -m src.common.config_lifecycle init --all`：一次生成缺席的 `.env`（0600）、有模板的覆盖层、soul 模板与数据根身份标记；只补缺、永不覆盖、幂等，`--dry-run` 不写盘。新增 `configs/models.local.yaml.example`（只保留需要用户填值的渠道与用途层，不要求复制全量 tracked 默认）。
+  * 新装默认统一运行根（数据/配置/日志/密钥同一目录）位于代码目录外：dev 新装用平台目录（`$XDG_DATA_HOME/MyAIAssistant`、`~/Library/Application Support/MyAIAssistant`、`%LOCALAPPDATA%\MyAIAssistant`），仓库根存在 `.runtime/`（已 gitignore）时优先使用；旧部署检测到既有 `data/`/`logs/`/`.env`/`configs/*.local.yaml` 时保持原路径、不迁移；prod 仍要求显式路径。启动进程不会创建 `.env` 或模型配置。
+  * 测试隔离：`tests/conftest.py` 固定 `ASSISTANT_PROFILE=test` 与临时四项路径，占位覆盖层与本机 `*.local.yaml` 不再影响测试。
+* 契约文档：`docs/design/setup-status.md`（新增）、`docs/design/api-inventory.md`（`/config/setup-status`）、`docs/design/web-adapters.md`（装配注入）、`docs/configuration.md`、`docs/getting-started.md`、`docs/deployment.md`。
+* 是否不兼容：**不兼容点仅限依赖「缺模型时进程拒绝启动」的运维脚本/探针**——现在进程会正常起来但聊天返回 503，请改查 `/config/setup-status` 或 `/healthz`。旧部署路径、数据库结构、既有接口字段、鉴权语义与事件流均无破坏性变化；`init --all` 只在文件缺席时创建。
+* 用户操作：老部署直接升级，无需迁移数据；新装先运行 `python -m src.common.config_lifecycle init --all`，再在设置页或 `configs/models.local.yaml` 绑定对话/向量模型并填写密钥。Docker 可继续用仓库根 `.env`（compose 传入容器），或把 `.env` 放进运行卷 `/runtime/.env`。
+
 * 变更内容（部署暴露面收口，只保留 API）：
   * 默认不托管网页：`ASSISTANT_WEB_STATIC_DIR` 未设置时静态目录为空（此前缺省自动挂载 `<仓库>/frontend/dist`）；需要后端同源分发已构建前端目录时必须显式配置。未挂载时不再有任何 SPA 回退，未知路径统一回 404 JSON。
   * 接口文档面默认关闭：`/docs`、`/redoc`、`/openapi.json` 三条路由出厂不注册（新增开发开关 `ASSISTANT_WEB_DOCS=1` 才追加；打开后仍要求 Bearer token，不再享受静态面免鉴权）。`docs_url`/`redoc_url`/`openapi_url` 均为 `None` 时 FastAPI 不会生成对应路由。

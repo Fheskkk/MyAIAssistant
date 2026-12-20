@@ -828,6 +828,19 @@ def _parse_history_cursor(value: str) -> tuple[str, str] | None:
 _CLIENT_MESSAGE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
+def _setup_status_unavailable(reason: str) -> dict:
+    """配置状态无法读取时的占位响应（ready=None = 未知，不是「缺失」）。"""
+    return {
+        "schema_version": 1,
+        "ready": None,
+        "summary": reason,
+        "missing": [],
+        "required_missing": [],
+        "items": [],
+        "config": {"source": "unavailable", "providers": [], "roles": {}},
+    }
+
+
 class StreamHub:
     """WS 连接注册表：session_id → 连接集合（按会话广播、跨会话隔离）。
 
@@ -1029,7 +1042,8 @@ class WebAdapter:
                  default_avatar_service=None,
                  diary_service=None, accounting_service=None,
                  library_access=None, summary_refiner=None,
-                 library_service=None, gallery_service=None) -> None:
+                 library_service=None, gallery_service=None,
+                 setup_status_source=None) -> None:
         self._storage = storage
         self._queue = queue
         self._kernel_ref = kernel_ref if kernel_ref is not None else kernel
@@ -1110,6 +1124,9 @@ class WebAdapter:
         # 鸭子面注入（装配根 main 接线）；None = 新端点族声明式 503。
         self._library_service = library_service
         self._gallery_service = gallery_service
+        # 首次安装配置状态零参数据源（装配根 main 注入；None = 端点返回
+        # unavailable/ready=null，/chat 不做前置拦截——未知不冒充缺失）。
+        self._setup_status_source = setup_status_source
         # 能力声明管理注入缝（装配根注入；None = 端点 503 声明式缺席）
         self.capability_status_source = None    # () -> 声明能力/embedding 绑定视图
         self.capability_probe_source = None     # (role) -> 显式合成自检分类
@@ -3915,6 +3932,32 @@ class WebAdapter:
             logger.debug("web 查询 chat 绑定失败（降级为未知）：{}", exc)
             return None
         return binding if isinstance(binding, str) and binding.strip() else None
+
+    def _setup_status(self) -> dict:
+        """首次安装配置状态（只读、零密钥）：数据源缺席/异常 = unavailable。
+
+        `ready` 为 None 表示「未知」（数据源未注入或读取失败）——调用方不得把
+        未知当成缺失：/chat 只在明确 `ready=False` 且对话模型缺失时拒绝。"""
+        source = self._setup_status_source
+        if source is None:
+            return _setup_status_unavailable("配置状态数据源未装配")
+        try:
+            value = source()
+        except Exception as exc:  # noqa: BLE001 — 状态面故障不拖垮只读端点
+            logger.warning("配置状态读取失败（按未知处理）：{!r}", exc)
+            return _setup_status_unavailable("配置状态读取失败")
+        return value if isinstance(value, dict) else _setup_status_unavailable(
+            "配置状态为空")
+
+    def _chat_model_block_reason(self) -> str | None:
+        """对话模型明确的缺失原因（None = 可用或状态未知，放行入站）。"""
+        status = self._setup_status()
+        if status.get("ready") is not False:
+            return None
+        for item in status.get("missing") or []:
+            if isinstance(item, dict) and item.get("role") == "chat":
+                return str(item.get("reason") or "对话模型未配置")
+        return None
 
     def _config_view(self) -> dict:
         """GET /config 报文：绑定 ref（override 优先）+ 拆解面（provider/model）

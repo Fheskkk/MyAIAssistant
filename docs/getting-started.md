@@ -39,24 +39,45 @@ docker compose up -d postgres
 初始化本机密钥与配置：
 
 ```bash
-python -m src.common.config_lifecycle init --env --dry-run
-python -m src.common.config_lifecycle init --env
+python -m src.common.config_lifecycle init --all --dry-run
+python -m src.common.config_lifecycle init --all
 python -m src.common.config_lifecycle check
 ```
 
-- `init --env` 仅在 `.env` 不存在时从 `.env.example` 生成，权限 `0600`，只补缺、永不覆盖；它还会为有模板的家族（当前为 `speech`、`image`）在本机覆盖层目录（默认 `configs/`）下补建空的覆盖层。`--dry-run` 只报告计划、不写盘。
+- `init --all` 一次生成缺席的 `.env`（0600，来自 `.env.example`）、有模板的本机
+  覆盖层（含 `models.local.yaml`）、soul 模板与数据根身份标记；全部只补缺、永不
+  覆盖，可重复执行。`--dry-run` 只报告计划、不写盘。
 - 生成 `.env` 后请**用编辑器**填写密钥，不要用 `export KEY=…` 或 `echo KEY=… >> .env`，避免密钥进入 shell 历史。
 - `check` 只报告键名与状态、不回显值；退出码 `0` 表示就绪，`1` 表示有待处理项，`2` 表示配置错误或被拒绝。
 
-首次启动前还需要绑定模型。默认配置里对话模型使用 `openai/gpt-4o`，但 embedding 角色需要你显式绑定（否则后端会拒绝启动）。通常在本机覆盖层 `configs/models.local.yaml` 中写入差异键，例如：
+### 空配置也能先启动
+
+首次安装**不要求**先填好模型或密钥：`.env` 全空、`models` 没有渠道/角色时，后端
+照常启动并完成数据库迁移。此时：
+
+- `GET /config/setup-status` 返回 `ready=false`，`missing` 逐项说明缺「对话模型」
+  「向量模型」（重排、图片理解为可选能力，单独标 `optional`）；
+- `POST /chat` 返回 503 `model_not_configured`，不落用户消息、不吐堆栈；
+- 缺向量模型时对话仍可用，知识库与记忆检索降级为关键词检索并在状态里标注。
+
+在桌面端/安卓端「设置 → 模型设置」补齐渠道、用途绑定与密钥后，无需重启服务，
+提示会自动消失。字段与客户端对接说明见
+[配置状态契约](design/setup-status.md)。
+
+出厂默认对话模型是 `openai/gpt-4o`；如果你使用其它服务商，在
+`configs/models.local.yaml`（或运行根的 `configs/models.local.yaml`）写差异键，
+例如：
 
 ```yaml
 config_version: 1
 roles:
+  chat: openai/gpt-4o
   embedding: openai/text-embedding-3-small
 ```
 
-并在 `.env` 中填写 `OPENAI_API_KEY`。如果你使用其他模型服务，请同时调整 `roles` 中的角色绑定与对应渠道的密钥。详细说明见[配置说明](configuration.md#模型与密钥)。
+并在 `.env` 中填写 `OPENAI_API_KEY`。最小模板见
+`configs/models.local.yaml.example`（只保留需要填值的层，不要求全量复制）。
+详细说明见[配置说明](configuration.md#模型与密钥)。
 
 运行方式：
 
@@ -74,7 +95,23 @@ ASSISTANT_HEADLESS=1 ASSISTANT_ENABLE_WEB=1 python -m src.main
 
 仓库提供 `compose.yaml`，默认启动后端与 PostgreSQL/pgvector。后端监听本机 `8800`，PostgreSQL 仅绑定 `127.0.0.1:55432`；运行数据保存在 `assistant-runtime` 卷，数据库数据保存在 `assistant-pg-data` 卷。后端容器以 UID/GID `10001` 运行，容器内使用 `/runtime/data`、`/runtime/configs`、`/runtime/logs`。
 
-首次启动前需要准备好 `.env`（可先用 `python -m src.common.config_lifecycle init --env` 生成后编辑）与运行卷中的 `configs/models.local.yaml`（绑定模型与 embedding；容器内的覆盖层目录是 `/runtime/configs`）。
+首次启动前建议先生成 `.env`（可先用 `python -m src.common.config_lifecycle init --all`
+生成后编辑）。容器通过环境变量读取 `.env` 中的值：`compose.yaml` 已把
+`OPENAI_API_KEY` / `DASHSCOPE_API_KEY` / `ARKBJ_API_KEY` 从宿主机环境（含 compose
+自动读取的仓库根 `.env`）传入容器；`ASSISTANT_RUNTIME_DIR=/runtime` 由镜像与
+compose 固定，容器内运行时文件在 `/runtime`（`data/`、`logs/`、`configs/`、`.env`）。
+
+注意两种 `.env` 的位置：
+
+- 仓库根 `.env`：供 compose 做变量替换并传给容器环境，最省事；
+- 运行卷内 `.env`（`<运行目录>/.env`，容器内 `/runtime/.env`）：镜像启动时自举读取，
+  适合把配置随运行卷持久化。两者同时存在时进程环境变量优先。
+
+模型配置可以暂时为空：容器同样允许空配置启动，客户端通过
+`GET /config/setup-status` 显示待配置项。需要完整检索时，把 `models.local.yaml`
+放到运行卷的 `configs/`（容器内 `/runtime/configs`；宿主机即
+`$ASSISTANT_RUNTIME_HOST_DIR/configs`），绑定 `chat` 与 `embedding` 并填写对应密钥。
+详见[配置说明](configuration.md#模型与密钥)。
 
 > [!IMPORTANT]
 > 当前 `compose.yaml` 没有默认传入无头模式与 CORS 白名单。用于桌面端或安卓端时，请用本地 compose 覆盖文件补充：
@@ -89,7 +126,7 @@ ASSISTANT_HEADLESS=1 ASSISTANT_ENABLE_WEB=1 python -m src.main
 >
 > 然后运行 `docker compose -f compose.yaml -f compose.local.yaml up -d --build`。不设置无头模式时，detached 容器可能因 stdin EOF 自动退出；不设置 CORS 时桌面端直连可能被同源策略拦截。
 
-需要把运行目录放到宿主机持久路径时，设置 `ASSISTANT_RUNTIME_HOST_DIR=/srv/myaiassistant/runtime` 并确保 UID/GID `10001` 可写，此时把 `models.local.yaml` 放到宿主机的 `<运行目录>/configs/`；生产环境还应设置 `ASSISTANT_CONTAINER_PROFILE=prod`，并按[部署与备份](deployment.md#生产运行目录)的要求提供显式路径与只读 `.env`。容器首次启动前同样需要绑定模型（含 embedding）并准备密钥，详见[配置说明](configuration.md#模型与密钥)。
+需要把运行目录放到宿主机持久路径时，设置 `ASSISTANT_RUNTIME_HOST_DIR=/srv/myaiassistant/runtime` 并确保 UID/GID `10001` 可写，此时把 `models.local.yaml` 放到宿主机的 `<运行目录>/configs/`；生产环境还应设置 `ASSISTANT_CONTAINER_PROFILE=prod`，并按[部署与备份](deployment.md#生产运行目录)的要求提供显式路径与只读 `.env`。容器首次启动同样允许空配置，不再强制先绑定 embedding。
 
 ## 连接客户端
 
@@ -117,7 +154,7 @@ ASSISTANT_WEB_CORS_ORIGINS=http://tauri.localhost,http://localhost
 
 ## 开箱即用与模板
 
-`configs/` 下各家族默认形态（`models.yaml`、`backup.yaml`、`speech.yaml` 等）已经入库，无需复制任何 example 文件，**不要**用 `*.example` 覆盖 tracked 默认；soul 三文件首次启动时自动从 `configs/soul.example` 播种到 `<数据根>/soul/`（只补缺，永不覆盖）。
+`configs/` 下各家族默认形态（`models.yaml`、`backup.yaml`、`speech.yaml` 等）已经入库，无需复制 tracked 默认，**不要**用 `*.example` 覆盖它们；`*.local.yaml.example` 只是本机覆盖层的最小模板（`init` 会自动补建，仅在你需要写本机差异时使用）。soul 三文件首次启动时自动从 `configs/soul.example` 播种到 `<数据根>/soul/`（只补缺，永不覆盖）。
 
 配置模板只保留有明确用途的四项：
 
@@ -125,8 +162,9 @@ ASSISTANT_WEB_CORS_ORIGINS=http://tauri.localhost,http://localhost
 |---|---|---|
 | `configs/speech.local.yaml.example` | 语音本机覆盖层初始化 + 首启播种 | `config_lifecycle init`、`src/main.py` 首启 |
 | `configs/image.local.yaml.example` | 生图本机覆盖层初始化 | `config_lifecycle init` |
+| `configs/models.local.yaml.example` | 模型本机覆盖层最小模板（渠道 + chat/embedding 用途） | `config_lifecycle init --all` / `init` |
 | `configs/soul.example/` | soul 三文件首启播种 | `src/main.py`、`config_lifecycle init --soul` |
-| `.env.example` | 密钥占位模板 | `config_lifecycle init --env` |
+| `.env.example` | 密钥占位模板 | `config_lifecycle init --all` / `--env` |
 
 ## 更新后端
 

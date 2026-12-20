@@ -1,0 +1,37 @@
+# models.local.yaml.example ——本机模型覆盖层模板（复制/初始化到
+# <覆盖层根>/models.local.yaml，文件已被 gitignore）。
+#
+# 只写「与出厂默认不同、且必须由你填」的最小层；其余键继续继承
+# 代码目录 configs/models.yaml。tracked 默认不需要整份复制。
+#
+# 解析优先级：显式 ASSISTANT_MODELS_YAML > 本文件 > tracked models.yaml。
+# 本文件是部分覆盖层：providers 逐条合并（同名整条取代）、roles 逐键覆盖。
+# 密钥只写 ${环境变量} 引用（填在 .env，或由设置页写入 secrets.local.yaml 后
+# 用 api_key_ref: runtime:providers/<name>）；禁止把真实密钥写进本文件。
+#
+# 首次安装允许先空着启动：服务会照常启动，聊天接口返回 503
+# model_not_configured，GET /config/setup-status 会点名缺哪一项。填好后无需
+# 改代码，保存配置即可（服务端热载）。
+
+config_version: 1
+
+providers:
+  # 例：OpenAI 兼容渠道（填入 .env 的 OPENAI_API_KEY 后生效）
+  openai:
+    base_url: https://api.openai.com/v1
+    api_key: ${OPENAI_API_KEY}
+  # 也可只写你要用的渠道；不需要的渠道可整条删除。
+  # 本地端点（Ollama 等）用字面哨兵密钥，不读环境变量：
+  # local_ollama:
+  #   base_url: http://127.0.0.1:11434/v1
+  #   api_key: local-noop
+
+roles:
+  # 对话模型（必需）：写 "provider键/模型名" 显式绑定。
+  chat: openai/gpt-4o
+  # 向量模型（必需）：Knowledge 与记忆检索使用；不填则降级为关键词检索。
+  embedding: openai/text-embedding-3-small
+  # 可选：重排模型（必须是模型库分类为「重排」的专用模型）。
+  # rerank: siliconflow/BAAI/bge-reranker-v2-m3
+  # 可选：图片理解模型（不绑定则图片上传按不支持处理）。
+  # vision: openai/gpt-4o-mini
