@@ -36,7 +36,12 @@ review_failed；提交未完成记 submit_incomplete（保留 pending 的崩溃�
 模型/JSON 问题，例如代码 bug）记 unexpected_error——同样不计入单元失败次数、
 本单元本轮不再重试，但会让运行状态显示 attention。每次结构性/
 provider 失败：记警告、单元失败次数 +1、记录 last_error、本单元结束但不推进
-位点。满 3 次：对话批次跳过（位点推进到其 cursor_to，记录进
+位点。失败日志要能独立定位原因：extraction_failed 的 detail 带阶段（call /
+call_timeout / parse / review_call / review_parse / preview / submit /
+precheck）、异常类型、渠道错误码、HTTP 状态、上游错误码与请求 id、provider/model、
+耗时、调用次数、返回长度与 JSON 解析错误；单元标识只写日记文件名/版本/过渡 id
+或对话批次首条事件 id，绝不写材料正文、模型原文与密钥（上游 message 过密钥形串
+脱敏）。异常链随 logger.opt(exception=…) 落盘，不吞堆栈。满 3 次：对话批次跳过（位点推进到其 cursor_to，记录进
 ledger['skipped_batches']，至多保留 20 条）；日记过渡搁置
 （diary_source.park_diary_transition_async，ai_status 显示 failed，日记内容一变
 自动重新放行）。同一轮内一个事件批次只尝试一次：失败就停止处理
@@ -63,6 +68,7 @@ storage.root 导出）。回看（lookback）是可选注入对象（见 src/sou
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import date
@@ -272,7 +278,17 @@ def _handled_material(handled: list[dict]) -> str:
 
 
 class PlanUnparsable(ValueError):
-    """模型回复不是合法 JSON，或缺 decision（统一一次反问重试的口径）。"""
+    """模型回复不是合法 JSON，或缺 decision（统一一次反问重试的口径）。
+
+    reason/json_error 是给失败日志的结构化原因（不含回复正文）：
+    invalid_json（含 json_error 的解析器位置信息）/ not_object / decision_missing。
+    """
+
+    def __init__(self, message: str, *, reason: str = "invalid_json",
+                 json_error: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.json_error = json_error
 
 
 def parse_plan(raw: str) -> dict:
@@ -283,17 +299,25 @@ def parse_plan(raw: str) -> dict:
             line for line in text.split("\n") if not line.strip().startswith("```")
         ).strip()
     data: object = None
+    json_error: str | None = None
     try:
         data = json.loads(text)
-    except ValueError:
+    except ValueError as exc:
+        json_error = f"{type(exc).__name__}: {exc}"
         start, end = text.find("{"), text.rfind("}")
         if start != -1 and end > start:
             try:
                 data = json.loads(text[start:end + 1])
-            except ValueError:
-                pass
+                json_error = None
+            except ValueError as inner:
+                json_error = f"{type(inner).__name__}: {inner}"
     if not isinstance(data, dict) or data.get("decision") not in ("no_change", "change"):
-        raise PlanUnparsable(f"改写方案 JSON 不可解析或缺 decision: {text[:160]!r}")
+        # 解析失败（有 json_error）优先报 invalid_json；能解析但形态不对再细分，
+        # 便于日志区分「模型输出了散文」与「JSON 合法但缺 decision」。
+        reason = "invalid_json" if json_error else (
+            "not_object" if not isinstance(data, dict) else "decision_missing")
+        raise PlanUnparsable(f"改写方案 JSON 不可解析或缺 decision: {text[:160]!r}",
+                             reason=reason, json_error=json_error)
     return data
 
 
@@ -461,6 +485,74 @@ def _serialize_cursor(pos) -> list | None:
     return [pos[0].isoformat(), int(pos[1])] if pos else None
 
 
+# 失败日志的脱敏面：上游 message 可能夹带 key 形串；材料正文/模型原文一律不进日志，
+# 只记长度与解析错误位置。与 llm/health 的 _SECRET_RE 同口径（那边是私有的）。
+_SECRET_RE = re.compile(r"(sk-[A-Za-z0-9_\-]{6,}|Bearer\s+\S+)", re.IGNORECASE)
+
+
+def _clean(value, *, limit: int = 200) -> str | None:
+    """诊断字段单行化 + 密钥形串脱敏 + 截断（None/空 = None，便于 _kv 跳过）。"""
+    if value is None:
+        return None
+    text = " ".join(str(value).split())
+    text = _SECRET_RE.sub("***", text)[:limit]
+    return text or None
+
+
+def _kv(fields: dict) -> str:
+    """诊断字段 → 单行 key=value（值已脱敏；空值跳过）。"""
+    parts = []
+    for key, value in fields.items():
+        text = _clean(value)
+        if text is not None:
+            parts.append(f"{key}={text}")
+    return " ".join(parts)
+
+
+def _format_detail(detail) -> str:
+    """UnitFailed.detail → 日志文本（dict 走 key=value，其余单行脱敏）。"""
+    if isinstance(detail, dict):
+        return _kv(detail) or "-"
+    return _clean(detail) or "-"
+
+
+def _detail_fields(detail) -> dict:
+    """UnitFailed.detail → 可直接并入 key=value 行的字段表。"""
+    if isinstance(detail, dict):
+        return detail
+    return {"detail": detail} if detail not in (None, "") else {}
+
+
+# 结构性错误的 detail 里可能夹带模型写的改写正文/理由（来自日记或对话），
+# 这些键一律不进日志——只保留定位用的标识类字段。
+_DETAIL_CONTENT_KEYS = frozenset({"text", "rewrite", "paragraph", "reason", "content"})
+
+
+def _safe_detail(detail) -> dict:
+    """结构性 detail 的内容键剥离（日志脱敏面）。"""
+    if not isinstance(detail, dict):
+        return {"detail": detail} if detail not in (None, "") else {}
+    return {key: value for key, value in detail.items()
+            if key not in _DETAIL_CONTENT_KEYS}
+
+
+def _error_meta(exc: BaseException) -> dict:
+    """异常 → 可诊断字段。渠道/上游错误带归一化错误码与 HTTP 面；其余只给类型名。"""
+    if not _llm_health.is_channel_error(exc):
+        return {"exc": type(exc).__name__}
+    info = getattr(exc, "info", None)
+    return {
+        "exc": type(exc).__name__,
+        "error_code": getattr(exc, "error_code", None),
+        "error_source": getattr(exc, "error_source", None),
+        "http_status": getattr(exc, "http_status", None),
+        "provider_code": getattr(exc, "provider_code", None),
+        "upstream_request_id": getattr(exc, "request_id", None),
+        "retryable": getattr(exc, "retryable", None),
+        "upstream_message": _clean(getattr(info, "message", None)),
+    }
+
+
 class _UnknownLineage(Exception):
     """受影响段落血缘不明（非 known）：不能安全判断能否重新派生，预检失败，不调模型。"""
 
@@ -602,6 +694,33 @@ class SoulRefiner:
                           error=(self._run_issues[-1] if self._run_issues else "diary_parked"))
         durable.write_state(self._root, "soul_consumption", ledger)
 
+    def _unit_context(self, *, events=None, transition=None) -> dict:
+        """失败日志的单元标识：只写标识（日记文件名/版本/过渡 id、批次首条事件 id
+        与条数），不写日记或对话正文。"""
+        if transition is not None:
+            return {
+                "unit": "diary",
+                "diary": _clean(transition.get("source_path"), limit=160),
+                "version": _clean(str(transition.get("source_version") or "")[:16], limit=16),
+                "transition": _clean(transition.get("transition_id"), limit=80),
+                "unit_attempt": int(transition.get("attempts") or 0) + 1,
+            }
+        events = events or []
+        return {
+            "unit": "event",
+            "messages": len(events),
+            "first_event": events[0].event_id if events else None,
+        }
+
+    def _llm_identity(self, client=None) -> dict:
+        """调用方模型身份（provider/model，均为可安全进日志的配置名）。"""
+        client = self._llm if client is None else client
+        config = getattr(client, "_config", None)
+        return {
+            "provider": _clean(getattr(config, "provider", None) or "unknown", limit=80),
+            "model": _clean(getattr(client, "model", None) or "unknown", limit=80),
+        }
+
     def _diary_access_check_safe(self) -> bool:
         """日记读取门禁的安全调用：异常按未授权处理（失败关闭，与访问模块
         自身"查询期永不抛错"的口径一致——这里只是多一道保险，调用方不应
@@ -691,8 +810,9 @@ class SoulRefiner:
                 transition = await diary.claim_diary_async(
                     self._root, self._diary_dir, source["source_path"], "soul")
             except Exception as exc:  # noqa: BLE001 — 单篇受限/损坏不阻断其它日记
-                logger.warning("灵魂演化：日记 {} 领取失败（{}），跳过本篇，不影响其它日记",
-                               source["source_path"], type(exc).__name__)
+                logger.opt(exception=exc).warning(
+                    "灵魂演化：日记 {} 领取失败（{}），跳过本篇，不影响其它日记",
+                    _clean(source["source_path"], limit=160), _clean(type(exc).__name__))
                 continue
             processed += 1
             if transition is None:
@@ -785,7 +905,10 @@ class SoulRefiner:
                 if exc.code == "unexpected_error":
                     # 不计入失败次数、不推进位点/不提交过渡，只记一条问题让状态显示
                     # attention；本单元在本轮不再重试（下一轮会重新评估同一单元）。
-                    logger.warning("灵魂演化单元遇到非预期异常（不计入失败次数）：{}", exc.detail)
+                    logger.opt(exception=exc.__cause__).warning(
+                        "灵魂演化单元遇到非预期异常（不计入失败次数）{}：{}",
+                        _kv(self._unit_context(events=events, transition=transition)),
+                        _format_detail(exc.detail))
                     self._record_recent_unit(ledger, kind=kind, outcome="flagged",
                                              handled=[], error=exc.code)
                     self._run_issues.append(exc.code)
@@ -798,8 +921,11 @@ class SoulRefiner:
                     # 即使这次失败的 code 恰好是 extraction_failed，运行状态也要是
                     # needs_review 而不是 failed——已经有真实改动落地，不是「纯粹
                     # 都没提炼出来」。
-                    logger.warning("灵魂演化单元部分成功后失败（{}）：{}（按已提交的改动收尾，"
-                                   "本次失败不计入失败次数）", kind, exc.code)
+                    logger.opt(exception=exc.__cause__).warning(
+                        "灵魂演化单元部分成功后失败（{}）code={} {}（按已提交的改动收尾，"
+                        "本次失败不计入失败次数）", kind, exc.code,
+                        _kv({**self._unit_context(events=events, transition=transition),
+                             **_detail_fields(exc.detail)}))
                     await self._finish_consumption(ledger, dict(
                         cursor_to=_serialize_cursor(cursor_to),
                         transitions=[transition] if transition is not None else []))
@@ -811,7 +937,8 @@ class SoulRefiner:
                     return applied, False
                 await self._record_unit_failure(
                     ledger, kind=kind, code=exc.code, cursor=cursor, cursor_to=cursor_to,
-                    transition=transition, attempts_key=attempts_key, events=events)
+                    transition=transition, attempts_key=attempts_key, events=events,
+                    detail=exc.detail, cause=exc.__cause__)
                 return applied, True
             if outcome["status"] == "no_change":
                 handled.append(dict(aspect=outcome["aspect"], file=None, outcome="no_change"))
@@ -844,13 +971,20 @@ class SoulRefiner:
             self._event_attempts.pop(attempts_key, None)
 
     async def _record_unit_failure(self, ledger, *, kind: str, code: str, cursor, cursor_to,
-                                   transition, attempts_key, events) -> None:
+                                   transition, attempts_key, events, detail=None,
+                                   cause: BaseException | None = None) -> None:
         """每次失败记警告、计数、记 last_error，单元结束但不推进位点/不提交。
         到达 MAX_ATTEMPTS_BEFORE_PARK 次：对话批次跳过（位点推进、记入
-        skipped_batches）；日记过渡搁置。"""
+        skipped_batches）；日记过渡搁置。
+
+        警告行带单元标识、失败 detail 与异常链（cause 非空时落堆栈）——只有
+        extraction_failed 一个短码不足以定位是调用、超时还是解析失败。"""
         from src.storage import diary_source as diary, governance as durable
 
-        logger.warning("灵魂演化单元失败（{}）：{}", kind, code)
+        logger.opt(exception=cause).warning(
+            "灵魂演化单元失败（{}）code={} {}", kind, code,
+            _kv({**self._unit_context(events=events, transition=transition),
+                 **_detail_fields(detail)}))
         if kind == "diary":
             await self._fail_diary_unit(transition, code=code)
             parked = int(transition.get("attempts") or 0) >= MAX_ATTEMPTS_BEFORE_PARK
@@ -916,7 +1050,7 @@ class SoulRefiner:
             affected = self._affected_paragraphs(view, numbered, superseded) if superseded else []
         except _UnknownLineage:
             # 血缘不明的受影响段落：预检失败，不浪费一次模型调用。
-            raise UnitFailed("unknown_lineage", None) from None
+            raise UnitFailed("unknown_lineage", {"stage": "precheck"}) from None
         event_ref_map: dict[str, str] = {}
         diary_ref_map: dict[str, dict] = {}
         batch_text = ""
@@ -965,11 +1099,13 @@ class SoulRefiner:
             try:
                 full_request, allowed_refs, preview = _map_and_preview(retried)
             except (PlanMappingError, ValueError, SoulRejection) as second_exc:
-                second_code, _detail = self._error_code(second_exc)
-                raise UnitFailed("plan_rejected", second_code) from second_exc
+                second_code, second_detail = self._error_code(second_exc)
+                raise UnitFailed("plan_rejected", {"stage": "plan_map", "code": second_code,
+                                                   **_safe_detail(second_detail)}) from second_exc
             plan = retried
         if preview["status"] != "ready":
-            raise UnitFailed("plan_conflict", preview.get("error"))
+            raise UnitFailed("plan_conflict", {"stage": "preview",
+                                               "error": preview.get("error")})
         rid = self._request_id(full_request, events, transition)
         full_request.update(request_id=rid, preview_hash=preview["preview_hash"])
         full = operations._prepare(full_request, actor="refine", allowed_refs=allowed_refs)
@@ -998,7 +1134,9 @@ class SoulRefiner:
         result = await operations.submit(full_request, actor="refine", trigger="nightly",
                                          allowed_refs=allowed_refs)
         if result["status"] != "completed":
-            raise UnitFailed("submit_incomplete", result.get("error"))
+            raise UnitFailed("submit_incomplete", {"stage": "submit",
+                                                   "status": _clean(result.get("status")),
+                                                   "error": _clean(result.get("error"))})
         ledger["pending"] = None
         durable.write_state(self._root, "soul_consumption", ledger)
         return dict(status="changed", aspect=plan.get("aspect") or "（未说明）",
@@ -1033,7 +1171,9 @@ class SoulRefiner:
             except Exception as exc:  # noqa: BLE001 — 渠道暂停原样上抛，其余降级为无回看单发
                 if _llm_health.is_channel_pause_error(exc):
                     raise
-                logger.warning("灵魂演化回看失败（降级为无回看单次调用）：{}", type(exc).__name__)
+                logger.opt(exception=exc).warning(
+                    "灵魂演化回看失败（降级为无回看单次调用）：{}",
+                    _kv({**self._llm_identity(), **_error_meta(exc)}))
                 parts[note_index] = _lookback_note(False)
             else:
                 lookback_user_ids = frozenset(outcome.user_event_ids)
@@ -1141,11 +1281,14 @@ class SoulRefiner:
         except Exception as exc:  # noqa: BLE001 — 渠道暂停原样上抛，其余计为复核失败
             if _llm_health.is_channel_pause_error(exc):
                 raise
-            raise UnitFailed("review_failed", type(exc).__name__) from exc
+            raise UnitFailed("review_failed", {
+                "stage": "review_call", **self._llm_identity(self._llm_review),
+                **_error_meta(exc)}) from exc
         if verdict["decision"] == "invalid":
             # 复核回复不可解析：算复核失败（计入单元失败重试），不是默认通过，
             # 也不是静默拒绝——这次证据没有被判定过，不消费。
-            raise UnitFailed("review_failed", verdict.get("reason") or "invalid")
+            raise UnitFailed("review_failed", {"stage": "review_parse",
+                                               "reason": _clean(verdict.get("reason"))})
         if verdict["decision"] == "reject":
             return "rejected", request, full
         if verdict["decision"] == "shrink":
@@ -1155,7 +1298,8 @@ class SoulRefiner:
             shrunk = dict(request, rewrites=[request["rewrites"][i] for i in keep])
             preview = operations.preview(shrunk, actor="refine", allowed_refs=allowed_refs)
             if preview["status"] != "ready":
-                raise UnitFailed("plan_conflict", preview.get("error"))
+                raise UnitFailed("plan_conflict", {"stage": "preview",
+                                                   "error": preview.get("error")})
             rid = self._request_id(shrunk, events, transition)
             shrunk.update(request_id=rid, preview_hash=preview["preview_hash"])
             shrunk_full = operations._prepare(shrunk, actor="refine", allowed_refs=allowed_refs)
@@ -1168,28 +1312,59 @@ class SoulRefiner:
         """一次方面评估（一次模型调用，JSON 非法时再问一次「仅重述为 JSON」）。
 
         渠道暂停原样上抛（不计入 extraction_failed）；其余模型调用失败与解析失败
-        都归一为 extraction_failed，交单元失败计数处理。
+        都归一为 extraction_failed，交单元失败计数处理。detail 是给失败日志的
+        可诊断字段：阶段（call / call_timeout / parse）、异常类型、渠道错误码、
+        HTTP 状态、上游错误码与请求 id、provider/model、耗时、调用次数、返回长度
+        与 JSON 解析错误位置；不写材料正文与模型原文，上游 message 过脱敏。
         """
+        identity = self._llm_identity()
         for attempt in range(_JSON_PARSE_ATTEMPTS):
+            started = time.monotonic()
+            calls = 0
+
+            async def _factory():
+                nonlocal calls
+                calls += 1
+                return await self._call_llm(materials)
+
             try:
-                raw = await _llm_health.call_with_retry(lambda: self._call_llm(materials))
+                raw = await _llm_health.call_with_retry(_factory)
             except Exception as exc:  # noqa: BLE001 — 渠道暂停单独放行，模型/供应商失败
                 # 归一为 extraction_failed，其余（代码 bug）归一为 unexpected_error
                 if _llm_health.is_channel_pause_error(exc):
                     raise
+                elapsed_ms = int((time.monotonic() - started) * 1000)
                 if _llm_health.is_channel_error(exc) or isinstance(exc, TimeoutError):
-                    raise UnitFailed("extraction_failed", type(exc).__name__) from exc
+                    meta = _error_meta(exc)
+                    timeout = isinstance(exc, TimeoutError) \
+                        or meta.get("error_code") == "upstream_timeout"
+                    raise UnitFailed("extraction_failed", {
+                        "stage": "call_timeout" if timeout else "call",
+                        "elapsed_ms": elapsed_ms, "calls": calls,
+                        "attempt": attempt + 1, **identity, **meta,
+                    }) from exc
                 logger.exception("灵魂演化：方案调用出现非预期异常（不计入失败次数，"
                                  "本单元本轮不再重试，需要人工查看）")
                 raise UnitFailed("unexpected_error", type(exc).__name__) from exc
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            raw_text = raw or ""
             try:
-                return parse_plan(raw)
-            except PlanUnparsable:
+                return parse_plan(raw_text)
+            except PlanUnparsable as exc:
+                detail = {
+                    "stage": "parse",
+                    "reason": "empty" if not raw_text.strip() else exc.reason,
+                    "json_error": _clean(exc.json_error, limit=200),
+                    "chars": len(raw_text), "calls": calls, "attempt": attempt + 1,
+                    "elapsed_ms": elapsed_ms, **identity,
+                }
                 if attempt < _JSON_PARSE_ATTEMPTS - 1:
+                    logger.warning("灵魂演化：方案回复不是合法 JSON，反问重试一次：{}",
+                                   _kv(detail))
                     materials = materials + "\n上一次回复不是合法 JSON，请只输出 JSON 对象。"
                     continue
-                raise UnitFailed("extraction_failed", "unparsable") from None
-        raise UnitFailed("extraction_failed", "unparsable")
+                raise UnitFailed("extraction_failed", detail) from None
+        raise UnitFailed("extraction_failed", {"stage": "parse", "reason": "unparsable"})
 
     async def _call_llm(self, materials: str) -> str:
         ctx = _SoulPrompt(

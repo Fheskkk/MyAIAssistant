@@ -2,6 +2,13 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（灵魂演化失败日志补全，`src/soul/refine.py`）：`extraction_failed` 不再只有短码——失败警告行带可独立定位的字段：单元标识（`unit=diary` + 日记文件名/版本/过渡 id/`unit_attempt`，或 `unit=event` + 批内消息数/首条事件 id）、阶段（`stage=call` / `call_timeout` / `parse` / `review_call` / `review_parse` / `plan_map` / `preview` / `submit` / `precheck`）、异常类型、渠道错误码（`error_code`）、`http_status`、上游错误码（`provider_code`）、上游请求 id（`upstream_request_id`）、`provider`/`model`、`elapsed_ms`、`calls`、返回长度 `chars` 与 JSON 解析错误位置；异常链经 `logger.opt(exception=…)` 落堆栈（此前 `extraction_failed` 只记录异常类名或 `unparsable`，且没有 `exc_info`）。日记领取失败、回看失败同样补上异常堆栈与错误码。
+* 脱敏：日志不写日记/对话正文与模型原文（解析失败只记长度与解析器错误位置），上游 message 过密钥形串脱敏（`sk-…`、`Bearer …` → `***`）；结构性错误的 detail 剥离 `text`/`rewrite`/`paragraph`/`reason` 等内容键。
+* 未覆盖（仍是日志缺口）：`finish_reason` 不在 `LLMClient.chat` 流式契约里（`StreamChunk` 只带 `delta`/`call`），提炼层拿不到，无法区分「max_tokens 截断」与「模型输出散文」；失败仍不写 `llm_calls.jsonl` 遥测（该 sink 只有 kernel 与主动性编排写入），`/monitor/llm` 的 `by_role` 看不到 `soul_refine`。
+* 契约文档：无变更（日志字段不是接口契约）。
+* 是否不兼容：否。只改日志内容，`soul_consumption` 账本、`refine_runtime.json` 与所有接口不变。
+* 用户操作：无需操作。排查时看 `logs/app.jsonl`（`rotation="7 day"`、`retention="30 day"`，日志根由 `ASSISTANT_LOG_DIR` 决定，缺省为进程 CWD 下 `logs/`）。
+
 * 变更内容（部署暴露面收口，只保留 API）：
   * 默认不托管网页：`ASSISTANT_WEB_STATIC_DIR` 未设置时静态目录为空（此前缺省自动挂载 `<仓库>/frontend/dist`）；需要后端同源分发已构建前端目录时必须显式配置。未挂载时不再有任何 SPA 回退，未知路径统一回 404 JSON。
   * 接口文档面默认关闭：`/docs`、`/redoc`、`/openapi.json` 三条路由出厂不注册（新增开发开关 `ASSISTANT_WEB_DOCS=1` 才追加；打开后仍要求 Bearer token，不再享受静态面免鉴权）。`docs_url`/`redoc_url`/`openapi_url` 均为 `None` 时 FastAPI 不会生成对应路由。
