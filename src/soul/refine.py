@@ -592,11 +592,37 @@ class SoulRefiner:
         self._diary_access_check = diary_access_check or (lambda: True)
         self._run_issues: list[str] = []
         self._run_ran_out_of_time = False
+        self._unconfigured_skip_logged = False
 
     # ------------------------------------------------------------- 主流程
 
+    def _unconfigured_llm_reason(self) -> str | None:
+        """对话模型未配置的原因（None = 已配置）。
+
+        首次安装允许空配置，装配根会给 soul_refine 注入未配置占位客户端；
+        周期性演化遇到它时应安静跳过本轮，而不是把「还没配模型」当成代码 bug
+        打 ERROR + 调用栈。
+        """
+        client = self._llm
+        if client is None or getattr(client, "unconfigured", False):
+            return str(getattr(client, "reason", "") or "对话模型未配置")
+        return None
+
     async def refine(self) -> int:
         """灵魂提炼（运行状态上报包装）：结束/失败/待复核/等待中同步给客户端。"""
+        unconfigured = self._unconfigured_llm_reason()
+        if unconfigured is not None:
+            # 每段未配置期只记一条 INFO；之后降到 DEBUG，避免每小时刷屏。
+            if not self._unconfigured_skip_logged:
+                logger.info("灵魂演化跳过本轮：对话模型未配置（{}）；配置好后自动恢复",
+                            unconfigured)
+                self._unconfigured_skip_logged = True
+            else:
+                logger.debug("灵魂演化继续跳过：对话模型未配置")
+            refine_status.finish(self._root, "soul", state="idle",
+                                 message="对话模型未配置，已跳过本轮")
+            return 0
+        self._unconfigured_skip_logged = False
         refine_status.start(self._root, "soul", message="整理对话与日记")
         try:
             count = await self._refine()
