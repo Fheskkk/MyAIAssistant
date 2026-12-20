@@ -50,7 +50,7 @@
 | POST | `/files/{kb_id}/promote` | POST /files/{kb_id}/promote：临时资料转长期不直接 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries` | 逻辑知识库清单与逐库生效方案。 | 200, 401, 422, 500 |
 | POST | `/knowledge/libraries` | POST /knowledge/libraries：建自建库（文本/图片/混合）。 | 200, 401, 422, 500 |
-| GET | `/knowledge/files` | GET /knowledge/files：资料列表（主路径）。 | 200, 401, 422, 500 |
+| GET | `/knowledge/files` | GET /knowledge/files：资料列表（主路径，游标分页）。 | 200, 401, 422, 500 |
 | POST | `/knowledge/files` | Knowledge Files Upload | 200, 401, 422, 500 |
 | GET | `/knowledge/files/{doc_id}` | Knowledge File Detail | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/files/{doc_id}` | Knowledge File Delete | 200, 401, 404, 422, 500 |

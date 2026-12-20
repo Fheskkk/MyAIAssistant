@@ -38,7 +38,7 @@
 
 | 方法 路径 | 请求 | 成功响应 | 错误码 |
 |---|---|---|---|
-| `GET /knowledge/files` | `?library_id=`（可选） | `{documents:[Document], count}` | 400 `invalid_library`；503 |
+| `GET /knowledge/files` | `?library_id=`、`?q=`、`?status=`、`?limit=`、`?cursor=`（均可选） | `{documents:[Document], count, total, total_bytes, limit, next_cursor}`（游标分页，见 §2.1.1） | 400 `invalid_library`；422 `validation_error`（`limit` 非整数）；503 `pg_failed` |
 | `POST /knowledge/files` | multipart `file`、`library_id?` | 201 新资料 / 200 重复（`duplicate:true`），键不变 | 400 `invalid_library`；403 `library_readonly`（`library_id=diary`）；413；415 `unsupported`；422 `empty_text` / `parse_failed`；503 `asset_store_missing` / `storage_failed` / `pg_failed` |
 | `GET /knowledge/files/{doc_id}` | — | `Document` + `summary` / `preview` / `chunks[]` | 404；503 |
 | `DELETE /knowledge/files/{doc_id}` | — | `{deleted, status:"ok"}` | 403 `library_readonly`（日记文档）；404；503 |
@@ -50,6 +50,42 @@ UI3 只增键：列表与按库分页（`GET /knowledge/libraries/{id}/files`）
 `updated_at`（最近一次入库版本的时间；没有版本行时回退 `created_at`，都没有 →
 `null`）。它是「内容最后一次入库/更新的时间」，与 `created_at`（首次入库）不同；
 旧客户端忽略该键即可，不改变既有键的字面值。
+
+#### 2.1.1 列表分页契约（游标，全量返回已下线）
+
+`GET /knowledge/files` **不再有「一次拉全库」的形态**：每次最多返回 `limit` 条，
+其余靠 `next_cursor` 继续取，直到 `next_cursor` 为 `null`。
+
+| 请求参数 | 契约 |
+|---|---|
+| `library_id` | 可选，精确过滤某个逻辑库；缺省 = 全部可展示库（不含日记与图库）。非法标识 → 400 `invalid_library` |
+| `q` | 可选，服务端按文件名（`filename`）与失败原因（`error`）模糊搜索；与分页同时生效，命中范围是整个库，不是已加载页 |
+| `status` | 可选，精确过滤 `ready`/`failed` 等状态 |
+| `limit` | 可选，缺省 50，收口到 1..200（`0`/负数按 1，超上限按 200）；非整数 → 422 `validation_error` |
+| `cursor` | 可选，上一页响应的 `next_cursor` **原样回传**；不透明、客户端不得解析。空/被手改/无法解码 → 按「从第一页开始」降级（不报 5xx） |
+
+| 响应键 | 含义 |
+|---|---|
+| `documents` | 当前页的 `Document` 列表（排序 `created_at DESC, doc_id`，全库唯一顺序） |
+| `count` | 当前页条数（= `documents.length`，保留旧键名） |
+| `total` | **过滤后全库条数**，与 `limit`/`cursor` 无关；搜索态下即命中总数 |
+| `total_bytes` | **过滤后全库原件字节合计**（同一批文档的 `size` 之和），与 `limit`/`cursor` 无关；空库为 `0` |
+| `limit` | 服务端实际生效的页大小（收口后的值） |
+| `next_cursor` | 下一页游标；`null` = 已到最后一页 |
+
+`total_bytes` 的口径与两端原先「对全量列表累加 `size`」完全一致：`size` 在
+`knowledge_documents` 为 `NOT NULL`，所以合计恒为真实总和（无「部分条目缺大小」
+的半可信状态）；它和 `total` 由**同一条聚合查询、同一组过滤条件**算出，因此按库、
+`q`、`status` 筛选时就是筛选后的合计。客户端「知识资料占用」应直接读该字段
+（只需要数字时可用 `?limit=1`），不得再对已加载页累加；`cursor`/`limit` 不影响
+该值，刷新即反映新增与删除。
+
+翻页语义：游标编码的是上一页最后一条的 `(created_at, doc_id)`，下一页取
+`(created_at, doc_id) < 该值`，因此**新增或删除条目不会造成重复或跳项**（不使用
+offset，行位移不影响后续页）；代价是「翻页期间新入库的条目」不会出现在本次
+向下翻页的后续页里，刷新列表即可看到。`total` 每次都会重算，删除/新增后立即
+反映真实条数。桌面端与安卓端的全量拉取改造见
+`docs/design/api-contract-audit.md` P1-3（本轮服务端先落地，两端下一轮跟进）。
 
 ### 2.2 旧入口（`/files`，deprecated 薄适配层）
 
@@ -69,9 +105,15 @@ UI3 只增键：列表与按库分页（`GET /knowledge/libraries/{id}/files`）
 1. **永久排除日记**：`library_id='diary'` 的资料不出现在 `/knowledge/files` 列表里，
    不依赖前端隐藏。日记只在日记页操作。
 2. **按库过滤**：`?library_id=<id>` 精确过滤；`library_id` 非法（空/含路径分隔符/`..`）
-   → 400 `invalid_library`；缺省 = 全部可展示库（兼容旧客户端）。
+   → 400 `invalid_library`；缺省 = 全部可展示库（不含日记与图库）。
 3. **只列资料**：`mode='document'`（会话临时件、目录摄取、大文件域不在列表里）。
-4. 排序保持现状：`created_at DESC, doc_id`。
+4. 排序保持现状：`created_at DESC, doc_id`（键集游标的唯一顺序，见 §2.1.1）。
+5. **搜索与状态过滤在查询层**：`?q=` 与 `?status=` 与分页条件同一条 SQL 形状生效；
+   `total` 与 `documents` 用同一组过滤条件（计数不受游标影响），因此搜索/计数覆盖
+   整个库。客户端不得改为「对已加载页本地筛选」。
+6. **字节合计同一口径**：`total_bytes` 与 `total` 由同一条聚合查询算出，按库/搜索/
+   状态筛选时即筛选后的全库 `size` 之和；客户端「知识资料占用」直接读它，不得对
+   已加载页累加。
 
 ## 4. 删除一致性
 
@@ -110,7 +152,13 @@ UI3 只增键：列表与按库分页（`GET /knowledge/libraries/{id}/files`）
 - **旧客户端**：两端客户端当前只调用 `/knowledge/files*`（桌面 `KnowledgeFilesTable`、
   移动端无资料面），`/files` 零调用。旧入口仍保留至少一个发布周期，不做 410/404 切断；
   响应键只增不改。
-- **破坏性变化**：无。A2 新增的两处拒绝（上传/删除日记库）只作用于此前会产生错误数据的
+- **不兼容（列表分页，第二批）**：`GET /knowledge/files` 取消「一次返回全库」——
+  不传 `limit` 也只回前 50 条，必须按 `next_cursor` 翻页。只读 `documents`/`count`
+  的旧客户端不会报错，但**只会看到第一页**，且本地对已加载数据做的搜索/计数/字节
+  累加不再覆盖全库；新增 `total`/`total_bytes`/`limit`/`next_cursor` 是纯增量键，
+  两端的占用数字改读 `total_bytes` 即可与服务端全库口径一致。两端改造见
+  `docs/design/api-contract-audit.md` P1-3。上传/详情/删除与数据库结构零变化。
+- **破坏性变化（A2 时期）**：无。A2 新增的两处拒绝（上传/删除日记库）只作用于此前会产生错误数据的
   操作，属于修正；日记文档本就该由日记页管理。
 - **回退**：删除本项改动即可回到 A1 行为；无表结构变化、无数据迁移、无需回滚脚本。
   已被拒绝的旧数据（曾上传到 `diary` 库的非日记文档）不在本项清理范围，按 A9 库实体化时
@@ -122,7 +170,9 @@ UI3 只增键：列表与按库分页（`GET /knowledge/libraries/{id}/files`）
 - 图库条目（`/knowledge/libraries/{id}/items|images`）与 `gallery` 内置库（A9）。
 - 逐库索引状态/重建（`.../index`、`.../index/rebuild`）。
 - 逐库 embedding 模型覆盖与空间切换。
-- 资料分页游标（`limit/cursor`）与排序参数：A2 保持全量列表；数据量成为问题前不加。
+- 资料的 `offset` 分页、任意排序参数与「全库原件字节合计」聚合：当前只有键集游标
+  分页；按库资料端点（`/knowledge/libraries/{id}/files`）与 `/knowledge/files` 共用
+  同一套 `limit/cursor`（见 §2.1.1）。
 
 ## 8. 验收口径（对应 A2 卡）
 

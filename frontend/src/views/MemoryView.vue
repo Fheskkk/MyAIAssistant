@@ -6,7 +6,8 @@
  * - `GET /recall/status` → `conversation_index`（对话原文：条数 / 切块 / 向量）；
  * - `GET /knowledge/libraries?include=index` → 逐库索引计数（文档 / 片段 / 向量 /
  *   待补 / 失败），页面按「不含日记与图库」的口径汇总；
- * - `GET /knowledge/files` → 资料列表（服务端已排除日记与图库）与原件大小；
+ * - `GET /knowledge/files?limit=1` → 知识资料原件占用（读过滤后全量 `total_bytes`，
+ *   不遍历 documents 累加）；资料列表本身在 KnowledgeFilesTable 里分页加载；
  * - `GET /knowledge/libraries/gallery/storage` → 图库占用（在架 + 最近删除）。
  *
  * 任一来源失败或字段缺席 = 对应数字卡显示「状态不可用」，并给出可重试的说明；
@@ -18,6 +19,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { apiRequest } from '../api/client'
+import { listKnowledgeFiles } from '../api/knowledge'
 import KnowledgeFilesTable from './settings/KnowledgeFilesTable.vue'
 import KnowledgeLibrariesCard from './settings/KnowledgeLibrariesCard.vue'
 import KnowledgeLibraryAccessCard from './settings/KnowledgeLibraryAccessCard.vue'
@@ -51,13 +53,6 @@ interface LibraryRow {
   index?: LibraryIndexStatus
 }
 
-interface DocumentRow {
-  doc_id: string
-  library_id?: string | null
-  size?: number | null
-  status?: string
-}
-
 interface GalleryStorageBody {
   items?: number
   bytes?: number
@@ -78,10 +73,13 @@ const sources = ref<Record<'recall' | 'libraries' | 'files' | 'gallery', SourceS
 })
 const conversationIndex = ref<ConversationIndexStatus | null>(null)
 const libraries = ref<LibraryRow[]>([])
-const documents = ref<DocumentRow[]>([])
+/** 知识资料原件占用（服务端过滤后全量的 `total_bytes`）。 */
+const knowledgeTotalBytes = ref<number | null>(null)
 const galleryStorage = ref<GalleryStorageBody | null>(null)
 const refreshing = ref(false)
 const loadedOnce = ref(false)
+/** 资料表句柄：重建索引后让它回到第一页重新加载。 */
+const filesTable = ref<{ reload: () => Promise<void> } | null>(null)
 
 function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -127,12 +125,12 @@ async function loadLibraries(): Promise<void> {
 
 async function loadFiles(): Promise<void> {
   try {
-    const body = await apiRequest<{ documents?: DocumentRow[] }>(
-      'GET', 'knowledge/files')
-    documents.value = Array.isArray(body?.documents) ? body.documents : []
-    sources.value.files = 'ready'
+    // 只要全量口径：limit=1 拿 `total_bytes`，不再把 documents 全量拉回来累加。
+    const body = await listKnowledgeFiles({ limit: 1 })
+    knowledgeTotalBytes.value = numeric(body?.total_bytes)
+    sources.value.files = knowledgeTotalBytes.value === null ? 'unavailable' : 'ready'
   } catch {
-    documents.value = []
+    knowledgeTotalBytes.value = null
     sources.value.files = 'unavailable'
   }
 }
@@ -161,11 +159,17 @@ async function refresh(): Promise<void> {
 
 const initialLoading = computed(() => refreshing.value && !loadedOnce.value)
 
+/** 知识库卡片重建索引后：资料表回到第一页，数字卡一起刷新。 */
+function onLibrariesChanged(): void {
+  void filesTable.value?.reload()
+  void refresh()
+}
+
 const failedSources = computed(() => {
   const names: string[] = []
   if (sources.value.recall === 'unavailable') names.push('对话原文索引')
   if (sources.value.libraries === 'unavailable') names.push('知识库统计')
-  if (sources.value.files === 'unavailable') names.push('知识资料列表')
+  if (sources.value.files === 'unavailable') names.push('知识资料占用')
   if (sources.value.gallery === 'unavailable') names.push('图库占用')
   return names
 })
@@ -214,22 +218,9 @@ const aggregate = computed<{
   return seen ? total : null
 })
 
-const knowledgeBytes = computed<number | null>(() => {
-  if (sources.value.files !== 'ready') return null
-  // 与资料表同口径：即使服务端漏过滤，也不把日记/图库条目算进知识资料占用。
-  const docs = documents.value.filter(
-    (doc) => !EXCLUDED_LIBRARIES.includes(String(doc.library_id || 'default')))
-  if (!docs.length) return 0
-  let total = 0
-  let known = 0
-  for (const doc of docs) {
-    const size = numeric(doc.size)
-    if (size === null) continue
-    total += size
-    known += 1
-  }
-  return known ? total : null
-})
+const knowledgeBytes = computed<number | null>(() =>
+  // 服务端 `total_bytes` 已是「排除日记与图库」后的全量口径，直接用，不再本地累加。
+  sources.value.files === 'ready' ? knowledgeTotalBytes.value : null)
 
 const galleryBytes = computed<number | null>(() => {
   if (sources.value.gallery !== 'ready') return null
@@ -401,12 +392,13 @@ onMounted(() => {
       </div>
 
       <KnowledgeFilesTable
+        ref="filesTable"
         :libraries="tableLibraries"
         :libraries-ready="sources.libraries === 'ready'"
         @changed="refresh"
       />
 
-      <KnowledgeLibrariesCard />
+      <KnowledgeLibrariesCard @changed="onLibrariesChanged" />
 
       <KnowledgeLibraryAccessCard />
     </div>

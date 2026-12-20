@@ -282,26 +282,40 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             }.get(str(kind or ""), 400)
 
         @app.get("/knowledge/files")
-        async def knowledge_files_list(library_id: str | None = None) -> JSONResponse:
-            """GET /knowledge/files：资料列表（主路径）。
+        async def knowledge_files_list(library_id: str | None = None,
+                                       q: str | None = None,
+                                       status: str | None = None,
+                                       limit: int = 50,
+                                       cursor: str | None = None) -> JSONResponse:
+            """GET /knowledge/files：资料列表（主路径，游标分页）。
 
-            `?library_id=` 精确过滤某个逻辑库（缺省 = 全部可展示库，兼容
-            旧客户端）；内置日记库不出现在列表里（查询层过滤，不靠前端）。
-            非法库标识 → 400。契约见 docs/design/knowledge-api.md §3。
+            `?library_id=` 精确过滤某个逻辑库（缺省 = 全部可展示库）；内置日记库
+            不出现在列表里（查询层过滤，不靠前端）。`?q=` 在服务端按文件名模糊
+            搜索、`?status=` 精确过滤状态，两者与分页同时生效，`total` 与
+            `total_bytes` 始终是过滤后的全量口径（不是当前页）。翻页用响应里的
+            `next_cursor` 原样回传，直到其为 `null`；游标不透明、非法游标按第一页
+            降级。`limit` 缺省 50，收口到 1..200。契约见 docs/design/knowledge-api.md §2.1。
             """
             if library_id is not None and not valid_library_id(library_id):
                 return error_response("invalid_library", f"知识库标识非法：{library_id}")
             try:
-                documents = await asyncio.to_thread(
-                    knowledge.list_documents, library_id
+                page = await asyncio.to_thread(
+                    knowledge.page_documents, library_id, status=status,
+                    query=q, limit=limit, cursor=cursor,
                 )
             except Exception as exc:  # noqa: BLE001 — 读面失败明确降级
                 logger.warning("知识资料列表读取失败：{}", exc.__class__.__name__)
                 return error_response(
                     "pg_failed", f"知识资料读取失败：{exc.__class__.__name__}")
-            return JSONResponse(
-                {"documents": documents, "count": len(documents)}
-            )
+            documents = page["items"]
+            return JSONResponse({
+                "documents": documents,
+                "count": len(documents),
+                "total": page["total"],
+                "total_bytes": page["total_bytes"],
+                "limit": page["limit"],
+                "next_cursor": page["next_cursor"],
+            })
 
         @app.post("/knowledge/files")
         async def knowledge_files_upload(

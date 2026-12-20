@@ -435,18 +435,25 @@ class PGKnowledgeStore:
         return self._list_rows(
             library_id=library_id, include_diary=include_diary)
 
-    def page_documents(self, library_id: str, *, status: str | None = None,
-                       query: str | None = None, limit: int = 50,
-                       cursor: str | None = None) -> dict:
-        """按库分页列表：``{items, next_cursor}``（A9a 的库级资料端点）。
+    def page_documents(self, library_id: str | None = None, *,
+                       status: str | None = None, query: str | None = None,
+                       limit: int = 50, cursor: str | None = None,
+                       include_diary: bool = False) -> dict:
+        """资料分页：``{items, next_cursor, total, total_bytes, limit}``。
 
         排序与 ``list_documents`` 一致（``created_at DESC, doc_id``），游标是
-        ``(created_at, doc_id)`` 的不透明编码；``limit`` 上限 200。
+        ``(created_at, doc_id)`` 的不透明编码；键集翻页下新增/删除不会造成重复或
+        跳项（游标定位的是「上一页最后一条」，不是偏移量）。非法/被手改的游标按
+        「从第一页开始」降级（``common.cursor`` 的约定），不抛 5xx。
+        ``total`` 与 ``total_bytes`` 都是**过滤后全量口径**，与 `cursor`/`limit`
+        无关——搜索、计数与字节合计因此覆盖整个库，而不是只覆盖已加载的页；
+        ``total_bytes`` 是同一批文档 ``size`` 之和（空库 0），供客户端显示
+        「知识资料占用」而无需拉全量列表。``limit`` 收口到 1..200。
         """
-        size = max(1, min(int(limit or 50), 200))
+        size = max(1, min(50 if limit is None else int(limit), 200))
         before = decode_cursor(cursor)
         rows = self._list_rows(
-            library_id=library_id, include_diary=True, status=status,
+            library_id=library_id, include_diary=include_diary, status=status,
             query=query, limit=size + 1, before=before,
         )
         items = rows[:size]
@@ -454,12 +461,18 @@ class PGKnowledgeStore:
         if len(rows) > size and items:
             last = items[-1]
             next_cursor = encode_cursor(last["created_at"], last["doc_id"])
-        return {"items": items, "next_cursor": next_cursor}
+        total, total_bytes = self._aggregate_rows(
+            library_id=library_id, include_diary=include_diary,
+            status=status, query=query)
+        return {
+            "items": items, "next_cursor": next_cursor,
+            "total": total, "total_bytes": total_bytes, "limit": size,
+        }
 
-    def _list_rows(self, *, library_id: str | None, include_diary: bool,
-                   status: str | None = None, query: str | None = None,
-                   limit: int | None = None, before=None) -> list[dict]:
-        """列表查询的唯一 SQL 形状（列表与分页共用，避免两套过滤）。"""
+    def _filters(self, *, library_id: str | None, include_diary: bool,
+                 status: str | None = None,
+                 query: str | None = None) -> tuple[list[str], list]:
+        """列表与计数共用的过滤条件（单一口径，避免两套 WHERE 漂移）。"""
         clauses = ["d.mode = 'document'", "d.status <> 'deleted'"]
         params: list = []
         if not include_diary:
@@ -480,6 +493,36 @@ class PGKnowledgeStore:
             clauses.append("(d.filename ILIKE %s OR d.error ILIKE %s)")
             like = f"%{text}%"
             params.extend([like, like])
+        return clauses, params
+
+    def _aggregate_rows(self, *, library_id: str | None, include_diary: bool,
+                        status: str | None = None,
+                        query: str | None = None) -> tuple[int, int]:
+        """过滤后的全量条数与原件字节合计（不受游标/limit 影响）。
+
+        ``size`` 在 ``knowledge_documents`` 是 NOT NULL，所以字节合计恒为该批文档
+        的真实总和（空库 0），与客户端「对全量列表累加 size」的旧口径一致。
+        """
+        clauses, params = self._filters(
+            library_id=library_id, include_diary=include_diary,
+            status=status, query=query)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT count(*), COALESCE(SUM(d.size), 0) "
+                "FROM knowledge_documents d WHERE " + " AND ".join(clauses),
+                tuple(params),
+            ).fetchone()
+        if not row:
+            return 0, 0
+        return int(row[0]), int(row[1])
+
+    def _list_rows(self, *, library_id: str | None, include_diary: bool,
+                   status: str | None = None, query: str | None = None,
+                   limit: int | None = None, before=None) -> list[dict]:
+        """列表查询的唯一 SQL 形状（列表与分页共用，避免两套过滤）。"""
+        clauses, params = self._filters(
+            library_id=library_id, include_diary=include_diary,
+            status=status, query=query)
         if before is not None and limit:
             clauses.append("(d.created_at, d.doc_id) < (%s, %s)")
             params.extend([before[0], before[1]])

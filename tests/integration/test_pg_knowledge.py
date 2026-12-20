@@ -374,3 +374,148 @@ def test_knowledge_files_http_routes_when_store_injected(store: PGKnowledgeStore
     deleted = client.delete(f"/knowledge/files/{doc_id}")
     assert deleted.status_code == 200
     assert client.get(f"/knowledge/files/{doc_id}").status_code == 404
+
+
+# ---------------------------------------------------------------- 资料分页
+
+
+def _ingest_many(store: PGKnowledgeStore, library_id: str, names: list[str]) -> list[str]:
+    doc_ids = []
+    for name in names:
+        result = store.ingest(
+            name, f"{name} 的正文内容。".encode("utf-8"), "text/plain",
+            library_id=library_id)
+        assert result["status"] == "ready", result
+        doc_ids.append(result["doc_id"])
+    return doc_ids
+
+
+def _expected_bytes(names: list[str]) -> int:
+    return sum(len(f"{name} 的正文内容。".encode("utf-8")) for name in names)
+
+
+def _walk(store: PGKnowledgeStore, library_id: str, **kwargs) -> tuple[list[str], int, int, int]:
+    """按游标走到最后一页，返回 (doc_id 顺序, 页数, total 取值数, total_bytes 取值数)。"""
+    seen: list[str] = []
+    pages = 0
+    totals: set[int] = set()
+    byte_totals: set[int] = set()
+    cursor = None
+    while True:
+        page = store.page_documents(library_id, cursor=cursor, **kwargs)
+        pages += 1
+        totals.add(page["total"])
+        byte_totals.add(page["total_bytes"])
+        seen.extend(item["doc_id"] for item in page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return seen, pages, len(totals), len(byte_totals)
+
+
+def test_page_documents_walks_whole_library_without_duplicates(store):
+    names = [f"分页-{index}.txt" for index in range(5)]
+    doc_ids = _ingest_many(store, "lib_page", names)
+
+    seen, pages, total_variants, byte_variants = _walk(store, "lib_page", limit=2)
+
+    assert pages == 3
+    assert total_variants == 1  # total 与翻页无关，始终是全库条数
+    assert byte_variants == 1  # 总字节同理：全库合计，不随页变化
+    assert len(seen) == len(set(seen)) == 5
+    assert set(seen) == set(doc_ids)
+
+    first = store.page_documents("lib_page", limit=2)
+    assert first["total_bytes"] == _expected_bytes(names)
+
+
+def test_page_documents_search_covers_every_page(store):
+    _ingest_many(store, "lib_search", [f"季度报告-{index}.md" for index in range(3)])
+    _ingest_many(store, "lib_search", [f"杂项-{index}.md" for index in range(3)])
+
+    first = store.page_documents("lib_search", query="季度报告", limit=2)
+    assert first["total"] == 3  # 命中数覆盖全库，不只是第一页
+    assert first["total_bytes"] == _expected_bytes(
+        [f"季度报告-{index}.md" for index in range(3)])
+
+    seen, _, _, _ = _walk(store, "lib_search", query="季度报告", limit=2)
+    assert len(seen) == 3 and len(set(seen)) == 3
+
+
+def test_page_documents_is_stable_after_delete_and_insert(store):
+    doc_ids = _ingest_many(
+        store, "lib_stable", [f"稳定-{index}.txt" for index in range(4)])
+
+    first = store.page_documents("lib_stable", limit=2)
+    first_ids = [item["doc_id"] for item in first["items"]]
+    assert len(first_ids) == 2
+    assert first["total"] == 4 and first["next_cursor"]
+    assert first["total_bytes"] == _expected_bytes(
+        [f"稳定-{index}.txt" for index in range(4)])
+
+    # 翻页途中删掉第一页的一条、再新增一条（更新）：游标仍指向第一页末尾，
+    # 后续页既不重复已见条目，也不会因为行位移跳过剩余条目。
+    assert store.delete(first_ids[0]) is True
+    _ingest_many(store, "lib_stable", ["稳定-新增.txt"])
+
+    seen = list(first_ids)
+    cursor = first["next_cursor"]
+    last_bytes = first["total_bytes"]
+    while cursor is not None:
+        page = store.page_documents("lib_stable", limit=2, cursor=cursor)
+        seen.extend(item["doc_id"] for item in page["items"])
+        last_bytes = page["total_bytes"]
+        cursor = page["next_cursor"]
+
+    assert len(seen) == len(set(seen))  # 不重复
+    assert set(seen) == {doc_id for doc_id in doc_ids if doc_id != first_ids[0]}
+    # 删除与新增都会立刻反映在全库字节合计里（不是翻页开始时的快照）。
+    expected_after = _expected_bytes(
+        [f"稳定-{index}.txt" for index in range(1, 4)] + ["稳定-新增.txt"])
+    assert last_bytes == expected_after
+
+
+def test_knowledge_files_route_returns_total_and_cursor(store: PGKnowledgeStore, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from src.adapters.web import WebAdapter
+    from src.projections.conversations import message_view
+    from src.storage.pg_event_store import OutboxQueue, PgEventStore
+
+    events = PgEventStore(
+        store.dsn, root=tmp_path, schema=store.schema, message_view=message_view)
+    adapter = WebAdapter(
+        events, OutboxQueue(events), knowledge_store=store,
+        asset_store=store.asset_store,
+    )
+    client = TestClient(adapter.app)
+
+    for index in range(3):
+        response = client.post(
+            "/knowledge/files",
+            files={"file": (f"路由分页-{index}.txt",
+                            f"路由分页正文 {index}".encode("utf-8"), "text/plain")},
+        )
+        assert response.status_code == 201, response.text
+
+    expected_bytes = sum(
+        len(f"路由分页正文 {index}".encode("utf-8")) for index in range(3))
+
+    first = client.get("/knowledge/files", params={"limit": 2}).json()
+    assert first["count"] == 2 and first["total"] == 3 and first["limit"] == 2
+    assert first["total_bytes"] == expected_bytes
+    assert first["next_cursor"]
+
+    second = client.get(
+        "/knowledge/files", params={"limit": 2, "cursor": first["next_cursor"]}).json()
+    assert second["count"] == 1 and second["total"] == 3
+    assert second["total_bytes"] == expected_bytes  # 与游标无关，全库口径
+    assert second["next_cursor"] is None
+    assert not (
+        {row["doc_id"] for row in first["documents"]}
+        & {row["doc_id"] for row in second["documents"]}
+    )
+
+    # 按库筛选时总字节只算该库（资料默认库即全部三份）。
+    by_library = client.get(
+        "/knowledge/files", params={"library_id": "default", "limit": 1}).json()
+    assert by_library["total_bytes"] == expected_bytes

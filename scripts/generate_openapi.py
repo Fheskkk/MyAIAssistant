@@ -59,7 +59,35 @@ def build_spec() -> dict:
             assets_root=root,
             knowledge_store=_Knowledge(),
         )
-        return adapter.app.openapi()
+        spec = adapter.app.openapi()
+    _annotate_binary_uploads(spec)
+    return spec
+
+
+def _annotate_binary_uploads(spec: dict) -> None:
+    """给上传文件参数补 ``format: binary``（OpenAPI 3.1 二进制字符串的标准标注）。
+
+    FastAPI 是否替 `UploadFile` 输出该标注随版本变化（锁定依赖会输出、较旧的
+    本地环境不会），而 CI 用锁定依赖跑 ``--check``。这里统一补齐，让不同 FastAPI
+    版本生成的静态产物一致，避免「换台机器就报文档漂移」。只改请求体组件里
+    ``contentMediaType=application/octet-stream`` 的字符串 schema，不新增字段。
+    """
+    schemas = (spec.get("components") or {}).get("schemas") or {}
+    for name, schema in schemas.items():
+        if str(name).startswith("Body_"):
+            _mark_binary(schema)
+
+
+def _mark_binary(node) -> None:
+    if isinstance(node, dict):
+        if (node.get("type") == "string"
+                and node.get("contentMediaType") == "application/octet-stream"):
+            node["format"] = "binary"
+        for value in node.values():
+            _mark_binary(value)
+    elif isinstance(node, list):
+        for item in node:
+            _mark_binary(item)
 
 
 def _summary(operation: dict) -> str:

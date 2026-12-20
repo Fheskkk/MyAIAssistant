@@ -98,10 +98,10 @@ const ARCHIVED_LIB: KnowledgeLibrary = {
   revision: 5,
 }
 
-function mount(): { host: HTMLElement; vm: any } {
+function mount(handlers: Record<string, unknown> = {}): { host: HTMLElement; vm: any } {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const vm = createApp(KnowledgeLibrariesCard).mount(host)
+  const vm = createApp(KnowledgeLibrariesCard, handlers).mount(host)
   return { host, vm }
 }
 
@@ -249,7 +249,8 @@ describe('知识库管理卡', () => {
       processed: 0,
       total: 8,
     })
-    const { host } = mount()
+    const changed = vi.fn()
+    const { host } = mount({ onChanged: changed })
     await flush()
 
     ;(host.querySelector('[data-library-id="default"]') as HTMLElement).click()
@@ -266,6 +267,8 @@ describe('知识库管理卡', () => {
     await flush()
 
     expect(api.rebuildLibraryIndex).toHaveBeenCalledWith('default', 'full')
+    // 重建后通知记忆页：资料表回到第一页重新加载。
+    expect(changed).toHaveBeenCalledTimes(1)
   })
 
   it('库内还有资料时提示改类型需要先移空', async () => {
