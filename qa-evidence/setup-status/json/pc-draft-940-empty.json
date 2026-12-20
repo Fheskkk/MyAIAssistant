@@ -1,0 +1,95 @@
+{
+  "cmd": "draft",
+  "width": 940,
+  "tag": "empty",
+  "state": {
+    "hasBanner": true,
+    "bannerClass": "model-setup-banner is-blocking",
+    "bannerRole": "alert",
+    "headline": "还没有配置对话模型、向量模型",
+    "rows": [
+      {
+        "role": "chat",
+        "text": "对话模型：暂时不能发送消息，先在设置中配置对话模型。去配置对话模型"
+      },
+      {
+        "role": "embedding",
+        "text": "向量模型：记忆和知识库暂不可用，聊天不受影响。去配置向量模型"
+      },
+      {
+        "role": "rerank",
+        "text": "重排模型：检索按普通排序，不影响对话。去配置重排模型"
+      },
+      {
+        "role": "vision",
+        "text": "识图模型：暂时不能发送图片。去配置识图模型"
+      }
+    ],
+    "unavailable": null,
+    "sendDisabled": true,
+    "blockedHint": "先在设置中配置对话模型，再发送消息。",
+    "inputDisabled": false,
+    "overflowX": false,
+    "scrollWidth": 940,
+    "innerWidth": 940,
+    "rects": {
+      "banner": {
+        "x": 240,
+        "y": 173,
+        "width": 680,
+        "height": 177.5,
+        "top": 173,
+        "right": 920,
+        "bottom": 350.5,
+        "left": 240
+      },
+      "transcript": {
+        "x": 220,
+        "y": 350.5,
+        "width": 720,
+        "height": 430.5,
+        "top": 350.5,
+        "right": 940,
+        "bottom": 781,
+        "left": 220
+      },
+      "input": {
+        "x": 240,
+        "y": 849,
+        "width": 444.9375,
+        "height": 43,
+        "top": 849,
+        "right": 684.9375,
+        "bottom": 892,
+        "left": 240
+      },
+      "send": {
+        "x": 859.765625,
+        "y": 850.5,
+        "width": 60.234375,
+        "height": 41.5,
+        "top": 850.5,
+        "right": 920,
+        "bottom": 892,
+        "left": 859.765625
+      },
+      "composer": {
+        "x": 240,
+        "y": 849,
+        "width": 680,
+        "height": 43,
+        "top": 849,
+        "right": 920,
+        "bottom": 892,
+        "left": 240
+      }
+    },
+    "bannerText": "还没有配置对话模型、向量模型 对话模型：暂时不能发送消息，先在设置中配置对话模型。去配置对话模型 向量模型：记忆和知识库暂不可用，聊天不受影响。去配置向量模型 重排模型：检索按普通排序，不影响对话。去配置重排模型 识图模型：暂时不能发送图片。去配置识图模型",
+    "secretHint": false
+  },
+  "draft": {
+    "inputValue": "草稿保留验证-1440草稿保留验证草稿保留验证-940-1797736502504-940",
+    "kept": true,
+    "messageInserted": false
+  }
+}

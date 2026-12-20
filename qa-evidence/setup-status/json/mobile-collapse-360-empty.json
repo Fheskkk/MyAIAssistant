@@ -1,0 +1,144 @@
+{
+  "cmd": "collapse",
+  "width": 360,
+  "tag": "empty",
+  "before": {
+    "hasBanner": true,
+    "bannerClass": "setup-banner block",
+    "bannerRole": "alert",
+    "title": "服务端还缺对话模型和向量模型，请在电脑端配置",
+    "lines": [
+      "暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。",
+      "聊天仍可正常使用；记忆/知识库暂不可用。"
+    ],
+    "optional": [
+      "重排模型未配置（可选，不影响使用）",
+      "图片理解模型未配置（可选，不影响使用）"
+    ],
+    "sendDisabled": true,
+    "sendAriaDescribedby": "setup-banner",
+    "placeholder": "暂时无法发送",
+    "overflowX": false,
+    "scrollWidth": 360,
+    "innerWidth": 360,
+    "rects": {
+      "banner": {
+        "x": 0,
+        "y": 61,
+        "width": 360,
+        "height": 139.1875,
+        "top": 61,
+        "right": 360,
+        "bottom": 200.1875,
+        "left": 0
+      },
+      "tabs": {
+        "x": 0,
+        "y": 724,
+        "width": 360,
+        "height": 56,
+        "top": 724,
+        "right": 360,
+        "bottom": 780,
+        "left": 0
+      },
+      "composer": {
+        "x": 0,
+        "y": 661.75,
+        "width": 360,
+        "height": 62.25,
+        "top": 661.75,
+        "right": 360,
+        "bottom": 724,
+        "left": 0
+      },
+      "input": {
+        "x": 106,
+        "y": 670.75,
+        "width": 169.984375,
+        "height": 45.25,
+        "top": 670.75,
+        "right": 275.984375,
+        "bottom": 716,
+        "left": 106
+      },
+      "send": {
+        "x": 283.984375,
+        "y": 676,
+        "width": 66.015625,
+        "height": 40,
+        "top": 676,
+        "right": 350,
+        "bottom": 716,
+        "left": 283.984375
+      }
+    },
+    "bannerText": "服务端还缺对话模型和向量模型，请在电脑端配置 暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。 聊天仍可正常使用；记忆/知识库暂不可用。 重排模型未配置（可选，不影响使用） 图片理解模型未配置（可选，不影响使用）",
+    "overlapTabs": false,
+    "overlapComposer": false,
+    "secretHint": false
+  },
+  "waitedMs": 26090,
+  "foregroundTried": true,
+  "after": {
+    "hasBanner": false,
+    "bannerClass": "",
+    "bannerRole": null,
+    "title": "",
+    "lines": [],
+    "optional": [],
+    "sendDisabled": true,
+    "sendAriaDescribedby": null,
+    "placeholder": "输入消息…",
+    "overflowX": false,
+    "scrollWidth": 360,
+    "innerWidth": 360,
+    "rects": {
+      "banner": null,
+      "tabs": {
+        "x": 0,
+        "y": 724,
+        "width": 360,
+        "height": 56,
+        "top": 724,
+        "right": 360,
+        "bottom": 780,
+        "left": 0
+      },
+      "composer": {
+        "x": 0,
+        "y": 661.75,
+        "width": 360,
+        "height": 62.25,
+        "top": 661.75,
+        "right": 360,
+        "bottom": 724,
+        "left": 0
+      },
+      "input": {
+        "x": 106,
+        "y": 670.75,
+        "width": 169.984375,
+        "height": 45.25,
+        "top": 670.75,
+        "right": 275.984375,
+        "bottom": 716,
+        "left": 106
+      },
+      "send": {
+        "x": 283.984375,
+        "y": 676,
+        "width": 66.015625,
+        "height": 40,
+        "top": 676,
+        "right": 350,
+        "bottom": 716,
+        "left": 283.984375
+      }
+    },
+    "bannerText": "",
+    "overlapTabs": false,
+    "overlapComposer": false,
+    "secretHint": false
+  }
+}

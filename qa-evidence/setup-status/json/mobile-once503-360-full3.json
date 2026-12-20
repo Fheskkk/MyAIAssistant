@@ -1,0 +1,74 @@
+{
+  "cmd": "once503",
+  "width": 360,
+  "tag": "full3",
+  "state": {
+    "hasBanner": false,
+    "bannerClass": "",
+    "bannerRole": null,
+    "title": "",
+    "lines": [],
+    "optional": [],
+    "sendDisabled": true,
+    "sendAriaDescribedby": null,
+    "placeholder": "输入消息…",
+    "overflowX": false,
+    "scrollWidth": 360,
+    "innerWidth": 360,
+    "rects": {
+      "banner": null,
+      "tabs": {
+        "x": 0,
+        "y": 724,
+        "width": 360,
+        "height": 56,
+        "top": 724,
+        "right": 360,
+        "bottom": 780,
+        "left": 0
+      },
+      "composer": {
+        "x": 0,
+        "y": 661.75,
+        "width": 360,
+        "height": 62.25,
+        "top": 661.75,
+        "right": 360,
+        "bottom": 724,
+        "left": 0
+      },
+      "input": {
+        "x": 106,
+        "y": 670.75,
+        "width": 169.984375,
+        "height": 45.25,
+        "top": 670.75,
+        "right": 275.984375,
+        "bottom": 716,
+        "left": 106
+      },
+      "send": {
+        "x": 283.984375,
+        "y": 676,
+        "width": 66.015625,
+        "height": 40,
+        "top": 676,
+        "right": 350,
+        "bottom": 716,
+        "left": 283.984375
+      }
+    },
+    "bannerText": "",
+    "overlapTabs": false,
+    "overlapComposer": false,
+    "secretHint": false
+  },
+  "once": {
+    "hitCount": 5,
+    "banner": false,
+    "sendDisabled": true,
+    "inputValue": ""
+  },
+  "intercepted": 1,
+  "again": 5
+}

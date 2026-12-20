@@ -1,0 +1,207 @@
+{
+  "pc": {
+    "/": {
+      "hash": "#/",
+      "textLength": 1245,
+      "headings": [
+        "接力任务"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/memory": {
+      "hash": "#/memory",
+      "textLength": 1055,
+      "headings": [
+        "记忆"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/diary": {
+      "hash": "#/diary",
+      "textLength": 440,
+      "headings": [
+        "日记"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/gallery": {
+      "hash": "#/gallery",
+      "textLength": 342,
+      "headings": [
+        "图库"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/accounting": {
+      "hash": "#/accounting",
+      "textLength": 294,
+      "headings": [
+        "账本"
+      ],
+      "errorBanner": "Unexpected token '<', \"<!doctype \"... is not valid JSON",
+      "skeleton": 0,
+      "banner": false
+    },
+    "/soul": {
+      "hash": "#/soul",
+      "textLength": 1263,
+      "headings": [
+        "灵魂",
+        "注入概览",
+        "identity.md",
+        "values.md"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/settings/general": {
+      "hash": "#/settings/general",
+      "textLength": 429,
+      "headings": [
+        "系统配置",
+        "常规"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/settings/appearance": {
+      "hash": "#/settings/appearance",
+      "textLength": 853,
+      "headings": [
+        "系统配置",
+        "外观"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/settings/model": {
+      "hash": "#/settings/model",
+      "textLength": 531,
+      "headings": [
+        "系统配置",
+        "模型设置",
+        "渠道管理"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/settings/mcp": {
+      "hash": "#/settings/mcp",
+      "textLength": 203,
+      "headings": [
+        "系统配置",
+        "MCP"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/settings/monitor": {
+      "hash": "#/settings/monitor",
+      "textLength": 1182,
+      "headings": [
+        "系统配置",
+        "监测"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "/settings/connection": {
+      "hash": "#/settings/connection",
+      "textLength": 412,
+      "headings": [
+        "系统配置",
+        "连接"
+      ],
+      "errorBanner": null,
+      "skeleton": 0,
+      "banner": false
+    },
+    "search": {
+      "entryPresent": false,
+      "inputFound": false
+    }
+  },
+  "mobile": {
+    "tabs": {
+      "chat": {
+        "active": "chat",
+        "tabbarVisible": true,
+        "banner": false,
+        "textLength": 854,
+        "mineSettings": false,
+        "avatarStage": false,
+        "accountingBar": false
+      },
+      "accounting": {
+        "active": "accounting",
+        "tabbarVisible": true,
+        "banner": false,
+        "textLength": 383,
+        "mineSettings": false,
+        "avatarStage": false,
+        "accountingBar": false
+      },
+      "avatar": {
+        "active": "avatar",
+        "tabbarVisible": true,
+        "banner": false,
+        "textLength": 53,
+        "mineSettings": false,
+        "avatarStage": true,
+        "accountingBar": false
+      },
+      "mine": {
+        "active": "mine",
+        "tabbarVisible": true,
+        "banner": false,
+        "textLength": 151,
+        "mineSettings": true,
+        "avatarStage": false,
+        "accountingBar": false
+      }
+    },
+    "draftKeep": {
+      "value": "跨页签草稿-1797737177622",
+      "kept": true,
+      "activeTab": "chat"
+    },
+    "scroll": {
+      "found": true,
+      "before": 1758,
+      "afterSet": 0,
+      "scrollHeight": 2359
+    }
+  },
+  "consoleErrors": [
+    {
+      "page": "pc",
+      "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    },
+    {
+      "page": "pc",
+      "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    },
+    {
+      "page": "mobile",
+      "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    },
+    {
+      "page": "mobile",
+      "text": "Failed to load resource: the server responded with a status of 403 ()"
+    }
+  ]
+}

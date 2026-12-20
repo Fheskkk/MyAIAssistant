@@ -1,0 +1,56 @@
+{
+  "version": {
+    "base": "ce43eb5840fb961fc20b97045506bf79911af6cd",
+    "patch_sha256": "cb0abe014d7a937bcadaae1e0f8629ee0068340e1fca14d0f92103a423edfaec",
+    "final_tree": "effd586db7440e95cf135610056155c2fb710f96",
+    "expected_tree_e2abf88": "effd586db7440e95cf135610056155c2fb710f96"
+  },
+  "conclusion": "fail",
+  "blockers": [
+    {
+      "id": "P1-1",
+      "title": "新装默认运行根与覆盖层/体检口径不一致（路径中途翻转）：热重载 500、重启后配置丢失、数据根搬家",
+      "evidence": "logs/path-drift-p1.txt",
+      "affected_acceptance": ["2", "5", "3/4 after restart"]
+    }
+  ],
+  "p2": [
+    {
+      "id": "P2-1",
+      "title": "安卓缺两项时提示文案自相矛盾（无法发送 vs 聊天仍可正常使用）",
+      "evidence": "shots/mobile-320-empty.png"
+    }
+  ],
+  "p3": [
+    ".env.example 注释仍称 embedding 缺席会拒绝启动",
+    "缺模型时电脑端顶栏仍显示 tracked 绑定 openai/gpt-4o",
+    "空配置期灵魂演化每次记 ERROR + 调用栈（日志噪声）",
+    "PC ready=null 静默 / 安卓显示弱提示（不一致）",
+    "提交说明写 /setup/status，实际 /config/setup-status",
+    "空配置提示条同屏 4 行（含可选）信息量偏大"
+  ],
+  "tests": {
+    "backend_compileall": "pass",
+    "backend_pytest": { "passed": 1733, "failed": 1, "skipped": 139, "failed_note": "baseline ce43eb5 同样失败，既存环境问题" },
+    "backend_setup_targeted": 23,
+    "pc_typecheck": "pass",
+    "pc_vitest": { "files": 65, "tests": 474 },
+    "pc_build": "pass",
+    "pc_setup_targeted": 11,
+    "android_typecheck": "pass",
+    "android_vitest": { "files": 38, "tests": 238 },
+    "android_build": "pass",
+    "android_cap_sync": "pass (3 plugins)",
+    "android_setup_targeted": 16,
+    "gradle": "not_verified_no_jdk_sdk",
+    "tauri_shell": "not_verified"
+  },
+  "acceptance": {
+    "1_empty_start": "pass",
+    "2_hot_reload": "pass_with_explicit_runtime_dir_blocked_by_P1_with_default_root",
+    "3_pc_widths_and_scenarios": "pass",
+    "4_android_widths_and_scenarios": "pass_except_P2_copy",
+    "5_init_and_paths": "partial_P1",
+    "6_regression": "pass"
+  }
+}

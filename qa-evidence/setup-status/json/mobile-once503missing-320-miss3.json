@@ -1,0 +1,85 @@
+{
+  "cmd": "once503missing",
+  "width": 320,
+  "tag": "miss3",
+  "state": {
+    "hasBanner": true,
+    "bannerClass": "setup-banner muted",
+    "bannerRole": "status",
+    "title": "模型配置状态不可用",
+    "lines": [
+      "暂时无法确认服务端是否已配置模型；聊天照常可用。"
+    ],
+    "optional": [],
+    "sendDisabled": true,
+    "sendAriaDescribedby": null,
+    "placeholder": "输入消息…",
+    "overflowX": false,
+    "scrollWidth": 320,
+    "innerWidth": 320,
+    "rects": {
+      "banner": {
+        "x": 0,
+        "y": 61,
+        "width": 320,
+        "height": 54.859375,
+        "top": 61,
+        "right": 320,
+        "bottom": 115.859375,
+        "left": 0
+      },
+      "tabs": {
+        "x": 0,
+        "y": 724,
+        "width": 320,
+        "height": 56,
+        "top": 724,
+        "right": 320,
+        "bottom": 780,
+        "left": 0
+      },
+      "composer": {
+        "x": 0,
+        "y": 661.75,
+        "width": 320,
+        "height": 62.25,
+        "top": 661.75,
+        "right": 320,
+        "bottom": 724,
+        "left": 0
+      },
+      "input": {
+        "x": 106,
+        "y": 670.75,
+        "width": 129.984375,
+        "height": 45.25,
+        "top": 670.75,
+        "right": 235.984375,
+        "bottom": 716,
+        "left": 106
+      },
+      "send": {
+        "x": 243.984375,
+        "y": 676,
+        "width": 66.015625,
+        "height": 40,
+        "top": 676,
+        "right": 310,
+        "bottom": 716,
+        "left": 243.984375
+      }
+    },
+    "bannerText": "模型配置状态不可用 暂时无法确认服务端是否已配置模型；聊天照常可用。",
+    "overlapTabs": false,
+    "overlapComposer": false,
+    "secretHint": false
+  },
+  "once": {
+    "hitCount": 3,
+    "banner": true,
+    "sendDisabled": true,
+    "inputValue": ""
+  },
+  "intercepted": 1,
+  "again": 3
+}

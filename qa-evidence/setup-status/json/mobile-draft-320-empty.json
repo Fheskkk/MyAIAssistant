@@ -1,0 +1,86 @@
+{
+  "cmd": "draft",
+  "width": 320,
+  "tag": "empty",
+  "state": {
+    "hasBanner": true,
+    "bannerClass": "setup-banner block",
+    "bannerRole": "alert",
+    "title": "服务端还缺对话模型和向量模型，请在电脑端配置",
+    "lines": [
+      "暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。",
+      "聊天仍可正常使用；记忆/知识库暂不可用。"
+    ],
+    "optional": [
+      "重排模型未配置（可选，不影响使用）",
+      "图片理解模型未配置（可选，不影响使用）"
+    ],
+    "sendDisabled": true,
+    "sendAriaDescribedby": "setup-banner",
+    "placeholder": "暂时无法发送",
+    "overflowX": false,
+    "scrollWidth": 320,
+    "innerWidth": 320,
+    "rects": {
+      "banner": {
+        "x": 0,
+        "y": 61,
+        "width": 320,
+        "height": 157.375,
+        "top": 61,
+        "right": 320,
+        "bottom": 218.375,
+        "left": 0
+      },
+      "tabs": {
+        "x": 0,
+        "y": 724,
+        "width": 320,
+        "height": 56,
+        "top": 724,
+        "right": 320,
+        "bottom": 780,
+        "left": 0
+      },
+      "composer": {
+        "x": 0,
+        "y": 661.75,
+        "width": 320,
+        "height": 62.25,
+        "top": 661.75,
+        "right": 320,
+        "bottom": 724,
+        "left": 0
+      },
+      "input": {
+        "x": 106,
+        "y": 670.75,
+        "width": 129.984375,
+        "height": 45.25,
+        "top": 670.75,
+        "right": 235.984375,
+        "bottom": 716,
+        "left": 106
+      },
+      "send": {
+        "x": 243.984375,
+        "y": 676,
+        "width": 66.015625,
+        "height": 40,
+        "top": 676,
+        "right": 310,
+        "bottom": 716,
+        "left": 243.984375
+      }
+    },
+    "bannerText": "服务端还缺对话模型和向量模型，请在电脑端配置 暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。 聊天仍可正常使用；记忆/知识库暂不可用。 重排模型未配置（可选，不影响使用） 图片理解模型未配置（可选，不影响使用）",
+    "overlapTabs": false,
+    "overlapComposer": false,
+    "secretHint": false
+  },
+  "draft": {
+    "inputValue": "草稿保留-320-1797736719339",
+    "kept": true,
+    "bubbles": 0
+  }
+}

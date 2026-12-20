@@ -1,0 +1,86 @@
+{
+  "cmd": "measure",
+  "width": 1280,
+  "tag": "embed",
+  "state": {
+    "hasBanner": true,
+    "bannerClass": "model-setup-banner",
+    "bannerRole": "status",
+    "headline": "还没有配置向量模型",
+    "rows": [
+      {
+        "role": "embedding",
+        "text": "向量模型：记忆和知识库暂不可用，聊天不受影响。去配置向量模型"
+      },
+      {
+        "role": "rerank",
+        "text": "重排模型：检索按普通排序，不影响对话。去配置重排模型"
+      },
+      {
+        "role": "vision",
+        "text": "识图模型：暂时不能发送图片。去配置识图模型"
+      }
+    ],
+    "unavailable": null,
+    "sendDisabled": false,
+    "blockedHint": null,
+    "inputDisabled": false,
+    "overflowX": false,
+    "scrollWidth": 1280,
+    "innerWidth": 1280,
+    "rects": {
+      "banner": {
+        "x": 240,
+        "y": 173,
+        "width": 1020,
+        "height": 143.5,
+        "top": 173,
+        "right": 1260,
+        "bottom": 316.5,
+        "left": 240
+      },
+      "transcript": {
+        "x": 220,
+        "y": 316.5,
+        "width": 1060,
+        "height": 488.5,
+        "top": 316.5,
+        "right": 1280,
+        "bottom": 805,
+        "left": 220
+      },
+      "input": {
+        "x": 240,
+        "y": 849,
+        "width": 784.9375,
+        "height": 43,
+        "top": 849,
+        "right": 1024.9375,
+        "bottom": 892,
+        "left": 240
+      },
+      "send": {
+        "x": 1199.765625,
+        "y": 850.5,
+        "width": 60.234375,
+        "height": 41.5,
+        "top": 850.5,
+        "right": 1260,
+        "bottom": 892,
+        "left": 1199.765625
+      },
+      "composer": {
+        "x": 240,
+        "y": 849,
+        "width": 1020,
+        "height": 43,
+        "top": 849,
+        "right": 1260,
+        "bottom": 892,
+        "left": 240
+      }
+    },
+    "bannerText": "还没有配置向量模型 向量模型：记忆和知识库暂不可用，聊天不受影响。去配置向量模型 重排模型：检索按普通排序，不影响对话。去配置重排模型 识图模型：暂时不能发送图片。去配置识图模型",
+    "secretHint": false
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "cmd": "once503missing",
+  "width": 1440,
+  "tag": "once503missing",
+  "state": {
+    "hasBanner": true,
+    "bannerClass": "model-setup-banner is-blocking",
+    "bannerRole": "alert",
+    "headline": "还没有配置对话模型、向量模型",
+    "rows": [
+      {
+        "role": "chat",
+        "text": "对话模型：暂时不能发送消息，先在设置中配置对话模型。去配置对话模型"
+      },
+      {
+        "role": "embedding",
+        "text": "向量模型：记忆和知识库暂不可用，聊天不受影响。去配置向量模型"
+      }
+    ],
+    "unavailable": null,
+    "sendDisabled": true,
+    "blockedHint": "先在设置中配置对话模型，再发送消息。",
+    "inputDisabled": false,
+    "overflowX": false,
+    "scrollWidth": 1440,
+    "innerWidth": 1440,
+    "rects": {
+      "banner": {
+        "x": 240,
+        "y": 173,
+        "width": 1180,
+        "height": 109.5,
+        "top": 173,
+        "right": 1420,
+        "bottom": 282.5,
+        "left": 240
+      },
+      "transcript": {
+        "x": 220,
+        "y": 282.5,
+        "width": 1220,
+        "height": 498.5,
+        "top": 282.5,
+        "right": 1440,
+        "bottom": 781,
+        "left": 220
+      },
+      "input": {
+        "x": 240,
+        "y": 849,
+        "width": 944.9375,
+        "height": 43,
+        "top": 849,
+        "right": 1184.9375,
+        "bottom": 892,
+        "left": 240
+      },
+      "send": {
+        "x": 1359.765625,
+        "y": 850.5,
+        "width": 60.234375,
+        "height": 41.5,
+        "top": 850.5,
+        "right": 1420,
+        "bottom": 892,
+        "left": 1359.765625
+      },
+      "composer": {
+        "x": 240,
+        "y": 849,
+        "width": 1180,
+        "height": 43,
+        "top": 849,
+        "right": 1420,
+        "bottom": 892,
+        "left": 240
+      }
+    },
+    "bannerText": "还没有配置对话模型、向量模型 对话模型：暂时不能发送消息，先在设置中配置对话模型。去配置对话模型 向量模型：记忆和知识库暂不可用，聊天不受影响。去配置向量模型",
+    "secretHint": false
+  },
+  "once": {
+    "hitCount": 0,
+    "hitText": "",
+    "retryPresent": false,
+    "bannerAfter503": true,
+    "sendDisabled": true,
+    "inputValue": "503 只发一次-1440"
+  },
+  "intercepted": 0,
+  "onceAgain": 0
+}

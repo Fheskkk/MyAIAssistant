@@ -1,0 +1,41 @@
+{
+  "accounting": {
+    "errorBanner": null,
+    "textLength": 268,
+    "hasSummary": true
+  },
+  "search": {
+    "hitCount": 12,
+    "count": "共 12 条结果",
+    "first": "zero2026-12-20 11:21QA mock 回复：已收到「503只发一次-360」。结构探查-唯一标记-xyzQA mock 回"
+  },
+  "afterJump": {
+    "hash": "#/?anchor=evt_01a29177-e729-7fb3-a35a-e8ff942dbaf5",
+    "anchor": "evt_01a29177-e729-7fb3-a35a-e8ff942dbaf5",
+    "highlighted": 0,
+    "returnLatest": false,
+    "searchClosed": true
+  },
+  "afterReturn": {
+    "hash": "#/?anchor=evt_01a29177-e729-7fb3-a35a-e8ff942dbaf5",
+    "returnLatest": false
+  },
+  "errors": [
+    {
+      "status": 503,
+      "url": "http://127.0.0.1:5173/companion/config"
+    },
+    {
+      "url": "http://127.0.0.1:5173/#/accounting",
+      "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    },
+    {
+      "status": 503,
+      "url": "http://127.0.0.1:5173/companion/config"
+    },
+    {
+      "url": "http://127.0.0.1:5173/#/accounting",
+      "text": "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    }
+  ]
+}
