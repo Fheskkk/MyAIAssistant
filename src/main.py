@@ -1418,6 +1418,43 @@ def _sync_look_at_screen(pa_cells: dict) -> None:
         tools_screencap.deactivate_look_at_screen()
 
 
+def _avatar_capabilities(store) -> tuple[str, list[dict]]:
+    """读活：当前激活形象 id + 能力清单（未激活/坏目录 = 空清单，不抛）。"""
+    active = store.active_id()
+    if not isinstance(active, str) or not active:
+        return "", []
+    entry = store.get(active)
+    if entry is None:
+        return active, []
+    return entry.id, list(entry.profile.capabilities)
+
+
+def _sync_avatar_tools(pa_cells: dict) -> None:
+    """形象工具条件装配：当前激活形象有表情/动作能力 → 注册三个 avatar_* 工具，
+    否则注销（模型看不见 = 不提供的准确含义）。能力清单每次调用重读（形象切换
+    后由 web 适配器 _notify_avatar_changed 回调本函数重注册）。任何装配故障 =
+    注销，不炸启动/热载主路（与 look_at_screen 同型）。"""
+    from src.tools import avatar_tools as tools_avatar
+
+    try:
+        web = pa_cells.get("web")
+        store = getattr(web, "_avatar_store", None) if web is not None else None
+        dispatcher = getattr(web, "publish_avatar_action", None) if web is not None else None
+        if store is None or dispatcher is None:
+            tools_avatar.deactivate_avatar_tools()
+            return
+        _avatar_id, capabilities = _avatar_capabilities(store)
+        if not capabilities:
+            tools_avatar.deactivate_avatar_tools()
+            return
+        tools_avatar.activate_avatar_tools(
+            lambda: _avatar_capabilities(store), dispatcher
+        )
+    except Exception as exc:  # noqa: BLE001 — 装配故障 = 工具缺席（启动/热载不炸）
+        logger.warning("avatar 形象工具装配失败（工具不注册）：{!r}", exc)
+        tools_avatar.deactivate_avatar_tools()
+
+
 def _build_guard(pa=None):
     """轮内护栏装配（含合并兜底）：injection_guard 配置 → 检测客户端。
     build_injection_guard 在角色缺席时返回 None（降级放行）；其降级源于部分档
@@ -3037,6 +3074,11 @@ async def _amain() -> None:
                 _ext_unit.set_knowledge_status_backend(
                     _knowledge_status_backend(diary_service, library_access))
     _sync_look_at_screen(pa_cells) # 壳下发面 + 视觉双在场 → look_at_screen 注册（缺席不注册）
+    _web_for_avatar = pa_cells.get("web")
+    if _web_for_avatar is not None:
+        # 形象切换/关闭后重注册形象工具（能力清单变化 → 模型可见面随动）
+        _web_for_avatar.avatar_changed_hook = lambda: _sync_avatar_tools(pa_cells)
+    _sync_avatar_tools(pa_cells) # 当前形象有表情/动作 → avatar_* 注册（无能力不注册）
 
     # 后台任务装配——持久读模型 + 有界监督器 + 主对话统一交付。
     # 事件 background_task 是权威事实；已配置 PG 时写 background_tasks 投影，

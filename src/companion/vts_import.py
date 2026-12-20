@@ -22,6 +22,7 @@ from src.companion.avatar_store import (
     AvatarManifestError,
     _safe_relative,
 )
+from src.companion.capabilities import read_expression, read_motion_meta, unique_name
 
 VTS_ACTIONS_GROUP = "VTSActions"
 VTS_IDLE_GROUP = "VTSIdle"
@@ -118,22 +119,6 @@ def _resolve_reference(
     raise AvatarManifestError(f"VTS {label} 引用文件不存在：{text!r}")
 
 
-def _expression_blends(path: Path) -> set[str]:
-    doc = _read_json(path, path.name)
-    parameters = doc.get("Parameters", [])
-    if not isinstance(parameters, list):
-        raise AvatarManifestError(f"表情 {path.name} 的 Parameters 必须是列表")
-    blends: set[str] = set()
-    for item in parameters:
-        if not isinstance(item, dict):
-            raise AvatarManifestError(f"表情 {path.name} 含非法参数项")
-        blend = item.get("Blend", "Add")
-        if not isinstance(blend, str):
-            raise AvatarManifestError(f"表情 {path.name} 的 Blend 非法")
-        blends.add(blend)
-    return blends
-
-
 def _runtime_relative(target: Path, runtime_dir: Path) -> str:
     relative = Path(os.path.relpath(target, runtime_dir))
     return PurePosixPath(*relative.parts).as_posix()
@@ -224,6 +209,7 @@ def build_vts_manifest(directory: Path, vts_path: Path) -> tuple[dict, dict]:
     actions: list[dict] = []
     expression_by_file: dict[str, dict] = {}
     action_count = 0
+    used_names: set[str] = set()   # 给模型看的名字唯一化（同名热键追加「（2）」）
 
     hotkeys = vts.get("Hotkeys", [])
     if not isinstance(hotkeys, list):
@@ -248,7 +234,8 @@ def build_vts_manifest(directory: Path, vts_path: Path) -> tuple[dict, dict]:
                 capabilities.append({
                     "id": _CLEAR_ID,
                     "kind": "clear_expressions",
-                    "name": name or "清除全部表情",
+                    "name": unique_name(name or "清除全部表情", used_names),
+                    "source": "vts",
                     "expression": _CLEAR_ID,
                     "tags": [],
                     "supported": True,
@@ -270,25 +257,34 @@ def build_vts_manifest(directory: Path, vts_path: Path) -> tuple[dict, dict]:
             key = target.resolve().as_posix()
             if key in expression_by_file:
                 continue
-            blends = _expression_blends(target)
-            supported = blends.issubset(_SUPPORTED_EXPRESSION_BLENDS)
+            params, blends, read_reason = read_expression(target)
+            supported = not read_reason and blends.issubset(_SUPPORTED_EXPRESSION_BLENDS)
             capability = {
                 "id": capability_id,
                 "kind": "expression_toggle",
-                "name": name,
+                "name": unique_name(name, used_names),
+                "source": "vts",
                 "expression": capability_id,
                 "tags": [],
                 "file": file_relative,
                 "supported": supported,
                 "default_active": False,
             }
+            if params:
+                capability["params"] = params
             expression_by_file[key] = capability
             capabilities.append(capability)
             expressions.append({
                 "Name": capability_id,
                 "File": file_relative,
             })
-            if not supported:
+            if read_reason:
+                warnings.append({
+                    "id": capability_id,
+                    "name": name,
+                    "reason": "expression_unreadable:" + read_reason,
+                })
+            elif not supported:
                 warnings.append({
                     "id": capability_id,
                     "name": name,
@@ -298,7 +294,8 @@ def build_vts_manifest(directory: Path, vts_path: Path) -> tuple[dict, dict]:
             capability = {
                 "id": capability_id,
                 "kind": "action",
-                "name": name,
+                "name": unique_name(name, used_names),
+                "source": "vts",
                 "tags": [],
                 "file": file_relative,
                 "group": VTS_ACTIONS_GROUP,
@@ -306,6 +303,7 @@ def build_vts_manifest(directory: Path, vts_path: Path) -> tuple[dict, dict]:
                 "supported": True,
                 "default_active": False,
             }
+            capability.update(read_motion_meta(target))
             action_count += 1
             capabilities.append(capability)
             actions.append({"File": file_relative})
@@ -360,13 +358,15 @@ def build_vts_manifest(directory: Path, vts_path: Path) -> tuple[dict, dict]:
         capabilities.append({
             "id": capability_id,
             "kind": "idle",
-            "name": name,
+            "name": unique_name(name, used_names),
+            "source": "vts",
             "tags": [],
             "file": idle_relative,
             "group": group,
             "index": 0,
             "supported": True,
             "default_active": False,
+            **read_motion_meta(idle_path),
         })
     active_idle_group = (
         VTS_IDLE_GROUP

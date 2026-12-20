@@ -31,8 +31,11 @@ import shutil
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
+
+from loguru import logger
 
 from src.companion.avatar_store import (
     AvatarEntry,
@@ -368,6 +371,35 @@ def _publish_directory(source: Path, target: Path) -> None:
     os.replace(source, target)
 
 
+def _apply_capability_scan(directory: Path, raw: dict) -> bool:
+    """扫描模型文件并只在 ``capabilities`` 缺席时补写（作者手写优先，不覆盖）。
+
+    返回是否补写了清单。扫描失败只记日志，不影响导入（能力清单是增强面）。
+    """
+    if "capabilities" in raw:
+        return False
+    model_entry = raw.get("model_entry")
+    if not isinstance(model_entry, str) or not model_entry:
+        return False
+    from src.companion import capabilities as _capabilities
+
+    try:
+        result = _capabilities.scan_live2d(directory / model_entry, directory)
+    except Exception as exc:  # noqa: BLE001 — 扫描故障不阻塞导入
+        logger.warning("形象能力清单扫描失败（导入继续，仅缺清单）：{!r}", exc)
+        return False
+    if not result.capabilities:
+        return False
+    raw["capabilities"] = result.capabilities
+    source = raw.get("source")
+    source = dict(source) if isinstance(source, dict) else {}
+    source["scan"] = _capabilities.scan_marker(
+        result, scanned_at=datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )
+    raw["source"] = source
+    return True
+
+
 # ---------------------------------------------------------------- 导入
 
 
@@ -418,6 +450,8 @@ def import_avatar_zip(
                     raw = {**_read_manifest(candidate), **preset.manifest()}
                 else:
                     raw = preset.manifest()
+                # 预设路径：生成后立即扫描模型文件并写入能力清单（AI 按名字调用）
+                _apply_capability_scan(candidate, raw)
                 manifest_path.write_text(
                     json.dumps(raw, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
@@ -436,6 +470,12 @@ def import_avatar_zip(
                 write_generated_manifest(candidate, raw, runtime_doc)
             else:
                 raw = _read_manifest(candidate)
+                if _apply_capability_scan(candidate, raw):
+                    # 作者手写清单优先；只在缺席时补写（导入行为对老包零变化）
+                    (candidate / _MANIFEST_NAME).write_text(
+                        json.dumps(raw, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
             avatar_id = raw.get("id")
             if not isinstance(avatar_id, str) or not _AVATAR_ID_RE.fullmatch(avatar_id):
                 raise AvatarManifestError(f"manifest.id 不安全：{avatar_id!r}")

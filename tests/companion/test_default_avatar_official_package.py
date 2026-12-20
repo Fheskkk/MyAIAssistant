@@ -55,6 +55,23 @@ def test_preset_selects_one_root_and_generates_manifest(tmp_path):
     assert manifest["source"]["archive_root"] == "hiyori_free"
 
 
+def test_preset_writes_scanned_capabilities(tmp_path):
+    """预设路径（内置日和）生成后立即扫描模型并写入能力清单。"""
+    root = tmp_path / "avatars"
+    store = AvatarStore(root)
+
+    entry = import_avatar_zip(store, official_sample_zip(), preset=PRESET)
+
+    manifest = json.loads((root / "hiyori" / "avatar.json").read_text(encoding="utf-8"))
+    assert manifest["emotions"] == {}  # 旧断言不回退：表情映射仍为空
+    ids = [item["id"] for item in manifest["capabilities"]]
+    assert ids == ["motion:Idle:0"]
+    assert manifest["capabilities"][0]["source"] == "model3"
+    assert manifest["source"]["scan"]["generator"] == "live2d-scan/1"
+    assert manifest["source"]["scan"]["model_entry_sha256"]
+    assert entry.profile.capabilities[0]["id"] == "motion:Idle:0"
+
+
 def test_preset_missing_root_is_rejected_without_publish(tmp_path):
     root = tmp_path / "avatars"
     store = AvatarStore(root)

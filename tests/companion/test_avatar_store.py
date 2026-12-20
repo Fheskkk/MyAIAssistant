@@ -347,3 +347,53 @@ def test_resolve_file_stays_inside_avatar_directory(tmp_path):
         store.resolve_file("alpha", "/etc/passwd")
     with pytest.raises(AvatarNotFoundError):
         store.resolve_file("alpha", "textures/missing.png")
+
+
+# ---------------------------------------------------------------- 能力清单补扫
+
+
+def test_descriptor_scans_capabilities_in_memory_without_writing(tmp_path):
+    root = tmp_path / "avatars"
+    directory = _write_avatar(root, "alpha")
+    before = (directory / "avatar.json").read_bytes()
+    store = AvatarStore(root, configs_dir=_write_configs(tmp_path))
+
+    descriptor = store.descriptor("alpha")
+
+    assert [item["id"] for item in descriptor["capabilities"]] == ["motion:Idle:0"]
+    assert descriptor["capabilities"][0]["kind"] == "action"
+    # 加载期补扫只在内存：磁盘文件逐字节不变（GET 无写副作用）
+    assert (directory / "avatar.json").read_bytes() == before
+
+
+def test_manifest_capabilities_are_trusted_without_scan(tmp_path):
+    root = tmp_path / "avatars"
+    author = [
+        {"id": "manual:wave", "kind": "action", "name": "挥手",
+         "group": "X", "index": 0, "supported": True},
+    ]
+    _write_avatar(
+        root, "alpha", manifest={**MANIFEST, "id": "alpha", "capabilities": author}
+    )
+    store = AvatarStore(root, configs_dir=_write_configs(tmp_path))
+
+    assert store.descriptor("alpha")["capabilities"] == author
+
+
+def test_scan_failure_does_not_block_loading(tmp_path, monkeypatch):
+    from src.companion import capabilities as capability_unit
+
+    root = tmp_path / "avatars"
+    _write_avatar(root, "alpha")
+    store = AvatarStore(root, configs_dir=_write_configs(tmp_path))
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("scan exploded")
+
+    monkeypatch.setattr(capability_unit, "scan_live2d", _boom)
+
+    entry = store.get("alpha")
+
+    assert entry is not None
+    assert entry.profile.capabilities == []
+    assert store.descriptor("alpha")["id"] == "alpha"

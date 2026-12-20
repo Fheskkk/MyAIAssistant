@@ -481,3 +481,68 @@ def test_delete_unknown_or_unsafe_id_is_not_found(tmp_path):
             delete_avatar(store, bad)
 
     assert (store.root / "alpha").is_dir()
+
+
+# ---------------------------------------------------------------- 能力清单补写
+
+
+def _capability_model() -> tuple[dict, dict[str, bytes]]:
+    model = {
+        "Version": 3,
+        "FileReferences": {
+            "Moc": "model.moc3",
+            "Textures": ["textures/texture_00.png"],
+            "Motions": {"Idle": [{"File": "motions/idle.motion3.json"}]},
+            "Expressions": [{"Name": "微笑", "File": "expressions/smile.exp3.json"}],
+        },
+    }
+    files = {
+        "motions/idle.motion3.json": json.dumps(
+            {"Version": 3, "Meta": {"Duration": 2.0, "Loop": True}}
+        ).encode("utf-8"),
+        "expressions/smile.exp3.json": json.dumps(
+            {"Parameters": [{"Id": "ParamMouthForm", "Value": 1, "Blend": "Add"}]}
+        ).encode("utf-8"),
+    }
+    return model, files
+
+
+def test_user_zip_without_capabilities_is_scanned_and_written(tmp_path):
+    store, _configs = _store(tmp_path)
+    model, files = _capability_model()
+    entries = _avatar_entries("alpha", model_doc=model)
+    entries.update({f"alpha/{name}": payload for name, payload in files.items()})
+
+    entry = import_avatar_zip(store, _zip_bytes(entries))
+
+    stored = json.loads(
+        (store.root / "alpha" / "avatar.json").read_text(encoding="utf-8")
+    )
+    assert [item["id"] for item in stored["capabilities"]] == [
+        "exp:微笑", "motion:Idle:0",
+    ]
+    assert stored["source"]["scan"]["generator"] == "live2d-scan/1"
+    assert [item["id"] for item in entry.profile.capabilities] == [
+        "exp:微笑", "motion:Idle:0",
+    ]
+
+
+def test_author_capabilities_are_never_overwritten(tmp_path):
+    store, _configs = _store(tmp_path)
+    model, files = _capability_model()
+    author = [
+        {"id": "manual:wave", "kind": "action", "name": "挥手",
+         "group": "X", "index": 0, "supported": True},
+    ]
+    manifest = _manifest("alpha", capabilities=author)
+    entries = _avatar_entries("alpha", manifest=manifest, model_doc=model)
+    entries.update({f"alpha/{name}": payload for name, payload in files.items()})
+
+    entry = import_avatar_zip(store, _zip_bytes(entries))
+
+    stored = json.loads(
+        (store.root / "alpha" / "avatar.json").read_text(encoding="utf-8")
+    )
+    assert stored["capabilities"] == author
+    assert "scan" not in stored.get("source", {})
+    assert entry.profile.capabilities == author

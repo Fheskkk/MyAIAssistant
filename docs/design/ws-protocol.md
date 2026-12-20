@@ -134,6 +134,22 @@
 | --- | --- | --- | --- |
 | `capture_request` | `request_id` | 服务端 → 壳（同一下行连接） | 请壳截屏；壳回 `capture_result` / `capture_error`（§3.2）。仅当工具触发且该会话恰有一条下行连接时下发；壳离线/多壳 → 请求侧结构化失败，不阻塞对话。 |
 
+### 2.8 形象动作帧
+
+```json
+{"type":"avatar_action","session_id":"ses_ab12","request_id":"ava_9f2c1a3b4c5d","avatar_id":"hiyori","action":"motion","capability_id":"motion:Idle:1","fade_ms":300}
+{"type":"avatar_action","session_id":"ses_ab12","request_id":"ava_1a2b3c4d5e6f","avatar_id":"hiyori","action":"clear_expressions","fade_ms":300}
+```
+
+| type | 必填字段 | 语义 |
+| --- | --- | --- |
+| `avatar_action` | `session_id`、`request_id`、`avatar_id`、`action`、`fade_ms`；非 `clear_expressions` 时另需 `capability_id` | 模型显式调用形象工具（`avatar_set_expression` / `avatar_play_motion` / `avatar_clear_expression`）后，服务端向该会话**全部连接**下发。`action ∈ expression_on / expression_off / clear_expressions / motion`；`capability_id` 是 `avatar.json` 里的稳定 id（`exp:<Name>` / `motion:<组名>:<索引>` / `vts:<HotkeyID>`），**帧里不含任何文件路径**——客户端在自己已加载的 descriptor 里查，查不到就忽略整帧；`request_id` 只用于日志对账；`fade_ms` 是淡入淡出建议值。 |
+
+- 产生时机：工具执行体内校验通过后立即下发（在 `tool_result` 落账之前），属于插叙帧，不改变本轮 `chunk*` 的连续性。
+- 旧客户端/未实现该帧的端（安卓 v1 无 Live2D）按 §8 忽略未知帧，连接与对话不受影响。
+- 本轮模型显式调用过形象工具时，服务端**跳过**轮末关键词 `emotion` 帧（避免分类器覆盖模型自己的选择）；`done` 照发。
+- 无活动连接：服务端不发送，工具返回「当前没有能显示形象的桌面端」；不落事件、不影响对话收尾。
+
 ---
 
 ## 3. 上行帧
@@ -185,7 +201,7 @@ chunk*  →  (audio_chunk + binary)* / audio_done*  →  audio*  →
 - 取消/失败轮可能**没有** `done`（投递检查点失败或流中断），此时只靠
   `run_state` 收尾；客户端不得假设 `done` 必然到达。
 - `confirm_request` / `confirm_result` / `command` / `user_activity` /
-  `asr_partial` / `user_message` / `asr_discarded` 是**插叙帧**：可出现在任意轮
+  `asr_partial` / `user_message` / `asr_discarded` / `avatar_action` 是**插叙帧**：可出现在任意轮
   之间，不改变本轮 `chunk*` 的连续性，也不替代 `done`。
 - `audio_chunk` 头与紧随的二进制帧必须在帧锁内成对到达；同一条连接上不会把别的
   帧插进这一对之间。
@@ -245,7 +261,8 @@ chunk*  →  (audio_chunk + binary)* / audio_done*  →  audio*  →
 | `audio_done` | `(speech_id, seq)` | 幂等。 |
 | `tool_result` | `(call_id, assets)` | 同一 `call_id` 以一次为准。 |
 | `citations` | 每轮最后一次 | 后到覆盖先到。 |
-| `emotion` | 每轮最后一次 | 后到覆盖先到。 |
+| `emotion` | 每轮最后一次 | 后到覆盖先到。模型本轮调用过形象工具时该帧缺席。 |
+| `avatar_action` | `request_id` | 日志对账用；`capability_id` 不在本地 descriptor 里 → 忽略整帧（形象刚切换的竞态自然消解）。 |
 | `confirm_result` | `proposal_id` | 终态幂等：同一提案的后到终态覆盖先到，不重复弹提示。 |
 | `run_state` | `(turn_ref, state)` | 幂等。 |
 | `command` / `asr_*` / `user_activity` | 无稳定 id | 展示型，重复可接受。 |
@@ -282,6 +299,8 @@ chunk*  →  (audio_chunk + binary)* / audio_done*  →  audio*  →
 | `src/views/ChatView.vue:1512-1540`（`respondCard`） | 不再无条件 `interactive.status='done'`：以 `POST /chat` 响应的 `confirm.status/message` 决定卡片终态；`onConfirmResult` 到达时按 `proposalId` 找到卡片并更新（含 `failed/expired/unknown` 文案）。 | 成功/拒绝/超时/失败/未知/重复点击六例；重复点击不重复发请求（`busy`）。 |
 | `src/views/ChatView.vue:664-685` | `confirm_request` 已用 `proposal_id`；补「重连后卡片仍待确认可再次提交，响应幂等」的兜底逻辑。 | 断开 WS 后点确认仍拿到终态。 |
 | 其余帧 | 只读核对：`chunk/done/audio*/emotion/tool_result/citations/run_state/command/user_message/asr_*/user_activity` 与本文一致，无需改。 | 黄金帧夹具快照测试（可选）。 |
+| `src/ws/stream.ts`（解析与分发） | 新增 `avatar_action` 解析：`{avatarAction:{avatarId,action,capabilityId,fadeMs}}`；`action` 非法或 `capability_id` 不在本地 descriptor 的能力清单里 → 忽略整帧。分发到 `runtime.ts` 既有 `toggleExpression(id,on)` / `playAction(id)` / `clearExpressions()`。 | 四种 `action` 各一例；未知 id 忽略；畸形帧不触发 `onDone`。 |
+| `src/companion/runtime.ts` + `stores/companion.ts` | AI 设置的表情 TTL 40s（客户端定时器，与 30s 情绪衰减同型）；打断/新一轮时清 AI 表情、保留用户手点表情。 | 40s 后回中性；打断清 AI 表情；手点表情不被清。 |
 
 ### 9.2 安卓端（`mobile/`）
 
@@ -303,4 +322,5 @@ chunk*  →  (audio_chunk + binary)* / audio_done*  →  audio*  →
 
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
+| v2 | 2026-12-20 | 新增下行 `avatar_action`（形象表情/动作，追加式）：`action ∈ expression_on / expression_off / clear_expressions / motion`，`expression*/motion` 必带 `capability_id`、`clear_expressions` 不得带；帧内不含文件路径。模型显式调用形象工具的回合跳过关键词 `emotion` 帧。旧客户端按未知帧忽略。 |
 | v1 | 2026-12-20 | 首版：统一 16 个下行数据帧 + 壳控制帧 + 两条上行通道；删除 `tool_call`；`confirm_result` 补齐 `unknown` 与无跃迁回执；`POST /chat` 响应体新增 `confirm`；下行二进制帧 1003。 |

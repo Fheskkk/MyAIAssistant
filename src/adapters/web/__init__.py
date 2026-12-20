@@ -552,6 +552,9 @@ _FRAME_KIND_CONFIRM_REQUEST = ws_contract.FRAME_CONFIRM_REQUEST
 _FRAME_KIND_CONFIRM_RESULT = ws_contract.FRAME_CONFIRM_RESULT
 _FRAME_KIND_TOOL_RESULT = ws_contract.FRAME_TOOL_RESULT
 _FRAME_KIND_RUN_STATE = ws_contract.FRAME_RUN_STATE
+# 形象动作帧（模型显式选表情/动作；追加式契约，旧客户端按未知帧忽略）
+_FRAME_KIND_AVATAR_ACTION = ws_contract.FRAME_AVATAR_ACTION
+_AVATAR_ACTIONS_WITH_CAPABILITY = ws_contract.AVATAR_ACTIONS_WITH_CAPABILITY
 # 确认卡选项字面（桌面端确认卡按「确认」主按钮高亮；取消缺省自动补）
 _CONFIRM_OPTIONS = ws_contract.CONFIRM_REQUEST_OPTIONS
 _AUDIO_CHUNK_ENCODING = "pcm16"
@@ -1271,6 +1274,11 @@ class WebAdapter:
         # 后处理注册面接线（渠道无关回复落账路径），幂等键防装配双呼叫。
         self._companion_cfg: dict | None = None
         self._pending_emotion: dict[str | None, str] = {}
+        # 模型显式调用形象工具（表情/动作）的会话：flush 跳过关键词 emotion 帧，
+        # 避免分类器覆盖模型自己的选择（轮边界取用即弹，同 _pending_emotion 口径）。
+        self._explicit_avatar_turn: set[str | None] = set()
+        # 形象切换通知缝（装配根 main 注入：能力清单变化 → 重注册形象工具）
+        self.avatar_changed_hook = None
         self._apply_companion(self._load_companion_config())
         #  认证面：缺省自装载 ASSISTANT_API_TOKEN（装配根经 api_token
         # 属性 setter 注入覆盖——None/空串 = 未配置：loopback 豁免 + 非本机声明式拒绝）
@@ -1654,6 +1662,7 @@ class WebAdapter:
         """默认形象自动激活后重载配置：active_skin/enabled 写入本机覆盖层后
         descriptor 缓存必须同步，否则 /companion/config 会继续 503。"""
         self._apply_companion(self._load_companion_config())
+        self._notify_avatar_changed()  # 自动激活也是「当前形象变了」→ 工具重注册
 
     def _apply_companion(self, cfg: dict | None) -> None:
         """companion 配置生效（注入/自装配共用）：enabled 才接线（落流钩子 +
@@ -3123,6 +3132,8 @@ class WebAdapter:
         turn_calls = self._turn_calls.pop(session_id, [])
         turn_citations = self._pending_citations.pop(session_id, None)
         emotion_label = self._pending_emotion.pop(session_id, None)
+        explicit_avatar_turn = session_id in self._explicit_avatar_turn
+        self._explicit_avatar_turn.discard(session_id)  # 轮边界取用即弹（不跨轮串味）
         self._cancel_soft_timer(session_id)  # 先停软 flush 计时器（残余只提交一次）
         if self.hub.count(session_id) == 0 and self._buffering(session_id):
             await self._await_first_connection(session_id) # ：从未注册过 → 等首连
@@ -3162,7 +3173,12 @@ class WebAdapter:
             self._speech_turn_end(session_id, queue)
         if turn_citations:
             await self._emit_citations_frame(session_id, turn_citations)
-        if emotion_label:
+        if emotion_label and explicit_avatar_turn:
+            # 模型本轮已显式选表情/动作：关键词情绪帧会覆盖模型选择，跳过（只记日志）
+            logger.bind(session_id=session_id).debug(
+                "web emotion 帧跳过（本轮模型已显式调用形象工具，label={}）", emotion_label
+            )
+        elif emotion_label:
             await self._emit_emotion_frame(session_id, emotion_label)
         await self._emit_done_frame(session_id)
         rows = self._round_media_assets.pop(session_id, None)
@@ -3279,6 +3295,65 @@ class WebAdapter:
                     logger.bind(session_id=sid).debug(
                         "web 引用帧推送失败，跳过（连接已断）：{!r}", exc)
                     self.hub.unregister(sid, ws)
+
+    # ------------------------------------------------- 形象动作帧（模型显式调用）
+
+    def _notify_avatar_changed(self) -> None:
+        """形象切换/关闭后通知装配根重注册形象工具（失败只记日志，不炸端点）。"""
+        hook = self.avatar_changed_hook
+        if not callable(hook):
+            return
+        try:
+            hook()
+        except Exception as exc:  # noqa: BLE001 — 通知失败不影响切换结果
+            logger.warning("形象工具重注册通知失败（下次切换/重启兜底）：{!r}", exc)
+
+    async def publish_avatar_action(
+        self, session_id: str | None, *, avatar_id: str, action: str,
+        capability_id: str | None = None, fade_ms: int = 300,
+    ) -> bool:
+        """下行 avatar_action 帧 → 该会话全部连接；返回是否送达（False = 无连接）。
+
+        帧里只有 capability_id，不含任何文件路径（客户端在自己已加载的 descriptor
+        里查，查不到就忽略整帧）；request_id 只用于日志对账。发送失败（断连）
+        注销连接并按未送达返回，不连坐对话主干（形象是增强面）。本轮标记
+        「模型显式选过形象」——flush 跳过关键词 emotion 帧。
+        """
+        frame: dict = {
+            "type": _FRAME_KIND_AVATAR_ACTION,
+            "session_id": session_id,
+            "request_id": f"ava_{uuid.uuid4().hex[:12]}",
+            "avatar_id": str(avatar_id or ""),
+            "action": action,
+            "fade_ms": int(fade_ms),
+        }
+        if action in _AVATAR_ACTIONS_WITH_CAPABILITY and capability_id:
+            frame["capability_id"] = capability_id
+        self._explicit_avatar_turn.add(session_id)
+        conns = self.hub.conns_for(session_id)
+        if not conns:
+            logger.bind(session_id=session_id).warning(
+                "web 形象动作帧跳过（无活动连接——形象是增强面，不连坐对话主干）："
+                "{} / {}", action, capability_id,
+            )
+            return False
+        payload = json.dumps(frame, ensure_ascii=False)
+        delivered = False
+        async with self._frame_lock():
+            for ws in conns:
+                try:
+                    await ws.send_text(payload)
+                    delivered = True
+                except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
+                    logger.bind(session_id=session_id).warning(
+                        "web 形象动作帧推送失败，跳过（连接已断）：{!r}", exc
+                    )
+                    self.hub.unregister(session_id, ws)
+        logger.bind(session_id=session_id).info(
+            "web 形象动作已下发：avatar={} action={} capability={} request_id={}",
+            avatar_id, action, capability_id, frame["request_id"],
+        )
+        return delivered
 
     # ------------------------------------------------- 轮末 emotion 帧
 

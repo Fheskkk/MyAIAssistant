@@ -126,6 +126,7 @@ def test_raw_vts_zip_generates_manifest_and_runtime_model(tmp_path):
         "id": "vts:hotkey-action",
         "kind": "action",
         "name": "挥手",
+        "source": "vts",
         "tags": [],
         "file": "Animation/wave.motion3.json",
         "group": "VTSActions",
@@ -177,12 +178,14 @@ def test_normal_idle_is_preferred_over_tracking_lost_idle(tmp_path):
         "id": "vts:idle-when-tracking-lost",
         "kind": "idle",
         "name": "无面捕待机",
+        "source": "vts",
         "tags": [],
         "file": "Animation/NoTracking.motion3.json",
         "group": "VTSIdleWhenTrackingLost",
         "index": 0,
         "supported": True,
         "default_active": False,
+        "loop": True,
     }
     runtime_doc = json.loads((store.root / entry.id / "runtime/model3.json").read_text("utf-8"))
     assert runtime_doc["FileReferences"]["Motions"]["VTSIdle"] == [
@@ -256,6 +259,42 @@ def test_generated_vts_avatar_export_reimports_without_regenerating(tmp_path):
     assert (other.root / entry.id / "avatar.json").read_bytes() == exported_manifest
     assert (other.root / entry.id / "runtime/model3.json").read_bytes() == exported_runtime
     assert len(reimported.profile.capabilities) == len(entry.profile.capabilities)
+
+
+def test_capabilities_append_metadata_without_changing_ids(tmp_path):
+    """VTS 能力只追加新键：source / duration_s / loop / params；老 id 不变。"""
+    store = _store(tmp_path)
+    entries = _entries()
+    entries["Animation/wave.motion3.json"] = json.dumps({
+        "Version": 3, "Meta": {"Duration": 2.4, "Loop": False}, "Curves": [],
+    }).encode()
+
+    entry = import_avatar_zip(store, _zip(entries))
+
+    capabilities = {item["id"]: item for item in entry.profile.capabilities}
+    assert capabilities["vts:hotkey-tooth"]["id"] == "vts:hotkey-tooth"
+    assert capabilities["vts:hotkey-tooth"]["source"] == "vts"
+    assert capabilities["vts:hotkey-tooth"]["params"] == [
+        {"id": "ParamTooth", "value": 1, "blend": "Add"},
+    ]
+    assert capabilities["vts:hotkey-action"]["duration_s"] == 2.4
+    assert capabilities["vts:hotkey-action"]["loop"] is False
+
+
+def test_duplicate_hotkey_names_are_made_unique(tmp_path):
+    store = _store(tmp_path)
+    entries = _entries()
+    vts = json.loads(entries["model.vtube.json"])
+    vts["Hotkeys"][1]["Name"] = "兔牙"
+    entries["model.vtube.json"] = json.dumps(vts, ensure_ascii=False).encode()
+
+    entry = import_avatar_zip(store, _zip(entries))
+
+    names = [
+        item["name"] for item in entry.profile.capabilities
+        if item["kind"] == "expression_toggle"
+    ]
+    assert names == ["兔牙", "兔牙（2）"]
 
 
 def test_multiply_and_overwrite_expression_blends_are_supported(tmp_path):
