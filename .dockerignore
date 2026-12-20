@@ -11,6 +11,7 @@
 **/*.pyc
 data
 logs
+.runtime
 backup
 backups
 frontend

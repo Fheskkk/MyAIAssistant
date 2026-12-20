@@ -193,6 +193,31 @@ class LLMClient(Protocol):
         ...
 
 
+class UnconfiguredChatClient:
+    """未配置占位客户端（首次安装缺对话模型时的显式状态，不是伪造模型）。
+
+    它不发送任何请求、不声称任何模型能力：`chat()` 一旦被消费就抛出
+    `ModelNotConfiguredError`（role/reason 说明缺什么）。装配根用它让服务照常
+    启动、状态接口照常可读；HTTP 层在消息落账前就把缺模型转成 503，所以正常
+    途径不会走到这里。热载配置完成后由真实客户端原子替换。
+    """
+
+    def __init__(self, role: str, reason: str = "") -> None:
+        self.model = ""
+        self.role = str(role or "")
+        self.reason = str(reason or "")
+
+    async def chat(self, ctx) -> AsyncIterator[StreamChunk]:
+        del ctx
+        raise _errors.ModelNotConfiguredError(self.role, self.reason)
+        yield  # pragma: no cover — 使函数成为异步生成器（消费时才抛）
+
+
+def unconfigured_client(role: str, reason: str = "") -> UnconfiguredChatClient:
+    """装配根入口：缺模型时的占位客户端（显式降级，状态接口说明原因）。"""
+    return UnconfiguredChatClient(role, reason)
+
+
 @dataclass(frozen=True)
 class ChatModelConfig:
     """一个角色解析后的最终模型配置（provider 绑定 + 密钥已展开 + 能力声明）。
@@ -262,6 +287,17 @@ def _load_effective(path: str | Path | None) -> dict:
     local_raw = _load_raw(local)
     tracked_raw = _load_raw(_DEFAULT_CONFIG_PATH) if _DEFAULT_CONFIG_PATH.is_file() else {}
     return _config_layers.merge_models(tracked_raw, local_raw)
+
+
+def effective_document(path: str | Path | None = None) -> dict:
+    """运行时生效的 models 文档（只读；状态接口/体检用同一装载口径）。
+
+    与角色装载走同一个 `_load_effective`（两层继承、墓碑剔除、指名文件整体
+    装载），因此状态接口看到的渠道/角色与真正装配时一致。文件缺失或格式坏时
+    照常抛出 RuntimeError，由调用方决定降级方向（状态接口把它报成
+    config_unavailable，不伪造就绪）。
+    """
+    return _load_effective(path)
 
 
 def _load_raw(path: Path) -> dict:

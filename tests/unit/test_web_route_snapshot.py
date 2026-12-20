@@ -47,6 +47,7 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'DELETE', '/sessions/{session_id}', 'end_session'),
     ('APIRoute', 'GET', '/config', 'get_config'),
     ('APIRoute', 'PUT', '/config', 'put_config'),
+    ('APIRoute', 'GET', '/config/setup-status', 'setup_status'),
     ('APIRoute', 'GET', '/config/brand', 'get_brand_config'),
     ('APIRoute', 'POST', '/config/brand/avatar/{role}', 'upload_brand_avatar'),
     ('APIRoute', 'DELETE', '/config/brand/avatar/{role}', 'delete_brand_avatar'),

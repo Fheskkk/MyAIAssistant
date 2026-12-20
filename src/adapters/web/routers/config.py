@@ -45,6 +45,17 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         logger.info("web 侧切换 chat 模型（用户确认语义）：{}", ref)
         return JSONResponse({"roles": {"chat": ref}, "status": "ok"})
 
+    @app.get("/config/setup-status")
+    async def setup_status() -> JSONResponse:
+        """GET /config/setup-status：首次安装的配置就绪状态（只读、需鉴权）。
+
+        返回 `ready`、`missing`（未就绪项，含 optional）、`items`（固定用途全集）、
+        `required_missing` 与 `config`（来源/渠道名/角色引用）。每项含 role /
+        label / required / optional / state / code / reason / provider / model /
+        fix；只出现渠道名、模型名与环境变量名，绝不返回值。完全空配置也照常
+        200（无渠道即逐项报「未配置」）。数据源缺席时 `ready=null` 表示未知。"""
+        return JSONResponse(web._setup_status())
+
     # ------------------------------------------- /config/brand 聊天头像
     @app.get("/config/brand")
     async def get_brand_config() -> JSONResponse:

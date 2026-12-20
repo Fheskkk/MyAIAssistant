@@ -6,8 +6,13 @@
 
 用法（仓库根执行；路径/身份取自环境变量，见 src/common/paths.py）：
     python -m src.common.config_lifecycle check        # 版本体检 + 有效配置语义体检
+    python -m src.common.config_lifecycle init --all [--dry-run]
     python -m src.common.config_lifecycle init [--env] [--soul] [--mark-profile] [--dry-run]
     任一子命令可加 --show-paths（本机诊断：输出真实路径，勿粘贴进入库文档）
+
+`init --all` = 一次性生成首次安装所需的全部本地文件：缺席的 `.env`（0600，
+来自 `.env.example`）、有模板的覆盖层（含 `models.local.yaml`）、soul 模板与
+数据根身份标记。全部只补缺、永不覆盖，重复执行幂等。
 
 纪律：
   - 只补缺、永不覆盖：init 只创建缺席文件（独占创建，竞态时尊重对方）；
@@ -980,6 +985,8 @@ def main(argv: list[str] | None = None, *, environ=None, out=print) -> int:
         if name != "check":
             sp.add_argument("--dry-run", action="store_true", help="只报告计划，零写盘")
         if name == "init":
+            sp.add_argument("--all", action="store_true",
+                            help="一次生成 .env、覆盖层模板、soul 模板与身份标记（只补缺）")
             sp.add_argument("--env", action="store_true", help="缺席时从 .env.example 生成 .env")
             sp.add_argument("--soul", action="store_true", help="soul 模板只补缺")
             sp.add_argument("--mark-profile", action="store_true", help="写入数据根身份标记")
@@ -1024,7 +1031,9 @@ def main(argv: list[str] | None = None, *, environ=None, out=print) -> int:
             return 1
         out("全部就绪")
         return code
-    return init(rp, env=args.env, soul=args.soul, mark_profile=args.mark_profile,
+    all_in_one = bool(getattr(args, "all", False))
+    return init(rp, env=args.env or all_in_one, soul=args.soul or all_in_one,
+                mark_profile=args.mark_profile or all_in_one,
                 dry_run=args.dry_run, out=out)
 
 

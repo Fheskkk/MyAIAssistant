@@ -12,9 +12,43 @@
 ```bash
 sudo mkdir -p /path/to/assistant-runtime
 sudo chown -R assistant:assistant /path/to/assistant-runtime
-sudo -u assistant python -m src.common.config_lifecycle init --env
+sudo -u assistant python -m src.common.config_lifecycle init --all --dry-run
+sudo -u assistant python -m src.common.config_lifecycle init --all
 sudo -u assistant python -m src.common.config_lifecycle check
 ```
+
+`init --all` 只补缺、永不覆盖：缺席的 `.env`（0600）、有模板的覆盖层（含
+`models.local.yaml`）、soul 模板与数据根身份标记一次生成；重复执行幂等。密钥可
+先留空——服务允许空配置启动，`GET /config/setup-status` 会说明缺哪些模型。
+
+### 旧部署不迁移
+
+升级到 0.11.0 不会改变已有部署的路径：
+
+- 仓库里已有 `data/`、`logs/` 或根 `.env` 时，继续使用原有的仓库内位置；不会自动
+  建立平台运行根，也不要求迁移数据。`configs/*.local.yaml` 不再单独作为旧部署判据：
+  应用自身会写覆盖层（如形象激活），只有统一运行根尚不存在时才把它当预置旧配置的
+  兜底；运行根一旦存在，应用写盘不会让路径翻转。
+- 只有在**全新安装**（上述痕迹都不存在）且 `ASSISTANT_PROFILE=dev` 时，才默认使用
+  代码目录外的统一运行根；生产（`prod`）仍必须显式提供
+  `ASSISTANT_RUNTIME_DIR` 或四项路径。
+- 想把旧部署切换到统一运行根，属于人工迁移：停服 → 移动 `data/`、`logs/`、
+  `.env`、`configs/*.local.yaml` → 设置 `ASSISTANT_RUNTIME_DIR` → 启动。未做迁移
+  不影响升级。
+
+## Docker 下的 `.env`
+
+容器有两种等效写法，按需选一种：
+
+1. **仓库根 `.env`（最省事）**：compose 自动读取并用于变量替换，`compose.yaml`
+   再把模型密钥变量传给容器；容器内运行目录固定为 `/runtime`。
+2. **运行卷内 `.env`**：把 `.env` 放到宿主机 `$ASSISTANT_RUNTIME_HOST_DIR/.env`
+   （容器内 `/runtime/.env`），镜像启动时自举读取，配置随运行卷持久化。
+
+两者同时存在时**进程环境变量优先**（compose 传入的仓库根值覆盖运行卷内同名值）。
+不要把真实密钥写进 `models.local.yaml`；模型配置放
+`$ASSISTANT_RUNTIME_HOST_DIR/configs/models.local.yaml`。仓库根 `.env` 只用于本机
+compose 变量替换，不会被打进镜像（`.dockerignore` 已排除）。
 
 `check` 会真实探测 `secrets.local.yaml`、`models.local.yaml` 和 `speech.local.yaml` 的原子写入能力，不要求 `.env` 可写。不要使用 `chmod 777`；如果日志提示 `PermissionError`、`EROFS` 或 `EBUSY`，请检查服务用户、配置目录权限、只读文件系统和挂载方式。容器部署应挂载**整个运行目录**或它的 `configs/` 父目录；`.env` 可单独只读挂载，但 secrets 与覆盖层所在目录必须允许“临时文件 + rename”原子替换。
 

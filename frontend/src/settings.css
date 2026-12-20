@@ -735,6 +735,8 @@
 .mm-purpose-list { display: flex; flex-direction: column; gap: 11px; }
 .mm-purpose { padding: 14px 16px; }
 .mm-purpose.is-hero { border-color: var(--card-hover-border); box-shadow: inset 3px 0 0 var(--accent), var(--card-shadow); }
+/* 对话页「模型未配置」跳转落点：对应用途卡描边高亮（不改变布局） */
+.mm-purpose.is-focus { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .mm-purpose-top { display: flex; align-items: center; gap: 12px; }
 .mm-p-icon {
   width: 40px; height: 40px; flex: none; display: grid; place-items: center;

@@ -14,3 +14,20 @@ class UnknownRoleError(RuntimeError):
     （普通 RuntimeError）原样上抛。继承 RuntimeError，保持“配置装载失败一律是
     RuntimeError”的统一口径。
     """
+
+
+class ModelNotConfiguredError(RuntimeError):
+    """运行所需模型尚未配置（首次安装的合法状态，不是配置损坏）。
+
+    `role` 为缺失的用途（chat / embedding / …），`reason` 是面向用户的短说明
+    （只含角色、渠道、环境变量名，绝不含密钥值）。由未配置占位客户端在真正
+    发起调用时抛出；HTTP 层在入站前就会把它转成 503 `model_not_configured`。
+    """
+
+    def __init__(self, role: str, reason: str = "") -> None:
+        self.role = str(role or "")
+        self.reason = str(reason or "")
+        super().__init__(
+            f"模型未配置（role={self.role or 'unknown'}）："
+            f"{self.reason or '请先在设置中完成模型配置'}"
+        )

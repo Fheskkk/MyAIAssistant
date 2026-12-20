@@ -37,7 +37,16 @@ python -m src.common.config_lifecycle check
 
 **重排（Rerank）配置**：默认开启但需要显式绑定才生效。绑定后还要能解析出协议——`configs/memory.yaml` 的 `retrieval.rerank_protocol`（`cohere` → `{base}/v1/rerank`，`tei` → `{base}/rerank`），或注册表按模型名登记的重排协议（`rerank-*`、`jina-reranker-*`、`bge-reranker-*`、`gte-rerank*` 走 `results` 回包）。协议/路径/鉴权可用 `retrieval.rerank_path`、`rerank_auth`、`rerank_auth_header` 覆盖。未绑定、协议未配置、模型分类不符都**不做重排**（`GET /config/rerank` 的 `state=unconfigured` 并给出原因），不会偷偷改用聊天模型打分，也不会发 `/chat/completions`。
 
-**首次启动前必须绑定 `roles.embedding`**。后端只使用 PostgreSQL/pgvector 检索，没有本地默认 embedding 模型；`embedding` 缺席、渠道悬空或密钥缺失时，后端会拒绝启动（不会静默降级到对话模型）。在 `configs/models.local.yaml` 写差异键即可，例如：
+**首次安装允许空配置启动**。对话模型（`roles.chat`）与向量模型
+（`roles.embedding`）缺失时后端照常启动并完成数据库迁移，不会拒绝启动：
+`GET /config/setup-status` 会逐项说明缺什么，`POST /chat` 返回 503
+`model_not_configured`；缺向量模型时对话可用、知识库与记忆检索降级为关键词检索
+并在状态里标注。补齐配置后无需重启（设置页写入覆盖层后热载），提示即消失。
+完整字段与客户端对接说明见 `docs/design/setup-status.md`。
+
+后端只使用 PostgreSQL/pgvector 检索，没有内置 embedding 模型，所以**要获得完整
+检索能力仍需绑定 `roles.embedding`**。在本机覆盖层 `configs/models.local.yaml`
+写差异键即可，例如：
 
 ```yaml
 config_version: 1
@@ -46,7 +55,13 @@ roles:
   embedding: openai/text-embedding-3-small
 ```
 
-同时在 `.env` 中填写 `OPENAI_API_KEY`。如果使用其他服务商，请把 `providers` 中对应渠道的 `base_url` / `api_key` 与 `roles` 一并写进覆盖层，并设置相应环境变量。可先运行 `python -m src.common.config_lifecycle check` 检查键名和缺失变量。
+同时在 `.env` 中填写 `OPENAI_API_KEY`。如果使用其他服务商，请把 `providers` 中
+对应渠道的 `base_url` / `api_key` 与 `roles` 一并写进覆盖层，并设置相应环境变量。
+可先运行 `python -m src.common.config_lifecycle check` 检查键名和缺失变量。
+
+最小模板见 `configs/models.local.yaml.example`（只保留需要填值的层，不要求全量
+复制 tracked 默认）；`python -m src.common.config_lifecycle init --all` 会在覆盖层
+缺席时创建它（只补缺、永不覆盖）。
 
 后端启动后，桌面端「设置 → 模型设置」提供可视化配置：模型渠道、模型库、用途绑定、向量空间管理与重排开关。更换 embedding 模型后，在新向量空间构建完成进度可查看，并可切换；旧空间归档只读保留。
 
@@ -95,6 +110,37 @@ roles:
 - 头像上传存于 `<数据根>/brand/`（`brand.json` 与 `<名字>-头像.png`），仓库自带的默认头像位于 `configs/brand.example/`。
 - 名称权威记录在 `<数据根>/state/identity_names.json`；改名入口为桌面端设置「外观」页名称卡（`PUT /config/brand/names`），模型不提供改名工具。
 
+## 运行目录与配置初始化
+
+路径解析优先级：`ASSISTANT_RUNTIME_DIR` > 逐项显式变量
+（`ASSISTANT_DATA_DIR` / `ASSISTANT_LOG_DIR` / `ASSISTANT_LOCAL_CONFIG_DIR` /
+`ASSISTANT_ENV_FILE`）> 默认位置。
+
+- **旧部署不迁移**：仓库里已有 `data/`、`logs/` 或根 `.env` 时，继续使用原有的
+  仓库内位置，升级不需要搬数据。`configs/*.local.yaml` 不再单独作为旧部署判据
+  （应用自身会写覆盖层）；只有在统一运行根尚不存在时，才把仓库覆盖层当作预置旧
+  配置的兜底。统一运行根一旦存在，应用新建文件不会让路径在选择间来回翻转。
+- **全新安装（dev）**：上述痕迹都不存在时，默认使用代码目录外的统一运行根：
+  Linux `$XDG_DATA_HOME/MyAIAssistant`（缺省 `~/.local/share/MyAIAssistant`）、
+  macOS `~/Library/Application Support/MyAIAssistant`、Windows
+  `%LOCALAPPDATA%\MyAIAssistant`；数据、配置、日志与 `.env` 都在其中。
+- **开发**：在仓库根建 `.runtime/`（已 gitignore）即自动作为统一运行根，优先级
+  高于平台缺省；也可显式 `ASSISTANT_RUNTIME_DIR=.runtime`。
+- **生产（`ASSISTANT_PROFILE=prod`）**：不猜位置，必须显式设置
+  `ASSISTANT_RUNTIME_DIR` 或四项路径，见[部署与备份](deployment.md#生产运行目录)。
+
+一次生成首次安装所需的全部本地文件（幂等、只补缺、永不覆盖）：
+
+```bash
+python -m src.common.config_lifecycle init --all --dry-run
+python -m src.common.config_lifecycle init --all
+```
+
+`--all` = 缺席的 `.env`（0600，来自 `.env.example`）+ 有模板的覆盖层
+（`models.local.yaml` / `speech.local.yaml` / `image.local.yaml`）+ soul 模板 +
+数据根身份标记。启动进程不会偷偷创建 `.env` 或模型配置；缺什么由
+`init --all` 补齐。
+
 ## 环境变量速查
 
 | 变量 | 作用 |
@@ -108,7 +154,7 @@ roles:
 | `ASSISTANT_HEADLESS` / `ASSISTANT_TERMINAL` | `ASSISTANT_HEADLESS=1` 或 `ASSISTANT_TERMINAL=0` 关闭终端 stdin 感官，systemd/容器/后台运行应设置 |
 | `ASSISTANT_ENABLE_FEISHU` | 设为 `1` 启用飞书渠道 |
 | `ASSISTANT_PROFILE` | 运行身份：`dev`（默认）、`test`、`prod` |
-| `ASSISTANT_RUNTIME_DIR` | 统一运行目录；未单独指定时派生 `.env`、`configs/`、`data/`、`logs/` |
+| `ASSISTANT_RUNTIME_DIR` | 统一运行目录；未单独指定时派生 `.env`、`configs/`、`data/`、`logs/`（新装缺省见上一节，旧部署保持原路径） |
 | `ASSISTANT_POSTGRES_DSN` | PostgreSQL 连接串，默认 `postgresql://assistant:assistant@127.0.0.1:55432/assistant` |
 | `ASSISTANT_POSTGRES_SCHEMA` | PostgreSQL schema，默认 `public` |
 | `OPENAI_API_KEY` / `DASHSCOPE_API_KEY` 等 | 模型厂商密钥引用对应的环境变量，具体以 `configs/models.yaml` 为准 |

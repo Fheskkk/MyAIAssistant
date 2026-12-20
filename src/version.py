@@ -8,7 +8,7 @@ min_android_version 键，空串 = 不限制）。代码声明是缺省值；本
 
 from __future__ import annotations
 
-SERVER_VERSION = "0.10.0"
+SERVER_VERSION = "0.11.0"
 
 # 客户端最低版本（三段式；空串 = 不限制）。只声明不强制：服务端不做拒绝，
 # 由客户端自行比较并提示升级——升级期两端必须保持可连接（向后兼容）。
