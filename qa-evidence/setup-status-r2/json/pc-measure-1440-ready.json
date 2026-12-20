@@ -1,0 +1,64 @@
+{
+  "cmd": "measure",
+  "width": 1440,
+  "tag": "ready",
+  "state": {
+    "hasBanner": false,
+    "bannerClass": "",
+    "bannerRole": null,
+    "headline": "",
+    "rows": [],
+    "unavailable": null,
+    "sendDisabled": true,
+    "blockedHint": null,
+    "inputDisabled": false,
+    "overflowX": false,
+    "scrollWidth": 1440,
+    "innerWidth": 1440,
+    "rects": {
+      "banner": null,
+      "transcript": {
+        "x": 220,
+        "y": 163,
+        "width": 1220,
+        "height": 642,
+        "top": 163,
+        "right": 1440,
+        "bottom": 805,
+        "left": 220
+      },
+      "input": {
+        "x": 240,
+        "y": 849,
+        "width": 944.9375,
+        "height": 43,
+        "top": 849,
+        "right": 1184.9375,
+        "bottom": 892,
+        "left": 240
+      },
+      "send": {
+        "x": 1359.765625,
+        "y": 850.5,
+        "width": 60.234375,
+        "height": 41.5,
+        "top": 850.5,
+        "right": 1420,
+        "bottom": 892,
+        "left": 1359.765625
+      },
+      "composer": {
+        "x": 240,
+        "y": 849,
+        "width": 1180,
+        "height": 43,
+        "top": 849,
+        "right": 1420,
+        "bottom": 892,
+        "left": 240
+      }
+    },
+    "bannerText": "",
+    "secretHint": false
+  }
+}

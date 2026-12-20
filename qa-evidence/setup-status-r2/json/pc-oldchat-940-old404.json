@@ -1,0 +1,70 @@
+{
+  "cmd": "oldchat",
+  "width": 940,
+  "tag": "old404",
+  "state": {
+    "hasBanner": false,
+    "bannerClass": "",
+    "bannerRole": null,
+    "headline": "",
+    "rows": [],
+    "unavailable": "配置状态不可用，聊天不受影响。",
+    "sendDisabled": true,
+    "blockedHint": null,
+    "inputDisabled": false,
+    "overflowX": false,
+    "scrollWidth": 940,
+    "innerWidth": 940,
+    "rects": {
+      "banner": null,
+      "transcript": {
+        "x": 220,
+        "y": 189,
+        "width": 720,
+        "height": 616,
+        "top": 189,
+        "right": 940,
+        "bottom": 805,
+        "left": 220
+      },
+      "input": {
+        "x": 240,
+        "y": 849,
+        "width": 444.9375,
+        "height": 43,
+        "top": 849,
+        "right": 684.9375,
+        "bottom": 892,
+        "left": 240
+      },
+      "send": {
+        "x": 859.765625,
+        "y": 850.5,
+        "width": 60.234375,
+        "height": 41.5,
+        "top": 850.5,
+        "right": 920,
+        "bottom": 892,
+        "left": 859.765625
+      },
+      "composer": {
+        "x": 240,
+        "y": 849,
+        "width": 680,
+        "height": 43,
+        "top": 849,
+        "right": 920,
+        "bottom": 892,
+        "left": 240
+      }
+    },
+    "bannerText": "",
+    "secretHint": false
+  },
+  "chat": {
+    "userBubble": true,
+    "assistantReply": true,
+    "inputCleared": true,
+    "errorBanner": null
+  }
+}

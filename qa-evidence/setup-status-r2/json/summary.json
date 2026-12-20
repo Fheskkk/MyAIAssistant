@@ -1,0 +1,53 @@
+{
+  "round": "r2-retest",
+  "version": {
+    "base": "ce43eb5840fb961fc20b97045506bf79911af6cd",
+    "patch_sha256": "08e6f225bcc03ad6cddc3fee70de166e0dc7d819871393c4269700ff4062c597",
+    "commits": 5,
+    "target_commit": "348e7ac",
+    "target_tree": "8b6980a8b01e48c3dc6863e08ea280a40cf9b451",
+    "applied_tree": "8b6980a8b01e48c3dc6863e08ea280a40cf9b451"
+  },
+  "conclusion": "pass",
+  "p1_fixed": {
+    "default_runtime_root": "运行根 /tmp/qa/xdg-r2/MyAIAssistant（代码目录外）",
+    "avatar_activated": true,
+    "companion_overlay_location": "运行根/configs/companion.local.yaml",
+    "repo_new_data_logs_env": false,
+    "repo_new_local_overlays": false,
+    "hot_bind_status": {"chat": 200, "embedding": 200, "ready_after": true},
+    "after_restart": {"ready": true, "required_missing": [], "providers": ["dashscope", "openai", "qamock"], "chat_http": 202},
+    "init_all_check": {"models_local": "ok", "effective_source": "tracked⊕local"},
+    "evidence": ["json/setup-status-empty.json", "json/setup-status-hot-ready.json", "json/setup-status-after-restart.json", "logs/init-all.txt", "logs/check-after-init.txt"]
+  },
+  "p2_fixed": {
+    "android_both_missing_lines": ["暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。"],
+    "contains_chat_still_works": false,
+    "widths": [360, 320],
+    "evidence": ["shots/mobile-360-empty.png", "shots/mobile-320-empty.png", "json/mobile-measure-360-empty.json", "json/mobile-measure-320-empty.json"]
+  },
+  "tests": {
+    "backend_compileall": "pass",
+    "backend_pytest": {"passed": 1739, "failed": 1, "skipped": 139, "failed_note": "基线 ce43eb5 同样失败，既存环境问题"},
+    "backend_fix_targeted": 25,
+    "pc": {"typecheck": "pass", "files": 65, "tests": 474, "build": "pass"},
+    "android": {"typecheck": "pass", "files": 38, "tests": 240, "build": "pass", "cap_sync": "pass (3 plugins)", "setup_targeted": 18},
+    "gradle": "not_verified_no_jdk_sdk",
+    "tauri_shell": "not_verified"
+  },
+  "regression": {
+    "empty_503": "pass",
+    "hot_reload_collapse": {"pc_ms": 28086, "android_foreground_ms": 502},
+    "pc_scenarios": "pass (1440/1280/940 x empty/embed/ready/old404/ready=null)",
+    "android_scenarios": "pass (360/320)",
+    "once_503": {"pc_requests": 1, "pc_bubbles": 1, "android_requests": 1, "android_bubbles": 1},
+    "pages": "pc 12 routes ok; android 4 tabs/draft/scroll ok"
+  },
+  "p3": [
+    ".env.example 注释仍称 embedding 缺席会拒绝启动",
+    "server.md 新装运行根条目的旧部署判据表述与修复条目冲突",
+    "空配置期灵魂演化周期性 ERROR + 调用栈（日志噪声）",
+    "PC ready=null 静默 / 安卓弱提示（不一致）",
+    "首装提示条同屏 4 行（含可选项）信息量偏大"
+  ]
+}

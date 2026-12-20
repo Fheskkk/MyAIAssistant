@@ -1,0 +1,24 @@
+{
+  "accounting": {
+    "errorBanner": null,
+    "textLength": 268,
+    "hasSummary": true
+  },
+  "search": {
+    "hitCount": 8,
+    "count": "共 8 条结果",
+    "first": "zero2026-12-20 11:49QA mock 回复：已收到「正常发送-320-1797738539916」。正常发送-360-17"
+  },
+  "afterJump": {
+    "hash": "#/?anchor=evt_01a29191-742b-7602-ad64-ccf72a6bdb43",
+    "anchor": "evt_01a29191-742b-7602-ad64-ccf72a6bdb43",
+    "highlighted": 0,
+    "returnLatest": false,
+    "searchClosed": true
+  },
+  "afterReturn": {
+    "hash": "#/?anchor=evt_01a29191-742b-7602-ad64-ccf72a6bdb43",
+    "returnLatest": false
+  },
+  "errors": []
+}

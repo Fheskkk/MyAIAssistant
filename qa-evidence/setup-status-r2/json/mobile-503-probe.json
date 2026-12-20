@@ -1,0 +1,27 @@
+{
+  "totalBubbles": 17,
+  "matchesParent": [
+    {
+      "cls": "bubble failed",
+      "tag": "DIV",
+      "parentCls": "message-body"
+    }
+  ],
+  "hits": [
+    {
+      "idx": 16,
+      "cls": "bubble failed",
+      "text": "503只发一次-1797738570079",
+      "html": "<div class=\"bubble failed\"><span class=\"bubble-text\">503只发一次-1797738570079</span><!--v-if--><!--v-if--></div>"
+    }
+  ],
+  "inputValue": "",
+  "banner": false,
+  "requests": 1,
+  "requestBodies": [
+    {
+      "at": 1797738570399,
+      "body": "{\"session_id\":\"ses_01a29191-a28e-7b17-ba09-dbcc8168b353\",\"text\":\"503只发一次-1797738570079\",\"client_message_id\":\"06a72fc9-bc5b-446e-a8a1-673011470b16\"}"
+    }
+  ]
+}
