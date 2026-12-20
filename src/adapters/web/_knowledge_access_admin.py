@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from src.adapters.web.errors import error_response
 from src.knowledge.access import (
     AccessRevisionConflict,
     AccessUnavailable,
@@ -49,20 +50,20 @@ def register(app, adapter) -> None:
         try:
             payload = await body(request)
         except ValueError:
-            return JSONResponse({"error": "invalid_content"}, status_code=400)
+            return error_response("invalid_content")
 
         ai_access = payload.get("ai_access")
         if not isinstance(ai_access, bool):
-            return JSONResponse({"error": "invalid_content"}, status_code=400)
+            return error_response("invalid_content")
         expected_revision = payload.get("expected_revision")
         if expected_revision is not None and (
             not isinstance(expected_revision, int) or isinstance(expected_revision, bool)
         ):
-            return JSONResponse({"error": "invalid_content"}, status_code=400)
+            return error_response("invalid_content")
 
         access = adapter._library_access
         if access is None:
-            return JSONResponse({"error": "library_access_unavailable"}, status_code=503)
+            return error_response("library_access_unavailable")
 
         try:
             view = await _run(
@@ -70,15 +71,14 @@ def register(app, adapter) -> None:
                 expected_revision=expected_revision, actor="user",
             )
         except UnknownLibrary:
-            return JSONResponse({"error": "unknown_library"}, status_code=404)
+            return error_response("unknown_library")
         except AccessRevisionConflict as exc:
-            return JSONResponse(
-                {"error": "library_access_revision_conflict",
-                 "current_revision": exc.current_revision},
-                status_code=409,
+            return error_response(
+                "library_access_revision_conflict",
+                extra={"current_revision": exc.current_revision},
             )
         except AccessUnavailable:
-            return JSONResponse({"error": "library_access_unavailable"}, status_code=503)
+            return error_response("library_access_unavailable")
         return JSONResponse(view)
 
 

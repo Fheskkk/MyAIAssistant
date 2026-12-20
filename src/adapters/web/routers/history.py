@@ -31,6 +31,7 @@ from src.adapters.web import (
     new_event,
     spool_append,
 )
+from src.adapters.web.errors import error_response
 
 
 # 消息查找（UI2）：limit 缺省 20、上限 50 钳制；q 上限 200 字符（显式 400，不截断猜测）。
@@ -99,34 +100,30 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         limit_value = _GLOBAL_LIMIT_DEFAULT
         if limit is not None:
             if not _LIMIT_DIGITS_RE.fullmatch(limit):
-                return JSONResponse(
-                    {"error": "limit 必须为非负整数"}, status_code=400
-                )
+                return error_response("invalid_parameter", "limit 必须为非负整数")
             limit_value = min(int(limit), _GLOBAL_LIMIT_MAX)
         cursor: tuple[str, str] | None = None
         if before is not None:
             cursor = _parse_history_cursor(before)
             if cursor is None:
-                return JSONResponse(
-                    {"error": "before 非法（须为上页返回的 next_before）"},
-                    status_code=400,
+                return error_response(
+                    "invalid_parameter",
+                    "before 非法（须为上页返回的 next_before）",
                 )
         elif before_ts is not None:
             try:
                 datetime.datetime.fromisoformat(before_ts)
             except ValueError:
-                return JSONResponse(
-                    {"error": "before_ts 非法（须为 ISO 8601 时间戳）"},
-                    status_code=400,
+                return error_response(
+                    "invalid_parameter",
+                    "before_ts 非法（须为 ISO 8601 时间戳）",
                 )
             cursor = (before_ts, before_id if before_id is not None else "")
         scope_sid: str | None = None
         if session_id is not None:
             scope_sid = session_id.strip()
             if not scope_sid:
-                return JSONResponse(
-                    {"error": "session_id 不能为空"}, status_code=400
-                )
+                return error_response("invalid_parameter", "session_id 不能为空")
         messages = web._global_timeline_messages()
         if scope_sid is not None:
             messages = [event for event in messages if event.session_id == scope_sid]
@@ -140,9 +137,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 None,
             )
             if anchor_index is None:
-                return JSONResponse(
-                    {"error": "anchor 不存在（消息可能属于其他会话或已不存在）"},
-                    status_code=404,
+                return error_response(
+                    "not_found",
+                    "anchor 不存在（消息可能属于其他会话或已不存在）",
                 )
             page = messages[anchor_index:anchor_index + limit_value]
             has_more = len(messages) > anchor_index + limit_value
@@ -223,26 +220,21 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         字面注册（精确段优先）。"""
         query = (q or "").strip()
         if not query:
-            return JSONResponse({"error": "q 不能为空"}, status_code=400)
+            return error_response("invalid_parameter", "q 不能为空")
         if len(query) > _SEARCH_QUERY_MAX:
-            return JSONResponse(
-                {"error": f"q 不能超过 {_SEARCH_QUERY_MAX} 个字符"},
-                status_code=400,
+            return error_response(
+                "invalid_parameter", f"q 不能超过 {_SEARCH_QUERY_MAX} 个字符"
             )
         limit_value = _SEARCH_LIMIT_DEFAULT
         if limit is not None:
             if not _LIMIT_DIGITS_RE.fullmatch(limit):
-                return JSONResponse(
-                    {"error": "limit 必须为非负整数"}, status_code=400
-                )
+                return error_response("invalid_parameter", "limit 必须为非负整数")
             limit_value = min(int(limit), _SEARCH_LIMIT_MAX)
         scope_sid: str | None = None
         if session_id is not None:
             scope_sid = session_id.strip()
             if not scope_sid:
-                return JSONResponse(
-                    {"error": "session_id 不能为空"}, status_code=400
-                )
+                return error_response("invalid_parameter", "session_id 不能为空")
         messages = web._global_timeline_messages()
         if scope_sid is not None:
             messages = [event for event in messages if event.session_id == scope_sid]

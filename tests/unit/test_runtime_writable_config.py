@@ -206,5 +206,5 @@ def test_http_write_failure_json_keeps_cors_header(monkeypatch, tmp_path):
     assert response.headers["access-control-allow-origin"] == "http://tauri.localhost"
     body = response.json()
     assert body["code"] == "config_write_failed"
-    assert "secrets.local.yaml" in body["error"]
+    assert "secrets.local.yaml" in body["detail"]
     assert "super-secret-key-must-not-leak" not in response.text

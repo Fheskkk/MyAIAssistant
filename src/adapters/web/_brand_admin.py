@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from src.adapters.web.errors import error_response
 from src.brand.names import (
     NameValidationError,
     NamesRevisionConflict,
@@ -38,7 +39,7 @@ def register(app, adapter):
         try:
             payload = await body(request)
         except ValueError:
-            return JSONResponse({"error": "invalid_content"}, status_code=400)
+            return error_response("invalid_content")
 
         ai_name = payload.get("ai_name") if "ai_name" in payload else None
         user_name = payload.get("user_name") if "user_name" in payload else None
@@ -46,16 +47,16 @@ def register(app, adapter):
         if expected_revision is not None and (
             not isinstance(expected_revision, int) or isinstance(expected_revision, bool)
         ):
-            return JSONResponse({"error": "invalid_content"}, status_code=400)
+            return error_response("invalid_content")
         if ai_name is None and user_name is None:
-            return JSONResponse(
-                {"error": "invalid_name", "field": None, "reason": "empty_request"},
-                status_code=400,
+            return error_response(
+                "invalid_name",
+                extra={"field": None, "reason": "empty_request"},
             )
 
         root = adapter._events_root()
         if root is None:
-            return JSONResponse({"error": "names_unavailable"}, status_code=503)
+            return error_response("names_unavailable")
 
         from src.brand.names import write_names
 
@@ -63,17 +64,17 @@ def register(app, adapter):
             names = await _run(write_names, root, ai_name=ai_name, user_name=user_name,
                                 expected_revision=expected_revision, actor="user")
         except NameValidationError as exc:
-            return JSONResponse(
-                {"error": "invalid_name", "field": exc.field, "reason": exc.reason},
-                status_code=400,
+            return error_response(
+                "invalid_name",
+                extra={"field": exc.field, "reason": exc.reason},
             )
         except NamesRevisionConflict as exc:
-            return JSONResponse(
-                {"error": "names_revision_conflict", "current_revision": exc.current_revision},
-                status_code=409,
+            return error_response(
+                "names_revision_conflict",
+                extra={"current_revision": exc.current_revision},
             )
         except NamesUnavailable:
-            return JSONResponse({"error": "names_unavailable"}, status_code=503)
+            return error_response("names_unavailable")
 
         # 名字落定后刷新 brand.json：头像随新名字搬运（BrandStore.ensure）。
         store = adapter._brand_store

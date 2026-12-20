@@ -177,8 +177,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"0\r\n\r\n")
 
     def _send_bad_gateway(self) -> None:
-        """上游不可达：回结构化 502（不暴露上游地址与异常细节）。"""
-        body = b'{"error":"bad_gateway"}'
+        """上游不可达：回结构化 502（不暴露上游地址与异常细节）。
+
+        body 与后端统一错误信封同形：``error`` 稳定码 + ``detail`` 中文提示
+        （代理不 import 服务端 errors 注册表，保持轻量独立）。
+        """
+        body = (
+            '{"error":"bad_gateway","detail":"上游服务不可达"}'
+        ).encode("utf-8")
         try:
             self.send_response_only(502, "Bad Gateway")
             self.send_header("Content-Type", "application/json")

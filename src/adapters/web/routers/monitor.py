@@ -24,6 +24,7 @@ from src.adapters.web import (
     _TASK_MONITOR_LIMIT_MAX,
     _monitor,
 )
+from src.adapters.web.errors import error_response
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
@@ -44,7 +45,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         elif _LIMIT_DIGITS_RE.fullmatch(days):
             n = min(int(days), _monitor.EVENTSTREAM_DAYS_MAX)
         else:
-            return JSONResponse({"error": "days 必须为非负整数"}, status_code=400)
+            return error_response("invalid_parameter", "days 必须为非负整数")
         return await web._monitor_response(_monitor.eventstream, n)
 
     @app.get("/monitor/projections")
@@ -76,7 +77,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         elif _LIMIT_DIGITS_RE.fullmatch(limit):
             n = min(int(limit), _TASK_MONITOR_LIMIT_MAX)
         else:
-            return JSONResponse({"error": "limit 必须为非负整数"}, status_code=400)
+            return error_response("invalid_parameter", "limit 必须为非负整数")
         return await web._monitor_response(_monitor.tasks, web._events_root(), n)
 
     @app.get("/monitor/llm")
@@ -84,7 +85,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """GET /monitor/llm：llm_calls.jsonl 遥测窗口聚合
         （window ∈ 24h|7d，其余 400）。"""
         if window not in _monitor.LLM_WINDOWS:
-            return JSONResponse({"error": "window 仅支持 24h / 7d"}, status_code=400)
+            return error_response("invalid_parameter", "window 仅支持 24h / 7d")
         return await web._monitor_response(
             _monitor.llm, web._monitor_log_root(), window, web._monitor_now())
 
@@ -105,5 +106,5 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         elif _LIMIT_DIGITS_RE.fullmatch(limit):
             n = min(int(limit), _SPEECH_MONITOR_LIMIT_MAX)
         else:
-            return JSONResponse({"error": "limit 必须为非负整数"}, status_code=400)
+            return error_response("invalid_parameter", "limit 必须为非负整数")
         return await web._monitor_response(_monitor.speech, web._monitor_log_root(), n)

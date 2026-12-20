@@ -16,6 +16,8 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from src.adapters.web.errors import bridge_response, error_response
+
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册MCP 服务管理端点族。"""
@@ -29,9 +31,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         （端点缺席面，前端 placeholder-hint 承接，不伪造数据）。"""
         bridge = web._mcp
         if bridge is None:
-            return JSONResponse(
-                {"error": "MCP 桥未装配（/mcp 端点族缺席）"}, status_code=503
-            )
+            return error_response(
+                "mcp_disabled", "MCP 桥未装配（/mcp 端点族缺席）")
         return JSONResponse({"servers": bridge.view_servers()})
 
     @app.post("/mcp/servers")
@@ -41,13 +42,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         mcp.local.yaml 覆盖层（tracked 永不改写）；成功后尾随 reload。"""
         bridge = web._mcp
         if bridge is None:
-            return JSONResponse(
-                {"error": "MCP 桥未装配（/mcp 端点族缺席）"}, status_code=503
-            )
+            return error_response(
+                "mcp_disabled", "MCP 桥未装配（/mcp 端点族缺席）")
         status, body = bridge.add_server(dict(payload or {}))
         if status < 400:
             await web._mcp_tail_reload(bridge)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.put("/mcp/servers/{name}")
     async def mcp_update_server(name: str, payload: dict | None = None) -> JSONResponse:
@@ -55,13 +55,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         （tracked 声明以 local 同名条目覆盖表达）；成功后尾随 reload。"""
         bridge = web._mcp
         if bridge is None:
-            return JSONResponse(
-                {"error": "MCP 桥未装配（/mcp 端点族缺席）"}, status_code=503
-            )
+            return error_response(
+                "mcp_disabled", "MCP 桥未装配（/mcp 端点族缺席）")
         status, body = bridge.update_server(name, dict(payload or {}))
         if status < 400:
             await web._mcp_tail_reload(bridge)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.delete("/mcp/servers/{name}")
     async def mcp_delete_server(name: str) -> JSONResponse:
@@ -70,13 +69,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         成功后尾随 reload。"""
         bridge = web._mcp
         if bridge is None:
-            return JSONResponse(
-                {"error": "MCP 桥未装配（/mcp 端点族缺席）"}, status_code=503
-            )
+            return error_response(
+                "mcp_disabled", "MCP 桥未装配（/mcp 端点族缺席）")
         status, body = bridge.delete_server(name)
         if status < 400:
             await web._mcp_tail_reload(bridge)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.post("/mcp/reload")
     async def mcp_reload() -> JSONResponse:
@@ -85,13 +83,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         对话轮下一轮即见）。失败 500 带说明（不炸进程——启动绿哲学同款）。"""
         bridge = web._mcp
         if bridge is None:
-            return JSONResponse(
-                {"error": "MCP 桥未装配（/mcp 端点族缺席）"}, status_code=503
-            )
+            return error_response(
+                "mcp_disabled", "MCP 桥未装配（/mcp 端点族缺席）")
         try:
             specs = await bridge.reload()
         except Exception as exc:  # noqa: BLE001 — 重扫失败带说明（不炸 5xx 之外面）
-            return JSONResponse(
-                {"ok": False, "error": f"MCP 重扫失败：{exc}"}, status_code=500
-            )
+            return error_response("internal_error", f"MCP 重扫失败：{exc}", status=500)
         return JSONResponse({"ok": True, "tool_count": len(specs)})

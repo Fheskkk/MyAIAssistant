@@ -208,7 +208,9 @@ def test_a_malformed_revision_in_the_record_is_unavailable_over_http_and_the_fil
     assert all(row["ai_access"] is False for row in body["libraries"])
     for response in (put, put_with_revision):
         assert response.status_code == 503
-        assert response.json() == {"error": "library_access_unavailable"}
+        body = response.json()
+        assert body["error"] == "library_access_unavailable"
+        assert body["detail"]
     assert record.read_bytes() == raw
 
 

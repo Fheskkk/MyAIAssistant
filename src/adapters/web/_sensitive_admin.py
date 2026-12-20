@@ -22,6 +22,8 @@ import asyncio
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from src.adapters.web.errors import error_response
+
 # 控制面抛出的 ValueError 短码 → 默认 HTTP 状态；不在表内的 ValueError 视为内部故障，
 # 不把异常文本回给调用方。
 _REJECTIONS = {
@@ -38,8 +40,8 @@ _REJECTIONS = {
 def _reject(exc: ValueError, *, status: int | None = None) -> JSONResponse:
     code = str(exc)
     if code not in _REJECTIONS:
-        return JSONResponse({'error': 'state_unreadable'}, status_code=503)
-    return JSONResponse({'error': code}, status_code=status or _REJECTIONS[code])
+        return error_response('state_unreadable')
+    return error_response(code, status=status or _REJECTIONS[code])
 
 
 def register(app, adapter):
@@ -57,86 +59,86 @@ def register(app, adapter):
     async def preview(request: Request):
         runner = service()
         if runner is None:
-            return JSONResponse({'error': 'sensitive_unavailable'}, status_code=503)
+            return error_response('sensitive_unavailable')
         body = await payload(request)
         try:
             return JSONResponse(await asyncio.to_thread(runner.preview, body.get('scope') or body))
         except ValueError as exc:
             return _reject(exc)
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     @app.post('/memory/sensitive/requests')
     async def submit(request: Request):
         runner = service()
         if runner is None:
-            return JSONResponse({'error': 'sensitive_unavailable'}, status_code=503)
+            return error_response('sensitive_unavailable')
         body = await payload(request)
         try:
             return JSONResponse(await asyncio.to_thread(runner.submit, body))
         except ValueError as exc:
             return _reject(exc)
         except BlockingIOError:
-            return JSONResponse({'error': 'barrier_busy'}, status_code=503)
+            return error_response('barrier_busy')
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     @app.get('/memory/sensitive/requests/{request_id}')
     async def status(request_id: str):
         runner = service()
         if runner is None:
-            return JSONResponse({'error': 'sensitive_unavailable'}, status_code=503)
+            return error_response('sensitive_unavailable')
         try:
             result = await asyncio.to_thread(runner.status, request_id)
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
         if result is None:
-            return JSONResponse({'error': 'not_found'}, status_code=404)
+            return error_response('not_found')
         return JSONResponse(result)
 
     @app.post('/memory/sensitive/requests/{request_id}/retry')
     async def retry(request_id: str):
         runner = service()
         if runner is None:
-            return JSONResponse({'error': 'sensitive_unavailable'}, status_code=503)
+            return error_response('sensitive_unavailable')
         try:
             return JSONResponse(await asyncio.to_thread(runner.retry, request_id))
         except KeyError:
-            return JSONResponse({'error': 'not_found'}, status_code=404)
+            return error_response('not_found')
         except ValueError as exc:
             return _reject(exc, status=409)  # 账本里记录的范围无法重新定位 = 与请求现状冲突
         except BlockingIOError:
-            return JSONResponse({'error': 'barrier_busy'}, status_code=503)
+            return error_response('barrier_busy')
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     @app.post('/memory/sensitive/requests/{request_id}/undo')
     async def undo(request_id: str):
         runner = service()
         if runner is None:
-            return JSONResponse({'error': 'sensitive_unavailable'}, status_code=503)
+            return error_response('sensitive_unavailable')
         try:
             return JSONResponse(await asyncio.to_thread(runner.undo, request_id))
         except KeyError:
-            return JSONResponse({'error': 'not_found'}, status_code=404)
+            return error_response('not_found')
         except ValueError as exc:
             return _reject(exc)
         except BlockingIOError:
-            return JSONResponse({'error': 'barrier_busy'}, status_code=503)
+            return error_response('barrier_busy')
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     @app.get('/memory/sensitive/assets')
     async def assets():
         runner = getattr(adapter, 'sensitive_assets_source', None)
         if runner is None:
-            return JSONResponse({'error': 'sensitive_unavailable'}, status_code=503)
+            return error_response('sensitive_unavailable')
         try:
             return JSONResponse({'items': await asyncio.to_thread(runner)})
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     @app.post('/memory/sensitive/erase')
     async def erase(request: Request):
         # 受控物理擦除未启用：如实拒绝，绝不伪造彻底删除完成
-        return JSONResponse({'error': 'hard_delete_unavailable'}, status_code=409)
+        return error_response('hard_delete_unavailable')

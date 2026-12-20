@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import http.client
 import importlib.util
+import json
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -267,4 +268,7 @@ def test_upstream_failure_returns_structured_502(wired, monkeypatch):
 
     assert status == 502
     assert headers["Content-Type"] == "application/json"
-    assert body == b'{"error":"bad_gateway"}'
+    # 与后端统一错误信封同形：稳定码 + 中文提示
+    payload = json.loads(body)
+    assert payload["error"] == "bad_gateway"
+    assert payload["detail"]

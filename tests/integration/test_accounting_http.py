@@ -87,7 +87,7 @@ def test_category_crud_and_delete_fallback(client):
 def test_invalid_inputs_and_missing_resources_are_4xx(client):
     bad = client.post("/accounting/transactions", json=payload(amount="0"))
     assert bad.status_code == 400
-    assert "金额" in bad.json()["error"]
+    assert "金额" in bad.json()["detail"]
     wrong_type = client.post("/accounting/transactions", json=payload(
         category_id="cat-income-main-salary"))
     assert wrong_type.status_code == 400

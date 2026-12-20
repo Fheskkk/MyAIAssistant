@@ -102,7 +102,9 @@ def test_probe_route_maps_success_failure_and_errors(tmp_path, monkeypatch):
                  "/memory/embedding/spaces/sp_1/probe"):
         response = client.post(path)
         assert response.status_code == 503
-        assert response.json() == {"error": "embedding_spaces_unavailable"}
+        body = response.json()
+        assert body["error"] == "embedding_spaces_unavailable"
+        assert body["detail"]
 
     seen: list[str] = []
 
@@ -196,7 +198,8 @@ def test_sensitive_endpoints_stay_internal_without_inventing_deletion(tmp_path, 
     # 物理擦除未启用：始终 409，不冒充已彻底删除
     erase = client.post("/memory/sensitive/erase", json={})
     assert erase.status_code == 409
-    assert erase.json() == {"error": "hard_delete_unavailable"}
+    body = erase.json()
+    assert body["error"] == "hard_delete_unavailable" and body["detail"]
 
     # 内部面保留：没有改路径，也没有新增用户入口
     paths = client.app.openapi()["paths"]

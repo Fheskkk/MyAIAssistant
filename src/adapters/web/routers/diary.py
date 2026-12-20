@@ -21,6 +21,7 @@ from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 
 from src.adapters.web import _MAX_UPLOAD_BYTES
+from src.adapters.web.errors import error_response
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
@@ -31,8 +32,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     if diary is not None:
         from src.diary.service import DiaryError
 
-        def _diary_error_status(exc: Exception) -> int:
-            return 400 if isinstance(exc, DiaryError) else 503
+        def _diary_error(exc: Exception) -> JSONResponse:
+            """日记异常 → 统一错误信封（400 业务参数 / 503 其余）。"""
+            if isinstance(exc, DiaryError):
+                return error_response("invalid_parameter", str(exc))
+            return error_response("unavailable", str(exc).strip() or None)
 
         @app.get("/diary")
         async def diary_list() -> JSONResponse:
@@ -40,8 +44,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 items = await asyncio.to_thread(diary.list_all)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("日记列表读取失败：{}", exc.__class__.__name__)
-                return JSONResponse({"error": f"日记读取失败：{exc.__class__.__name__}"},
-                                    status_code=503)
+                return error_response(
+                    "unavailable", f"日记读取失败：{exc.__class__.__name__}")
             return JSONResponse({"entries": items, "count": len(items)})
 
         @app.get("/diary/calendar")
@@ -49,7 +53,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             try:
                 result = await asyncio.to_thread(diary.calendar, start, end)
             except Exception as exc:  # noqa: BLE001
-                return JSONResponse({"error": str(exc)}, status_code=_diary_error_status(exc))
+                return _diary_error(exc)
             return JSONResponse(result)
 
         @app.get("/diary/{day}")
@@ -57,18 +61,19 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             try:
                 result = await asyncio.to_thread(diary.read, day)
             except Exception as exc:  # noqa: BLE001
-                return JSONResponse({"error": str(exc)}, status_code=_diary_error_status(exc))
+                return _diary_error(exc)
             return JSONResponse(result)
 
         @app.put("/diary/{day}")
         async def diary_save(day: str, payload: dict) -> JSONResponse:
             markdown = (payload or {}).get("markdown")
             if not isinstance(markdown, str):
-                return JSONResponse({"error": "缺 markdown 字段（字符串正文）"}, status_code=400)
+                return error_response(
+                    "invalid_parameter", "缺 markdown 字段（字符串正文）")
             try:
                 result = await asyncio.to_thread(diary.save, day, markdown)
             except Exception as exc:  # noqa: BLE001
-                return JSONResponse({"error": str(exc)}, status_code=_diary_error_status(exc))
+                return _diary_error(exc)
             return JSONResponse(result)
 
         @app.post("/diary/import")
@@ -77,17 +82,19 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             date: str | None = Form(default=None),
         ) -> JSONResponse:
             if file is None:
-                return JSONResponse({"error": "multipart 缺 file 字段"}, status_code=400)
+                return error_response("missing_file", "multipart 缺 file 字段")
             content = await file.read(_MAX_UPLOAD_BYTES + 1)
             if len(content) > _MAX_UPLOAD_BYTES:
-                return JSONResponse({"error": "文件超过上传上限 20MB"}, status_code=413)
+                return error_response(
+                    "file_too_large", "文件超过上传上限 20MB")
             try:
                 text = content.decode("utf-8")
             except UnicodeDecodeError:
-                return JSONResponse({"error": "导入文件必须是 UTF-8 文本（Markdown）"}, status_code=400)
+                return error_response(
+                    "invalid_parameter", "导入文件必须是 UTF-8 文本（Markdown）")
             try:
                 result = await asyncio.to_thread(
                     diary.import_entry, str(file.filename or ""), text, day=date or None)
             except Exception as exc:  # noqa: BLE001
-                return JSONResponse({"error": str(exc)}, status_code=_diary_error_status(exc))
+                return _diary_error(exc)
             return JSONResponse(result, status_code=201)

@@ -102,5 +102,5 @@ def test_diary_import_and_errors(tmp_path):
         files={"file": ("2026-09.md", "# 月度合订".encode("utf-8"), "text/markdown")},
     )
     assert monthly.status_code == 400
-    assert "YYYY-MM-DD" in monthly.json()["error"]
+    assert "YYYY-MM-DD" in monthly.json()["detail"]
     assert not (tmp_path / "diary" / "2026-09.md").exists()

@@ -21,6 +21,7 @@ from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 from src.adapters.web import _MAX_UPLOAD_BYTES
+from src.adapters.web.errors import error_response
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
@@ -31,12 +32,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         from src.accounting import AccountingError, AccountingNotFound
 
         def _accounting_error(exc: Exception) -> JSONResponse:
-            status = 404 if isinstance(exc, AccountingNotFound) else (
-                400 if isinstance(exc, AccountingError) else 503)
-            if status == 503:
-                logger.warning("账本服务内部错误：{}", exc.__class__.__name__)
-            return JSONResponse({"error": str(exc) if status != 503 else
-                                 "账本服务暂时不可用"}, status_code=status)
+            """账本异常 → 统一错误信封（404 不存在 / 400 参数 / 503 内部）。"""
+            if isinstance(exc, AccountingNotFound):
+                return error_response("not_found", str(exc))
+            if isinstance(exc, AccountingError):
+                return error_response("invalid_parameter", str(exc))
+            logger.warning("账本服务内部错误：{}", exc.__class__.__name__)
+            return error_response("unavailable", "账本服务暂时不可用")
 
         @app.get("/accounting/categories")
         async def accounting_categories(type: str | None = None,
@@ -100,8 +102,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         async def accounting_template(format: str = "csv") -> Response:
             fmt = str(format or "csv").lower()
             if fmt not in ("csv", "xlsx"):
-                return JSONResponse({"error": "format 必须是 csv 或 xlsx"},
-                                    status_code=400)
+                return error_response(
+                    "invalid_parameter", "format 必须是 csv 或 xlsx")
             if fmt == "xlsx":
                 from src.accounting.xlsx import write_xlsx_template
                 content = await asyncio.to_thread(write_xlsx_template)
@@ -167,7 +169,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             except Exception as exc:  # noqa: BLE001
                 return _accounting_error(exc)
             if not deleted:
-                return JSONResponse({"error": "账目不存在或已删除"}, status_code=404)
+                return error_response("not_found", "账目不存在或已删除")
             return JSONResponse({"deleted": True, "id": txn_id, "status": "ok"})
 
         @app.get("/accounting/stats")
@@ -189,10 +191,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             file: UploadFile | None = File(default=None),
         ) -> JSONResponse:
             if file is None:
-                return JSONResponse({"error": "multipart 缺 file 字段"}, status_code=400)
+                return error_response("missing_file", "multipart 缺 file 字段")
             content = await file.read(_MAX_UPLOAD_BYTES + 1)
             if len(content) > _MAX_UPLOAD_BYTES:
-                return JSONResponse({"error": "文件超过上传上限 20MB"}, status_code=413)
+                return error_response(
+                    "file_too_large", "文件超过上传上限 20MB")
             try:
                 result = await asyncio.to_thread(
                     accounting.import_file, content, filename=str(file.filename or ""))

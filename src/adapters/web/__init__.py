@@ -1310,13 +1310,23 @@ class WebAdapter:
         # 显式 ASSISTANT_WEB_DOCS=1 打开，且打开后仍走 token 认证闸
         # （_API_FIRST_SEGMENTS 已含三条路径，不再享受静态面免鉴权）。
         docs_enabled = _load_docs_enabled_env()
+        from src.adapters.web.openapi_contract import API_TITLE
+
         self._app = FastAPI(
-            title="assistant",
+            title=API_TITLE,
             version=SERVER_VERSION,
             docs_url="/docs" if docs_enabled else None,
             redoc_url="/redoc" if docs_enabled else None,
             openapi_url="/openapi.json" if docs_enabled else None,
         )
+        # 错误契约（P1-1/P1-5）：全局异常/校验 handler 与路由返回值共用
+        # errors.py 的同一信封；OpenAPI 元信息在 schema 惰性生成时统一装饰
+        # （P1-2，运行时文档面仍默认关闭）。
+        from src.adapters.web.errors import install_error_handlers
+        from src.adapters.web.openapi_contract import install_openapi_contract
+
+        install_error_handlers(self._app)
+        install_openapi_contract(self._app)
         #  静态托管面：env 缺省自装载（装配根 static_dir setter 注入覆盖——
         # 缺省不挂载：服务端只提供 API，需要托管网页时显式设置目录）
         self._static_dir: str | None = None
@@ -1401,14 +1411,18 @@ class WebAdapter:
             host = getattr(client, "host", "") if client is not None else ""
             if _is_loopback(host):
                 return None
-            return JSONResponse({"error": "token_not_configured"}, status_code=503)
+            from src.adapters.web.errors import error_response
+
+            return error_response("token_not_configured")
         header = request.headers.get("Authorization", "")
         scheme, _, value = str(header).partition(" ")
         if value and scheme.lower() == "bearer" and _token_matches(value, token):
             return None
         if self._asset_query_token_ok(request, token):
             return None
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from src.adapters.web.errors import error_response
+
+        return error_response("unauthorized")
 
     @staticmethod
     def _asset_query_token_ok(request, token: str) -> bool:
@@ -1570,25 +1584,27 @@ class WebAdapter:
 
     def _serve_static(self, full_path: str, accept: str = "text/html") -> Response:
         """静态面响应构造（SPA fallback 重写中间件与单测直驱共用）：
-        未挂载 → 逐字节等价现状（{"detail":"Not Found"} 404 JSON）；文件命中
-        → 直返；缺席且首段 API 前缀形态（精确/拼写错误）→ 404 JSON 不回
-        HTML；缺席且非 API 前缀 → 仅当请求接受 text/html（浏览器导航）回
-        index.html（SPA 深链兜底）；资源请求（fetch/img/script，Accept 不含
-        text/html）→ 404 JSON——防止缺失的 .json/.js/.png 被 SPA 回退伪装成
-        200 HTML（线上头像/模型因此静默坏掉）；index.html 亦缺席（运行期
-        dist 删除）→ 退化 404。"""
+        未挂载 → 统一 404 错误信封（errors.error_response，不再输出
+        FastAPI 默认 detail 体）；文件命中 → 直返；缺席且首段 API 前缀形态
+        （精确/拼写错误）→ 404 JSON 不回 HTML；缺席且非 API 前缀 → 仅当请求
+        接受 text/html（浏览器导航）回 index.html（SPA 深链兜底）；资源请求
+        （fetch/img/script，Accept 不含 text/html）→ 404 JSON——防止缺失的
+        .json/.js/.png 被 SPA 回退伪装成 200 HTML（线上头像/模型因此静默坏
+        掉）；index.html 亦缺席（运行期 dist 删除）→ 退化 404。"""
         rel = str(full_path or "").lstrip("/")
         response = self._static_file_response(rel) if rel else None
         if response is not None:
             return response
+        from src.adapters.web.errors import error_response
+
         if rel and _is_api_like_path(rel):
-            return JSONResponse({"detail": "Not Found"}, status_code=404)
+            return error_response("not_found")
         if "text/html" not in (accept or "").lower():
-            return JSONResponse({"detail": "Not Found"}, status_code=404)
+            return error_response("not_found")
         index = self._static_file_response("index.html")
         if index is not None:
             return index
-        return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return error_response("not_found")
 
     def _static_exempts_auth(self, request) -> bool:
         """静态面认证豁免判据（页面/资产非敏感，敏感面全在 API/WS）：
@@ -1828,7 +1844,9 @@ class WebAdapter:
             body = await asyncio.to_thread(fn, *args)
         except Exception as exc:  # noqa: BLE001 — 观测面故障不得拖垮服务
             logger.warning("/monitor 聚合失败（{}）：{!r}", getattr(fn, "__name__", fn), exc)
-            return JSONResponse({"error": "monitor_unavailable"}, status_code=503)
+            from src.adapters.web.errors import error_response
+
+            return error_response("monitor_unavailable")
         return JSONResponse(body)
 
     def _monitor_now(self) -> datetime.datetime:
@@ -2390,17 +2408,17 @@ class WebAdapter:
         护栏命中只在 caption 头部加既有警告行，不阻断。差异只有一处：失败码用
         A9a 契约里的 `vision_unavailable` / `caption_empty`（图库端点族统一错误码）。
         """
+        from src.adapters.web.errors import error_response
+
         if sniffed is None:
-            return None, JSONResponse(
-                {"error": "unsupported_media_type",
-                 "detail": "文件内容不是可识别的图片（png/jpeg/webp/gif）"},
-                status_code=415,
+            return None, error_response(
+                "unsupported_media_type",
+                "文件内容不是可识别的图片（png/jpeg/webp/gif）",
             )
         if self._vision_client is None:
-            return None, JSONResponse(
-                {"error": "vision_unavailable",
-                 "detail": "图库图片入库未装配 vision 角色（图片检索依赖画面描述）"},
-                status_code=503,
+            return None, error_response(
+                "vision_unavailable",
+                "图库图片入库未装配 vision 角色（图片检索依赖画面描述）",
             )
         try:
             caption = await asyncio.wait_for(
@@ -2411,17 +2429,13 @@ class WebAdapter:
             )
         except Exception as exc:  # noqa: BLE001 — caption 失败 = 拒绝入库（零残留）
             logger.warning("图库 caption 转写失败，拒绝入库：{!r}", exc)
-            return None, JSONResponse(
-                {"error": "caption_empty",
-                 "detail": f"画面描述转写失败（{exc.__class__.__name__}），请重试"},
-                status_code=422,
+            return None, error_response(
+                "caption_empty",
+                f"画面描述转写失败（{exc.__class__.__name__}），请重试",
             )
         if not _effective_text(caption):
             logger.warning("图库 caption 空白/纯标点，拒绝入库")
-            return None, JSONResponse(
-                {"error": "caption_empty", "detail": "画面描述为空，无法检索"},
-                status_code=422,
-            )
+            return None, error_response("caption_empty", "画面描述为空，无法检索")
         text = str(caption).strip()
         if await self._caption_guard_flag(text):
             from src.common.guardmark import _GUARD_WARNING_MARK
@@ -2442,23 +2456,24 @@ class WebAdapter:
         ingest 的 extra_metadata 加法键：资产引用 ast_id + 来源 ingest_source=
         kb_image + 尺寸 width/height（尽力解析）/bytes）。检索管道与 /assets
         读面零改动。"""
+        from src.adapters.web.errors import error_response
+
         if sniffed is None:
-            return JSONResponse(
-                {"error": "文件内容不是可识别的图片（png/jpeg/webp/gif）"},
-                status_code=415,
+            return error_response(
+                "unsupported_media",
+                "文件内容不是可识别的图片（png/jpeg/webp/gif）",
             )
         if len(content) > _MAX_IMAGE_BYTES:
-            return JSONResponse({"error": "图片超过上传上限 10MB"}, status_code=413)
+            return error_response("file_too_large", "图片超过上传上限 10MB")
         if self._vision_client is None:
-            return JSONResponse(
-                {"error": "知识库图片入库未装配：vision 角色缺席"
-                          "（图片资料 caption 转写不可用，请绑定 vision 角色）"},
-                status_code=503,
+            return error_response(
+                "vision_unavailable",
+                "知识库图片入库未装配：vision 角色缺席"
+                "（图片资料 caption 转写不可用，请绑定 vision 角色）",
             )
         if self._asset_store is None:
-            return JSONResponse(
-                {"error": "资产存储未装配（/files 图片资料功能缺席）"}, status_code=503
-            )
+            return error_response(
+                "asset_store_missing", "资产存储未装配（/files 图片资料功能缺席）")
         try:
             caption = await asyncio.wait_for(
                 asyncio.to_thread(self._vision_client.transcribe, content,
@@ -2470,17 +2485,17 @@ class WebAdapter:
             logger.bind(session_id=session_id or None).warning(
                 "知识库图片 caption 转写失败，拒绝入库（零残留，重传即可）：{!r}", exc,
             )
-            return JSONResponse(
-                {"error": f"图片资料入库失败：vision caption 转写失败（{exc!r}）"},
-                status_code=400,
+            return error_response(
+                "invalid_content",
+                f"图片资料入库失败：vision caption 转写失败（{exc!r}）",
             )
         if not _effective_text(caption):
             logger.bind(session_id=session_id or None).warning(
                 "知识库图片 caption 空白/纯标点，拒绝入库（零残留，重传即可）"
             )
-            return JSONResponse(
-                {"error": "图片资料入库失败：vision caption 转写结果空白"},
-                status_code=400,
+            return error_response(
+                "invalid_content",
+                "图片资料入库失败：vision caption 转写结果空白",
             )
         caption = str(caption).strip()
         if await self._caption_guard_flag(caption):
@@ -2511,9 +2526,7 @@ class WebAdapter:
             logger.bind(session_id=session_id or None).warning(
                 "图片资料入库失败（{}）：{}", filename, exc,
             )
-            return JSONResponse(
-                {"error": f"图片资料入库失败：{exc}"}, status_code=400
-            )
+            return error_response("invalid_content", f"图片资料入库失败：{exc}")
         logger.bind(session_id=session_id or None).info(
             "web 图片资料入库：{}（{} bytes → {}，caption {} chars，ast={}）",
             filename, len(content), sniffed, len(caption), ast_id,

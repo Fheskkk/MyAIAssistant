@@ -17,7 +17,6 @@ from __future__ import annotations
 from loguru import logger
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 
 from src.adapters.web import (
     _CLIENT_PLATFORM_HEADER,
@@ -27,6 +26,7 @@ from src.adapters.web import (
     _is_loopback,
     _sanitize_client_header,
 )
+from src.adapters.web.errors import error_response
 
 
 def register_middleware(app: FastAPI, web: "WebAdapter") -> None:
@@ -45,7 +45,7 @@ def register_middleware(app: FastAPI, web: "WebAdapter") -> None:
             host = getattr(client, "host", "") if client is not None else ""
             if _is_loopback(host):
                 return await call_next(request)
-            return JSONResponse({"detail": "Not Found"}, status_code=404)
+            return error_response("not_found")
         if web._static_exempts_auth(request):
             return await call_next(request)
         rejected = web._check_http_auth(request)
