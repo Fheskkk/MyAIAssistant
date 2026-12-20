@@ -123,6 +123,37 @@ describe('对话页「模型未配置」只读提示', () => {
     expect(chat.outbox).toEqual([])
   })
 
+  it('缺对话 + 向量两个模型：只显示无法发送，不出现“聊天仍可正常使用”', async () => {
+    const item = (role: string, label: string) => ({
+      role,
+      label,
+      required: true,
+      optional: false,
+      state: 'missing',
+      code: 'not_configured',
+      reason: '',
+      provider: '',
+      model: '',
+      fix: '',
+    })
+    Object.assign(setup, {
+      status: 'missing',
+      ready: false,
+      requiredMissing: ['chat', 'embedding'],
+      missing: [item('chat', '对话模型'), item('embedding', '向量模型')],
+    })
+
+    const host = mount()
+    await flush()
+
+    const banner = host.querySelector('[data-testid="setup-banner"]') as HTMLElement
+    expect(banner.textContent).toContain('服务端还缺对话模型和向量模型，请在电脑端配置')
+    expect(banner.textContent).toContain('暂时无法发送消息')
+    expect(banner.textContent).not.toContain('聊天仍可正常使用')
+    expect(banner.textContent).not.toContain('记忆/知识库暂不可用')
+    expect((host.querySelector('.send-btn') as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('只缺向量模型：聊天可发送，提示记忆/知识库暂不可用', async () => {
     Object.assign(setup, {
       status: 'missing',

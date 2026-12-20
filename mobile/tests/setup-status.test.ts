@@ -59,7 +59,7 @@ beforeEach(() => {
 })
 
 describe('模型配置状态：缺项与提示', () => {
-  it('缺对话模型和向量模型：醒目阻塞提示，禁用发送', async () => {
+  it('缺对话模型和向量模型：只说明无法发送，不再出现“聊天仍可正常使用”', async () => {
     mocks.getSetupStatus.mockResolvedValue(payload({
       required_missing: ['chat', 'embedding'],
       missing: [missingItem('chat'), missingItem('embedding')],
@@ -74,7 +74,9 @@ describe('模型配置状态：缺项与提示', () => {
     expect(notice?.tone).toBe('block')
     expect(notice?.title).toBe('服务端还缺对话模型和向量模型，请在电脑端配置')
     expect(notice?.lines.join('')).toContain('暂时无法发送消息')
-    expect(notice?.lines.join('')).toContain('记忆/知识库暂不可用')
+    // 同一屏只给一个结论：缺对话模型时不得同时说聊天可用
+    expect(notice?.lines.join('')).not.toContain('聊天仍可正常使用')
+    expect(notice?.lines.join('')).not.toContain('记忆/知识库暂不可用')
     store.resetSetup()
   })
 
@@ -92,6 +94,7 @@ describe('模型配置状态：缺项与提示', () => {
     const notice = store.setupNotice.value
     expect(notice?.title).toBe('服务端还缺对话模型，请在电脑端配置')
     expect(notice?.lines.join('')).not.toContain('记忆/知识库')
+    expect(notice?.lines.join('')).not.toContain('聊天仍可正常使用')
     store.resetSetup()
   })
 
@@ -112,6 +115,54 @@ describe('模型配置状态：缺项与提示', () => {
     expect(notice?.lines.join('')).toContain('聊天仍可正常使用')
     expect(notice?.lines.join('')).toContain('记忆/知识库暂不可用')
     store.resetSetup()
+  })
+
+  it('三种缺项组合：同屏只给一个结论（无法发送 / 聊天可用但记忆不可用）', async () => {
+    const cases = [
+      {
+        name: '缺 chat + embedding',
+        roles: ['chat', 'embedding'],
+        tone: 'block',
+        blocked: true,
+        saysCannotSend: true,
+        saysChatUsable: false,
+      },
+      {
+        name: '只缺 chat',
+        roles: ['chat'],
+        tone: 'block',
+        blocked: true,
+        saysCannotSend: true,
+        saysChatUsable: false,
+      },
+      {
+        name: '只缺 embedding',
+        roles: ['embedding'],
+        tone: 'warn',
+        blocked: false,
+        saysCannotSend: false,
+        saysChatUsable: true,
+      },
+    ] as const
+
+    for (const item of cases) {
+      mocks.getSetupStatus.mockResolvedValue(payload({
+        required_missing: [...item.roles],
+        missing: item.roles.map((role) => missingItem(role)),
+      }))
+      const store = await loadStore()
+      await store.refreshSetupStatus()
+
+      const notice = store.setupNotice.value
+      const text = `${notice?.title ?? ''}${notice?.lines.join('') ?? ''}`
+      expect(store.chatSendBlocked.value, item.name).toBe(item.blocked)
+      expect(notice?.tone, item.name).toBe(item.tone)
+      expect(text.includes('暂时无法发送消息'), item.name).toBe(item.saysCannotSend)
+      expect(text.includes('聊天仍可正常使用'), item.name).toBe(item.saysChatUsable)
+      // 同屏不得同时出现两个相反结论
+      expect(text.includes('暂时无法发送消息') && text.includes('聊天仍可正常使用'), item.name).toBe(false)
+      store.resetSetup()
+    }
   })
 
   it('optional:true 的缺项用次级提示，不阻塞聊天', async () => {
