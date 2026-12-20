@@ -7,7 +7,8 @@
  * 仅在 200 分支动态装载）、不是 WS 接线、不是情绪分类（后端）。
  *
  * 降级三支：
- * - 503 {"error":"companion_disabled"}（出厂关闭声明式缺席， 冻结形态）→
+ * - 503 {"error":"companion_disabled","detail":"<中文>"}（出厂关闭声明式缺席，
+ *   冻结形态；只认错误体里的 error 字段，不看中文 message）→
  *   availability = 'disabled'，全功能静默隐藏（零横幅零日志噪声）；
  * - 200 → 动态装载运行时（渲染库全链路只在这条路径上被加载）：
  *   构造/装载成功 → 'ready'；WebGL 不可用 / 模型加载失败 → 'unavailable'
@@ -569,6 +570,13 @@ export async function deactivateCompanionAvatar(): Promise<void> {
   disposeCompanion();
 }
 
+/** 错误体里的稳定错误码（契约 {"error": "<code>", "detail": "<中文>"}）：
+ *  非 ApiError / 无 body / error 非字符串 → 空串。 */
+function errorCodeOf(error: ApiError): string {
+  const code = error.body?.error;
+  return typeof code === 'string' ? code : '';
+}
+
 /**
  * 启动装载（App onMounted 触发，幂等）：GET /companion/config →
  * 明确 companion_disabled 的 503 → 永久静默缺席；网络/401/其余 HTTP 失败 →
@@ -595,7 +603,7 @@ export async function initCompanion(): Promise<void> {
       const permanentlyDisabled =
         error instanceof ApiError &&
         error.status === 503 &&
-        error.message.includes('companion_disabled');
+        errorCodeOf(error) === 'companion_disabled';
       if (permanentlyDisabled) {
         configRetryDelay = CONFIG_RETRY_INITIAL_MS;
         return;

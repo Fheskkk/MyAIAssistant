@@ -147,6 +147,28 @@ describe('ModelPurposesPanel', () => {
     app.unmount()
   })
 
+  it('保存被拒时以错误体里的 detail 作为提示（新错误契约）', async () => {
+    const { host, app } = mountPanel()
+    await flush()
+
+    mockedRequest.mockRejectedValueOnce(Object.assign(
+      new Error('请求失败（HTTP 409）：roles_revision_conflict'),
+      { body: { error: 'roles_revision_conflict', detail: '用途绑定已被别处改动，请刷新后重试' } },
+    ))
+
+    const trigger = host.querySelector('[data-testid="role-select-chat"]') as HTMLButtonElement
+    trigger.click()
+    await flush()
+    const option = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((item) => item.textContent?.includes('listed-model'))
+    option?.click()
+    await flush()
+
+    const alert = host.querySelector('[data-testid="role-save-error"]') as HTMLElement
+    expect(alert.textContent).toBe('用途绑定已被别处改动，请刷新后重试')
+    app.unmount()
+  })
+
   it('两级下拉：左列渠道带计数，换渠道只重算右列，搜索显示命中数', async () => {
     library.value = [
       textModel('alpha/model-a'),

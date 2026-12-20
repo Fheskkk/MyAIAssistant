@@ -63,6 +63,17 @@ describe('ApiError.body', () => {
     expect(error.body).toEqual(structured)
   })
 
+  it('新错误契约 {error, detail}：message 带中文 detail，body.error 保留稳定错误码', async () => {
+    const contract = { error: 'invalid_name', detail: '名字太长，最多 32 个字' }
+    reply(JSON.stringify(contract), 400)
+
+    const error = await rejection()
+
+    expect(error.message).toBe('请求失败（HTTP 400）：名字太长，最多 32 个字')
+    expect(error.detail).toBe('名字太长，最多 32 个字')
+    expect(error.body?.error).toBe('invalid_name')
+  })
+
   it('不是 JSON 的错误应答（网关的纯文本页）：没有 body 也没有 detail，message 仍是状态码', async () => {
     reply('upstream down', 502, 'text/plain')
 

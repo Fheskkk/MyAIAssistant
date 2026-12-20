@@ -503,6 +503,29 @@ describe('EmbeddingSpacesCard', () => {
     expect(alert.querySelector('details')?.textContent).toContain('invalid_batch_size')
   })
 
+  it('新错误契约（error + detail）：正文用 detail，错误码只进详情', async () => {
+    mockBackend({
+      buildError: new ApiError(
+        'http',
+        400,
+        '请求失败（HTTP 400）：服务端拒绝了这次构建：知识片段过多',
+        undefined,
+        { error: 'space_overloaded', detail: '服务端拒绝了这次构建：知识片段过多' },
+      ),
+    })
+    const { host } = mountCard()
+    await flush()
+
+    ;(host.querySelector('[data-testid="embedding-build"]') as HTMLButtonElement).click()
+    await flush()
+
+    const alert = host.querySelector('[data-testid="embedding-action-error"]') as HTMLElement
+    const visible = bodyTextWithoutDetails(alert)
+    expect(visible).toContain('知识片段过多')
+    expect(visible).not.toContain('space_overloaded')
+    expect(alert.querySelector('details')?.textContent).toContain('space_overloaded')
+  })
+
   it('有作业在跑时改批大小会提示取消旧任务并按新批大小继续', async () => {
     const running = {
       ...spacesPayload,
