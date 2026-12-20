@@ -2,6 +2,11 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（形象动作帧）：对话 WS 新增解析服务端下发的 `avatar_action` 帧（`{"type":"avatar_action","session_id","request_id","avatar_id","action":"expression_on|expression_off|clear_expressions|motion","capability_id","fade_ms"}`）。客户端只认 `capability_id`，在自己已加载的形象 descriptor 里查能力，不信任也不使用任何文件路径。`expression_on` 先关掉上一个由 AI 设的表情再点亮新表情，并记 40 秒停留窗；`expression_off`／`clear_expressions` 只清 AI 设的表情；`motion` 播放对应动作。帧里 `avatar_id` 与当前形象不一致、能力查不到、能力标了不支持、`action` 未知或必填字段畸形，都只记一条 debug 并忽略整帧，不断流、不弹错、不影响文字对话。用户手动点表情或动作、语音插话打断、切换形象时按各自口径交还或清理 AI 表情，不会误清用户手点的表情。
+* 是否不兼容：否。这是追加式读取，服务端不发该帧时行为逐字不变；旧版桌面收到未知帧本就忽略，也不需要同步升级。形象窗口（overlay）与主窗各自消费同一帧，不新增上行帧、不回执、不改 HTTP 契约、不改手机端。
+* 用户操作：无需操作。配好模型渠道后，AI 在对话里主动做表情/动作时形象会跟着变化；不喜欢手动点一下即可接管，AI 的定时清理不会再动你手点的那个表情。
+* 影响范围：WS 帧解析（`frontend/src/ws/stream.ts`）、形象状态机（`frontend/src/stores/companion.ts`）、形象窗口对话编排（`frontend/src/composables/useOverlayConversation.ts`）；渲染层复用既有 `toggleExpression`/`playAction`/`clearExpressions`，未改动。新增测试覆盖帧解析与畸形帧、四种动作、未知 id、`avatar_id` 不匹配、40 秒到期、打断保留手动表情、用户手点后不被清理、切换形象重置。
+
 * 变更内容（渠道显示名与厂商预设，按设计文档 §10.4）：渠道列表标题改为显示「显示名称」，支持中文、最长 40 字、可随时修改；列表不再常驻显示内部 ID（悬浮标题可看），`data-testid`、展开状态、余额与健康等映射键仍用内部 ID，改名不影响密钥状态、健康状态与模型绑定。两个渠道显示名相同时，标题旁自动补内部 ID（如「Kimi · kimi_2」）便于辨认。编辑渠道弹窗新增「显示名称」输入，只保留字段标签与必要占位提示（如 API Key 留空表示不修改），不再放长段解释或内部 ID 说明。保存时只提交真正改动的字段——只改显示名就只发 `{display_name}`，不重发地址/密钥、不回传内部 ID，避免触发多余的热载与健康状态清空。
 * 变更内容（添加渠道）：第一步改为预设卡网格，「自定义」固定第一，随后按服务端返回顺序平铺 API 与套餐——Kimi API、Kimi Code、DeepSeek API、Qwen API、Qwen Coding、GLM API、GLM Coding。套餐与 API 是并列的普通预设，不做「高级/不推荐」区分、不折叠、不需要勾选确认；卡片只显示名称与 Base URL，不附带说明、推荐或条款式提示。选中预设后自动填好内部 ID（与已有渠道冲突时自动加序号，如 `kimi_2`）、显示名称与 Base URL，用户只填 API Key；预设契约只有一个 Base URL（无国内/海外双地址），需要改地址直接在表单里改。旧服务端没有预设接口时退回服务商注册表，两者都取不到时保留「自定义」并给出说明。
 * 变更内容（模型选择）：只有预设标注 `strategy=api` 的渠道才自动拉取模型；`manual`/`none`（接口地址为 null，例如 Qwen、GLM 及套餐端点）不盲试拉取，直接列出预设候选（`model_list.models`）并保留手动填写模型名的入口；模型区不再放操作说明文字。自动拉取失败时同样用候选清单兜底。

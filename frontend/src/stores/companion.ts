@@ -351,6 +351,7 @@ function disposeRuntimeInstance(): void {
   companionActiveExpressions.value = [];
   companionActionBusyId.value = '';
   companionCapabilityError.value = '';
+  resetAiExpressionManagement(); // 换形象/卸载：清 TTL 并重置 AI 管理标记
 }
 
 /** descriptor → 运行时装载（initCompanion 与形象切换共用；代际失配即作废）。 */
@@ -679,6 +680,7 @@ export function setCompanionMouth(value: number): void {
 /** 手动开关 VTS 表情；失败仅在能力面板提示，不影响对话主干。 */
 export async function companionToggleExpression(id: string): Promise<void> {
   if (!id) return;
+  releaseAiManagementFor(id); // 用户手点即接管该表情（TTL 不再清它）
   companionCapabilityError.value = '';
   try {
     const enabled = companionActiveExpressions.value.includes(id);
@@ -692,6 +694,7 @@ export async function companionToggleExpression(id: string): Promise<void> {
 }
 
 export function companionClearExpressions(): void {
+  resetAiExpressionManagement(); // 用户清空 = 收回 AI 管理权
   try {
     runtimeInstance?.clearExpressions?.();
   } catch {
@@ -702,6 +705,7 @@ export function companionClearExpressions(): void {
 
 export async function companionPlayAction(id: string): Promise<void> {
   if (!id || companionActionBusyId.value) return;
+  resetAiExpressionManagement(); // 用户手动播动作 = 收回 AI 管理权（不动已亮表情）
   companionActionBusyId.value = id;
   companionCapabilityError.value = '';
   try {
@@ -815,6 +819,9 @@ function driveCompanionState(state: CompanionState): void {
  * - 'connecting'/'open' 不改状态。
  * - onEmotion（增量，对象载荷 {label}）：转发
  *   notifyCompanionEmotion（叠加层衰减链宿主）；零 setState——与状态机正交。
+ * - onAvatarAction（服务端 avatar_action 帧）：转发 notifyCompanionAvatarAction
+ *   （只认 capability_id 查本地 descriptor；查不到/形象不匹配整帧忽略）。
+ * - onUserActivity（打断确认）：先清 AI 设的表情（用户手点的保留），原回调照旧。
  * 包裹时同步复位 idle（新连接代际 = 新回合上下文；connectStream 重连路径同缝覆盖
  * 切窗复位钉点）。
  */
@@ -823,6 +830,7 @@ export function withCompanionHooks<T extends object>(handlers: T): T {
     onDelta?: (delta: string) => void;
     onDone?: () => void;
     onStatus?: (status: string) => void;
+    onUserActivity?: (event: { interruptedSpeechId: string | null }) => void;
   };
   const epoch = ++hookEpoch;
   let blind = false; // clean close 后致盲——旧连接回调不再驱动状态
@@ -833,6 +841,30 @@ export function withCompanionHooks<T extends object>(handlers: T): T {
     onDone?: () => void;
     onStatus?: (status: string) => void;
     onEmotion?: (event: { label: string }) => void;
+    onAvatarAction?: (event: { avatarId?: string; action?: string; capabilityId?: string }) => void;
+    onUserActivity?: (event: { interruptedSpeechId: string | null }) => void;
+  };
+  const originalUserActivity = original.onUserActivity;
+  seams.onAvatarAction = (event: {
+    avatarId?: string;
+    action?: string;
+    capabilityId?: string;
+  }): void => {
+    if (epoch !== hookEpoch || blind) return;
+    try {
+      notifyCompanionAvatarAction(event);
+    } catch {
+      /* 动作联动静默（增强面永不连坐对话主干） */
+    }
+  };
+  seams.onUserActivity = (event: { interruptedSpeechId: string | null }): void => {
+    if (epoch !== hookEpoch || blind) return;
+    try {
+      clearCompanionAiExpressions(); // 打断只清 AI 设的表情（用户手点的保留）
+    } catch {
+      /* 联动静默 */
+    }
+    originalUserActivity?.(event);
   };
   seams.onEmotion = (event: { label: string }): void => {
     if (epoch !== hookEpoch || blind) return;
@@ -965,4 +997,187 @@ export function notifyCompanionEmotion(label: string): void {
     emotionDecayTimer = null;
     neutralizeCompanionEmotion();
   }, EMOTION_DECAY_MS);
+}
+
+// ── avatar_action 帧消费缝─────────────
+
+/** AI 设的表情停留窗（到期自动清；与情绪 30s 衰减同型，单槽定时器） */
+const AI_EXPRESSION_TTL_MS = 40000;
+
+/** 当前由 AI 设的表情 id（用户手点的从不进本集合——打断/TTL 只清这里面的） */
+let aiManagedExpressions: string[] = [];
+/** AI 表情 TTL 定时器单槽（新指令 clear + 重排；打断/换形象/卸载作废） */
+let aiExpressionTtlTimer: ReturnType<typeof setTimeout> | null = null;
+/** AI 指令代际：每次新指令/打断推增，异步装载续延据此作废（防旧指令回写） */
+let aiActionRevision = 0;
+
+function clearAiExpressionTtl(): void {
+  if (aiExpressionTtlTimer !== null) {
+    clearTimeout(aiExpressionTtlTimer);
+    aiExpressionTtlTimer = null;
+  }
+}
+
+/** 清空 AI 管理标记并作废在途 AI 指令（不动画面——换形象/用户接管用） */
+function resetAiExpressionManagement(): void {
+  aiActionRevision += 1;
+  aiManagedExpressions = [];
+  clearAiExpressionTtl();
+}
+
+function armAiExpressionTtl(): void {
+  clearAiExpressionTtl();
+  aiExpressionTtlTimer = setTimeout(() => {
+    aiExpressionTtlTimer = null;
+    void releaseAiManagedExpressions();
+  }, AI_EXPRESSION_TTL_MS);
+}
+
+function isCompanionExpressionActive(id: string): boolean {
+  return (runtimeInstance?.getActiveExpressions?.() ?? []).includes(id);
+}
+
+/** 静默开关表情（增强面：失败不弹错、不断对话） */
+async function toggleExpressionQuietly(id: string, on: boolean): Promise<boolean> {
+  if (!runtimeInstance) return false;
+  try {
+    const ok = await runtimeInstance.toggleExpression?.(id, on);
+    return ok !== false;
+  } catch {
+    return false;
+  }
+}
+
+/** 关闭 AI 设的表情（keep 里的除外），并清标记与 TTL；用户手点的从不进集合。 */
+async function releaseAiManagedExpressions(keep: string[] = []): Promise<void> {
+  const targets = aiManagedExpressions.filter((id) => !keep.includes(id));
+  aiManagedExpressions = aiManagedExpressions.filter((id) => keep.includes(id));
+  if (!aiManagedExpressions.length) clearAiExpressionTtl();
+  for (const id of targets) {
+    await toggleExpressionQuietly(id, false);
+  }
+  refreshCapabilityState();
+}
+
+/**
+ * 用户打断（语音插话等 user_activity 路径）：只清 AI 设的表情，
+ * 用户手点的保留；在途 AI 指令一并作废。
+ */
+export function clearCompanionAiExpressions(): void {
+  aiActionRevision += 1;
+  clearAiExpressionTtl();
+  if (!aiManagedExpressions.length) return;
+  void releaseAiManagedExpressions();
+}
+
+/** 用户手点某个表情：该表情转归用户（AI 标记取消，TTL 不再清它）。 */
+function releaseAiManagementFor(id: string): void {
+  if (!aiManagedExpressions.includes(id)) return;
+  aiManagedExpressions = aiManagedExpressions.filter((item) => item !== id);
+  if (!aiManagedExpressions.length) clearAiExpressionTtl();
+}
+
+/** 静默回执：帧被忽略的原因只落 debug（增强面零横幅零噪声）。 */
+function debugAvatarAction(reason: string, detail: string): void {
+  if (typeof console === 'undefined') return;
+  console.debug(`[companion] 忽略 avatar_action（${reason}）：${detail}`);
+}
+
+/** expression_on：先清上一个 AI 设的表情，再点亮新表情并挂 40s TTL。 */
+async function applyAiExpressionOn(id: string, revision: number): Promise<void> {
+  // 用户手点亮的同一个表情：保留用户所有权（不接管、不挂 TTL）
+  const userOwned = isCompanionExpressionActive(id) && !aiManagedExpressions.includes(id);
+  await releaseAiManagedExpressions([id]);
+  if (revision !== aiActionRevision) return; // 已被后续指令/打断接管
+  if (userOwned) return;
+  if (!isCompanionExpressionActive(id)) {
+    const ok = await toggleExpressionQuietly(id, true);
+    if (revision !== aiActionRevision) return;
+    if (!ok && !isCompanionExpressionActive(id)) {
+      refreshCapabilityState();
+      return; // 载入失败/不支持：静默，不占 TTL
+    }
+  }
+  aiManagedExpressions = [id];
+  armAiExpressionTtl();
+  refreshCapabilityState();
+}
+
+/** expression_off：只关 AI 设的那一个（用户手点的不归 AI 管）。 */
+function applyAiExpressionOff(id: string): void {
+  if (!aiManagedExpressions.includes(id)) {
+    debugAvatarAction('非 AI 管理的表情', id);
+    return;
+  }
+  aiManagedExpressions = aiManagedExpressions.filter((item) => item !== id);
+  if (!aiManagedExpressions.length) clearAiExpressionTtl();
+  void (async (): Promise<void> => {
+    await toggleExpressionQuietly(id, false);
+    refreshCapabilityState();
+  })();
+}
+
+/**
+ * avatar_action 帧消费缝（withCompanionHooks onAvatarAction / overlay 下行转发宿主）。
+ * 只认 capability_id：在运行时已加载的 descriptor 里查，查不到 / supported:false /
+ * 形象 id 与当前形象不一致 / 未知 action → 整帧忽略并记 debug（不断流、不影响对话）。
+ */
+export function notifyCompanionAvatarAction(command: {
+  avatarId?: string;
+  action?: string;
+  capabilityId?: string;
+}): void {
+  if (!command) return;
+  if (companionAvailability.value !== 'ready' || !runtimeInstance) {
+    return; // 形象缺席静默丢弃（增强面）
+  }
+  const avatarId = typeof command.avatarId === 'string' ? command.avatarId : '';
+  if (!avatarId || avatarId !== activeAvatarId) {
+    debugAvatarAction('形象不匹配', `frame=${avatarId || '(空)'} current=${activeAvatarId || '(无)'}`);
+    return;
+  }
+  const action = typeof command.action === 'string' ? command.action : '';
+  if (action === 'clear_expressions') {
+    clearCompanionAiExpressions();
+    return;
+  }
+  const capabilityId = typeof command.capabilityId === 'string' ? command.capabilityId : '';
+  if (!capabilityId) {
+    debugAvatarAction('缺 capability_id', action || '(空 action)');
+    return;
+  }
+  const capability = (runtimeInstance.getCapabilities?.() ?? [])
+    .find((item) => item.id === capabilityId);
+  if (!capability || capability.supported === false) {
+    debugAvatarAction('能力不存在或不支持', capabilityId);
+    return;
+  }
+  if (action === 'expression_on' || action === 'expression_off') {
+    if (capability.kind !== 'expression_toggle') {
+      debugAvatarAction('能力类型不匹配', capabilityId);
+      return;
+    }
+    if (action === 'expression_on') {
+      const revision = ++aiActionRevision;
+      void applyAiExpressionOn(capabilityId, revision);
+    } else {
+      applyAiExpressionOff(capabilityId);
+    }
+    return;
+  }
+  if (action === 'motion') {
+    if (capability.kind !== 'action') {
+      debugAvatarAction('能力类型不匹配', capabilityId);
+      return;
+    }
+    void (async (): Promise<void> => {
+      try {
+        await runtimeInstance?.playAction?.(capabilityId);
+      } catch {
+        /* 动作缺席静默（增强面永不连坐对话主干） */
+      }
+    })();
+    return;
+  }
+  debugAvatarAction('未知 action', action);
 }
