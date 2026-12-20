@@ -116,8 +116,10 @@ roles:
 （`ASSISTANT_DATA_DIR` / `ASSISTANT_LOG_DIR` / `ASSISTANT_LOCAL_CONFIG_DIR` /
 `ASSISTANT_ENV_FILE`）> 默认位置。
 
-- **旧部署不迁移**：仓库里已有 `data/`、`logs/`、`.env` 或任一
-  `configs/*.local.yaml` 时，继续使用原有的仓库内位置，升级不需要搬数据。
+- **旧部署不迁移**：仓库里已有 `data/`、`logs/` 或根 `.env` 时，继续使用原有的
+  仓库内位置，升级不需要搬数据。`configs/*.local.yaml` 不再单独作为旧部署判据
+  （应用自身会写覆盖层）；只有在统一运行根尚不存在时，才把仓库覆盖层当作预置旧
+  配置的兜底。统一运行根一旦存在，应用新建文件不会让路径在选择间来回翻转。
 - **全新安装（dev）**：上述痕迹都不存在时，默认使用代码目录外的统一运行根：
   Linux `$XDG_DATA_HOME/MyAIAssistant`（缺省 `~/.local/share/MyAIAssistant`）、
   macOS `~/Library/Application Support/MyAIAssistant`、Windows

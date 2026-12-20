@@ -18,6 +18,7 @@ def _dev_env(tmp_path, **extra) -> dict:
 
 def test_new_dev_install_uses_unified_root_outside_repo(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "legacy_layout_present", lambda: False)
+    monkeypatch.setattr(paths, "_repo_config_overlays_present", lambda: False)
     monkeypatch.setattr(paths, "DEV_RUNTIME_DIR", tmp_path / "no-dev-runtime")
 
     env = _dev_env(tmp_path)
@@ -45,12 +46,26 @@ def test_dev_runtime_directory_wins_over_platform_default(monkeypatch, tmp_path)
     dev_runtime = tmp_path / "repo" / ".runtime"
     dev_runtime.mkdir(parents=True)
     monkeypatch.setattr(paths, "legacy_layout_present", lambda: False)
+    monkeypatch.setattr(paths, "_repo_config_overlays_present", lambda: False)
     monkeypatch.setattr(paths, "DEV_RUNTIME_DIR", dev_runtime)
 
     env = _dev_env(tmp_path)
 
     assert paths.runtime_dir(env) == dev_runtime
     assert paths.data_root(env) == dev_runtime / "data"
+
+
+def test_existing_runtime_root_wins_over_repo_overlays(monkeypatch, tmp_path):
+    """旧版本误写进代码目录的覆盖层不应把已存在的运行根抢走（P1 恢复路径）。"""
+    root = tmp_path / "xdg" / paths.APP_DIR_NAME
+    root.mkdir(parents=True)
+    monkeypatch.setattr(paths, "legacy_layout_present", lambda: False)
+    monkeypatch.setattr(paths, "_repo_config_overlays_present", lambda: True)
+    monkeypatch.setattr(paths, "DEV_RUNTIME_DIR", tmp_path / "no-dev-runtime")
+
+    env = _dev_env(tmp_path)
+
+    assert paths.runtime_dir(env) == root
 
 
 def test_explicit_runtime_dir_always_wins(monkeypatch, tmp_path):
