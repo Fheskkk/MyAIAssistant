@@ -326,4 +326,3 @@ def test_extraction_failed_logs_diary_identity_without_body(tmp_path):
         assert expected in line, (expected, line)
     all_text = '\n'.join(str(record['message']) for record in records)
     assert '十月正文甲' not in all_text
-
