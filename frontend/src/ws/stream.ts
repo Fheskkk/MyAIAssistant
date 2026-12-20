@@ -15,6 +15,11 @@
  *   为非收尾元数据帧——label 合法字符串 → {emotion:{label}} 解析产物（与 chunk/audio
  *   平级）；label 畸形（缺失/非串/空串）→ 忽略整帧零产物且不触发 done。
  *   其余未知 type 同样忽略。
+ * -  扩展（形象动作帧）：{type:'avatar_action', session_id, request_id, avatar_id,
+ *   action, capability_id, fade_ms} 显式认帧为非收尾元数据帧——action 只认
+ *   expression_on|expression_off|clear_expressions|motion 四值，除 clear_expressions 外
+ *   capability_id 必填；未知 action / 缺 capability_id / 字段畸形 → 忽略整帧零产物且
+ *   不触发 done（帧内不下发文件路径，客户端只认 capability_id 查本地 descriptor）。
  * -  扩展（tool_result 资产帧）：{type:'tool_result', call_id,
  *   tool_name, assets} 显式识别为非收尾元数据帧——assets 过滤为 ast_ 前缀串，非空 →
  *   {toolResult:{callId, toolName, assets}}；畸形（无合法 asset）→ 忽略整帧零产物且
@@ -94,6 +99,22 @@ export interface AudioFrameEvent {
  *  表情是唯一表达面，前端零 UI 文本呈现） */
 export interface EmotionFrameEvent {
   label: string
+}
+
+/**avatar_action 帧（服务端工具下发的形象表情/动作指令——帧内只有 capability_id，
+ *  文件路径不下发；客户端在自己已加载的 descriptor 里查，查不到即整帧忽略） */
+export type AvatarActionKind = 'expression_on' | 'expression_off' | 'clear_expressions' | 'motion'
+
+export interface AvatarActionFrameEvent {
+  sessionId: string
+  requestId: string
+  /** 指令目标形象 id（与当前形象不一致 → 客户端忽略） */
+  avatarId: string
+  action: AvatarActionKind
+  /** 目标能力 id（clear_expressions 自带空串，不参与查表） */
+  capabilityId: string
+  /** 过渡时长（毫秒；缺省 = 客户端默认，当前不消费） */
+  fadeMs?: number
 }
 
 /**tool_result 资产帧（工具生成资产引用——tool-call 卡内图片渲染数据源） */
@@ -180,6 +201,7 @@ export interface ParsedStreamFrame {
   confirmResult?: ConfirmResultEvent
   audio?: AudioFrameEvent
   emotion?: EmotionFrameEvent
+  avatarAction?: AvatarActionFrameEvent
   toolResult?: ToolResultFrameEvent
   audioChunk?: AudioChunkHeader
   audioDone?: AudioDoneEvent
@@ -205,6 +227,8 @@ export interface StreamHandlers {
   onAudio?: (event: AudioFrameEvent) => void
   /**emotion 附加帧（情绪叠加层数据源；可选挂接——不挂零影响） */
   onEmotion?: (event: EmotionFrameEvent) => void
+  /**avatar_action 帧（服务端工具下发的表情/动作；可选挂接——不挂零影响） */
+  onAvatarAction?: (event: AvatarActionFrameEvent) => void
   /**tool_result 资产帧（tool-call 卡图片渲染数据源；可选挂接——不挂零影响） */
   onToolResult?: (event: ToolResultFrameEvent) => void
   /**audio_chunk header（可选挂接；配对由 socket 层完成） */
@@ -315,6 +339,44 @@ function parseConfirmOptions(raw: unknown): string[] {
     if (label) out.push(label)
   }
   return out
+}
+
+const AVATAR_ACTION_KINDS: readonly AvatarActionKind[] = [
+  'expression_on',
+  'expression_off',
+  'clear_expressions',
+  'motion',
+]
+
+/**
+ * avatar_action 帧校验（非收尾元数据帧）：未知 action / 缺 avatar_id /
+ * 非 clear_expressions 缺 capability_id / 字段类型畸形 → null（整帧忽略，
+ * 不断流）。只保留能力 id 与形象 id，文件路径与模型名一律不认。
+ */
+function parseAvatarAction(frame: Record<string, unknown>): AvatarActionFrameEvent | null {
+  const action = typeof frame.action === 'string' ? frame.action : ''
+  if (!AVATAR_ACTION_KINDS.includes(action as AvatarActionKind)) return null
+  const avatarId = typeof frame.avatar_id === 'string' ? frame.avatar_id : ''
+  if (!avatarId) return null
+  const capabilityId = typeof frame.capability_id === 'string' ? frame.capability_id : ''
+  if (action !== 'clear_expressions' && !capabilityId) return null
+  const rawSession = frame.session_id
+  if (rawSession !== undefined && rawSession !== null && typeof rawSession !== 'string') return null
+  const rawRequest = frame.request_id
+  if (rawRequest !== undefined && rawRequest !== null && typeof rawRequest !== 'string') return null
+  const rawFade = frame.fade_ms
+  if (rawFade !== undefined && rawFade !== null) {
+    if (typeof rawFade !== 'number' || !Number.isFinite(rawFade) || rawFade < 0) return null
+  }
+  const event: AvatarActionFrameEvent = {
+    sessionId: typeof rawSession === 'string' ? rawSession : '',
+    requestId: typeof rawRequest === 'string' ? rawRequest : '',
+    avatarId,
+    action: action as AvatarActionKind,
+    capabilityId: action === 'clear_expressions' ? '' : capabilityId,
+  }
+  if (typeof rawFade === 'number') event.fadeMs = rawFade
+  return event
 }
 
 export function parseStreamFrame(text: string): ParsedStreamFrame {
@@ -433,6 +495,12 @@ export function parseStreamFrame(text: string): ParsedStreamFrame {
           // 未知 type 由末尾统一忽略。
           if (typeof frame.label !== 'string' || !frame.label) return {}
           return { emotion: { label: frame.label } }
+        }
+        if (type === 'avatar_action') {
+          // 形象动作帧显式认帧（非收尾元数据帧）：action 白名单 + 必填字段
+          // 校验，任何畸形 → 忽略整帧零产物且不触发 done（「忽略 ≠ 收尾」）。
+          const avatarAction = parseAvatarAction(frame)
+          return avatarAction ? { avatarAction } : {}
         }
         if (type === 'tool_result') {
           // 资产帧显式认帧（非收尾元数据帧）。assets 只收 ast_ 前缀串；无合法
@@ -623,6 +691,7 @@ export class StreamConnection {
       if (frame.confirmResult) this.handlers.onConfirmResult?.(frame.confirmResult)
       if (frame.audio) this.handlers.onAudio?.(frame.audio)
       if (frame.emotion) this.handlers.onEmotion?.(frame.emotion)
+      if (frame.avatarAction) this.handlers.onAvatarAction?.(frame.avatarAction)
       if (frame.toolResult) this.handlers.onToolResult?.(frame.toolResult)
       if (frame.asrPartial) this.handlers.onAsrPartial?.(frame.asrPartial)
       if (frame.userMessage) this.handlers.onUserMessage?.(frame.userMessage)

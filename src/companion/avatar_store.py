@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -146,6 +146,23 @@ def _read_manifest(directory: Path) -> dict:
     return raw
 
 
+def _scan_capabilities(model_entry: Path, directory: Path) -> list[dict]:
+    """加载期能力补扫（只读、不写盘）：manifest 未自带 capabilities 时给 descriptor
+    一份内存清单；扫描失败按无能力处理——不阻塞形象加载（形象是增强面）。"""
+    try:
+        # 局部导入：capabilities → avatar_store 是单向依赖，此处反向调用点延迟加载
+        from src.companion import capabilities as _capabilities
+
+        result = _capabilities.scan_live2d(model_entry, directory)
+        return list(result.capabilities)
+    except Exception as exc:  # noqa: BLE001 — 扫描故障不阻塞加载
+        logger.warning(
+            "形象 {} 能力清单补扫失败（按无能力处理，不阻塞加载）：{!r}",
+            directory.name, exc,
+        )
+        return []
+
+
 def _build_entry(directory: Path, raw: dict) -> AvatarEntry:
     """manifest → AvatarEntry（全键校验 + 目录名/模型入口/引用校验）。"""
     raw_id = raw.get("id")
@@ -189,6 +206,11 @@ def _build_entry(directory: Path, raw: dict) -> AvatarEntry:
             raise AvatarManifestError(
                 f"{directory.name}: 模型引用文件不存在：{reference!r}"
             )
+    if not profile.capabilities:
+        # 老 manifest 没有能力清单：内存补扫给 descriptor（不写盘——GET 无写副作用）
+        scanned = _scan_capabilities(entry_path, directory)
+        if scanned:
+            profile = replace(profile, capabilities=scanned)
     return AvatarEntry(profile=profile, directory=directory, manifest=raw)
 
 

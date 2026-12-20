@@ -84,6 +84,7 @@ AI 可以创建、修改、完成、取消和列出待办、日程、月度目�
 - 需要屏蔽模型中指定的重复 ArtMesh 时，可在该形象的 `avatar.json` 配置 `hidden_drawables: ["ArtMesh..."]`；清单按形象隔离，未配置模型的网格透明度不变。
 - 设置页支持 ZIP 导入/导出：导入校验嵌套根、路径逃逸、绝对/远程引用、文件数、总大小与压缩比，校验通过后原子发布且不自动切换当前形象；使用中的形象不能删除。
 - 也可导入不含 `avatar.json` 的原始 VTube Studio 模型 ZIP（须有唯一 `.vtube.json`）：导入器保留原始模型与配置，自动生成 `avatar.json` 和 `runtime/model3.json`，发现 `ToggleExpression`、`TriggerAnimation`、清除表达式与待机动画。当前内置运行时支持多个表情按 VTS 激活顺序合成（`Add`、`Multiply`、`Overwrite`）、独立关闭和手动动作；默认使用作者的普通待机动画，无普通待机时回退到无面捕待机。右键形象打开“表情与动作”面板即可试用；其他热键动作会在能力清单中标记为不支持。
+- 导入/加载形象时自动扫描模型文件生成能力清单（`Expressions`、`Motions` 分组与条数、motion3 的时长/是否循环、exp3 的参数与混合方式、`Groups`、`HitAreas`），AI 可按名字调用 `avatar_set_expression` / `avatar_play_motion` / `avatar_clear_expression`：服务端校验名字与类型、节流（表情 ≥1 秒、动作 ≥0.4 秒），成功只说“已下发”。当前形象没有对应能力时工具不注册（模型看不见）；名字来自模型文件（作者写的表情名，或“组名 + 序号”），不额外编造情绪语义；前端合成不了的表情（如 `Subtract`）标记为不支持。表情停留时长（40 秒）与打断清理由桌面端实现，服务端只下发 `avatar_action` 帧。
 - 导出包含完整形象目录及生成配置；跨后端复用需显式导出再导入。
 - 形象功能默认关闭，在设置页切换到一个形象即启用；Live2D Cubism Core（形象运行库）因许可约束不入库，可用 `python scripts/fetch_live2d_assets.py` 下载，详见[配置说明](configuration.md#live2d-形象)。
 

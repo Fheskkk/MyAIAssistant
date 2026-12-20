@@ -270,6 +270,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             web._companion_cfg["active_skin"] = avatar_id
         else:
             web._apply_companion(web._load_companion_config())
+        web._notify_avatar_changed()  # 能力清单变化 → 形象工具重注册（模型可见面）
         return JSONResponse(
             {"active_avatar_id": avatar_id, "descriptor": descriptor}
         )
@@ -392,6 +393,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             web._companion_cfg["active_skin"] = ""
         else:
             web._apply_companion(web._load_companion_config())
+        web._notify_avatar_changed()  # 关闭形象 = 能力缺席 → 形象工具注销
         return JSONResponse({"active_avatar_id": ""})
 
     @app.get("/companion/avatars/{avatar_id}/files/{file_path:path}")

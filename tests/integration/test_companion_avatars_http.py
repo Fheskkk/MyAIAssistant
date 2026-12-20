@@ -289,3 +289,32 @@ def test_active_skin_without_directory_is_declared_absent(tmp_path):
     assert listing.status_code == 200
     assert listing.json()["avatars"] == []
     assert client.get("/companion/avatars/hiyori").status_code == 404
+
+
+def test_avatar_switch_notifies_tool_reregistration_hook(tmp_path):
+    adapter, root, _configs = _build(tmp_path)
+    _write_avatar(root, "alpha")
+    calls: list[str] = []
+    adapter.avatar_changed_hook = lambda: calls.append("changed")
+    client = TestClient(adapter.app)
+
+    assert client.post("/companion/avatars/alpha/activate").status_code == 200
+    assert client.post("/companion/avatars/deactivate").status_code == 200
+
+    assert calls == ["changed", "changed"]
+
+
+def test_avatar_switch_survives_broken_notification_hook(tmp_path):
+    adapter, root, _configs = _build(tmp_path)
+    _write_avatar(root, "alpha")
+
+    def _boom() -> None:
+        raise RuntimeError("hook exploded")
+
+    adapter.avatar_changed_hook = _boom
+    client = TestClient(adapter.app)
+
+    response = client.post("/companion/avatars/alpha/activate")
+
+    assert response.status_code == 200
+    assert response.json()["active_avatar_id"] == "alpha"

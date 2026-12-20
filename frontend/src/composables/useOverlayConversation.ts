@@ -24,6 +24,8 @@ import {
   readCurrentSessionId,
 } from '../overlay/conversation-bridge'
 import {
+  clearCompanionAiExpressions,
+  notifyCompanionAvatarAction,
   notifyCompanionEmotion,
   setCompanionEmotion,
   setCompanionState,
@@ -131,6 +133,24 @@ export function useOverlayConversation(): OverlayConversation {
         if (!isActiveGeneration(gen)) return
         try {
           notifyCompanionEmotion(event.label)
+        } catch {
+          /* 联动静默 */
+        }
+      },
+      onAvatarAction: (event) => {
+        // 形象窗口自渲染：服务端 avatar_action 帧本窗自行消费（capability_id 查本地 descriptor）
+        if (!isActiveGeneration(gen)) return
+        try {
+          notifyCompanionAvatarAction(event)
+        } catch {
+          /* 联动静默 */
+        }
+      },
+      onUserActivity: () => {
+        // 语音插话打断：只清 AI 设的表情（用户手点的保留）
+        if (!isActiveGeneration(gen)) return
+        try {
+          clearCompanionAiExpressions()
         } catch {
           /* 联动静默 */
         }

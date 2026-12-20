@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+
 import src.adapters.web as web_adapter
 from src.adapters.web import ws_contract
 
@@ -15,6 +17,7 @@ GOLDEN_DOWNLINK_TYPES = {
     "citations", "tool_result", "run_state", "command",
     "confirm_request", "confirm_result",
     "user_message", "asr_partial", "asr_discarded", "user_activity",
+    "avatar_action",
 }
 
 GOLDEN_SHELL_TYPES = {"capture_request"}
@@ -50,6 +53,11 @@ VALID_FRAMES = [
     {"type": "asr_discarded", "session_id": "ses_1"},
     {"type": "user_activity", "session_id": "ses_1",
      "interrupted_speech_id": "sp_1", "generation": 1},
+    {"type": "avatar_action", "session_id": "ses_1", "request_id": "ava_1",
+     "avatar_id": "hiyori", "action": "motion",
+     "capability_id": "motion:Idle:1", "fade_ms": 300},
+    {"type": "avatar_action", "session_id": "ses_1", "request_id": "ava_2",
+     "avatar_id": "hiyori", "action": "clear_expressions", "fade_ms": 300},
     {"type": "capture_request", "request_id": "cap_1"},
 ]
 
@@ -80,6 +88,7 @@ def test_adapter_frame_constants_alias_contract():
     assert web_adapter._FRAME_KIND_ASR_PARTIAL == ws_contract.FRAME_ASR_PARTIAL
     assert web_adapter._FRAME_KIND_ASR_DISCARDED == ws_contract.FRAME_ASR_DISCARDED
     assert web_adapter._FRAME_KIND_USER_ACTIVITY == ws_contract.FRAME_USER_ACTIVITY
+    assert web_adapter._FRAME_KIND_AVATAR_ACTION == ws_contract.FRAME_AVATAR_ACTION
     assert tuple(web_adapter._CONFIRM_OPTIONS) == ws_contract.CONFIRM_REQUEST_OPTIONS
 
 
@@ -113,6 +122,34 @@ def test_missing_required_field_and_bad_enums_are_reported():
 
     assert ws_contract.frame_spec_errors("nope")
     assert ws_contract.frame_spec_errors({"type": 1})
+
+
+def test_avatar_action_requires_capability_except_clear():
+    base = {"type": "avatar_action", "session_id": "ses_1", "request_id": "ava_1",
+            "avatar_id": "hiyori", "fade_ms": 300}
+    assert ws_contract.frame_spec_errors({**base, "action": "expression_on"})
+    assert ws_contract.frame_spec_errors(
+        {**base, "action": "expression_on", "capability_id": "exp:微笑"}) == []
+    assert ws_contract.frame_spec_errors(
+        {**base, "action": "motion", "capability_id": "motion:Idle:1"}) == []
+    assert ws_contract.frame_spec_errors(
+        {**base, "action": "clear_expressions", "capability_id": "exp:微笑"})
+    assert ws_contract.frame_spec_errors({**base, "action": "wave"})
+    assert ws_contract.AVATAR_ACTIONS == (
+        "expression_on", "expression_off", "clear_expressions", "motion",
+    )
+
+
+def test_avatar_action_frame_carries_no_file_paths():
+    """帧里只有稳定 id：无文件字段、无路径分隔符（防泄露/防伪造）。"""
+    frames = [f for f in VALID_FRAMES if f.get("type") == "avatar_action"]
+    assert len(frames) == 2
+    for frame in frames:
+        assert "file" not in frame
+        assert "model_url" not in frame
+        if "capability_id" in frame:
+            assert "/" not in frame["capability_id"]
+        assert ".json" not in json.dumps(frame, ensure_ascii=False)
 
 
 def test_confirm_statuses_and_messages_are_total():

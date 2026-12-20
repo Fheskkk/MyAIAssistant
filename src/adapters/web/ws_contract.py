@@ -35,6 +35,7 @@ FRAME_USER_MESSAGE = "user_message"
 FRAME_ASR_PARTIAL = "asr_partial"
 FRAME_ASR_DISCARDED = "asr_discarded"
 FRAME_USER_ACTIVITY = "user_activity"
+FRAME_AVATAR_ACTION = "avatar_action"
 
 # 下行数据帧全集（黄金帧列表测试以此为准）
 DOWNLINK_FRAME_TYPES = frozenset({
@@ -54,6 +55,7 @@ DOWNLINK_FRAME_TYPES = frozenset({
     FRAME_ASR_PARTIAL,
     FRAME_ASR_DISCARDED,
     FRAME_USER_ACTIVITY,
+    FRAME_AVATAR_ACTION,
 })
 
 # 壳控制帧（服务端 → 壳，走同一条下行连接；壳收到后回 capture_result/capture_error）
@@ -83,8 +85,22 @@ FRAME_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     FRAME_ASR_PARTIAL: ("session_id", "text"),
     FRAME_ASR_DISCARDED: ("session_id",),
     FRAME_USER_ACTIVITY: ("session_id", "interrupted_speech_id", "generation"),
+    FRAME_AVATAR_ACTION: (
+        "session_id", "request_id", "avatar_id", "action", "fade_ms",
+    ),
     FRAME_CAPTURE_REQUEST: ("request_id",),
 }
+
+# 形象动作帧的 action 取值（表达式开/关、清空、播动作）；expression/motion 必须
+# 带 capability_id（客户端在自己已加载的 descriptor 里查，帧里不下发文件路径），
+# clear_expressions 不带 capability_id。
+AVATAR_ACTIONS = (
+    "expression_on",
+    "expression_off",
+    "clear_expressions",
+    "motion",
+)
+AVATAR_ACTIONS_WITH_CAPABILITY = ("expression_on", "expression_off", "motion")
 
 # 运行终态取值（kernel turn_execution 落账后的真实状态）
 RUN_STATES = ("completed", "failed", "cancelled")
@@ -164,4 +180,13 @@ def frame_spec_errors(frame: object) -> list[str]:
         state = frame.get("state")
         if state not in RUN_STATES:
             errors.append(f"run_state.state 非法：{state!r}")
+    if kind == FRAME_AVATAR_ACTION:
+        action = frame.get("action")
+        if action not in AVATAR_ACTIONS:
+            errors.append(f"avatar_action.action 非法：{action!r}")
+        elif action in AVATAR_ACTIONS_WITH_CAPABILITY:
+            if not isinstance(frame.get("capability_id"), str) or not frame["capability_id"]:
+                errors.append(f"avatar_action（{action}）缺 capability_id")
+        elif "capability_id" in frame:
+            errors.append("avatar_action（clear_expressions）不得带 capability_id")
     return errors

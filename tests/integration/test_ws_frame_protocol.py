@@ -421,3 +421,89 @@ def test_audio_uplink_malformed_text_frame_closes_1003(tmp_path):
 
     assert asyncio.run(adapter._run_uplink(ws, SID)) is False
     assert ws.closed == [ws_contract.WS_CLOSE_UNSUPPORTED]
+
+
+# ---------------------------------------------------------------- 形象动作帧
+
+
+def test_avatar_action_frame_is_broadcast_to_all_connections(tmp_path):
+    adapter = _adapter(tmp_path)
+    first, second = FakeWS(), FakeWS()
+    adapter.hub.register(SID, first)
+    adapter.hub.register(SID, second)
+
+    delivered = asyncio.run(adapter.publish_avatar_action(
+        SID, avatar_id="hiyori", action="expression_on",
+        capability_id="exp:微笑", fade_ms=300,
+    ))
+
+    assert delivered is True
+    for ws in (first, second):
+        assert [frame["type"] for frame in ws.sent] == ["avatar_action"]
+        frame = ws.sent[0]
+        assert frame["session_id"] == SID
+        assert frame["avatar_id"] == "hiyori"
+        assert frame["action"] == "expression_on"
+        assert frame["capability_id"] == "exp:微笑"
+        assert frame["fade_ms"] == 300
+        assert frame["request_id"].startswith("ava_")
+        assert "file" not in frame and "model_url" not in frame
+        _assert_conforms(ws.sent)
+
+
+def test_avatar_clear_frame_has_no_capability_id(tmp_path):
+    adapter = _adapter(tmp_path)
+    ws = FakeWS()
+    adapter.hub.register(SID, ws)
+
+    asyncio.run(adapter.publish_avatar_action(
+        SID, avatar_id="hiyori", action="clear_expressions"))
+
+    assert "capability_id" not in ws.sent[0]
+    _assert_conforms(ws.sent)
+
+
+def test_avatar_action_without_connection_reports_false(tmp_path):
+    adapter = _adapter(tmp_path)
+
+    assert asyncio.run(adapter.publish_avatar_action(
+        SID, avatar_id="hiyori", action="clear_expressions")) is False
+
+
+def test_explicit_avatar_turn_skips_emotion_frame(tmp_path):
+    adapter = _adapter(tmp_path)
+    ws = FakeWS()
+    adapter.hub.register(SID, ws)
+    adapter._pending_emotion[SID] = "happy"
+
+    async def scenario():
+        await adapter.render(_chunk("好"), SID)
+        await adapter.publish_avatar_action(
+            SID, avatar_id="hiyori", action="motion", capability_id="motion:Idle:1")
+        await adapter.flush(SID)
+
+    asyncio.run(scenario())
+
+    assert [frame["type"] for frame in ws.sent] == ["chunk", "avatar_action", "done"]
+    _assert_conforms(ws.sent)
+
+
+def test_explicit_avatar_turn_does_not_leak_to_next_turn(tmp_path):
+    adapter = _adapter(tmp_path)
+    ws = FakeWS()
+    adapter.hub.register(SID, ws)
+
+    async def scenario():
+        await adapter.publish_avatar_action(
+            SID, avatar_id="hiyori", action="clear_expressions")
+        adapter._pending_emotion[SID] = "calm"
+        await adapter.flush(SID)
+        adapter._pending_emotion[SID] = "happy"
+        await adapter.flush(SID)
+
+    asyncio.run(scenario())
+
+    assert [frame["type"] for frame in ws.sent] == [
+        "avatar_action", "done", "emotion", "done",
+    ]
+    _assert_conforms(ws.sent)
