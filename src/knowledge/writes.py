@@ -78,6 +78,8 @@ class KnowledgeWrites:
         """上传入库：同库同 sha 已存在则不写（部分唯一索引，diary 域除外）。
 
         返回 True = 已写入新文档行；False = 命中去重（调用方回落既有文档）。
+        显式上传是新的用户动作：先插入，再清掉同一 ``doc_id`` 的删除墓碑，允许
+        用户主动重新上传已删除的内容；自动重建/同步不走本方法，仍受墓碑拦截。
         """
         row = conn.execute(
             """
@@ -91,6 +93,10 @@ class KnowledgeWrites:
             (header.doc_id, header.filename, header.content_type, header.ext,
              header.size, header.sha256, header.asset_id, header.library_id),
         ).fetchone()
+        conn.execute(
+            "DELETE FROM knowledge_document_tombstones WHERE doc_id = %s",
+            (header.doc_id,),
+        )
         return row is not None
 
     def register_failed_document(self, conn, header: DocumentHeader, message: str) -> None:
@@ -334,6 +340,82 @@ class KnowledgeWrites:
             "DELETE FROM knowledge_chunk_vectors WHERE doc_id = ANY(%s)", (keys,))
         conn.execute(
             "DELETE FROM knowledge_documents WHERE doc_id = ANY(%s)", (keys,))
+
+    # ------------------------------------------------------------- 删除墓碑
+
+    def is_tombstoned(self, conn, doc_id: str) -> bool:
+        """该 doc_id 是否有删除墓碑（自动写入前检查，防止删了又回来）。"""
+        row = conn.execute(
+            "SELECT 1 FROM knowledge_document_tombstones WHERE doc_id = %s",
+            (str(doc_id),),
+        ).fetchone()
+        return row is not None
+
+    def insert_document_tombstones(self, conn, rows: Iterable[dict]) -> int:
+        """写文档删除墓碑（同 doc_id 幂等更新删除时刻与原因）。
+
+        ``rows`` 每项：``doc_id``（必填）、``library_id``、``sha256``、``scope``、
+        ``reason``。返回写入（含覆盖）的行数。
+        """
+        count = 0
+        for row in rows:
+            doc_id = str((row or {}).get("doc_id") or "")
+            if not doc_id:
+                continue
+            conn.execute(
+                """
+                INSERT INTO knowledge_document_tombstones(
+                    doc_id, library_id, sha256, scope, reason, deleted_at
+                ) VALUES (%s, %s, %s, %s, %s, now())
+                ON CONFLICT (doc_id) DO UPDATE SET
+                    library_id = EXCLUDED.library_id,
+                    sha256 = EXCLUDED.sha256,
+                    scope = EXCLUDED.scope,
+                    reason = EXCLUDED.reason,
+                    deleted_at = now()
+                """,
+                (
+                    doc_id,
+                    str(row.get("library_id") or DEFAULT_LIBRARY_ID),
+                    row.get("sha256"),
+                    row.get("scope"),
+                    str(row.get("reason") or "deleted"),
+                ),
+            )
+            count += 1
+        return count
+
+    def insert_library_tombstone(self, conn, library_id: str, *,
+                                 name: str | None = None,
+                                 reason: str = "deleted") -> None:
+        """写知识库删除墓碑（库已不可恢复；用于审计与自动路径拒绝）。"""
+        conn.execute(
+            """
+            INSERT INTO knowledge_library_tombstones(
+                library_id, name, reason, deleted_at
+            ) VALUES (%s, %s, %s, now())
+            ON CONFLICT (library_id) DO UPDATE SET
+                name = EXCLUDED.name,
+                reason = EXCLUDED.reason,
+                deleted_at = now()
+            """,
+            (str(library_id), name, str(reason or "deleted")),
+        )
+
+    def library_tombstoned(self, conn, library_id: str) -> bool:
+        """该库是否已被硬删除（自动写入与显式上传都拒绝复活）。"""
+        row = conn.execute(
+            "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
+            (str(library_id),),
+        ).fetchone()
+        return row is not None
+
+    def clear_document_tombstone(self, conn, doc_id: str) -> None:
+        """用户显式重新上传时清除墓碑（仅上传路径调用）。"""
+        conn.execute(
+            "DELETE FROM knowledge_document_tombstones WHERE doc_id = %s",
+            (str(doc_id),),
+        )
 
     def delete_document_row(self, conn, doc_id: str) -> None:
         """只删文档行（失败行重登记前的清理；不动向量）。"""

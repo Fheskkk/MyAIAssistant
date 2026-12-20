@@ -3,8 +3,8 @@
 守护三件事：
 1. 知识工具名只有一份（`src/tools/families.py`），builtin / 主对话白名单 / 任务执行体
    白名单都从它取，不再各写一份；
-2. `file_search` 仍是 `knowledge_search(scope="files")` 的兼容别名，注册时机不变
-   （按需激活），主对话不提供该别名（避免同一能力两个名字）；
+2. 旧 `file_search` 工具名已下线，大文件检索统一为
+   `knowledge_search(scope="files")`；
 3. 任务执行体的模型可见工具面 = 白名单（含知识工具），仍是全只读。
 """
 
@@ -36,9 +36,6 @@ def isolated_builtin_runtime(monkeypatch):
 
 def test_knowledge_tool_names_have_a_single_source():
     assert families.KNOWLEDGE_TOOL_NAMES == frozenset({"knowledge_search", "knowledge_read"})
-    assert families.KNOWLEDGE_COMPAT_ALIAS_NAMES == frozenset({"file_search"})
-    assert families.KNOWLEDGE_FAMILY_NAMES == (
-        families.KNOWLEDGE_TOOL_NAMES | families.KNOWLEDGE_COMPAT_ALIAS_NAMES)
     # builtin 的常量就是家族源（不是第二份拷贝）
     assert builtin.KNOWLEDGE_TOOL_NAMES is families.KNOWLEDGE_TOOL_NAMES
 
@@ -50,16 +47,15 @@ def test_both_execution_bodies_whitelist_the_same_knowledge_tools(main_module):
     assert families.KNOWLEDGE_TOOL_NAMES <= dialogue
     assert families.KNOWLEDGE_TOOL_NAMES <= autonomous
     # 同一能力同一名字：知识家族之外只剩基础只读集
-    assert autonomous - families.KNOWLEDGE_FAMILY_NAMES == task_runner.AUTONOMOUS_BASE_TOOL_NAMES
-    # 兼容别名只为旧提示词/旧白名单保留在任务执行体；主对话用 scope=files
-    assert "file_search" in autonomous
+    assert autonomous - families.KNOWLEDGE_TOOL_NAMES == task_runner.AUTONOMOUS_BASE_TOOL_NAMES
+    # 旧别名已下线：两个执行体都不再声明 file_search
+    assert "file_search" not in autonomous
     assert "file_search" not in dialogue
 
 
-def test_task_ring_exposes_knowledge_tools_without_the_compat_alias_registered(
+def test_task_ring_exposes_only_the_current_knowledge_tools(
     monkeypatch, isolated_builtin_runtime
 ):
-    """file_search 未按需注册时，知识工具仍然可见（白名单声明 ≠ 注册承诺）。"""
     monkeypatch.delitem(tools_registry.REGISTRY, "file_search", raising=False)
     executor = tools_registry.ToolExecutor(
         SimpleNamespace(root="/nonexistent/families"),
@@ -67,42 +63,25 @@ def test_task_ring_exposes_knowledge_tools_without_the_compat_alias_registered(
 
     names = {schema.name for schema in executor.render_schemas()}
 
-    assert names == task_runner.AUTONOMOUS_TOOL_WHITELIST - {"file_search"}
+    assert names == task_runner.AUTONOMOUS_TOOL_WHITELIST
     assert families.KNOWLEDGE_TOOL_NAMES <= names
+    assert "file_search" not in names
 
 
 def test_task_system_prompt_lists_the_shared_knowledge_tools():
     prompt = task_runner.render_task_system_prompt("喝水", "提醒我喝水", None)
 
     assert "knowledge_search" in prompt and "knowledge_read" in prompt
-    assert "file_search" in prompt
+    assert "file_search" not in prompt
 
 
-def test_file_search_is_still_a_thin_alias_of_knowledge_search_files_scope(monkeypatch):
-    calls = []
-
-    def backend(query, doc_id):
-        calls.append((query, doc_id))
-        return "大文件命中"
-
-    monkeypatch.setattr(extension_unit, "_fs_backend", extension_unit._fs_backend)
-    extension_unit.set_file_search_backend(backend)
-
-    assert builtin._file_search("报销", "doc_a") == "大文件命中"
-    assert builtin._file_search("报销") == "大文件命中"
-    assert calls == [("报销", "doc_a"), ("报销", None)]
-
-
-def test_file_search_stays_on_demand_registered(monkeypatch):
-    """注册时机不变：不在 import 时注册，只能经 activate_file_search 就位。"""
+def test_file_search_tool_name_is_gone(monkeypatch):
+    """旧工具名不再按需注册；同一能力只经 knowledge_search(scope=files)。"""
     monkeypatch.delitem(tools_registry.REGISTRY, "file_search", raising=False)
 
+    assert not hasattr(builtin, "activate_file_search")
+    assert not hasattr(builtin, "_file_search")
     assert "file_search" not in tools_registry.REGISTRY
-    builtin.activate_file_search()
-    try:
-        assert "file_search" in tools_registry.REGISTRY
-    finally:
-        tools_registry.REGISTRY.pop("file_search", None)
 
 
 class _ExecStorage:

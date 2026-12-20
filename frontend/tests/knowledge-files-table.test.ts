@@ -1,16 +1,20 @@
 import { createApp } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { apiRequest } from '../src/api/client'
+import { apiRequest, ApiError } from '../src/api/client'
 import KnowledgeFilesTable from '../src/views/settings/KnowledgeFilesTable.vue'
 
-vi.mock('../src/api/client', () => ({
-  apiRequest: vi.fn(),
-  authHeaders: vi.fn(() => undefined),
-  currentApiBase: vi.fn(() => '/'),
-  joinUrl: vi.fn((_base: string, path: string) => `http://assistant.test/${path}`),
-  noteUnauthorized: vi.fn(),
-}))
+vi.mock('../src/api/client', async () => {
+  const actual = await vi.importActual<typeof import('../src/api/client')>('../src/api/client')
+  return {
+    ...actual,
+    apiRequest: vi.fn(),
+    authHeaders: vi.fn(() => undefined),
+    currentApiBase: vi.fn(() => '/'),
+    joinUrl: vi.fn((_base: string, path: string) => `http://assistant.test/${path}`),
+    noteUnauthorized: vi.fn(),
+  }
+})
 
 const mockedRequest = vi.mocked(apiRequest)
 
@@ -78,8 +82,13 @@ function pageFor(all: Row[], path: string): PageBody {
   }
 }
 
-function serve(rows: Row[]): void {
-  mockedRequest.mockImplementation(async (_method: string, path: string) => {
+/** 服务端假面：GET 列表按 library_id / status 过滤；DELETE 默认成功。 */
+function serve(rows: Row[], onDelete?: (docId: string) => unknown): void {
+  mockedRequest.mockImplementation(async (method: string, path: string) => {
+    if (method === 'DELETE') {
+      const docId = decodeURIComponent(path.replace(/^knowledge\/files\//, ''))
+      return onDelete ? onDelete(docId) : { deleted: true, status: 'ok' }
+    }
     if (path.startsWith('knowledge/files?')) return pageFor(rows, path)
     return {}
   })
@@ -193,20 +202,36 @@ describe('KnowledgeFilesTable', () => {
       .toContain('有 1 件资料没有更新时间')
   })
 
-  it('日记与图库条目永远不进普通资料表（服务端漏过滤时前端双保险）', async () => {
+  it('默认列表请求不带 library_id（服务端已隐藏日记/图库），客户端不做本地过滤', async () => {
     serve([
       doc({ doc_id: 'k1', filename: 'note.md' }),
-      doc({ doc_id: 'k2', filename: '2026-12-01.md', library_id: 'diary' }),
-      doc({ doc_id: 'k3', filename: 'photo.jpg', library_id: 'gallery' }),
+      doc({ doc_id: 'k2', filename: 'report.md', library_id: 'notes' }),
     ])
     const { host } = mountTable()
     await flush()
 
-    const text = host.querySelector('[data-testid="knowledge-files-table"]')?.textContent || ''
-    expect(text).toContain('note.md')
-    expect(text).not.toContain('2026-12-01.md')
-    expect(text).not.toContain('photo.jpg')
-    expect(rows(host)).toHaveLength(1)
+    // 服务端默认口径就是普通资料；前端原样呈现，不再按 library_id 二次筛。
+    expect(rows(host)).toHaveLength(2)
+    expect(rows(host).map((row) => row.textContent).join(' ')).toContain('report.md')
+    expect(pageCalls()[0]).not.toContain('library_id=')
+  })
+
+  it('库选择器排除日记与图库（筛选与上传归属都只列普通库）', async () => {
+    serve([])
+    const { host } = mountTable({
+      libraries: [
+        ...LIBRARIES,
+        { library_id: 'diary', name: '日记' },
+        { library_id: 'gallery', name: '图库' },
+      ],
+    })
+    await flush()
+
+    const options = (testid: string): string[] => Array.from(
+      host.querySelectorAll(`[data-testid="${testid}"] option`),
+    ).map((option) => (option as HTMLOptionElement).value)
+    expect(options('knowledge-list-library-filter')).toEqual(['', 'default', 'notes'])
+    expect(options('knowledge-library-select')).toEqual(['default', 'notes'])
   })
 
   it('按 next_cursor 逐页累积，末页（next_cursor=null）停止加载', async () => {
@@ -375,14 +400,10 @@ describe('KnowledgeFilesTable', () => {
     expect(pageCalls().at(-1) || '').not.toContain('cursor=')
   })
 
-  it('删除需二次确认，确认后回到第一页并刷新', async () => {
-    serve(makeDocs(120))
+  it('删除需二次确认；200 后从本地列表移除该条并扣减统计', async () => {
+    serve(makeDocs(3))
     const { host } = mountTable()
     await flush()
-
-    ;(host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement).click()
-    await flush()
-    expect(rows(host)).toHaveLength(100)
 
     ;(host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement).click()
     await flush()
@@ -393,8 +414,86 @@ describe('KnowledgeFilesTable', () => {
 
     const deleteCall = mockedRequest.mock.calls.find((item) => item[0] === 'DELETE')
     expect(deleteCall?.[1]).toBe('knowledge/files/kdoc_0')
-    expect(rows(host)).toHaveLength(50)
-    expect(pageCalls().at(-1) || '').not.toContain('cursor=')
+    expect(rows(host)).toHaveLength(2)
+    expect(host.textContent).not.toContain('note-000.md')
+    expect(summary(host)).toContain('共 2 件资料')
+  })
+
+  it('删除返回 404 视为已删除：本地移除，不报错', async () => {
+    serve(makeDocs(2), () => {
+      throw new ApiError('http', 404, '请求失败（HTTP 404）')
+    })
+    const { host } = mountTable()
+    await flush()
+
+    ;(host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="knowledge-delete-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(rows(host)).toHaveLength(1)
+    expect(host.textContent).not.toContain('note-000.md')
+    expect(host.querySelector('[data-testid="knowledge-files-failure"]')).toBeNull()
+  })
+
+  it('删除 403 library_readonly：保留条目、提示只读且不重试', async () => {
+    serve(makeDocs(1), () => {
+      throw new ApiError(
+        'http', 403, '请求失败（HTTP 403）：library_readonly',
+        undefined, { error: 'library_readonly' },
+      )
+    })
+    const { host } = mountTable()
+    await flush()
+
+    ;(host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="knowledge-delete-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(rows(host)).toHaveLength(1)
+    expect(host.textContent).toContain('只读库（日记）')
+    expect(mockedRequest.mock.calls.filter((item) => item[0] === 'DELETE')).toHaveLength(1)
+  })
+
+  it('删除 503 pg_failed：保留条目并提示可重试', async () => {
+    serve(makeDocs(1), () => {
+      throw new ApiError(
+        'http', 503, '请求失败（HTTP 503）：pg_failed',
+        undefined, { error: 'pg_failed' },
+      )
+    })
+    const { host } = mountTable()
+    await flush()
+
+    ;(host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="knowledge-delete-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(rows(host)).toHaveLength(1)
+    expect(host.textContent).toContain('资料还在，请稍后重试')
+    // 条目还在，确认按钮仍可再次提交。
+    expect(host.querySelector('[data-testid="knowledge-delete-confirm"]')).not.toBeNull()
+  })
+
+  it('不调用已下线的旧资料接口（/files、按库 files、restore）', async () => {
+    serve(makeDocs(1))
+    const { host } = mountTable()
+    await flush()
+
+    ;(host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="knowledge-delete-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(paths().length).toBeGreaterThan(0)
+    for (const path of paths()) {
+      expect(path.startsWith('files')).toBe(false)
+      expect(path.startsWith('/files')).toBe(false)
+      expect(path).not.toMatch(/^knowledge\/libraries\/[^/]+\/files/)
+      expect(path).not.toContain('/restore')
+    }
   })
 
   it('翻页失败时保留已加载页，可重试且不倒退游标', async () => {

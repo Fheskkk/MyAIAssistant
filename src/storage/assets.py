@@ -271,6 +271,34 @@ class AssetStore:
         os.replace(path, target)
         return True
 
+    def purge(self, ast_id: str) -> bool:
+        """物理删除原件（活动文件与 trash 同名副本都删），用于不可恢复的删除。
+
+        与 ``delete`` 的区别：``delete`` 只移入 trash，仍占磁盘；``purge`` 释放空间。
+        只接受合法 ``ast_`` 标识，且只在资产根/trash 内按 ``find`` 与 ``rglob`` 定位，
+        不接受调用方传入路径。任何单文件删除失败只记日志并继续，返回是否有文件被删。
+        """
+        if not _AST_ID_RE.fullmatch(str(ast_id or "")):
+            return False
+        removed = False
+        path = self.find(ast_id)
+        if path is not None:
+            try:
+                path.unlink()
+                removed = True
+            except OSError as exc:  # noqa: BLE001 — 删除失败留日志，不阻断 DB 删除
+                logger.warning("资产物理删除失败（{}）：{}", ast_id, exc.__class__.__name__)
+        if self.trash.is_dir():
+            for stale in self.trash.rglob(f"{ast_id}.*"):
+                try:
+                    if stale.is_file() and not stale.is_symlink():
+                        stale.unlink()
+                        removed = True
+                except OSError as exc:  # noqa: BLE001
+                    logger.warning(
+                        "资产 trash 物理删除失败（{}）：{}", ast_id, exc.__class__.__name__)
+        return removed
+
     # ------------------------------------------------------------------ 对账
     def reconcile(self, *, stale_after_seconds: int = 86400) -> dict:
         """只读盘点分类目录、incoming 残留与 trash，不修改任何文件。"""

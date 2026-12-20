@@ -2,6 +2,11 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（知识资料唯一入口与硬删除）：资料管理与知识库删除改按服务端 A2 契约（`/knowledge/files*` 为唯一资料入口）。删除 `listLibraryFiles`/`uploadLibraryFile`/`deleteLibraryFile`/`restoreLibrary` 四个死 helper（旧 `/files*`、`/knowledge/libraries/{id}/files*` 和 `POST /knowledge/libraries/{id}/restore` 已只返回 410 `endpoint_gone`）。知识库删除改为硬删除：`DELETE /knowledge/libraries/{id}?confirm=<库 ID>`，二次确认文案写明「不可恢复，会删除原件并释放空间」；成功后展示服务端返回的 `documents_removed`/`assets_removed`，并刷新库列表与记忆页存储占用。「恢复知识库」按钮与入口移除，历史 `archived` 库也不再显示恢复。删库错误按契约区分：400 `confirm_required`、403 `library_builtin_protected`、404 `library_not_found`（视为已删除并刷新列表）、409 `index_job_running`、503 `catalog_unavailable`。资料删除走 `DELETE /knowledge/files/{doc_id}`（无 confirm）：200 与 404 都从本地列表移除并扣减总数/占用；403 `library_readonly` 提示只读且不重试；503 `pg_failed` 保留条目、可稍后重试。资料表的库选择器排除日记与图库，默认列表不再做客户端本地过滤，统计仍用服务端 `total`/`total_bytes`；记忆页存储占用仍读 `total_bytes`。
+* 是否不兼容：是（需与同批服务端补丁一起升级）。桌面端按硬删除应答读取 `mode:"hard"`/`documents_removed`/`assets_removed`/`restorable:false`；服务端仍是旧软删除应答时，删除成功提示会降级为「已永久删除」而不显示数量。旧 `/files*` 与按库资料端点已在服务端 410，桌面端不再调用。
+* 用户操作：无需操作。删除知识库前会明确提示不可恢复；删除后库内资料与原件一起清理、空间立即释放，无法找回。日记与图库仍从「记忆」页的入口单独维护。
+* 影响范围：知识 API 封装（`frontend/src/api/knowledge.ts`）、记忆页知识库管理卡（硬删除确认、结果提示、错误码文案）、知识资料表（删除新接口与 200/404/403/503 处理、库选择器排除内置库、去掉本地过滤）、记忆页占用口径；上传、分页、索引重建、图库与对话行为不变。新增/更新测试覆盖 API helper、删库硬删返回与 confirm、400/403/404/409/503、内置库保护、无恢复入口、默认列表不带 `library_id`、删除 200/404/403/503 与无旧接口调用。
+
 * 变更内容（形象动作帧）：对话 WS 新增解析服务端下发的 `avatar_action` 帧（`{"type":"avatar_action","session_id","request_id","avatar_id","action":"expression_on|expression_off|clear_expressions|motion","capability_id","fade_ms"}`）。客户端只认 `capability_id`，在自己已加载的形象 descriptor 里查能力，不信任也不使用任何文件路径。`expression_on` 先关掉上一个由 AI 设的表情再点亮新表情，并记 40 秒停留窗；`expression_off`／`clear_expressions` 只清 AI 设的表情；`motion` 播放对应动作。帧里 `avatar_id` 与当前形象不一致、能力查不到、能力标了不支持、`action` 未知或必填字段畸形，都只记一条 debug 并忽略整帧，不断流、不弹错、不影响文字对话。用户手动点表情或动作、语音插话打断、切换形象时按各自口径交还或清理 AI 表情，不会误清用户手点的表情。
 * 是否不兼容：否。这是追加式读取，服务端不发该帧时行为逐字不变；旧版桌面收到未知帧本就忽略，也不需要同步升级。形象窗口（overlay）与主窗各自消费同一帧，不新增上行帧、不回执、不改 HTTP 契约、不改手机端。
 * 用户操作：无需操作。配好模型渠道后，AI 在对话里主动做表情/动作时形象会跟着变化；不喜欢手动点一下即可接管，AI 的定时清理不会再动你手点的那个表情。

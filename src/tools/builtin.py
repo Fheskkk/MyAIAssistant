@@ -1,7 +1,7 @@
 """tools/builtin.py ——内置工具实现。
 
 包含 intention 工具族五件、read_file/list_files、web_search、claude_code，以及
-按需注册的 file_search。
+知识检索/续读（knowledge_search / knowledge_read）。
 
 我是：注册进 REGISTRY 的工具实现本体——描述与实现同文件（防漂移：@tool 装饰点与实现语法同文件）。我不是：注册表与执行边界（registry.py——
 白名单判定、8K 截断、异常降级、tool_result 落盘都在边界，工具本体只管干活）。
@@ -23,14 +23,10 @@ intention_id 由 _prepare_intention_create 在 tool_call 落盘前注入 args，
 异常一律拒绝，失败关闭；所有拒绝（含路径本身无法解析）用同一句统一文案，已授权区内
 读不到也只给一句固定文案，都不带服务器路径，细节只进日志）。
 
-file_search：大文件（>20K）
-入库后**按需注册**的工具——本体与 schema 在本文件（描述与实现同文件），
-但注册时机不在 import（与七内置不同：REGISTRY 里"有无 file_search" = 有无大文件
-资料，render_schemas 的按需面）。注册链路：知识库大文件入库 →
-storage/extension 装配槽 request_file_search_activation()（tools 未导入时挂起）
-→ 本模块导入时登记激活器并冲账挂起请求 → REGISTRY["file_search"] 就位。检索
-本体经装配槽回调知识库后端（tools→knowledge 无 import 边；后端缺席 =
-降级说明文案，循环不中断）。
+knowledge_search：知识检索的唯一工具。`scope=libraries` 检索长期知识库，
+`scope=files` 检索已入库大文件资料（原 file_search 能力合并进来）；后端经
+storage/extension 装配槽回调知识库（tools→knowledge 无 import 边；后端缺席 =
+降级说明文案，循环不中断）。不再按需注册第二个大文件检索工具。
 """
 
 from __future__ import annotations
@@ -739,66 +735,17 @@ async def claude_code(task: str) -> str:
     return output
 
 
-# =================================================================== file_search
-#
-# A2 起 file_search 是 knowledge_search(scope="files") 的兼容别名：工具名与按需
-# 注册时机不变（大文件入库触发），旧提示词/白名单继续可用；检索本体只有一份。
-
-
-def _file_search(query: str, kb_id: str | None = None) -> str:
-    """大文件资料检索（file_search 兼容面）：等价 knowledge_search(scope="files")。
-
-    files 作用域由大文件后端自行决定每文件召回数，k 在此不参与（传缺省 5）。"""
-    return _knowledge_search(query, 5, None, scope="files", doc_id=kb_id)
-
-
-_FILE_SEARCH_DESCRIPTION = (
-    "检索用户上传的大文件资料（知识库）。参数：query（检索词，必填）；"
-    "kb_id（资料 ID，可选——不传则检索全部已入库大文件）。大文件全文不进入"
-    "对话上下文，需要引用其中内容时必须调用本工具检索。只能检索已授权 AI "
-    "访问的知识库；未授权库的大文件不会出现在结果里，也不会退化为检索全部。"
-    "（等价于 knowledge_search 的 scope=files；新提示词可直接用后者。）"
-)
-
-_FILE_SEARCH_PARAMETERS = {
-    "type": "object",
-    "properties": {
-        "query": {"type": "string"},
-        "kb_id": {"type": "string"},
-    },
-    "required": ["query"],
-}
-
-
-def activate_file_search() -> None:
-    """按需注册 file_search（大文件入库后注册）。幂等——
-    REGISTRY 单名覆盖式写保护（重复激活不重复建项）。"""
-    if "file_search" in REGISTRY:
-        return
-    REGISTRY["file_search"] = ToolEntry(
-        schema=ToolSchema(
-            name="file_search",
-            description=_FILE_SEARCH_DESCRIPTION,
-            parameters=dict(_FILE_SEARCH_PARAMETERS),
-        ),
-        fn=_file_search,
-    )
-    logger.info("file_search 工具已注册（大文件资料入库触发，按需注册面）")
-
-
-_extension.set_file_search_activator(activate_file_search)
-
-
 # ============================================================ knowledge_search
 #
-# 知识域检索工具（A2 起覆盖原来的 file_search 场景）。可选 library_id 限定逻辑
-# 知识库；不传 = 只在已授权库内检索（授权过滤在后端完成）。scope 决定检索域：
+# 知识域检索工具（唯一检索入口）。可选 library_id 限定逻辑知识库；不传 = 只在
+# 已授权库内检索（授权过滤在后端完成）。scope 决定检索域：
 # - "libraries"（默认）：长期知识库资料（向量 + BM25）；
-# - "files"：已入库大文件资料域（等价原 file_search，可用 doc_id 限定单文件）。
+# - "files"：已入库大文件资料域（原 file_search 的能力，可用 doc_id 限定单文件）。
 # 命中带库/文档定位（doc_id#seq），可直接交给 knowledge_read 续读。
+# 旧 file_search 工具名已下线，不再按需注册第二个工具。
 
 # 两个知识工具名：主对话白名单与任务执行体白名单共用（单一来源
-# src/tools/families.py；file_search 兼容别名见该模块 KNOWLEDGE_COMPAT_ALIAS_NAMES）。
+# src/tools/families.py）。
 KNOWLEDGE_TOOL_NAMES = families.KNOWLEDGE_TOOL_NAMES
 
 # A8 主对话直调工具族（白名单与 CONTINUE 集合共用同一常量，避免两处手写漂移）：

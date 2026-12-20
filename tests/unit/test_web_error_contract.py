@@ -30,8 +30,11 @@ class _Knowledge:
     def list_documents(self, library_id=None):
         return []
 
-    def ingest(self, *_args, **_kwargs):  # pragma: no cover — 本测试不应走到
-        raise AssertionError("非法上传必须在入库前被拒绝")
+    def ingest(self, filename, *_args, **_kwargs):
+        return {
+            "status": "failed", "error_kind": "unsupported_media",
+            "error": "暂不支持音视频", "doc_id": "", "library_id": "default",
+        }
 
 
 def _client(tmp_path, **kwargs) -> TestClient:
@@ -161,9 +164,14 @@ def test_knowledge_and_upload_errors_use_stable_codes(tmp_path):
         400, "invalid_library")
     _assert_error(
         client.post(
-            "/files",
+            "/knowledge/files",
             files={"file": ("clip.mp4", b"\x00" * 16, "video/mp4")}),
         415, "unsupported_media")
+    _assert_error(
+        client.post(
+            "/files",
+            files={"file": ("clip.mp4", b"\x00" * 16, "video/mp4")}),
+        410, "endpoint_gone")
 
 
 def test_upload_size_limit_is_413(tmp_path):

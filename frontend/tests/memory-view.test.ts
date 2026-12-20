@@ -74,7 +74,12 @@ function listPage(path: string): Record<string, unknown> {
   const libraryId = search.get('library_id')
   const status = search.get('status')
   let rows = DOCUMENTS as Record<string, unknown>[]
-  if (libraryId) rows = rows.filter((row) => row.library_id === libraryId)
+  if (libraryId) {
+    rows = rows.filter((row) => row.library_id === libraryId)
+  } else {
+    // 契约：不传 library_id 时服务端默认排除日记与图库，客户端不做本地过滤。
+    rows = rows.filter((row) => !['diary', 'gallery'].includes(String(row.library_id)))
+  }
   if (status) rows = rows.filter((row) => row.status === status)
   return {
     documents: rows,

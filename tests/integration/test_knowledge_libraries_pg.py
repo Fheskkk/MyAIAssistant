@@ -126,6 +126,8 @@ def env(postgres_dsn, schema, tmp_path):
             "model": "fake-8", "dimensions": 8, "status": "active",
         },
         reindex=lambda **kwargs: retriever.reindex(**kwargs),
+        asset_store=assets,
+        asset_referenced=store.asset_referenced,
     )
     libraries.ensure_ready()
     gallery = GalleryService(
@@ -180,7 +182,7 @@ def test_migration_seeds_builtins_and_backfills_legacy_libraries(env):
     assert rows["legacy_lib"]["name"] == "legacy_lib"
 
 
-def test_library_crud_soft_delete_and_restore(env):
+def test_library_crud_hard_delete_is_not_restorable(env):
     service = env["libraries"]
     created = service.create_library({"name": "周报", "type": "text"})
     library_id = created["library_id"]
@@ -191,12 +193,16 @@ def test_library_crud_soft_delete_and_restore(env):
     assert renamed["revision"] == 2
 
     deleted = service.delete_library(library_id, confirm=library_id)
-    assert deleted["mode"] == "archive"
+    assert deleted["mode"] == "hard" and deleted["restorable"] is False
     assert library_id not in [row["library_id"] for row in service.list_libraries()["libraries"]]
+    assert env["library_store"].get(library_id) is None
 
-    restored = service.restore_library(library_id)
-    assert restored["status"] == "active"
-    assert restored["ai_access"] is False  # 恢复不自动开 AI 访问
+    # 删除事实写墓碑：自动写入路径据此拒绝复活。
+    with env["store"]._connect() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
+            (library_id,),
+        ).fetchone() is not None
 
 
 def test_builtin_library_is_protected(env):

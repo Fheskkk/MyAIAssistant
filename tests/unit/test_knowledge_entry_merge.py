@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from src.adapters.web import WebAdapter
 from src.knowledge.documents import PGKnowledgeStore, ReadOnlyLibraryError
+from src.knowledge.writes import KnowledgeWrites
 from src.storage import extension as extension_unit
 from src.tools import builtin
 
@@ -24,12 +25,13 @@ AUTH = {"Authorization": "Bearer secret"}
 
 
 class _Conn:
-    """最小只读连接替身：记录最近一次 SQL 与参数。"""
+    """最小只读/事务连接替身：记录 SQL 与参数。"""
 
     def __init__(self, rows=()):
         self.rows = list(rows)
         self.sql = ""
         self.params: tuple = ()
+        self.history: list[tuple[str, tuple]] = []
 
     def __enter__(self):
         return self
@@ -37,9 +39,13 @@ class _Conn:
     def __exit__(self, *_exc):
         return False
 
+    def transaction(self):
+        return self
+
     def execute(self, sql, params=()):
         self.sql = sql
         self.params = tuple(params)
+        self.history.append((sql, tuple(params)))
         return self
 
     def fetchall(self):
@@ -54,6 +60,7 @@ def _store_with(conn) -> PGKnowledgeStore:
     store.dsn = ""
     store.schema = "public"
     store.asset_store = None
+    store._writes = KnowledgeWrites("", schema="public")
     store._connect = lambda: conn  # 实例属性遮蔽真实连接
     return store
 
@@ -77,8 +84,18 @@ def test_list_documents_filters_by_library():
     store.list_documents("notes")
 
     assert "d.library_id = %s" in conn.sql
-    assert "d.library_id <> %s" in conn.sql
-    assert conn.params == ("diary", "notes")
+    assert "d.library_id <> %s" not in conn.sql
+    assert conn.params == ("notes",)
+
+
+def test_list_documents_explicit_diary_filter_is_allowed_but_readonly():
+    conn = _Conn()
+    store = _store_with(conn)
+
+    store.list_documents("diary")
+
+    assert "d.library_id = %s" in conn.sql
+    assert conn.params == ("diary",)
 
 
 def test_list_documents_include_diary_keeps_restore_counting():
@@ -105,6 +122,18 @@ def test_ingest_into_diary_is_rejected_without_writing():
     assert result["doc_id"] == ""
 
 
+def test_ingest_into_deleted_library_is_rejected_without_writing():
+    store = _store_with(_Conn(rows=[(1,)]))
+
+    result = store.ingest("笔记.txt", b"hello", library_id="lib_gone")
+
+    assert result["status"] == "failed"
+    assert result["error_kind"] == "library_not_found"
+    assert result["library_id"] == "lib_gone"
+    assert not any("INSERT INTO knowledge_documents" in sql
+                   for sql, _params in store._connect().history)
+
+
 def test_delete_diary_document_raises_read_only():
     conn = _Conn(rows=[(None, "diary")])
     store = _store_with(conn)
@@ -117,6 +146,48 @@ def test_delete_unknown_document_returns_false():
     store = _store_with(_Conn(rows=[]))
 
     assert store.delete("kdoc_missing") is False
+
+
+def test_delete_writes_tombstone_and_hard_deletes_rows():
+    conn = _Conn(rows=[("ast_1", "notes", "sha_1", "permanent")])
+    store = _store_with(conn)
+
+    assert store.delete("kdoc_1") is True
+
+    statements = [sql for sql, _params in conn.history]
+    assert any("INSERT INTO knowledge_document_tombstones" in sql
+               for sql in statements)
+    assert any("DELETE FROM knowledge_chunk_vectors" in sql for sql in statements)
+    assert any("DELETE FROM knowledge_documents" in sql for sql in statements)
+
+
+def test_delete_purges_asset_only_when_unreferenced():
+    class _Assets:
+        def __init__(self):
+            self.purged: list[str] = []
+
+        def purge(self, asset_id):
+            self.purged.append(asset_id)
+            return True
+
+    assets = _Assets()
+    store = _store_with(_Conn(rows=[("ast_1", "notes", "sha_1", "permanent")]))
+    store.asset_store = assets
+    store._asset_referenced = lambda asset_id: False
+
+    store.delete("kdoc_1")
+
+    assert assets.purged == ["ast_1"]
+
+    assets.purged.clear()
+    store = _store_with(_Conn(rows=[("ast_2", "notes", "sha_2", "permanent")]))
+    store.asset_store = assets
+    store._asset_referenced = lambda asset_id: True
+
+    store.delete("kdoc_2")
+
+    assert assets.purged == []
+
 
 
 # ---------------------------------------------------------------- 路由面
@@ -180,18 +251,26 @@ class _FakeKb:
         self.kb_id = kb_id
         self.mode = mode
         self.calls: list = []
+        self.info: dict | None = None
 
     def ingest(self, doc, scope="", session_id=None, filename="", **_kwargs):
         self.calls.append((scope, session_id, filename))
         return self.kb_id, self.mode
 
+    def meta(self, kb_id):
+        if self.info is None:
+            return None
+        return {"kb_id": kb_id, **self.info}
 
-def _client(tmp_path, *, knowledge_store, kb=None) -> TestClient:
+
+def _client(tmp_path, *, knowledge_store, kb=None, kernel_ref=None) -> TestClient:
     adapter = WebAdapter(
         SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
         kb=kb, knowledge_store=knowledge_store,
     )
     adapter.api_token = "secret"
+    if kernel_ref is not None:
+        adapter._kernel_ref = kernel_ref
     return TestClient(adapter.app)
 
 
@@ -265,19 +344,141 @@ def test_upload_route_maps_diary_to_403(tmp_path):
     assert store.ingested == [("note.txt", "diary")]
 
 
-def test_legacy_upload_response_carries_canonical_identity(tmp_path):
+def test_legacy_files_routes_are_gone_not_a_second_implementation(tmp_path):
     kb = _FakeKb()
     client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore(), kb=kb)
 
-    body = client.post(
-        "/files",
-        headers=AUTH,
-        files={"file": ("note.txt", b"hello", "text/plain")},
-    ).json()
+    for method, path, kwargs in (
+        ("post", "/files", {"files": {"file": ("note.txt", b"hello", "text/plain")}}),
+        ("get", "/files/kb_1", {}),
+        ("delete", "/files/kb_1", {}),
+        ("post", "/files/kb_1/promote", {}),
+    ):
+        response = getattr(client, method)(path, headers=AUTH, **kwargs)
+        assert response.status_code == 410, (method, path)
+        assert response.json()["error"] == "endpoint_gone"
+    assert kb.calls == []  # 旧入口不读知识面、不写任何数据
+    assert "/files" not in client.app.openapi()["paths"]
 
-    assert body["kb_id"] == "kb_1" and body["mode"] == "indexed"
-    assert body["doc_id"] == "kb_1" and body["library_id"] == "default"
-    assert kb.calls and kb.calls[0][2] == "note.txt"
+
+def test_promote_moved_to_knowledge_files_and_still_uses_confirm_flow(tmp_path):
+    kb = _FakeKb()
+    kb.info = {"scope": "session:ses_1", "title": "报告", "filename": "a.md"}
+    proposals: list = []
+
+    class _Flow:
+        async def propose(self, scene, proposal):
+            proposals.append((scene, proposal))
+            return "prop_1"
+
+    client = _client(
+        tmp_path, knowledge_store=_FakeKnowledgeStore(), kb=kb,
+        kernel_ref=SimpleNamespace(confirm_flow=_Flow()),
+    )
+
+    body = client.post("/knowledge/files/kb_1/promote", headers=AUTH).json()
+
+    assert body["proposal_id"] == "prop_1"
+    assert body["doc_id"] == "kb_1" and body["session_id"] == "ses_1"
+    assert body["scene"] == "promote_to_permanent"
+    assert proposals[0][0] == "promote_to_permanent"
+    assert proposals[0][1]["doc_id"] == "kb_1"
+    assert proposals[0][1]["session_id"] == "ses_1"
+
+
+def test_automatic_collection_write_skips_tombstoned_doc():
+    from src.knowledge.pg_collections import PgKnowledgeCollections
+
+    class _Writes:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def is_tombstoned(self, conn, doc_id):
+            return doc_id == "kdoc_deleted"
+
+        def upsert_scoped_document(self, *args, **kwargs):
+            self.calls.append("upsert_scoped_document")
+
+    writes = _Writes()
+    collections = PgKnowledgeCollections.__new__(PgKnowledgeCollections)
+    collections._writes = writes
+    collections._reindex_hook = None
+    collections._connect = lambda: _Conn()
+
+    collections._persist_document(
+        _Conn(), "permanent", None, "kdoc_deleted",
+        [("chunk_1", "正文", {"library_id": "notes", "filename": "a.md"}, 0)],
+        force_scope=True,
+    )
+
+    assert writes.calls == []  # 自动同步不得复活已删除文档
+
+
+def test_automatic_collection_write_allows_untombstoned_doc():
+    from src.knowledge.pg_collections import PgKnowledgeCollections
+
+    class _Writes:
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def is_tombstoned(self, conn, doc_id):
+            return False
+
+        def upsert_scoped_document(self, *args, **kwargs):
+            self.calls.append("upsert_scoped_document")
+
+        def upsert_version(self, *args, **kwargs):
+            self.calls.append("upsert_version")
+
+        def write_chunks(self, *args, **kwargs):
+            self.calls.append("write_chunks")
+
+        def prune_chunks(self, *args, **kwargs):
+            self.calls.append("prune_chunks")
+
+    writes = _Writes()
+    collections = PgKnowledgeCollections.__new__(PgKnowledgeCollections)
+    collections._writes = writes
+    collections._reindex_hook = None
+    collections._connect = lambda: _Conn()
+
+    collections._persist_document(
+        _Conn(), "permanent", None, "kdoc_live",
+        [("chunk_1", "正文", {"library_id": "notes", "filename": "a.md"}, 0)],
+        force_scope=True,
+    )
+
+    assert "upsert_scoped_document" in writes.calls
+
+
+# ---------------------------------------------------------------- 备份恢复对账
+
+
+def test_backup_check_fails_when_tombstones_were_resurrected(monkeypatch):
+    from src.knowledge import backup_check
+
+    class _Store:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def list_documents(self, include_diary=False):
+            return []
+
+        def iter_chunks(self):
+            return []
+
+        def tombstone_stats(self):
+            return {"documents": 1, "libraries": 0, "resurrected": 1}
+
+    monkeypatch.setattr(backup_check, "PGKnowledgeStore", _Store)
+
+    report = backup_check.verify_knowledge(
+        "dsn", "public",
+        {"tombstones": {"documents": 1, "libraries": 0}},
+    )
+
+    assert report["status"] == "failed"
+    assert report["tombstones"]["resurrected"] == 1
 
 
 # ---------------------------------------------------------------- 检索工具作用域
@@ -302,19 +503,10 @@ def test_knowledge_search_files_scope_uses_file_backend(isolated_search_slots):
     assert calls == [("极光", "kb_9")]
 
 
-def test_file_search_tool_is_the_same_backend_call(isolated_search_slots):
-    calls: list = []
-    extension_unit.set_file_search_backend(lambda q, kb_id: calls.append((q, kb_id)) or "大文件命中")
-
-    had = "file_search" in builtin.REGISTRY
-    builtin.activate_file_search()
-    try:
-        entry = builtin.REGISTRY["file_search"]
-        assert entry.fn("极光", "kb_9") == "大文件命中"
-    finally:
-        if not had:
-            builtin.REGISTRY.pop("file_search", None)
-    assert calls == [("极光", "kb_9")]
+def test_file_search_tool_name_is_removed(isolated_search_slots):
+    """旧搜索工具下线：注册表里没有第二个大文件检索工具。"""
+    assert "file_search" not in builtin.REGISTRY
+    assert not hasattr(builtin, "activate_file_search")
 
 
 def test_knowledge_search_default_scope_keeps_library_behavior(isolated_search_slots):

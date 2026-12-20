@@ -19,6 +19,7 @@ from src.common.library import (
     DIARY_LIBRARY_ID,
     GALLERY_LIBRARY_ID,
 )
+from src.knowledge.writes import KnowledgeWrites
 
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -60,6 +61,7 @@ class LibraryStore:
             raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
         self.dsn = dsn
         self.schema = schema
+        self._writes = KnowledgeWrites(dsn, schema=schema)
 
     def _connect(self):
         import psycopg
@@ -191,19 +193,58 @@ class LibraryStore:
             ).fetchone()
         return _row(row) if row is not None else None
 
-    def restore(self, library_id: str, *, expected_revision: int) -> dict | None:
+    def delete_library(self, library_id: str) -> dict | None:
+        """硬删除库：同事务写库/文档墓碑，删文档与向量，最后删库行。
+
+        返回 ``None`` = 库不存在；否则返回 ``{library, doc_ids, documents,
+        assets}`` 供上层物理清理原件。图库侧表/索引作业靠既有外键级联删除。
+        """
+        key = str(library_id)
         with self._connect() as conn:
-            row = conn.execute(
-                f"""
-                UPDATE knowledge_libraries
-                SET status = 'active', archived_at = NULL,
-                    revision = revision + 1, updated_at = now()
-                WHERE library_id = %s AND revision = %s
-                RETURNING {_COLUMNS}
-                """,
-                (str(library_id), int(expected_revision)),
-            ).fetchone()
-        return _row(row) if row is not None else None
+            with conn.transaction():
+                row = conn.execute(
+                    f"SELECT {_COLUMNS} FROM knowledge_libraries WHERE library_id = %s",
+                    (key,),
+                ).fetchone()
+                if row is None:
+                    return None
+                library = _row(row)
+                docs = conn.execute(
+                    "SELECT doc_id, asset_id, sha256, scope, library_id "
+                    "FROM knowledge_documents WHERE library_id = %s",
+                    (key,),
+                ).fetchall()
+                doc_rows = [
+                    {
+                        "doc_id": str(item[0]),
+                        "asset_id": item[1],
+                        "sha256": item[2],
+                        "scope": item[3],
+                        "library_id": str(item[4] or key),
+                    }
+                    for item in docs
+                ]
+                self._writes.insert_library_tombstone(
+                    conn, key, name=str(library.get("name") or ""),
+                    reason="library_deleted",
+                )
+                self._writes.insert_document_tombstones(
+                    conn,
+                    [
+                        {**item, "reason": "library_deleted"}
+                        for item in doc_rows
+                    ],
+                )
+                self._writes.delete_documents(
+                    conn, [item["doc_id"] for item in doc_rows])
+                conn.execute(
+                    "DELETE FROM knowledge_libraries WHERE library_id = %s", (key,))
+        return {
+            "library": library,
+            "doc_ids": [item["doc_id"] for item in doc_rows],
+            "documents": len(doc_rows),
+            "assets": [item["asset_id"] for item in doc_rows if item["asset_id"]],
+        }
 
     # ------------------------------------------------------------- 索引作业
 

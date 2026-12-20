@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
- * KnowledgeLibrariesCard ——记忆页的「知识库」管理面（A9a 冻结端点）。
+ * KnowledgeLibrariesCard ——记忆页的「知识库」管理面（A2 唯一资料入口契约）。
  *
  * 覆盖：内置 default / 日记 / 图库 + 用户自建库的列表与详情；类型、说明、
- * AI 访问开关、索引状态；新建、改名/改说明/改类型、软删除与恢复、按库重建。
+ * AI 访问开关、索引状态；新建、改名/改说明/改类型、硬删除、按库重建。
  *
- * 边界（A9a 契约）：
+ * 边界（A2 契约）：
  * - 日记库只读：不可改名/改类型/删除，索引由日记页驱动（重建 403）。
- * - 内置库不可删除；删除 = 软删除（库记录标记删除，原件与索引保留，可恢复）。
+ * - 内置库不可删除；删除 = **硬删除**（文档/切片/向量/库行与原件一起清理，
+ *   不可恢复，没有恢复入口）。
  * - 删库与重建都是破坏性/耗时操作，界面强制二次确认。
  * - 逐库 embedding 恒「跟随全局」（不做逐库模型选择）。
  * - 类型变更要求库内为空（服务端 409 library_type_change_requires_rebuild）。
@@ -19,7 +20,6 @@ import {
   getLibraryIndex,
   listLibraries,
   rebuildLibraryIndex,
-  restoreLibrary,
   updateLibrary,
 } from '../../api/knowledge'
 import type {
@@ -73,7 +73,7 @@ const TYPE_BY_VALUE: Record<string, string> = {
 }
 
 const STATUS_TEXT: Record<LibraryStatus, string> = {
-  active: '正常', indexing: '索引中', error: '索引异常', archived: '已删除（可恢复）',
+  active: '正常', indexing: '索引中', error: '索引异常', archived: '已删除',
 }
 
 const INDEX_TEXT: Record<string, string> = {
@@ -84,11 +84,8 @@ const INDEX_TEXT: Record<string, string> = {
 const selected = computed(
   () => libraries.value.find((item) => item.library_id === selectedId.value) || null)
 const isReadonly = computed(() => Boolean(selected.value?.builtin === 'diary'))
-const isArchived = computed(() => selected.value?.status === 'archived')
-const canDelete = computed(() =>
-  Boolean(selected.value) && !selected.value?.builtin && !isArchived.value)
-const canRebuild = computed(() =>
-  Boolean(selected.value) && !isReadonly.value && !isArchived.value)
+const canDelete = computed(() => Boolean(selected.value) && !selected.value?.builtin)
+const canRebuild = computed(() => Boolean(selected.value) && !isReadonly.value)
 const selectedIndex = computed(() => indexState.value ?? selected.value?.index ?? null)
 const needsEmptyForTypeChange = computed(() => {
   const index = selectedIndex.value
@@ -104,9 +101,18 @@ function describeError(error: unknown): string {
       return '库里还有资料，先清空后才能改类型（避免老资料搜不到）'
     }
     if (code === 'library_readonly') return '内置日记库只读：内容请在日记页维护'
+    if (code === 'confirm_required') return '删库需要显式确认，资料没有被删除，请刷新后重试'
+    if (code === 'library_builtin_protected') return '内置库不能删除'
+    if (code === 'library_not_found') return '这个知识库已经不存在（可能已被删除）'
+    if (code === 'index_job_running') return '这个库正在重建索引，等它完成后再删除'
+    if (code === 'catalog_unavailable') return '知识库目录暂不可用，资料没有被删除，请稍后重试'
     return error.message
   }
   return error instanceof Error ? error.message : '操作失败，请稍后重试'
+}
+
+function numericCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
 function formatDate(value: string | null | undefined): string {
@@ -121,7 +127,7 @@ async function loadLibraries(keepSelection = true): Promise<void> {
   loading.value = true
   const epoch = connectionEpoch.value
   try {
-    const body = await listLibraries({ includeIndex: true, includeArchived: true })
+    const body = await listLibraries({ includeIndex: true })
     if (epoch !== connectionEpoch.value) return
     libraries.value = body.libraries || []
     if (!keepSelection || !libraries.value.some((item) => item.library_id === selectedId.value)) {
@@ -254,30 +260,33 @@ async function toggleAccess(next: boolean): Promise<void> {
 
 async function submitDelete(): Promise<void> {
   const row = selected.value
-  if (!row) return
+  if (!row || !canDelete.value) return
   deleting.value = true
   errorText.value = ''
   try {
-    await deleteLibrary(row.library_id)
+    const result = await deleteLibrary(row.library_id)
     confirmDelete.value = false
-    notice.value = '知识库已删除（库记录标记删除，原件与索引保留，可恢复）'
+    const removed = numericCount(result.documents_removed)
+    const assets = numericCount(result.assets_removed)
+    // 旧服务端仍是软删除应答（无这两个计数）：只报结果，不拿 0 冒充。
+    notice.value = removed !== null && assets !== null
+      ? `已永久删除「${row.name}」：移除 ${removed} 份资料、清理 ${assets} 个原件，`
+        + '空间已释放；不可恢复。'
+      : `已永久删除「${row.name}」；不可恢复。`
+    selectedId.value = ''
     await loadLibraries(true)
+    // 通知记忆页：刷新资料列表与存储占用（删库后原件已释放）。
+    emit('changed')
   } catch (error) {
     errorText.value = describeError(error)
+    if (error instanceof ApiError && error.status === 404) {
+      // 已被别处删除：刷新列表，别把界面停在旧条目上。
+      confirmDelete.value = false
+      await loadLibraries(true)
+      emit('changed')
+    }
   } finally {
     deleting.value = false
-  }
-}
-
-async function recover(): Promise<void> {
-  const row = selected.value
-  if (!row) return
-  try {
-    const restored = await restoreLibrary(row.library_id)
-    notice.value = `已恢复知识库「${restored.name}」（AI 访问仍保持关闭，需要时再打开）`
-    await loadLibraries(true)
-  } catch (error) {
-    errorText.value = describeError(error)
   }
 }
 
@@ -312,7 +321,7 @@ onMounted(() => {
         <div class="text-sm font-semibold text-slate-200">知识库</div>
         <div class="text-xs text-slate-500 mt-1">
           内置「默认」「日记」「图库」+ 你自建的库。每个库有独立的类型、AI 访问与索引状态；
-          删除是软删除（原件与索引保留，可恢复），重建只影响该库。
+          删除是不可恢复的硬删除（库内资料与原件一起清理、释放空间），重建只影响该库。
         </div>
       </div>
       <div class="knowledge-upload-actions">
@@ -358,7 +367,7 @@ onMounted(() => {
           :key="row.library_id"
           type="button"
           class="library-row"
-          :class="{ active: row.library_id === selectedId, archived: row.status === 'archived' }"
+          :class="{ active: row.library_id === selectedId }"
           :data-library-id="row.library_id"
           @click="selectLibrary(row.library_id)"
         >
@@ -366,7 +375,6 @@ onMounted(() => {
             <span class="library-row-name">
               {{ row.name }}
               <span v-if="row.builtin" class="library-badge">内置</span>
-              <span v-if="row.status === 'archived'" class="library-badge warn">已删除</span>
             </span>
             <span class="library-row-meta">
               {{ TYPE_BY_VALUE[row.type] || row.type }} ·
@@ -385,12 +393,11 @@ onMounted(() => {
             <div class="text-sm font-semibold text-slate-200">
               {{ selected.name }}
               <span v-if="selected.builtin" class="library-badge">内置</span>
-              <span v-if="isArchived" class="library-badge warn">已删除</span>
             </div>
             <div class="library-detail-id">{{ selected.library_id }}</div>
           </div>
           <div class="library-actions">
-            <template v-if="!editing && !isReadonly && !isArchived">
+            <template v-if="!editing && !isReadonly">
               <button type="button" class="btn-sm" data-testid="library-edit" @click="startEdit">编辑</button>
             </template>
           </div>
@@ -457,7 +464,6 @@ onMounted(() => {
           <input
             type="checkbox"
             :checked="selected.ai_access"
-            :disabled="isArchived"
             data-testid="library-ai-access"
             @change="toggleAccess(($event.target as HTMLInputElement).checked)"
           />
@@ -518,20 +524,16 @@ onMounted(() => {
         </div>
 
         <div class="library-danger">
-          <template v-if="isArchived">
-            <span class="library-hint">这个库已删除，原件与索引仍在，可恢复。</span>
-            <button type="button" class="btn-sm" data-testid="library-restore" @click="recover">恢复知识库</button>
-          </template>
-          <template v-else-if="canDelete">
+          <template v-if="canDelete">
             <template v-if="!confirmDelete">
               <button type="button" class="btn-sm library-delete" data-testid="library-delete" @click="confirmDelete = true">
                 删除这个知识库
               </button>
-              <span class="library-hint">删除是软删除：库记录标记删除，原件与索引保留，可恢复。</span>
+              <span class="library-hint">删除不可恢复：会删除原件并释放空间。</span>
             </template>
             <template v-else>
               <span class="library-confirm">
-                确认删除「{{ selected.name }}」？里面的资料会暂时从检索里消失，之后可以恢复。
+                确认删除「{{ selected.name }}」？不可恢复，会删除原件并释放空间。
               </span>
               <button
                 type="button"
@@ -580,9 +582,6 @@ onMounted(() => {
   border-color: var(--accent-warm);
   background: color-mix(in srgb, var(--accent-warm) 10%, transparent);
 }
-.library-row.archived {
-  opacity: 0.62;
-}
 .library-row-main {
   display: flex;
   flex-direction: column;
@@ -609,10 +608,6 @@ onMounted(() => {
   border-radius: 999px;
   border: 1px solid var(--border-soft);
   color: var(--text-dim);
-}
-.library-badge.warn {
-  border-color: var(--warn);
-  color: var(--warn);
 }
 .library-detail {
   flex: 1;

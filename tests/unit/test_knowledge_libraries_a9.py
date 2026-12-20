@@ -28,6 +28,7 @@ class _Store:
 
     def __init__(self, rows=None, *, counts=None) -> None:
         self.data = {row["library_id"]: dict(row) for row in (rows or [])}
+        self.docs: dict[str, list[dict]] = {}
         self.jobs: dict[str, dict] = {}
         self.counts = dict(counts or {})
         self.builtins = 0
@@ -89,14 +90,18 @@ class _Store:
         row["revision"] = int(row["revision"]) + 1
         return dict(row)
 
-    def restore(self, library_id, *, expected_revision):
+    def delete_library(self, library_id):
         row = self.data.get(library_id)
-        if row is None or int(row["revision"]) != int(expected_revision):
+        if row is None:
             return None
-        row["status"] = "active"
-        row["archived_at"] = None
-        row["revision"] = int(row["revision"]) + 1
-        return dict(row)
+        removed = self.data.pop(library_id)
+        docs = self.docs.pop(library_id, [])
+        return {
+            "library": dict(removed),
+            "doc_ids": [item["doc_id"] for item in docs],
+            "documents": len(docs),
+            "assets": [item["asset_id"] for item in docs if item.get("asset_id")],
+        }
 
     # 索引
     def index_counts(self, library_id, space_id):
@@ -173,7 +178,8 @@ def _row(library_id, *, name=None, type_="text", builtin=None, status="active",
 
 
 def _service(*, store=None, access=None, plans=None, registry=None, pg_ids=None,
-             space="vsp_1", reindex=None) -> LibraryService:
+             space="vsp_1", reindex=None, asset_store=None,
+             asset_referenced=None) -> LibraryService:
     return LibraryService(
         store or _Store([_row("default", name="默认知识库", builtin="default"),
                          _row("diary", name="日记", builtin="diary"),
@@ -188,6 +194,8 @@ def _service(*, store=None, access=None, plans=None, registry=None, pg_ids=None,
                                  "dimensions": 1536, "status": "active"})
         if space else (lambda: None),
         reindex=reindex,
+        asset_store=asset_store,
+        asset_referenced=asset_referenced,
     )
 
 
@@ -235,17 +243,14 @@ def test_list_include_index_adds_aggregate():
     assert item["index"]["missing_vectors"] == 0
 
 
-def test_archived_library_is_hidden_but_restorable():
+def test_legacy_archived_library_is_hidden_and_not_restorable():
     store = _Store([_row("lib_a", name="旧项目", status="archived", revision=2)])
     service = _service(store=store)
 
     assert "lib_a" not in [row["library_id"] for row in service.list_libraries()["libraries"]]
     assert "lib_a" in [
         row["library_id"] for row in service.list_libraries(include_archived=True)["libraries"]]
-
-    restored = service.restore_library("lib_a")
-
-    assert restored["status"] == "active"
+    assert not hasattr(service, "restore_library")
 
 
 # ---------------------------------------------------------------- CRUD 与保护位
@@ -345,18 +350,37 @@ def test_delete_requires_confirm_token():
     assert excinfo.value.code == "confirm_required"
 
 
-def test_delete_is_soft_and_turns_ai_access_off():
-    store = _Store([_row("lib_a", name="项目")], counts={"lib_a": 4})
+def test_delete_is_hard_and_purges_unreferenced_originals():
+    store = _Store([_row("lib_a", name="项目")])
+    store.docs["lib_a"] = [
+        {"doc_id": "kdoc_1", "asset_id": "ast_1"},
+        {"doc_id": "kdoc_2", "asset_id": "ast_2"},
+    ]
     access = _Access(authorised=("default", "lib_a"))
-    service = _service(store=store, access=access)
+
+    class _Assets:
+        def __init__(self):
+            self.purged: list[str] = []
+
+        def purge(self, asset_id):
+            self.purged.append(asset_id)
+            return True
+
+    assets = _Assets()
+    service = _service(
+        store=store, access=access, asset_store=assets,
+        # ast_2 仍被别的库/会话事件引用：保留
+        asset_referenced=lambda asset_id: asset_id == "ast_2",
+    )
 
     result = service.delete_library("lib_a", confirm="lib_a")
 
     assert result == {
-        "deleted": True, "mode": "archive", "library_id": "lib_a",
-        "documents_kept": 4, "restorable": True,
+        "deleted": True, "mode": "hard", "library_id": "lib_a",
+        "documents_removed": 2, "assets_removed": 1, "restorable": False,
     }
-    assert store.data["lib_a"]["status"] == "archived"
+    assert "lib_a" not in store.data
+    assert assets.purged == ["ast_1"]
     assert access.calls == [("lib_a", False)]
 
 
@@ -366,18 +390,21 @@ def test_delete_keeps_working_when_access_record_is_unwritable():
 
     result = service.delete_library("lib_a", confirm="lib_a")
 
-    assert result["mode"] == "archive"
-    assert store.data["lib_a"]["status"] == "archived"
+    assert result["mode"] == "hard" and result["restorable"] is False
+    assert "lib_a" not in store.data
 
 
-def test_restore_requires_archived_state():
+def test_delete_rejects_when_index_job_is_running():
     store = _Store([_row("lib_a", name="项目")])
+    store.jobs["job_1"] = {
+        "job_id": "job_1", "library_id": "lib_a", "state": "running",
+    }
     service = _service(store=store)
 
     with pytest.raises(LibraryError) as excinfo:
-        service.restore_library("lib_a")
+        service.delete_library("lib_a", confirm="lib_a")
 
-    assert excinfo.value.code == "library_not_archived"
+    assert excinfo.value.code == "index_job_running"
 
 
 def test_archived_library_rejects_new_files():
@@ -585,7 +612,13 @@ class _Knowledge:
 
     def page_documents(self, library_id, **kwargs):
         self.calls.append(("page", library_id, kwargs))
-        return {"items": list(self.documents), "next_cursor": None}
+        return {
+            "items": list(self.documents),
+            "total": len(self.documents),
+            "total_bytes": 0,
+            "limit": kwargs.get("limit", 50),
+            "next_cursor": None,
+        }
 
     def ingest(self, filename, data, content_type=None, *, library_id=None):
         self.calls.append(("ingest", library_id))
@@ -661,12 +694,28 @@ def test_delete_library_route_maps_builtin_protection(tmp_path):
     assert response.json()["error"] == "library_builtin_protected"
 
 
+def test_restore_library_route_is_gone(tmp_path):
+    client = _client(tmp_path, library_service=_service())
+
+    response = client.post("/knowledge/libraries/lib_a/restore", headers=AUTH)
+
+    assert response.status_code == 410
+    assert response.json()["error"] == "endpoint_gone"
+    assert "不可恢复" in response.json()["detail"]
+    # 「恢复入口不存在」：旧路径只留 410 声明，不进 OpenAPI（客户端无从发现）。
+    assert "/knowledge/libraries/{library_id}/restore" not in client.app.openapi()["paths"]
+
+
 def test_upload_route_blocks_audio_video_with_explicit_reason(tmp_path):
-    knowledge = _Knowledge()
+    knowledge = _Knowledge(ingest_result={
+        "status": "failed", "error_kind": "unsupported_media",
+        "error": "暂不支持音视频", "doc_id": "", "library_id": "default",
+    })
     client = _client(tmp_path, library_service=_service(), knowledge_store=knowledge)
 
     response = client.post(
-        "/knowledge/libraries/default/files", headers=AUTH,
+        "/knowledge/files", headers=AUTH,
+        data={"library_id": "default"},
         files={"file": ("clip.mp4", b"\x00\x00\x00\x18ftypmp42", "video/mp4")},
     )
 
@@ -674,44 +723,55 @@ def test_upload_route_blocks_audio_video_with_explicit_reason(tmp_path):
     body = response.json()
     assert body["error"] == "unsupported_media"
     assert "暂不支持音视频" in body["detail"]
-    assert knowledge.calls == []  # 零入库
+    assert knowledge.calls == [("ingest", "default")]
 
 
 def test_upload_route_rejects_text_into_image_library(tmp_path):
-    knowledge = _Knowledge()
+    knowledge = _Knowledge(ingest_result={
+        "status": "failed", "error_kind": "library_type_mismatch",
+        "error": "图库只接受图片条目", "doc_id": "", "library_id": "gallery",
+    })
     client = _client(tmp_path, library_service=_service(), knowledge_store=knowledge)
 
     response = client.post(
-        "/knowledge/libraries/gallery/files", headers=AUTH,
+        "/knowledge/files", headers=AUTH,
+        data={"library_id": "gallery"},
         files={"file": ("note.txt", b"hello", "text/plain")},
     )
 
     assert response.status_code == 400
     assert response.json()["error"] == "library_type_mismatch"
-    assert knowledge.calls == []
+    assert knowledge.calls == [("ingest", "gallery")]
 
 
 def test_files_route_pages_through_library_scope(tmp_path):
     knowledge = _Knowledge([{"doc_id": "kdoc_1", "library_id": "notes"}])
-    service = _service(registry={"notes": {"name": "笔记", "retired": False}})
-    client = _client(tmp_path, library_service=service, knowledge_store=knowledge)
+    client = _client(tmp_path, library_service=_service(), knowledge_store=knowledge)
 
     response = client.get(
-        "/knowledge/libraries/notes/files?limit=10&status=ready&q=周报", headers=AUTH)
+        "/knowledge/files?library_id=notes&limit=10&status=ready&q=周报", headers=AUTH)
 
     assert response.status_code == 200
+    assert knowledge.calls[0][0] == "page"
     assert knowledge.calls[0][1] == "notes"
     assert knowledge.calls[0][2]["status"] == "ready"
     assert knowledge.calls[0][2]["query"] == "周报"
 
 
-def test_files_route_hides_diary_library(tmp_path):
-    client = _client(tmp_path, library_service=_service())
+def test_library_scoped_files_routes_are_gone(tmp_path):
+    client = _client(tmp_path, library_service=_service(),
+                     knowledge_store=_Knowledge())
 
-    response = client.get("/knowledge/libraries/diary/files", headers=AUTH)
-
-    assert response.status_code == 403
-    assert response.json()["error"] == "library_readonly"
+    for method, path in (
+        ("get", "/knowledge/libraries/notes/files"),
+        ("post", "/knowledge/libraries/notes/files"),
+        ("get", "/knowledge/libraries/notes/files/kdoc_1"),
+        ("delete", "/knowledge/libraries/notes/files/kdoc_1"),
+    ):
+        response = getattr(client, method)(path, headers=AUTH)
+        assert response.status_code == 410, (method, path)
+        assert response.json()["error"] == "endpoint_gone"
+    assert "/knowledge/libraries/{library_id}/files" not in client.app.openapi()["paths"]
 
 
 def test_item_thumbnail_redirects_to_asset(tmp_path):

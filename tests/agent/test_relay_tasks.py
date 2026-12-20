@@ -804,17 +804,6 @@ def isolated_builtin_runtime(monkeypatch):
     monkeypatch.setattr(builtin, "_RUNTIME", dict(builtin._RUNTIME))
 
 
-@pytest.fixture
-def file_search_registered():
-    """file_search 是按需注册的工具（大文件入库后才进注册表）：钉住定时任务环的工具面时
-    要让它在场，用例结束后按原状还原。"""
-    had = "file_search" in REGISTRY
-    builtin.activate_file_search()
-    yield
-    if not had:
-        REGISTRY.pop("file_search", None)
-
-
 def _real_relay_kernel():
     """生产形态的接力装配：Kernel 自建 _task_executor，继承主执行器的根、基点与访问闸。"""
     from src.kernel.kernel import Kernel
@@ -879,7 +868,7 @@ def test_relay_tool_surface_is_the_registry_minus_the_shared_blocked_constant(
 
 
 def test_scheduled_task_ring_tool_surface_is_exactly_the_autonomous_whitelist(
-    isolated_builtin_runtime, file_search_registered
+    isolated_builtin_runtime
 ):
     from src.kernel import task_runner
 
@@ -891,7 +880,7 @@ def test_scheduled_task_ring_tool_surface_is_exactly_the_autonomous_whitelist(
     })
     assert task_runner.AUTONOMOUS_TOOL_WHITELIST == frozenset({
         "web_search", "read_file", "list_files", "intention_list",
-        "knowledge_search", "knowledge_read", "file_search",
+        "knowledge_search", "knowledge_read",
     })
     exposed = {schema.name for schema in kernel._task_tools().render_schemas()}
     assert exposed == task_runner.AUTONOMOUS_TOOL_WHITELIST

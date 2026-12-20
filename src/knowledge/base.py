@@ -224,7 +224,8 @@ class KnowledgeBase:
             self._register(kb_id, doc, scope_key, MODE_FILE_SEARCH, filename,
                            chunks=len(chunks), collection=file_collection(kb_id),
                            scope_collection=scope_collection)
-            extension_slot.request_file_search_activation()  # 按需注册（幂等）
+            # 旧 file_search 工具已下线：大文件检索统一走
+            # knowledge_search(scope="files")，这里不再按需注册工具。
             mode = MODE_FILE_SEARCH
         else:
             self._add_chunks(scope_collection, kb_id, chunks, doc, scope_key,

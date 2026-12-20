@@ -45,27 +45,19 @@
 
 | 方法 | 路径 | 说明 | 声明状态码 |
 | --- | --- | --- | --- |
-| POST | `/files` | POST /files（旧上传 API，已废弃：请改用 POST /knowledge/files）。（已废弃） | 200, 401, 422, 500 |
-| GET | `/files/{kb_id}` | GET /files/{kb_id}（旧上传 API，已废弃：改用 GET /knowledge/files）。（已废弃） | 200, 401, 404, 422, 500 |
-| DELETE | `/files/{kb_id}` | DELETE /files/{kb_id}（旧上传 API，已废弃：改用 DELETE /knowledge/files/{id}）。（已废弃） | 200, 401, 404, 422, 500 |
-| POST | `/files/{kb_id}/promote` | POST /files/{kb_id}/promote：临时资料转长期不直接 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries` | 逻辑知识库清单与逐库生效方案。 | 200, 401, 422, 500 |
 | POST | `/knowledge/libraries` | POST /knowledge/libraries：建自建库（文本/图片/混合）。 | 200, 401, 422, 500 |
-| GET | `/knowledge/files` | GET /knowledge/files：资料列表（主路径，游标分页）。 | 200, 401, 422, 500 |
+| POST | `/knowledge/files/{doc_id}/promote` | POST /knowledge/files/{doc_id}/promote：会话临时件转长期（只登记提案）。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/files` | GET /knowledge/files：资料列表（唯一主路径，游标分页）。 | 200, 401, 422, 500 |
 | POST | `/knowledge/files` | Knowledge Files Upload | 200, 401, 422, 500 |
 | GET | `/knowledge/files/{doc_id}` | Knowledge File Detail | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/files/{doc_id}` | Knowledge File Delete | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}` | GET /knowledge/libraries/{id}：库详情（含 embedding 与 index）。 | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}` | PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）。 | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/libraries/{library_id}` | DELETE：软删除（`status='archived'`，文档与原件保留，可恢复）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/restore` | POST restore：把软删除的库恢复为 active（不自动恢复 AI 访问）。 | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/libraries/{library_id}` | DELETE：硬删除（文档/切片/向量/原件一起清理，不可恢复；需 confirm）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index` | Library Index Status | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/index/rebuild` | POST rebuild：只重建该库（202 + 作业；后台线程执行，轮询作业端点）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index/jobs/{job_id}` | Library Index Job | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}/files` | GET 按库资料分页（``?limit&cursor&status&q``）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/files` | POST 向某个文本/混合库上传资料（图库请走 /images 或 /items）。 | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}/files/{doc_id}` | Library File Detail | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/libraries/{library_id}/files/{doc_id}` | Library File Delete | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items` | Library Items List | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/items` | POST items：引用已有资产入图库（对话「收藏」，不复制字节）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/items/batch` | POST batch：批量删除/恢复/加标签/去标签/改相册（逐条报告失败）。 | 200, 401, 404, 422, 500 |
@@ -299,6 +291,7 @@ MCP 服务管理。
 | `embedding_unavailable` | 503 | 向量空间未就绪 |
 | `empty_file` | 400 | 文件内容为空 |
 | `empty_text` | 422 | 内容为空，无法入库 |
+| `endpoint_gone` | 410 | 该接口已下线，请改用新入口 |
 | `file_too_large` | 413 | 文件超过上传上限 |
 | `forbidden` | 403 | 该操作不被允许 |
 | `gone` | 410 | 资源已删除 |

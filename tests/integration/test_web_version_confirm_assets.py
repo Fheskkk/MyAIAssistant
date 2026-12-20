@@ -252,16 +252,19 @@ def test_assets_accept_bearer_header_and_query_token(tmp_path):
 # ------------------------------------------------------------ 旧接口标记
 
 
-def test_legacy_files_routes_are_marked_deprecated(tmp_path):
+def test_legacy_files_routes_are_gone_and_absent_from_openapi(tmp_path):
     client = TestClient(_adapter(tmp_path).app)
 
     # 文档面出厂不注册（ASSISTANT_WEB_DOCS 默认关）：直接读 app 的 schema
     paths = client.app.openapi()["paths"]
 
-    assert paths["/files"]["post"]["deprecated"] is True
-    assert paths["/files/{kb_id}"]["get"]["deprecated"] is True
-    assert paths["/files/{kb_id}"]["delete"]["deprecated"] is True
-    # 会话临时件转长期仍经确认流，不标废弃
-    assert not paths["/files/{kb_id}/promote"]["post"].get("deprecated")
-    # 现行客户端主路（全局时间线）不受旧资料面废弃影响
+    assert "/files" not in paths
+    assert "/files/{kb_id}" not in paths
+    assert "/files/{kb_id}/promote" not in paths
+    assert "/knowledge/files/{doc_id}/promote" in paths
+    # 运行时仍给旧客户端明确下线答复（410），不是 404 也不是第二套实现
+    legacy = client.post("/files", headers={"Authorization": "Bearer secret-token"})
+    assert legacy.status_code == 410
+    assert legacy.json()["error"] == "endpoint_gone"
+    # 现行客户端主路（全局时间线）不受旧资料面下线影响
     assert not paths["/history"]["get"].get("deprecated")

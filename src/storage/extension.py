@@ -1,24 +1,17 @@
-"""storage/extension.py ——file_search 装配槽（B1 接线面）。
+"""storage/extension.py ——知识检索装配槽（B1 接线面）。
 
  knowledge 与 tools/builtin 之间没有 import 依赖（knowledge 不 import
-tools），但运行时协作需要两者接上：知识库大文件
-入库后要按需注册 file_search 工具（三档处理表大档），file_search 工具执行时
-要回调知识检索。本模块是中立的槽位（slot）：双方都只 import
-storage（任何模块都可以 import storage），在各自导入/构造时点
-登记，运行期经槽位解引用——依赖方向不变式由 import 面保证，协作由数据面
-完成（builtin._RUNTIME 同款装配数据面）。
+tools），但运行时协作需要两者接上：知识库构造时登记大文件检索回调，
+``knowledge_search(scope="files")`` 执行时回调知识检索。本模块是中立的槽位
+（slot）：双方都只 import storage（任何模块都可以 import storage），在各自导入/
+构造时点登记，运行期经槽位解引用——依赖方向不变式由 import 面保证，协作由数据
+面完成（builtin._RUNTIME 同款装配数据面）。
 
 （web 感官的知识面自装不走本槽：经 kernel/assembly 桥取得，
 见该模块 docstring。）
 
-两个槽位：
-- file_search 激活：知识库大文件首次入库时 request_file_search_activation()
-  （按需注册，三档处理表大档）；tools/builtin 导入时 set_file_search_activator
-  登记激活器并**冲账挂起请求**（上传先于 tools 导入的时序合法——注册表就绪
-  后补注册）。激活幂等（REGISTRY 单名覆盖）。
-- file_search 后端：知识库构造时 set_file_search_backend 登记检索回调（知识库
-  自身的 file_search 检索方法）；工具运行期 file_search_backend() 取用，未登记 =
-  工具返回降级说明文案（不炸执行边界，  同款循环不中断）。
+旧 ``file_search`` 工具与其按需注册激活槽已下线：大文件检索统一为
+``knowledge_search(scope="files")``，不再有第二个工具名。
 """
 
 from __future__ import annotations
@@ -27,38 +20,17 @@ from typing import Callable
 
 # 槽位状态（进程级装配数据面，与 tools/builtin._RUNTIME 同性质；测试经重复
 # 登记以最新为准——同一进程内多 KB 实例/多数据根时，最后装配者持后端）
-_fs_activator: Callable | None = None
-_fs_pending: bool = False
 _fs_backend: Callable | None = None
 
 
-def request_file_search_activation() -> None:
-    """大文件入库后的按需注册请求（幂等）：激活器已就绪 → 立即注册；未就绪
-    （tools 尚未导入）→ 挂起，激活器登记时冲账。"""
-    global _fs_pending
-    if _fs_activator is not None:
-        _fs_activator()
-        return
-    _fs_pending = True
-
-
-def set_file_search_activator(activator: Callable) -> None:
-    """登记激活器（tools/builtin 导入时）并冲账挂起的注册请求。"""
-    global _fs_activator, _fs_pending
-    _fs_activator = activator
-    if _fs_pending:
-        _fs_pending = False
-        activator()
-
-
 def set_file_search_backend(backend: Callable) -> None:
-    """登记 file_search 检索后端（KnowledgeBase 构造时；最新登记者生效）。"""
+    """登记大文件检索后端（KnowledgeBase 构造时；最新登记者生效）。"""
     global _fs_backend
     _fs_backend = backend
 
 
 def file_search_backend() -> Callable | None:
-    """file_search 运行期取检索后端；未登记 → None（工具降级说明文案）。"""
+    """运行期取大文件检索后端；未登记 → None（工具降级说明文案）。"""
     return _fs_backend
 
 

@@ -221,6 +221,12 @@ class PgKnowledgeCollections:
             library_id=library_id,
         )
         writes = self._writes
+        # 删除墓碑优先于任何自动写入：目录同步/重建可能再次看到同一 doc_id，
+        # 用户明确删过的内容不得被自动复活。显式上传走 documents.ingest，
+        # 不经过这里（会先清墓碑再写）。
+        if writes.is_tombstoned(conn, doc_id):
+            logger.info("知识写入跳过已删除文档（墓碑）：{}", doc_id)
+            return
         writes.upsert_scoped_document(
             conn, header,
             scope=scope if scope is not None else "permanent",

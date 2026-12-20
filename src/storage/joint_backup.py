@@ -59,6 +59,10 @@ _TABLES = (
     # 文档必须先于版本/chunk 与图库条目（条目引用文档）。
     "vector_spaces",
     "knowledge_libraries",
+    # 删除墓碑（migrations/017）：独立事实表，必须随库备份/恢复；恢复对账据此
+    # 拒绝把已删除内容重新索引。
+    "knowledge_document_tombstones",
+    "knowledge_library_tombstones",
     "knowledge_documents",
     "knowledge_document_versions",
     "knowledge_chunks",
@@ -511,6 +515,12 @@ def _pg_baseline(conn) -> dict:
         "SELECT state, delivery_state, count(*) FROM background_tasks "
         "GROUP BY state, delivery_state ORDER BY state, delivery_state"
     ).fetchall()
+    knowledge_tombstones = {
+        "documents": int(conn.execute(
+            "SELECT count(*) FROM knowledge_document_tombstones").fetchone()[0]),
+        "libraries": int(conn.execute(
+            "SELECT count(*) FROM knowledge_library_tombstones").fetchone()[0]),
+    }
     return {
         "events": {
             "count": events_count,
@@ -520,6 +530,8 @@ def _pg_baseline(conn) -> dict:
             "documents": knowledge,
             "chunks": int(conn.execute("SELECT count(*) FROM knowledge_chunks").fetchone()[0]),
             "golden_query": golden,
+            # 删除墓碑随 PG 一起备份；恢复对账必须确认它们还在，且没有被重建复活。
+            "tombstones": knowledge_tombstones,
         },
         "vector_spaces": {
             "items": spaces,

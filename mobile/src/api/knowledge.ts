@@ -1,12 +1,16 @@
 /**
- * api/knowledge ——知识资料列表（服务端键集游标分页）。
+ * api/knowledge ——知识资料列表与删除（唯一资料入口 `/knowledge/files*`）。
  *
- * 契约来源：`docs/design/knowledge-api.md` §2.1.1（`GET /knowledge/files`）：
- * - 每次最多返回 `limit` 条（缺省 50，服务端收口到 1..200），其余靠 `next_cursor`
- *   继续取，直到 `next_cursor` 为 `null`；
+ * 契约来源：`docs/design/knowledge-api.md` §2 / §4（A2 唯一资料入口 + 硬删除）：
+ * - 唯一入口是 `/knowledge/files`；旧 `/files*`、
+ *   `/knowledge/libraries/{id}/files*`、`/knowledge/libraries/{id}/restore` 一律
+ *   410 `endpoint_gone`，客户端不再调用；
+ * - 列表默认由服务端排除 `diary` / `gallery`，显式 `library_id` 才按库查；
+ *   `q` / `status` / `limit` / `cursor` 都交给服务端，客户端不本地筛选；
  * - `total` / `total_bytes` 是「过滤后全库」口径，与 `limit` / `cursor` 无关；
  *   只要占用数字时用 `limit=1` 取聚合值，不得对已加载页累加 `size`；
- * - `library_id` / `q` / `status` 由服务端过滤，客户端不本地筛选已加载页。
+ * - 删资料 `DELETE /knowledge/files/{doc_id}`（无 confirm）→ 200 `{deleted,status}`；
+ *   404 视为已删除、403 `library_readonly` 不重试、503 `pg_failed` 可重试。
  *
  * 旧服务端（无 `total` / `total_bytes` / `next_cursor`）按「全量列表」降级：
  * `total` 退回本页条数（旧服务端本就一次返回全库）、总额与翻页标记为 `null`
@@ -50,6 +54,88 @@ export interface KnowledgeFilesPage {
   next_cursor: string | null
 }
 
+/**
+ * 资料面失败分类（服务端稳定错误码 → 客户端分支）：
+ * - `endpoint_gone`：410，旧资料入口已下线（`/files*`、
+ *   `/knowledge/libraries/{id}/files*`、库恢复）→ 提示升级，不重试；
+ * - `library_readonly`：403，日记等只读库 → 不重试，不提供删除入口；
+ * - `not_found`：404，条目已不存在 → 按「已删除」处理并从列表移除；
+ * - `pg_failed`：503，服务端数据库暂时不可用 → 保留条目，可重试。
+ */
+export type KnowledgeFailure =
+  | 'endpoint_gone'
+  | 'library_readonly'
+  | 'not_found'
+  | 'pg_failed'
+  | 'unknown'
+
+export const KNOWLEDGE_FAILURE_TEXT: Record<KnowledgeFailure, string> = {
+  endpoint_gone: '服务端已下线旧资料接口（410），请把服务端与安卓端升级到同一版本后再试。',
+  library_readonly: '这个知识库是只读的（如日记），不能删除其中的资料。',
+  not_found: '资料已不存在，已从列表移除。',
+  pg_failed: '服务端数据库暂时不可用（503），资料已保留，可稍后重试。',
+  unknown: '服务端返回了未预期的错误，请稍后重试。',
+}
+
+/** 知识资料接口错误：带分类，界面按 `kind` 分支而不是解析中文文案。 */
+export class KnowledgeApiError extends Error {
+  readonly kind: KnowledgeFailure
+  readonly status: number
+  readonly code: string
+
+  constructor(kind: KnowledgeFailure, status: number, code: string, message: string) {
+    super(message)
+    this.name = 'KnowledgeApiError'
+    this.kind = kind
+    this.status = status
+    this.code = code
+  }
+}
+
+function errorField(error: unknown, key: 'status' | 'code'): string | number | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const value = (error as Record<string, unknown>)[key]
+  if (key === 'status') return typeof value === 'number' ? value : undefined
+  return typeof value === 'string' ? value : undefined
+}
+
+/** 任意请求错误 → 资料面分类（也认 `ApiError` 的 status/code 字段）。 */
+export function knowledgeFailure(error: unknown): KnowledgeFailure {
+  if (error instanceof KnowledgeApiError) return error.kind
+  const status = errorField(error, 'status')
+  const code = errorField(error, 'code')
+  if (status === 410 || code === 'endpoint_gone') return 'endpoint_gone'
+  if (status === 403 || code === 'library_readonly') return 'library_readonly'
+  if (status === 404 || code === 'not_found' || code === 'library_not_found' || code === 'gone') {
+    return 'not_found'
+  }
+  // 503 里的配置类错误（令牌/模型）不是数据库故障，保留原始提示，不归 pg_failed
+  if (code === 'token_not_configured' || code === 'model_not_configured') return 'unknown'
+  if (status === 503 || code === 'pg_failed') return 'pg_failed'
+  return 'unknown'
+}
+
+/** 分类对应的默认中文说明（界面可在此基础上按场景补充）。 */
+export function knowledgeFailureText(error: unknown): string {
+  return KNOWLEDGE_FAILURE_TEXT[knowledgeFailure(error)]
+}
+
+/** 统一包装：分类已知的交给调用方分支；未知错误保留原始提示，不吞掉网络原因。 */
+function asKnowledgeError(error: unknown): KnowledgeApiError {
+  if (error instanceof KnowledgeApiError) return error
+  const kind = knowledgeFailure(error)
+  const status = errorField(error, 'status')
+  const code = errorField(error, 'code')
+  const raw = error instanceof Error ? error.message : ''
+  const message = kind === 'unknown' && raw ? raw : KNOWLEDGE_FAILURE_TEXT[kind]
+  return new KnowledgeApiError(
+    kind,
+    typeof status === 'number' ? status : 0,
+    typeof code === 'string' ? code : '',
+    message,
+  )
+}
+
 function buildQuery(params: Record<string, string | number | null | undefined>): string {
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
@@ -72,21 +158,27 @@ function normalizeDocument(value: unknown): KnowledgeDocumentRow | null {
   return row as unknown as KnowledgeDocumentRow
 }
 
-/** 一页知识资料；分页参数全部交给服务端，返回归一化后的页信封。 */
+/** 一页知识资料；分页/筛选参数全部交给服务端，返回归一化后的页信封。 */
 export async function listKnowledgeFiles(
   options?: KnowledgeFilesQuery,
 ): Promise<KnowledgeFilesPage> {
   const limit = options?.limit ?? KNOWLEDGE_PAGE_SIZE
-  const raw = await apiRequest<Record<string, unknown>>(
-    'GET',
-    `knowledge/files${buildQuery({
-      library_id: options?.library_id,
-      q: options?.q,
-      status: options?.status,
-      limit,
-      cursor: options?.cursor,
-    })}`,
-  )
+  let raw: Record<string, unknown>
+  try {
+    raw = await apiRequest<Record<string, unknown>>(
+      'GET',
+      `knowledge/files${buildQuery({
+        library_id: options?.library_id,
+        q: options?.q,
+        status: options?.status,
+        limit,
+        cursor: options?.cursor,
+      })}`,
+    )
+  } catch (error) {
+    // 410 旧入口 / 403 只读库：分类上抛，界面据此换文案且不重试。
+    throw asKnowledgeError(error)
+  }
   const documents = Array.isArray(raw?.documents)
     ? raw.documents
       .map(normalizeDocument)
@@ -103,5 +195,36 @@ export async function listKnowledgeFiles(
     total_bytes: numeric(raw?.total_bytes),
     limit: numeric(raw?.limit) ?? limit,
     next_cursor: nextCursor,
+  }
+}
+
+export interface KnowledgeDeleteResult {
+  deleted: boolean
+  /** 服务端状态标记（当前恒为 `ok`）；缺失按 `ok` 处理。 */
+  status: string
+}
+
+/**
+ * 删资料：`DELETE /knowledge/files/{doc_id}`（硬删除，无 confirm）。
+ * 200 → `{deleted, status}`；404 / 403 / 503 由 `knowledgeFailure` 分类，
+ * 调用方自行决定「已删除 / 不重试 / 保留重试」。
+ */
+export async function deleteKnowledgeFile(docId: string): Promise<KnowledgeDeleteResult> {
+  const id = typeof docId === 'string' ? docId.trim() : ''
+  if (!id) {
+    throw new KnowledgeApiError('unknown', 0, '', '缺少 doc_id，无法删除资料')
+  }
+  let raw: Record<string, unknown>
+  try {
+    raw = await apiRequest<Record<string, unknown>>(
+      'DELETE',
+      `knowledge/files/${encodeURIComponent(id)}`,
+    )
+  } catch (error) {
+    throw asKnowledgeError(error)
+  }
+  return {
+    deleted: raw?.deleted !== false,
+    status: typeof raw?.status === 'string' && raw.status ? raw.status : 'ok',
   }
 }

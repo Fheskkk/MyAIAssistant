@@ -87,13 +87,14 @@ python -m pytest tests/unit/test_web_error_contract.py tests/unit/test_web_reque
 
 ### 1.3 已弃用但未下线 / 存在但无人调用
 
-**已标记 `deprecated`（保留一个发布周期，符合现有政策）：**
+**已立即下线（2026-12-20，旧路径只留 410 `endpoint_gone`，不进 OpenAPI）：**
 
-| 端点 | 标记位置 | 客户端调用 | 建议 |
+| 端点 | 处置 | 客户端调用 | 结论 |
 | --- | --- | --- | --- |
-| `POST /files` | `routers/knowledge.py:37` | 无 | 窗口到期**下线** |
-| `GET/DELETE /files/{kb_id}` | `knowledge.py:119,142` | 无 | 窗口到期**下线** |
-| `GET /history/{session_id}` | `routers/history.py:275` | 无 | 窗口到期**下线** |
+| `POST /files` | 410 | 无 | **已下线**，改用 `POST /knowledge/files` |
+| `GET/DELETE /files/{kb_id}` | 410 | 无 | **已下线**，改用 `/knowledge/files/{doc_id}` |
+| `POST /files/{kb_id}/promote` | 410 | 无 | **已迁移**到 `POST /knowledge/files/{doc_id}/promote`（确认流不变） |
+| `GET /history/{session_id}` | `deprecated` | 无 | 窗口到期**下线** |
 | `GET /sessions` | `history.py:284` | 无 | 保留为内部运维，或**下线**（见下） |
 | `DELETE /sessions/{session_id}` | `history.py:294` | 无 | 同上 |
 | `GET /memory/status` | `routers/system.py:52` | 无 | 窗口到期**下线** |
@@ -103,7 +104,6 @@ python -m pytest tests/unit/test_web_error_contract.py tests/unit/test_web_reque
 
 | 端点 | 位置 | 证据 | 建议 |
 | --- | --- | --- | --- |
-| `POST /files/{kb_id}/promote` | `knowledge.py:164` | 两端均无调用；只有该路由自身创建 `promote_to_permanent` 提案 | **决策**：要么接到“临时资料转长期”的 UI/工具，要么随 `/files` 一起下线。当前是“唯一入口但没有入口” |
 | `GET /knowledge/libraries/{id}/files` | `knowledge_libraries.py:208` | 桌面 `listLibraryFiles` 导出但未使用（`frontend/src/api/knowledge.ts:262`） | **合并**：让桌面改用它（P1-3） |
 | `POST /knowledge/libraries/{id}/files` | `knowledge_libraries.py:234` | 桌面 `uploadLibraryFile` 未使用（`knowledge.ts:277`） | 同上 |
 | `DELETE /knowledge/libraries/{id}/files/{doc_id}` | `knowledge_libraries.py:301` | 桌面 `deleteLibraryFile` 未使用（`knowledge.ts:286`） | 同上 |
@@ -352,7 +352,7 @@ python -m pytest tests/unit/test_web_error_contract.py tests/unit/test_web_reque
 | --- | --- | --- | --- | --- |
 | P1-1 | 错误契约两代并存；文档承诺的稳定码未实现 | `docs/design/knowledge-api.md:180`；`knowledge.py:322-325,406-411`；`documents.py:340-358`；`chat.py:101`；`history.py:103`；`accounting.py:38` | 客户端无法可靠按码分支；文档误导 | **补齐**：`errors.py` 注册表 + 旧域迁移；`error` 恒为码，中文进 `detail`；保留 `error_kind` 一周期 |
 | P1-2 | OpenAPI 不是可用契约；无静态产物；无 schema/security/tags；状态码不实 | `__init__.py:1290-1296`；`chat.py:44`；`app.openapi()` 统计（165 ops，0 schema，0 security，0 tags） | 新人/脚本无法据此开发；契约漂移无人发现 | **补齐**：CI 生成 `docs/openapi.json`（运行时仍关闭）；加 `HTTPBearer`、tags、关键 Pydantic 模型；快照测试比对 |
-| P1-3 | `/knowledge/files` 全量、新分页端点无人用 | `KnowledgeFilesTable.vue:174-175`；`mobile/src/views/MemoryView.vue:136`；`knowledge_libraries.py:208,234,301`；`frontend/src/api/knowledge.ts:262` | 库大时两端慢；新 API 成为死代码 | **合并**：两端改用按库分页；`/knowledge/files` 降级兼容；删死 helper |
+| P1-3 | `/knowledge/files` 全量、新分页端点无人用 | `KnowledgeFilesTable.vue:174-175`；`mobile/src/views/MemoryView.vue:136`；旧按库 files 端点已 410；`frontend/src/api/knowledge.ts:262` | 库大时两端慢；死 helper 待删 | **服务端已收口（2026-12-20）**：`/knowledge/files` 已游标分页且唯一入口；两端改按库分页与删死 helper 仍是客户端下一轮任务 |
 | P1-4 | WS 帧无契约；`tool_call` 死解析；`confirm_result` 无客户端处理 | `__init__.py:534-574`；`frontend/src/ws/stream.ts:307`；`ChatView.vue:528`；`__init__.py:572-574,2911`；`mobile/src/ws/stream.ts:166-240` | 帧改动无人知；确认终态 UI 可能不更新 | **服务端已补齐（2026-12-20）**：`ws-protocol.md` + `ws_contract.py` + 确认回执双通道；`tool_call` 明确下线（客户端删分支待办）；两端 `confirm_result` 解析见契约 §9 |
 | P1-5 | 无全局异常/校验 handler；500 是 text/plain；422 体形状不同；无请求 ID | 全仓无 `add_exception_handler`；实测 422/500；`__init__.py:1388` | 客户端错误处理分叉；线上 500 无法关联日志 | **已完成**：统一 422/500 JSON；`X-Request-ID` + 错误体 `request_id` + 日志绑定（§0.1/§0.2） |
 | P1-6 | 401 缺 `WWW-Authenticate: Bearer` | `__init__.py:1382-1388` | 不符合 RFC 6750；通用 HTTP 客户端/网关行为不一致 | **已完成**：401 加头；WS 4401 已正确，不动（§0.2） |
@@ -362,7 +362,7 @@ python -m pytest tests/unit/test_web_error_contract.py tests/unit/test_web_reque
 | # | 问题 | 证据 | 建议 |
 | --- | --- | --- | --- |
 | P2-1 | `api-inventory.md` 少 `GET /history/search` | `test_web_route_snapshot.py:44` vs `api-inventory.md:46-52` | **补齐**，并加“文档 ↔ 快照”测试 |
-| P2-2 | 旧 `/files` 族与 `promote` 无调用方 | `knowledge.py:37,119,142,164`；两端 grep 无调用 | **决策**：接线或随窗口下线；不要长期悬空 |
+| P2-2 | 旧 `/files` 族与 `promote` 无调用方 | `knowledge.py` 旧实现 | **已完成（2026-12-20）**：旧族 410 下线；`promote` 迁到 `/knowledge/files/{doc_id}/promote`，确认流不变 |
 | P2-3 | 两套状态映射表重复 | `knowledge.py:300-312` 与 `knowledge_libraries.py:752-765` | **合并**到 `errors.py`，防漂移 |
 | P2-4 | 两套游标编码；非法游标行为不同 | `__init__.py:811-817`；`common/cursor.py:27-40`；`history.py:107-113` | **合并**：知识域统一 base64；非法游标统一 400 |
 | P2-5 | `DELETE /sessions/{id}` 接受 request body | `history.py:294-296` | **下线**该端点时一并去掉；若保留，只用 query `reason` |
@@ -411,9 +411,10 @@ python -m pytest tests/unit/test_web_error_contract.py tests/unit/test_web_reque
    - 401 加 `WWW-Authenticate: Bearer`。
    - 回归：新增 openapi 快照测试 + 422/500/401 头测试。
 
-3. **知识入口收口（P1-3 / P2-14）**
-   - 桌面 `KnowledgeFilesTable` 与安卓 `MemoryView` 改用 `GET /knowledge/libraries/{id}/files` 游标分页。
-   - `GET /knowledge/files` 保留为兼容面；删除未使用的客户端 helper。
+3. **知识入口收口（P1-3 / P2-14，服务端已完成 2026-12-20）**
+   - 服务端：`/knowledge/files*` 唯一入口；旧 `/files*` 410；`file_search` 工具下线。
+   - 客户端下一轮：桌面 `KnowledgeFilesTable` 与安卓 `MemoryView` 改用按库分页；
+     删除 `restoreLibrary`/恢复按钮；确认删除文案写明不可恢复。
    - `/knowledge/libraries/{id}/search` 与 `items?q=` 二选一；建议保留 `items?q=`（可分页），把 `/search` 标 deprecated。
 
 4. **WS 契约（P1-4）**
@@ -464,3 +465,32 @@ PY
 - “OpenAPI operation”= `app.openapi()["paths"]` 下每个方法一项；WS 不在 OpenAPI 中。
 - “错误码”= 源码中 `'error': '<字面量>'` 的 ASCII 常量（去重后 64 个）；中文自由文本字面量单独统计（117 处）；`str(exc)` 动态值不计入。
 - “客户端调用”= `frontend/src` 与 `mobile/src` 中 `apiRequest`/`apiUpload`/`fetch`/`joinUrl` 的路径字面量与模板串；已排除 CSS 类名、文件名、注释中的同形词。
+
+## 客户端改造清单（下一轮，本期不改 frontend/mobile）
+
+服务端已按本清单发布；客户端仍可运行，但以下行为需下一轮跟进。
+
+### 桌面（frontend/）
+
+| 文件 | 改动 |
+|---|---|
+| `frontend/src/api/knowledge.ts` | 删除按库资料死 helper（`listLibraryFiles`/`uploadLibraryFile`/`deleteLibraryFile`，服务端已 410）；删除“旧 `/files` 仍在”的注释；`deleteLibrary` 增加必填 `confirm` 参数并把返回类型改为 `{deleted, mode:'hard', library_id, documents_removed, assets_removed, restorable:false}`；删除 `restoreLibrary`；`listKnowledgeFiles` 的 options 增加 `status`/`q` |
+| `frontend/src/views/settings/KnowledgeLibrariesCard.vue` | 删除“恢复”按钮与 `restoreLibrary` 调用（restore 已固定 410）；删除确认文案改为“不可恢复，将同时删除原件并释放空间”；成功后按 `documents_removed`/`assets_removed` 提示 |
+| `frontend/src/views/settings/KnowledgeFilesTable.vue` | 资料管理页的库选择器排除 `diary`/`gallery`（或标只读并禁用删除）；继续用 `library_id` + `limit`/`cursor` 分页；列表统计用服务端 `total`/`total_bytes` |
+| `frontend/src/views/MemoryView.vue` | 不加本地过滤：默认 `listKnowledgeFiles({limit:1})` 已隐藏日记/图库；若要按库查看，传 `library_id` |
+| 全端 grep | 确认无 `'/files'`、`'/files/'`、`file_search` 调用；旧路径会 410，不得靠它做聊天上传 |
+
+### 安卓（mobile/）
+
+| 文件 | 改动 |
+|---|---|
+| `mobile/src/api/knowledge.ts` | `listKnowledgeFiles` 增加可选 `library_id`/`status`/`q`；错误处理识别 410 `endpoint_gone`（提示升级）与 403 `library_readonly`（日记只读） |
+| `mobile/src/views/MemoryView.vue` | 资料列表增加“全部 / 按库”筛选（`library_id` 传服务端）；默认不传即隐藏日记与图库；删除资料后同时刷新 `total`/`total_bytes` |
+| `mobile/src/views/MemoryView.vue` | 删除成功后本地立即移除该 `doc_id`，不靠重新拉全量；日记条目不提供删除入口 |
+| 全端 grep | 确认无 `restoreLibrary`、`/files`、`file_search`；安卓当前无恢复入口，无需删除 UI |
+
+### 验收
+
+1. 桌面删库二次确认写明不可恢复；删完列表消失、占用下降。
+2. 两端资料列表默认不出现日记/图库；选择某库后只显示该库且分页正确。
+3. 两端请求旧 `/files*` 时展示“接口已下线”而不是空白或无限 loading。

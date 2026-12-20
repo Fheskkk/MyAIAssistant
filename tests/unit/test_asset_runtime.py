@@ -53,6 +53,19 @@ def _session():
         history_budget=lambda budget: [], today=None, pending_materials=[])
 
 
+def test_asset_purge_removes_active_and_trash_copies(tmp_path):
+    store = AssetStore(tmp_path)
+    ast_id = store.save(b"\x89PNG\r\n\x1a\nimage", "png")
+    assert store.find(ast_id) is not None
+
+    assert store.delete(ast_id) is True
+    assert store.find(ast_id) is None and store.in_trash(ast_id) is True
+
+    assert store.purge(ast_id) is True
+    assert store.find(ast_id) is None
+    assert store.in_trash(ast_id) is False
+
+
 def test_context_native_image_uses_asset_store():
     png = b"\x89PNG\r\n\x1a\nimage"
     store = FakeStore(png)
