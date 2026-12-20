@@ -206,6 +206,9 @@ class UnconfiguredChatClient:
         self.model = ""
         self.role = str(role or "")
         self.reason = str(reason or "")
+        # 供周期性驱动（如灵魂演化）零成本识别「不是真模型」：跳过本轮即可，
+        # 不应把占位调用当成代码异常打出 ERROR + 调用栈。
+        self.unconfigured = True
 
     async def chat(self, ctx) -> AsyncIterator[StreamChunk]:
         del ctx

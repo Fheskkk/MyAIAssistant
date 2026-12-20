@@ -40,8 +40,10 @@ export interface SetupNotice {
   tone: SetupTone
   title: string
   lines: string[]
-  /** optional 缺项：次级样式，不阻塞。 */
-  optional: string[]
+  /** optional 缺项名称（默认折叠，点击摘要才展开）。 */
+  optionalLabels: string[]
+  /** 紧凑摘要，例如「另有 2 项可选能力未配置（重排、识图）」。 */
+  optionalSummary: string
 }
 
 export interface SetupState {
@@ -163,11 +165,18 @@ function requiredLabels(): string[] {
   return labels
 }
 
+/** 可选缺项收成一条摘要，避免首次启动同屏堆到四行。 */
+function optionalSummary(labels: string[]): string {
+  if (!labels.length) return ''
+  return `另有 ${labels.length} 项可选能力未配置（${labels.join('、')}）`
+}
+
 /** 对话页顶部提示（null = 不显示）。 */
 export const setupNotice = computed<SetupNotice | null>(() => {
-  const optional = setup.missing
+  const optionalLabels = setup.missing
     .filter((item) => item.optional)
-    .map((item) => `${item.label}未配置（可选，不影响使用）`)
+    .map((item) => item.label)
+  const optional = optionalSummary(optionalLabels)
 
   const blocked = chatSendBlocked.value
   const labels = requiredLabels()
@@ -180,7 +189,8 @@ export const setupNotice = computed<SetupNotice | null>(() => {
       tone: 'block',
       title: `服务端还缺${joinChinese(parts)}，请在电脑端配置`,
       lines: ['暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。'],
-      optional,
+      optionalLabels,
+      optionalSummary: optional,
     }
   }
 
@@ -196,29 +206,24 @@ export const setupNotice = computed<SetupNotice | null>(() => {
       tone: 'warn',
       title: `服务端还缺${joinChinese(labels)}，请在电脑端配置`,
       lines,
-      optional,
+      optionalLabels,
+      optionalSummary: optional,
     }
   }
 
-  if (setup.status === 'missing') {
-    // ready=false 但没有必需缺项：只列可选缺项，用次级样式，不阻塞
+  if (setup.status === 'missing' && optional) {
+    // ready=false 但没有必需缺项：只留一条可选摘要（名称已在摘要里），不阻塞、不占多行
     return {
       tone: 'muted',
-      title: optional.length ? '部分可选模型未配置' : '模型配置状态未知',
-      lines: optional.length ? [] : ['服务端报告模型未配置完整；聊天照常可用。'],
-      optional,
+      title: optional,
+      lines: [],
+      optionalLabels: [],
+      optionalSummary: '',
     }
   }
 
-  if (setup.status === 'unavailable') {
-    return {
-      tone: 'muted',
-      title: '模型配置状态不可用',
-      lines: ['暂时无法确认服务端是否已配置模型；聊天照常可用。'],
-      optional,
-    }
-  }
-
+  // ready=false 但没有任何缺项明细：没有可操作信息，不提示。
+  // 旧服务端（404）/ready=null 的 'unavailable' 同样静默：能正常聊天，用户无可操作项。
   return null
 })
 

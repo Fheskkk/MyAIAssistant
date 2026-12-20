@@ -302,6 +302,16 @@ describe('模型未配置提示条', () => {
     expect(bannerEl, '应显示提示条').not.toBeNull()
     expect(bannerEl?.querySelector('.setup-headline')?.textContent?.trim())
       .toBe('还没有配置对话模型、向量模型')
+    // 可选项默认折叠成一条摘要，不再同屏多行
+    expect(bannerEl?.querySelector('[data-testid="setup-status-vision"]'), '可选识图默认不展开')
+      .toBeNull()
+    const summary = bannerEl?.querySelector('[data-testid="setup-optional-summary"]') as HTMLButtonElement
+    expect(summary.textContent).toContain('另有 1 项可选能力未配置（识图）')
+    expect(summary.getAttribute('aria-expanded')).toBe('false')
+    expect(bannerEl?.querySelectorAll('.setup-row'), '默认只展示必需项').toHaveLength(2)
+    summary.dispatchEvent(new Event('click'))
+    await flush()
+    expect(summary.getAttribute('aria-expanded')).toBe('true')
     expect(bannerEl?.querySelector('[data-testid="setup-status-vision"]')?.classList.contains('is-optional'))
       .toBe(true)
     expect(bannerEl?.querySelector('[data-testid="setup-status-chat"]')?.textContent)
@@ -360,19 +370,67 @@ describe('模型未配置提示条', () => {
     expect(host.querySelectorAll('[data-testid="chat-message"].msg-user')).toHaveLength(1)
   })
 
-  it('optional:true 的缺失项用次级样式（不影响发送）', async () => {
+  it('只有可选项缺失：收起为摘要，展开后次级样式且不影响发送', async () => {
     state.setup = setupPayload([
-      { role: 'chat', required: true },
       { role: 'vision', required: false, optional: true },
-    ].filter((item) => item.role !== 'chat'))
+    ])
     const host = mount()
     await settle()
 
-    const row = banner(host)?.querySelector('[data-testid="setup-status-vision"]')
-    expect(row, '识图缺失仍提示').not.toBeNull()
+    const bannerEl = banner(host)
+    expect(bannerEl?.querySelector('.setup-headline')?.textContent?.trim())
+      .toBe('部分可选能力还没有配置')
+    expect(bannerEl?.querySelector('[data-testid="setup-status-vision"]')).toBeNull()
+
+    const summary = bannerEl?.querySelector('[data-testid="setup-optional-summary"]') as HTMLButtonElement
+    expect(summary.textContent).toContain('另有 1 项可选能力未配置（识图）')
+    summary.dispatchEvent(new Event('click'))
+    await flush()
+
+    const row = bannerEl?.querySelector('[data-testid="setup-status-vision"]')
+    expect(row, '展开后可见识图').not.toBeNull()
     expect(row?.classList.contains('is-optional')).toBe(true)
     await fill(host, '识图先不管')
     expect(sendButton(host).disabled).toBe(false)
+  })
+
+  it('首次启动四项缺失：必需项两行 + 一条可选摘要，默认不同屏四行', async () => {
+    state.setup = setupPayload([
+      { role: 'chat', required: true },
+      { role: 'embedding', required: true },
+      { role: 'rerank', required: false, optional: true },
+      { role: 'vision', required: false, optional: true },
+    ])
+    const host = mount()
+    await settle()
+
+    const bannerEl = banner(host) as HTMLElement
+    expect(bannerEl.querySelectorAll('.setup-row'), '默认只有必需项两行').toHaveLength(2)
+    expect(bannerEl.querySelector('[data-testid="setup-status-rerank"]')).toBeNull()
+    expect(bannerEl.querySelector('[data-testid="setup-status-vision"]')).toBeNull()
+
+    const summary = bannerEl.querySelector('[data-testid="setup-optional-summary"]') as HTMLButtonElement
+    expect(summary.textContent).toContain('另有 2 项可选能力未配置（重排、识图）')
+    expect(summary.getAttribute('aria-expanded')).toBe('false')
+
+    // 展开后逐项可见，且各自的配置按钮仍可直达对应用途
+    summary.dispatchEvent(new Event('click'))
+    await flush()
+    expect(bannerEl.querySelectorAll('.setup-row')).toHaveLength(4)
+    expect(bannerEl.querySelector('[data-testid="setup-status-rerank"]')).not.toBeNull()
+    const rerankAction = bannerEl.querySelector('[data-testid="setup-action-rerank"]') as HTMLButtonElement
+    rerankAction.dispatchEvent(new Event('click'))
+    await flush()
+    expect(mocks.push).toHaveBeenCalledWith({
+      path: '/settings/model',
+      query: { panel: 'purposes', role: 'rerank' },
+    })
+
+    // 再次点击收起，回到两行
+    summary.dispatchEvent(new Event('click'))
+    await flush()
+    expect(bannerEl.querySelectorAll('.setup-row')).toHaveLength(2)
+    expect(summary.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('配置修好后回到聊天页：ready=true 提示立即收起，发送恢复', async () => {
@@ -490,11 +548,13 @@ describe('旧服务端兼容（ready=null / 状态接口失败）', () => {
 })
 
 describe('窄窗（940）布局约束', () => {
-  it('提示条在正常文档流顶部（消息区/输入区之前），样式可换行不横向溢出', async () => {
+  it('提示条在正常文档流顶部（消息区/输入区之前），四项缺失也只占两行+摘要', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 940 })
     state.setup = setupPayload([
       { role: 'chat', required: true },
       { role: 'embedding', required: true },
+      { role: 'rerank', required: false, optional: true },
+      { role: 'vision', required: false, optional: true },
     ])
     const host = mount()
     await settle()
@@ -505,6 +565,9 @@ describe('窄窗（940）布局约束', () => {
     const children = [...main.children]
     expect(children.indexOf(bannerEl), '提示条是顶部的正常流元素').toBeLessThan(children.indexOf(inputArea))
     expect(inputArea.contains(bannerEl), '提示条不在输入区内叠加').toBe(false)
+    // 窄窗默认收起可选项：2 行必需项 + 1 条摘要
+    expect(bannerEl.querySelectorAll('.setup-row')).toHaveLength(2)
+    expect(bannerEl.querySelector('[data-testid="setup-optional-summary"]')).not.toBeNull()
 
     // 样式契约：行内换行 + 任意断词 + 无绝对定位（窄窗不横向溢出）
     const css = readFileSync(resolve(process.cwd(), 'src/components/ModelSetupBanner.vue'), 'utf8')

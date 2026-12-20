@@ -203,7 +203,7 @@ describe('对话页「模型未配置」只读提示', () => {
     expect((host.querySelector('.send-btn') as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('状态不可用（ready=null/旧服务端）：非阻塞弱提示，聊天照常可发', async () => {
+  it('状态不可用（ready=null/旧服务端）：静默不提示，聊天照常可发', async () => {
     Object.assign(setup, {
       status: 'unavailable',
       ready: null,
@@ -213,16 +213,65 @@ describe('对话页「模型未配置」只读提示', () => {
 
     const host = mount()
     await flush()
-
-    const banner = host.querySelector('[data-testid="setup-banner"]') as HTMLElement
-    expect(banner.textContent).toContain('模型配置状态不可用')
-    expect(banner.className).toContain('muted')
     setDraft(host, '旧服务端也能发')
     await flush()
+
+    expect(host.querySelector('[data-testid="setup-banner"]')).toBeNull()
     expect((host.querySelector('.send-btn') as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('optional 缺项只进次级列表，不阻塞发送', async () => {
+  it('首次启动四项缺项：必需项醒目，可选收成一条摘要且默认折叠', async () => {
+    const item = (role: string, label: string, optional = false) => ({
+      role,
+      label,
+      required: !optional,
+      optional,
+      state: 'missing',
+      code: 'not_configured',
+      reason: '',
+      provider: '',
+      model: '',
+      fix: '',
+    })
+    Object.assign(setup, {
+      status: 'missing',
+      ready: false,
+      requiredMissing: ['chat', 'embedding'],
+      missing: [
+        item('chat', '对话模型'),
+        item('embedding', '向量模型'),
+        item('rerank', '重排', true),
+        item('vision', '识图', true),
+      ],
+    })
+
+    const host = mount()
+    await flush()
+
+    const banner = host.querySelector('[data-testid="setup-banner"]') as HTMLElement
+    expect(banner.textContent).toContain('服务端还缺对话模型和向量模型，请在电脑端配置')
+    expect(banner.textContent).toContain('暂时无法发送消息')
+    expect(banner.textContent).not.toContain('聊天仍可正常使用')
+
+    const toggle = banner.querySelector('[data-testid="setup-optional-toggle"]') as HTMLButtonElement
+    expect(toggle.textContent).toContain('另有 2 项可选能力未配置（重排、识图）')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    // 默认折叠：可选项不铺开成两行
+    expect(banner.querySelector('[data-testid="setup-optional"]')).toBeNull()
+    expect(banner.textContent).not.toContain('重排未配置')
+
+    toggle.click()
+    await flush()
+    const list = banner.querySelector('[data-testid="setup-optional"]') as HTMLElement
+    expect(list.textContent).toContain('重排未配置（可选，不影响使用）')
+    expect(list.textContent).toContain('识图未配置（可选，不影响使用）')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+
+    // 点击展开不改变发送语义
+    expect((host.querySelector('.send-btn') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('只缺可选项：一条摘要，不阻塞发送', async () => {
     Object.assign(setup, {
       status: 'missing',
       ready: false,
@@ -246,8 +295,9 @@ describe('对话页「模型未配置」只读提示', () => {
     setDraft(host, '可选缺项不影响')
     await flush()
 
-    const optional = host.querySelector('[data-testid="setup-optional"]') as HTMLElement
-    expect(optional.textContent).toContain('语音模型未配置（可选，不影响使用）')
+    const banner = host.querySelector('[data-testid="setup-banner"]') as HTMLElement
+    expect(banner.textContent).toContain('另有 1 项可选能力未配置（语音模型）')
+    expect(banner.querySelector('[data-testid="setup-optional"]')).toBeNull()
     expect((host.querySelector('.send-btn') as HTMLButtonElement).disabled).toBe(false)
   })
 })
