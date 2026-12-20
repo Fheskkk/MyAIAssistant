@@ -126,6 +126,18 @@ def test_committed_api_docs_match_the_code():
     assert result.returncode == 0, (result.stdout + result.stderr)
 
 
+def test_committed_spec_keeps_binary_upload_annotation():
+    """上传文件参数必须带 ``format: binary``（与 FastAPI 版本无关，生成期补齐）。"""
+    import json
+
+    spec = json.loads((REPO_ROOT / "docs" / "api" / "openapi.json").read_text(
+        encoding="utf-8"))
+    body = spec["components"]["schemas"][
+        "Body_knowledge_files_upload_knowledge_files_post"]
+
+    assert body["properties"]["file"]["anyOf"][0]["format"] == "binary"
+
+
 def test_committed_reference_mentions_the_error_code_table():
     text = (REPO_ROOT / "docs" / "api" / "server-api.md").read_text(encoding="utf-8")
 

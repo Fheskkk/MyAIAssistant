@@ -128,12 +128,41 @@ class _FakeKnowledgeStore:
         self.delete_error = delete_error
         self.ingest_result = ingest_result or {"status": "ready"}
         self.list_calls: list = []
+        self.page_calls: list = []
         self.deleted: list = []
         self.ingested: list = []
 
     def list_documents(self, library_id=None):
         self.list_calls.append(library_id)
         return list(self.documents)
+
+    def page_documents(self, library_id=None, *, status=None, query=None,
+                       limit=50, cursor=None, include_diary=False):
+        self.page_calls.append({
+            "library_id": library_id, "status": status, "query": query,
+            "limit": limit, "cursor": cursor,
+        })
+        rows = [
+            doc for doc in self.documents
+            if library_id is None or doc.get("library_id") == library_id
+        ]
+        if status:
+            rows = [doc for doc in rows if doc.get("status") == status]
+        text = str(query or "").strip().lower()
+        if text:
+            rows = [
+                doc for doc in rows
+                if text in str(doc.get("filename") or "").lower()
+            ]
+        size = max(1, min(int(limit or 50), 200))
+        items = rows[:size]
+        return {
+            "items": items,
+            "next_cursor": "cursor_2" if len(rows) > size else None,
+            "total": len(rows),
+            "total_bytes": sum(int(doc.get("size") or 0) for doc in rows),
+            "limit": size,
+        }
 
     def delete(self, doc_id):
         if self.delete_error is not None:
@@ -174,11 +203,13 @@ def test_list_route_passes_library_filter_and_keeps_shape(tmp_path):
 
     body = client.get("/knowledge/files?library_id=notes", headers=AUTH).json()
 
-    assert store.list_calls == ["notes"]
+    assert store.page_calls[0]["library_id"] == "notes"
     assert body["count"] == 1 and body["documents"][0]["doc_id"] == "kdoc_1"
+    assert body["total"] == 1 and body["limit"] == 50 and body["next_cursor"] is None
+    assert body["total_bytes"] == 0
 
     client.get("/knowledge/files", headers=AUTH)
-    assert store.list_calls == ["notes", None]
+    assert [call["library_id"] for call in store.page_calls] == ["notes", None]
 
 
 def test_list_route_rejects_invalid_library_id(tmp_path):
@@ -188,7 +219,7 @@ def test_list_route_rejects_invalid_library_id(tmp_path):
     response = client.get("/knowledge/files?library_id=../bad", headers=AUTH)
 
     assert response.status_code == 400
-    assert store.list_calls == []
+    assert store.page_calls == []
 
 
 def test_delete_route_maps_diary_to_403(tmp_path):

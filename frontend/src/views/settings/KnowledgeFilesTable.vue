@@ -3,9 +3,13 @@
  * KnowledgeFilesTable —— 记忆页的「知识资料」表格。
  *
  * 列：文件名 / 所属库 / 类型 / 大小 / 更新时间 / 索引状态；支持按库筛选。
- * 数据源只有既有接口：`GET /knowledge/files`（服务端已排除内置日记库与图库
- * 条目），上传 `POST /knowledge/files`，详情/删除 `GET|DELETE /knowledge/files/{id}`。
- * 筛选与「显示前 N 条」都在本地做（个人库规模有限，不再发分页请求）。
+ * 数据源：`GET /knowledge/files`（键集游标分页；服务端已排除内置日记库与图库）。
+ *
+ * 分页口径：
+ * - 列表按 `next_cursor` 逐页累积，「加载更多」只取下一页；`next_cursor=null` 即末页，停止加载；
+ * - 按库筛选走 `library_id`（服务端过滤），切换筛选 = 回到第一页，不对已加载页做本地筛选；
+ * - 总数用 `total`、占用用 `total_bytes`、失败数用 `status=failed` 的 `total`（都是全量口径）；
+ * - 上传 / 删除 / 重建后回到第一页并刷新；不再有全量拉取路径。
  *
  * 更新时间：`Document` 目前不带 `updated_at`（服务端只有入库时间），本列按
  * 「不可用」降级显示「—」，不拿 `created_at` 冒充；字段补上后自动显示。
@@ -18,6 +22,7 @@ import {
   joinUrl,
   noteUnauthorized,
 } from '../../api/client'
+import { listKnowledgeFiles } from '../../api/knowledge'
 import ErrorBanner from '../../components/ErrorBanner.vue'
 import { connectionEpoch } from '../../stores/connectionEpoch'
 
@@ -47,10 +52,6 @@ interface KnowledgeDocumentDetail extends KnowledgeDocument {
   chunks?: { seq: number; text: string }[]
 }
 
-interface KnowledgeListBody {
-  documents?: KnowledgeDocument[]
-}
-
 const props = defineProps<{
   /** 可归属/可筛选的库（父级已排除日记与图库；空 = 库清单不可用）。 */
   libraries: LibraryOption[]
@@ -61,23 +62,35 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [] }>()
 
 const ACCEPT = '.txt,.md,.markdown,.pdf'
-/** 一次展示上限：超过只显示前 N 条，并明确写出总数（不假装全都能看到）。 */
+/** 请求页大小（服务端默认 50、上限 200）。 */
 const PAGE_SIZE = 50
+/** 内置库：服务端已排除，这里只做双保险，不参与按库筛选。 */
+const EXCLUDED_LIBRARIES = ['diary', 'gallery']
 
+/** 已累积的资料（跨页拼接，顺序即服务端顺序）。 */
 const documents = ref<KnowledgeDocument[]>([])
+/** 下一页游标；null = 末页。 */
+const nextCursor = ref<string | null>(null)
+/** 过滤后全量条数 / 原件字节 / 失败条数（全部由服务端给，不由已加载页推算）。 */
+const total = ref<number | null>(null)
+const totalBytes = ref<number | null>(null)
+const failedTotal = ref<number | null>(null)
 /** 空串 = 全部库。 */
 const listLibrary = ref('')
 const selectedLibrary = ref('')
 const loading = ref(false)
+const loadingMore = ref(false)
 const loaded = ref(false)
 const listError = ref('')
+const moreError = ref('')
 const uploading = ref(false)
 const actionError = ref('')
 const pendingDelete = ref<string | null>(null)
 const deleting = ref<string | null>(null)
 const summaryDoc = ref<KnowledgeDocumentDetail | null>(null)
 const summaryLoading = ref(false)
-const visibleCount = ref(PAGE_SIZE)
+/** 请求代次：筛选切换/刷新时作废在途响应（含翻页）。 */
+let requestSeq = 0
 
 const libraryNames = computed<Record<string, string>>(() => {
   const map: Record<string, string> = {}
@@ -85,30 +98,36 @@ const libraryNames = computed<Record<string, string>>(() => {
   return map
 })
 
-/** 防御性过滤：日记与图库条目永远不进普通资料表（服务端已过滤，这里双保险）。 */
-const visibleDocuments = computed(() =>
-  documents.value.filter((doc) => {
-    const key = String(doc.library_id || 'default')
-    if (key === 'diary' || key === 'gallery') return false
-    if (listLibrary.value && key !== listLibrary.value) return false
-    return true
-  }))
-
-const shownDocuments = computed(() => visibleDocuments.value.slice(0, visibleCount.value))
-const failedCount = computed(
-  () => visibleDocuments.value.filter((doc) => doc.status === 'failed').length)
-const truncated = computed(() => visibleDocuments.value.length > shownDocuments.value.length)
+const totalCount = computed(() => total.value ?? documents.value.length)
+const hasMore = computed(() => Boolean(nextCursor.value))
+const failedCount = computed(() => failedTotal.value ?? 0)
 /** 更新时间缺失只可能来自旧服务端：只有真的有「—」时才提示，不写死一句旧文案。 */
-const missingUpdatedAt = computed(() =>
-  visibleDocuments.value.filter((doc) => !doc.updated_at).length)
-const allUpdatedAtMissing = computed(() =>
-  visibleDocuments.value.length > 0 && missingUpdatedAt.value === visibleDocuments.value.length)
+const missingUpdatedAt = computed(
+  () => documents.value.filter((doc) => !doc.updated_at).length)
+const allUpdatedAtMissing = computed(
+  () => documents.value.length > 0 && missingUpdatedAt.value === documents.value.length)
 
 const isEmpty = computed(
   () => loaded.value && !listError.value && documents.value.length === 0)
-const isFilterEmpty = computed(() =>
-  loaded.value && !listError.value && documents.value.length > 0
-  && visibleDocuments.value.length === 0)
+const isFilterEmpty = computed(() => isEmpty.value && Boolean(listLibrary.value))
+
+function numeric(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** 内置日记/图库条目永远不进普通资料表（服务端已过滤，这里双保险）。 */
+function isBuiltinLibrary(libraryId: string | null | undefined): boolean {
+  return EXCLUDED_LIBRARIES.includes(String(libraryId || 'default'))
+}
+
+function acceptDocuments(rows: unknown): KnowledgeDocument[] {
+  if (!Array.isArray(rows)) return []
+  return (rows as KnowledgeDocument[]).filter((doc) => !isBuiltinLibrary(doc?.library_id))
+}
+
+function currentLibraryId(): string | null {
+  return listLibrary.value || null
+}
 
 function statusLabel(status: string): string {
   if (status === 'ready') return '已就绪'
@@ -167,19 +186,86 @@ async function readErrorDetail(response: Response): Promise<string> {
   return ''
 }
 
+/**
+ * 读取第一页：清空已累积的页、用服务端 `total` / `total_bytes` 作全量口径。
+ * 切库、上传、删除、重建后都走这里（回到第一页，不保留旧页）。
+ */
 async function reload(): Promise<void> {
+  const seq = ++requestSeq
   loading.value = true
+  loadingMore.value = false
   listError.value = ''
+  moreError.value = ''
+  failedTotal.value = null
+  // 回到第一页：先丢掉旧页，避免切库后还显示上一个库的资料。
+  documents.value = []
+  nextCursor.value = null
+  total.value = null
+  totalBytes.value = null
+  loaded.value = false
+  const libraryId = currentLibraryId()
+  const failedTask = loadFailedTotal(seq, libraryId)
   try {
-    // 一次取全量：服务端已排除日记与图库；筛选与截断在本地做。
-    const body = await apiRequest<KnowledgeListBody>('GET', 'knowledge/files')
-    documents.value = Array.isArray(body?.documents) ? body.documents : []
+    const page = await listKnowledgeFiles({ library_id: libraryId, limit: PAGE_SIZE })
+    if (seq !== requestSeq) return
+    documents.value = acceptDocuments(page?.documents)
+    nextCursor.value = page?.next_cursor ?? null
+    total.value = numeric(page?.total) ?? documents.value.length
+    totalBytes.value = numeric(page?.total_bytes)
     loaded.value = true
   } catch (e) {
+    if (seq !== requestSeq) return
     documents.value = []
+    nextCursor.value = null
+    total.value = null
+    totalBytes.value = null
     listError.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = false
+  }
+  await failedTask
+}
+
+/** 失败数取服务端 `status=failed` 的 `total`（全量），不数已加载页。 */
+async function loadFailedTotal(seq: number, libraryId: string | null): Promise<void> {
+  try {
+    const page = await listKnowledgeFiles({
+      library_id: libraryId, status: 'failed', limit: 1,
+    })
+    if (seq !== requestSeq) return
+    failedTotal.value = numeric(page?.total) ?? 0
+  } catch {
+    // 失败统计读不到就不提示失败数（不拿本地已加载页冒充全量）。
+    if (seq === requestSeq) failedTotal.value = null
+  }
+}
+
+/** 取下一页并追加；末页（next_cursor=null）后不再发请求。 */
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value
+  if (!cursor || loading.value || loadingMore.value) return
+  const seq = requestSeq
+  loadingMore.value = true
+  moreError.value = ''
+  try {
+    const page = await listKnowledgeFiles({
+      library_id: currentLibraryId(), limit: PAGE_SIZE, cursor,
+    })
+    if (seq !== requestSeq) return
+    const seen = new Set(documents.value.map((doc) => doc.doc_id))
+    for (const doc of acceptDocuments(page?.documents)) {
+      if (seen.has(doc.doc_id)) continue
+      seen.add(doc.doc_id)
+      documents.value.push(doc)
+    }
+    nextCursor.value = page?.next_cursor ?? null
+    total.value = numeric(page?.total) ?? total.value
+    totalBytes.value = numeric(page?.total_bytes) ?? totalBytes.value
+  } catch (e) {
+    if (seq !== requestSeq) return
+    moreError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (seq === requestSeq) loadingMore.value = false
   }
 }
 
@@ -232,10 +318,6 @@ function onFileChange(event: Event): void {
   }
 }
 
-function onLibraryChange(): void {
-  visibleCount.value = PAGE_SIZE
-}
-
 async function openSummary(docId: string): Promise<void> {
   summaryLoading.value = true
   actionError.value = ''
@@ -279,13 +361,8 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
-function showMore(): void {
-  visibleCount.value += PAGE_SIZE
-}
-
 function clearFilter(): void {
   listLibrary.value = ''
-  visibleCount.value = PAGE_SIZE
 }
 
 /** 库清单到位/变化后保证「归属」指向一个真实存在的库。 */
@@ -295,7 +372,10 @@ function setSelectedFromLibraries(list: LibraryOption[]): void {
   selectedLibrary.value = list[0]?.library_id || ''
 }
 
-watch(listLibrary, onLibraryChange)
+// 切库 = 服务端过滤 + 回到第一页（不对已加载页做本地筛选）。
+watch(listLibrary, () => {
+  void reload()
+})
 watch(() => props.libraries, (list) => setSelectedFromLibraries(list))
 
 onMounted(() => {
@@ -305,13 +385,13 @@ onMounted(() => {
 
 defineExpose({
   reload,
+  loadMore,
   upload,
   onFileChange,
   openSummary,
   requestDelete,
   cancelDelete,
   confirmDelete,
-  showMore,
 })
 </script>
 
@@ -323,6 +403,17 @@ defineExpose({
         <div class="files-desc">
           文件名、所属库、类型、大小与索引状态；支持 txt / md / markdown / pdf，
           重复内容不会产生重复版本。
+        </div>
+        <div
+          v-if="loaded && !listError"
+          class="files-meta"
+          data-testid="knowledge-files-summary"
+        >
+          <span data-testid="knowledge-files-total">共 {{ totalCount }} 件资料</span>
+          <template v-if="totalBytes !== null">
+            <span class="files-meta-dot">·</span>
+            <span data-testid="knowledge-files-bytes">占用 {{ formatSize(totalBytes) }}</span>
+          </template>
         </div>
       </div>
       <div class="files-actions">
@@ -391,9 +482,6 @@ defineExpose({
     >
       知识资料加载中…
     </div>
-    <div v-else-if="isEmpty" class="empty-state" data-testid="knowledge-files-empty">
-      还没有知识资料——上传 txt、md 或 pdf 后会在这里看到文件、所属库与索引状态。
-    </div>
     <div
       v-else-if="isFilterEmpty"
       class="files-filter-empty"
@@ -401,6 +489,9 @@ defineExpose({
     >
       这个库里还没有资料。
       <button type="button" class="btn-sm" @click="clearFilter">看全部库</button>
+    </div>
+    <div v-else-if="isEmpty" class="empty-state" data-testid="knowledge-files-empty">
+      还没有知识资料——上传 txt、md 或 pdf 后会在这里看到文件、所属库与索引状态。
     </div>
 
     <template v-else>
@@ -421,7 +512,7 @@ defineExpose({
             </tr>
           </thead>
           <tbody>
-            <tr v-for="doc in shownDocuments" :key="doc.doc_id" :data-doc-id="doc.doc_id">
+            <tr v-for="doc in documents" :key="doc.doc_id" :data-doc-id="doc.doc_id">
               <td class="col-name">
                 <span class="doc-name" :title="doc.filename">{{ doc.filename }}</span>
                 <span v-if="doc.error" class="doc-error" :title="doc.error">{{ doc.error }}</span>
@@ -464,10 +555,20 @@ defineExpose({
           </tbody>
         </table>
       </div>
-      <div v-if="truncated" class="files-more" data-testid="knowledge-files-truncated">
-        显示前 {{ shownDocuments.length }} 条，共 {{ visibleDocuments.length }} 条
-        <button type="button" class="btn-sm" data-testid="knowledge-files-show-more" @click="showMore">
-          再显示 {{ PAGE_SIZE }} 条
+      <div v-if="moreError" class="files-failure" data-testid="knowledge-files-more-failure">
+        <span>加载更多失败：{{ moreError }}</span>
+        <button type="button" class="btn-sm" @click="loadMore">重试</button>
+      </div>
+      <div v-if="hasMore" class="files-more" data-testid="knowledge-files-truncated">
+        已显示 {{ documents.length }} 条，共 {{ totalCount }} 条
+        <button
+          type="button"
+          class="btn-sm"
+          data-testid="knowledge-files-show-more"
+          :disabled="loadingMore"
+          @click="loadMore"
+        >
+          {{ loadingMore ? '加载中…' : `加载更多（${PAGE_SIZE} 条/页）` }}
         </button>
       </div>
       <div
@@ -515,6 +616,16 @@ defineExpose({
 .files-head-text { min-width: 0; }
 .files-title { font-size: 14px; font-weight: 600; color: var(--text-body); }
 .files-desc { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+.files-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.files-meta-dot { color: var(--border-soft); }
 .files-actions {
   display: flex;
   align-items: center;

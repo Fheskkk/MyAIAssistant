@@ -19,7 +19,9 @@ const LIBRARIES = [
   { library_id: 'notes', name: '笔记' },
 ]
 
-function doc(overrides: Record<string, unknown>): Record<string, unknown> {
+type Row = Record<string, unknown>
+
+function doc(overrides: Row = {}): Row {
   return {
     doc_id: 'kdoc_one',
     filename: 'notes.md',
@@ -32,6 +34,55 @@ function doc(overrides: Record<string, unknown>): Record<string, unknown> {
     created_at: '2026-11-24T00:00:00Z',
     ...overrides,
   }
+}
+
+function makeDocs(count: number, overrides: (index: number) => Row = () => ({})): Row[] {
+  return Array.from({ length: count }, (_, index) => doc({
+    doc_id: `kdoc_${index}`,
+    filename: `note-${String(index).padStart(3, '0')}.md`,
+    ...overrides(index),
+  }))
+}
+
+interface PageBody {
+  documents: Row[]
+  count: number
+  total: number
+  total_bytes: number
+  limit: number
+  next_cursor: string | null
+}
+
+/** 服务端假面：按 library_id / status 过滤，游标是下一页的偏移量。 */
+function pageFor(all: Row[], path: string): PageBody {
+  const search = new URLSearchParams(path.split('?')[1] || '')
+  const libraryId = search.get('library_id')
+  const status = search.get('status')
+  const limit = Number(search.get('limit') || '50')
+  const cursor = search.get('cursor')
+  let rows = all
+  if (libraryId) {
+    rows = rows.filter((row) => String(row.library_id || 'default') === libraryId)
+  }
+  if (status) rows = rows.filter((row) => String(row.status) === status)
+  const start = cursor ? Number(cursor) : 0
+  const slice = rows.slice(start, start + limit)
+  const next = start + limit < rows.length ? String(start + limit) : null
+  return {
+    documents: slice,
+    count: slice.length,
+    total: rows.length,
+    total_bytes: rows.reduce((sum, row) => sum + Number(row.size || 0), 0),
+    limit,
+    next_cursor: next,
+  }
+}
+
+function serve(rows: Row[]): void {
+  mockedRequest.mockImplementation(async (_method: string, path: string) => {
+    if (path.startsWith('knowledge/files?')) return pageFor(rows, path)
+    return {}
+  })
 }
 
 function mountTable(props: {
@@ -55,12 +106,34 @@ function rows(host: HTMLElement): Element[] {
   return Array.from(host.querySelectorAll('[data-testid="knowledge-files-table"] tbody tr'))
 }
 
+function paths(): string[] {
+  return mockedRequest.mock.calls.map((call) => String(call[1]))
+}
+
+/** 翻页请求（排除 `status=failed` 的失败数统计）。 */
+function pageCalls(): string[] {
+  return paths().filter(
+    (path) => path.startsWith('knowledge/files?') && !path.includes('status=failed'))
+}
+
+function failedCalls(): string[] {
+  return paths().filter((path) => path.startsWith('knowledge/files?') && path.includes('status=failed'))
+}
+
+function summary(host: HTMLElement): string {
+  return host.querySelector('[data-testid="knowledge-files-summary"]')?.textContent || ''
+}
+
+function selectLibrary(host: HTMLElement, value: string): void {
+  const select = host.querySelector(
+    '[data-testid="knowledge-list-library-filter"]') as HTMLSelectElement
+  select.value = value
+  select.dispatchEvent(new Event('change'))
+}
+
 beforeEach(() => {
   mockedRequest.mockReset()
-  mockedRequest.mockImplementation(async (_method: string, path: string) => {
-    if (path === 'knowledge/files') return { documents: [doc({})] }
-    return {}
-  })
+  serve([doc({})])
   vi.stubGlobal('fetch', vi.fn())
 })
 
@@ -70,7 +143,7 @@ afterEach(() => {
 })
 
 describe('KnowledgeFilesTable', () => {
-  it('表格显示文件名/所属库/类型/大小/更新时间/索引状态', async () => {
+  it('表格显示文件名/所属库/类型/大小/更新时间/索引状态，并给出总数与占用', async () => {
     const { host } = mountTable()
     await flush()
 
@@ -89,15 +162,16 @@ describe('KnowledgeFilesTable', () => {
     // 只在真的有缺失时提示（旧服务端），不写死一句旧文案。
     expect(host.querySelector('[data-testid="files-updated-note"]')?.textContent)
       .toContain('当前服务端未返回更新时间')
+    expect(summary(host)).toContain('共 1 件资料')
+    expect(host.querySelector('[data-testid="knowledge-files-bytes"]')?.textContent)
+      .toContain('占用 128 B')
   })
 
   it('服务端返回 updated_at 时显示真实时间，且不再提示字段缺失', async () => {
-    mockedRequest.mockImplementation(async () => ({
-      documents: [doc({
-        updated_at: '2026-12-02T09:30:00+08:00',
-        created_at: '2026-11-24T00:00:00+08:00',
-      })],
-    }))
+    serve([doc({
+      updated_at: '2026-12-02T09:30:00+08:00',
+      created_at: '2026-11-24T00:00:00+08:00',
+    })])
     const { host } = mountTable()
     await flush()
 
@@ -108,12 +182,10 @@ describe('KnowledgeFilesTable', () => {
   })
 
   it('部分资料缺 updated_at 时只提示缺失的条数', async () => {
-    mockedRequest.mockImplementation(async () => ({
-      documents: [
-        doc({ doc_id: 'k1', filename: 'a.md', updated_at: '2026-12-02T09:30:00+08:00' }),
-        doc({ doc_id: 'k2', filename: 'b.md' }),
-      ],
-    }))
+    serve([
+      doc({ doc_id: 'k1', filename: 'a.md', updated_at: '2026-12-02T09:30:00+08:00' }),
+      doc({ doc_id: 'k2', filename: 'b.md' }),
+    ])
     const { host } = mountTable()
     await flush()
 
@@ -122,13 +194,11 @@ describe('KnowledgeFilesTable', () => {
   })
 
   it('日记与图库条目永远不进普通资料表（服务端漏过滤时前端双保险）', async () => {
-    mockedRequest.mockImplementation(async () => ({
-      documents: [
-        doc({ doc_id: 'k1', filename: 'note.md' }),
-        doc({ doc_id: 'k2', filename: '2026-12-01.md', library_id: 'diary' }),
-        doc({ doc_id: 'k3', filename: 'photo.jpg', library_id: 'gallery' }),
-      ],
-    }))
+    serve([
+      doc({ doc_id: 'k1', filename: 'note.md' }),
+      doc({ doc_id: 'k2', filename: '2026-12-01.md', library_id: 'diary' }),
+      doc({ doc_id: 'k3', filename: 'photo.jpg', library_id: 'gallery' }),
+    ])
     const { host } = mountTable()
     await flush()
 
@@ -139,42 +209,85 @@ describe('KnowledgeFilesTable', () => {
     expect(rows(host)).toHaveLength(1)
   })
 
-  it('按库筛选只保留该库资料；筛到空库显示「无筛选结果」与「看全部库」', async () => {
-    mockedRequest.mockImplementation(async () => ({
-      documents: [
-        doc({ doc_id: 'k1', filename: 'note.md', library_id: 'default' }),
-        doc({ doc_id: 'k2', filename: 'ideas.md', library_id: 'notes' }),
-      ],
-    }))
-    const { host } = mountTable({
-      libraries: [
-        ...LIBRARIES,
-        { library_id: 'empty', name: '空库' },
-      ],
-    })
+  it('按 next_cursor 逐页累积，末页（next_cursor=null）停止加载', async () => {
+    serve(makeDocs(120))
+    const { host } = mountTable()
     await flush()
 
-    const select = host.querySelector('[data-testid="knowledge-list-library-filter"]') as HTMLSelectElement
-    expect(select).not.toBeNull()
-    select.value = 'notes'
-    select.dispatchEvent(new Event('change'))
+    expect(rows(host)).toHaveLength(50)
+    expect(summary(host)).toContain('共 120 件资料')
+    expect(host.querySelector('[data-testid="knowledge-files-truncated"]')?.textContent)
+      .toContain('已显示 50 条，共 120 条')
+
+    ;(host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement).click()
+    await flush()
+    expect(rows(host)).toHaveLength(100)
+
+    ;(host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement).click()
+    await flush()
+    expect(rows(host)).toHaveLength(120)
+    // 末页：按钮消失，再没有第 4 次请求。
+    expect(host.querySelector('[data-testid="knowledge-files-show-more"]')).toBeNull()
+    expect(host.querySelector('[data-testid="knowledge-files-truncated"]')).toBeNull()
+
+    const pages = pageCalls()
+    expect(pages).toHaveLength(3)
+    expect(pages[0]).toContain('limit=50')
+    expect(pages[0]).not.toContain('cursor=')
+    expect(pages[1]).toContain('cursor=50')
+    expect(pages[2]).toContain('cursor=100')
+  })
+
+  it('按库筛选传 library_id 并回到第一页，不做本地筛选', async () => {
+    serve([
+      ...makeDocs(60),
+      doc({ doc_id: 'kdoc_note', filename: 'ideas.md', library_id: 'notes' }),
+    ])
+    const { host } = mountTable()
+    await flush()
+    expect(rows(host)).toHaveLength(50)
+
+    selectLibrary(host, 'notes')
     await flush()
 
     expect(rows(host)).toHaveLength(1)
     expect(rows(host)[0].textContent).toContain('ideas.md')
+    expect(summary(host)).toContain('共 1 件资料')
+    const lastPage = pageCalls().at(-1) || ''
+    expect(lastPage).toContain('library_id=notes')
+    expect(lastPage).not.toContain('cursor=')
+    // 失败数统计也要跟当前库口径一致。
+    expect(failedCalls().at(-1) || '').toContain('library_id=notes')
 
-    select.value = 'empty'
-    select.dispatchEvent(new Event('change'))
+    selectLibrary(host, '')
+    await flush()
+    expect(rows(host)).toHaveLength(50)
+    expect(pageCalls().at(-1) || '').not.toContain('library_id=')
+  })
+
+  it('总数、占用与失败数都用服务端全量口径，不由已加载页推算', async () => {
+    mockedRequest.mockImplementation(async (_method: string, path: string) => {
+      if (path.includes('status=failed')) {
+        return { documents: [], count: 0, total: 7, total_bytes: 0, limit: 1, next_cursor: null }
+      }
+      return {
+        documents: [doc({})],
+        count: 1,
+        total: 60,
+        total_bytes: 2 * 1024 * 1024,
+        limit: 50,
+        next_cursor: null,
+      }
+    })
+    const { host } = mountTable()
     await flush()
 
-    const empty = host.querySelector('[data-testid="knowledge-files-filter-empty"]')
-    expect(empty?.textContent).toContain('这个库里还没有资料')
-    expect(rows(host)).toHaveLength(0)
-
-    const clear = empty?.querySelector('button') as HTMLButtonElement
-    clear.click()
-    await flush()
-    expect(rows(host)).toHaveLength(2)
+    expect(rows(host)).toHaveLength(1)
+    expect(summary(host)).toContain('共 60 件资料')
+    expect(host.querySelector('[data-testid="knowledge-files-bytes"]')?.textContent)
+      .toContain('占用 2.0 MB')
+    expect(host.querySelector('[data-testid="knowledge-files-partial"]')?.textContent)
+      .toContain('有 7 件资料处理失败')
   })
 
   it('库清单不可用时不显示筛选下拉，并说明原因', async () => {
@@ -186,11 +299,34 @@ describe('KnowledgeFilesTable', () => {
     expect(host.textContent).toContain('notes.md')
   })
 
+  it('筛到空库显示「这个库里还没有资料」，可一键看全部库', async () => {
+    serve([
+      doc({ doc_id: 'k1', filename: 'note.md', library_id: 'default' }),
+      doc({ doc_id: 'k2', filename: 'ideas.md', library_id: 'notes' }),
+    ])
+    const { host } = mountTable({
+      libraries: [...LIBRARIES, { library_id: 'empty', name: '空库' }],
+    })
+    await flush()
+
+    selectLibrary(host, 'empty')
+    await flush()
+
+    const empty = host.querySelector('[data-testid="knowledge-files-filter-empty"]')
+    expect(empty?.textContent).toContain('这个库里还没有资料')
+    expect(rows(host)).toHaveLength(0)
+
+    ;(empty?.querySelector('button') as HTMLButtonElement).click()
+    await flush()
+    expect(rows(host)).toHaveLength(2)
+  })
+
   it('空列表显示空态；列表读取失败显示失败态并可重试', async () => {
-    mockedRequest.mockImplementation(async () => ({ documents: [] }))
+    serve([])
     const first = mountTable()
     await flush()
     expect(first.host.querySelector('[data-testid="knowledge-files-empty"]')).not.toBeNull()
+    expect(summary(first.host)).toContain('共 0 件资料')
 
     document.body.innerHTML = ''
     mockedRequest.mockImplementation(async () => {
@@ -201,61 +337,26 @@ describe('KnowledgeFilesTable', () => {
     expect(host.querySelector('[data-testid="knowledge-files-failure"]')?.textContent)
       .toContain('后端不可达')
 
-    mockedRequest.mockImplementation(async () => ({ documents: [doc({})] }))
-    const retry = host.querySelector('[data-testid="knowledge-files-retry"]') as HTMLButtonElement
-    expect(retry).not.toBeNull()
-    retry.click()
+    serve([doc({})])
+    ;(host.querySelector('[data-testid="knowledge-files-retry"]') as HTMLButtonElement).click()
     await flush()
     expect(rows(host)).toHaveLength(1)
   })
 
-  it('存在失败资料时给出部分失败提示，并在状态列标出处理失败', async () => {
-    mockedRequest.mockImplementation(async () => ({
-      documents: [
-        doc({ doc_id: 'k1', filename: 'ok.md' }),
-        doc({
-          doc_id: 'k2', filename: 'bad.txt', status: 'failed', ext: 'txt',
-          error: '空文本（无可用正文）',
-        }),
-      ],
-    }))
-    const { host } = mountTable()
-    await flush()
-
-    expect(host.querySelector('[data-testid="knowledge-files-partial"]')?.textContent)
-      .toContain('1 件资料处理失败')
-    expect(host.textContent).toContain('空文本（无可用正文）')
-  })
-
-  it('长列表只显示前 50 条并写明总数，可继续展开', async () => {
-    const many = Array.from({ length: 60 }, (_, index) => doc({
-      doc_id: `kdoc_${index}`,
-      filename: `note-${String(index).padStart(2, '0')}.md`,
-    }))
-    mockedRequest.mockImplementation(async () => ({ documents: many }))
-    const { host } = mountTable()
-    await flush()
-
-    expect(rows(host)).toHaveLength(50)
-    expect(host.querySelector('[data-testid="knowledge-files-truncated"]')?.textContent)
-      .toContain('显示前 50 条，共 60 条')
-
-    const more = host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement
-    more.click()
-    await flush()
-    expect(rows(host)).toHaveLength(60)
-    expect(host.querySelector('[data-testid="knowledge-files-truncated"]')).toBeNull()
-  })
-
-  it('上传带归属库，成功后重读列表（POST /knowledge/files）', async () => {
+  it('上传后回到第一页并刷新（保留归属库，POST /knowledge/files）', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 201,
       json: async () => ({ status: 'ready', doc_id: 'kdoc_new' }),
     }))
     vi.stubGlobal('fetch', fetchMock)
+    serve(makeDocs(120))
     const { host, vm } = mountTable()
     await flush()
+
+    ;(host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement).click()
+    await flush()
+    expect(rows(host)).toHaveLength(100)
 
     const select = host.querySelector('[data-testid="knowledge-library-select"]') as HTMLSelectElement
     select.value = 'notes'
@@ -269,16 +370,21 @@ describe('KnowledgeFilesTable', () => {
     const call = fetchMock.mock.calls[0] as unknown as [string, { body: FormData }]
     expect(String(call[0])).toContain('knowledge/files')
     expect(call[1].body.get('library_id')).toBe('notes')
-    const listCalls = mockedRequest.mock.calls.filter((item) => item[1] === 'knowledge/files')
-    expect(listCalls.length).toBeGreaterThanOrEqual(2)
+    // 回到第一页：只保留第一页的 50 条，且最后一次翻页请求没有 cursor。
+    expect(rows(host)).toHaveLength(50)
+    expect(pageCalls().at(-1) || '').not.toContain('cursor=')
   })
 
-  it('删除需二次确认，确认后调用 DELETE 并重读列表', async () => {
+  it('删除需二次确认，确认后回到第一页并刷新', async () => {
+    serve(makeDocs(120))
     const { host } = mountTable()
     await flush()
 
-    const request = host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement
-    request.click()
+    ;(host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement).click()
+    await flush()
+    expect(rows(host)).toHaveLength(100)
+
+    ;(host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement).click()
     await flush()
     const confirm = host.querySelector('[data-testid="knowledge-delete-confirm"]') as HTMLButtonElement
     expect(confirm).not.toBeNull()
@@ -286,6 +392,51 @@ describe('KnowledgeFilesTable', () => {
     await flush()
 
     const deleteCall = mockedRequest.mock.calls.find((item) => item[0] === 'DELETE')
-    expect(deleteCall?.[1]).toBe('knowledge/files/kdoc_one')
+    expect(deleteCall?.[1]).toBe('knowledge/files/kdoc_0')
+    expect(rows(host)).toHaveLength(50)
+    expect(pageCalls().at(-1) || '').not.toContain('cursor=')
+  })
+
+  it('翻页失败时保留已加载页，可重试且不倒退游标', async () => {
+    let failNextPage = true
+    mockedRequest.mockImplementation(async (_method: string, path: string) => {
+      if (!path.startsWith('knowledge/files?')) return {}
+      if (path.includes('status=failed')) {
+        return { documents: [], count: 0, total: 0, total_bytes: 0, limit: 1, next_cursor: null }
+      }
+      if (path.includes('cursor=') && failNextPage) {
+        failNextPage = false
+        throw new Error('网络错误')
+      }
+      return pageFor(makeDocs(120), path)
+    })
+    const { host } = mountTable()
+    await flush()
+
+    ;(host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(rows(host)).toHaveLength(50)
+    const failure = host.querySelector('[data-testid="knowledge-files-more-failure"]')
+    expect(failure?.textContent).toContain('加载更多失败：网络错误')
+
+    ;(failure?.querySelector('button') as HTMLButtonElement).click()
+    await flush()
+    expect(rows(host)).toHaveLength(100)
+    expect(pageCalls().at(-1) || '').toContain('cursor=50')
+  })
+
+  it('列表与翻页请求都带 limit，不保留全量拉取路径', async () => {
+    serve(makeDocs(120))
+    const { host } = mountTable()
+    await flush()
+
+    ;(host.querySelector('[data-testid="knowledge-files-show-more"]') as HTMLButtonElement).click()
+    await flush()
+
+    for (const path of paths().filter((item) => item.startsWith('knowledge/files'))) {
+      expect(path).toContain('limit=')
+      expect(path).not.toBe('knowledge/files')
+    }
   })
 })

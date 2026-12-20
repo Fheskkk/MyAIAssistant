@@ -32,6 +32,8 @@ import { ApiError } from '../../api/client'
 import ErrorBanner from '../../components/ErrorBanner.vue'
 import { connectionEpoch } from '../../stores/connectionEpoch'
 
+const emit = defineEmits<{ changed: [] }>()
+
 const libraries = ref<KnowledgeLibrary[]>([])
 const loading = ref(false)
 const errorText = ref('')
@@ -289,6 +291,8 @@ async function submitRebuild(): Promise<void> {
     confirmRebuild.value = false
     notice.value = `已开始重建「${row.name}」（${job.mode === 'full' ? '全量重嵌' : '补缺失向量'}），只影响这个库`
     await loadDetail(row.library_id)
+    // 重建会改索引状态与资料行：通知记忆页让资料表回到第一页重新加载。
+    emit('changed')
   } catch (error) {
     errorText.value = describeError(error)
   } finally {

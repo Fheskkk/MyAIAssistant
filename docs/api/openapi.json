@@ -6350,7 +6350,7 @@
     },
     "/knowledge/files": {
       "get": {
-        "description": "GET /knowledge/files：资料列表（主路径）。\n\n`?library_id=` 精确过滤某个逻辑库（缺省 = 全部可展示库，兼容\n旧客户端）；内置日记库不出现在列表里（查询层过滤，不靠前端）。\n非法库标识 → 400。契约见 docs/design/knowledge-api.md §3。",
+        "description": "GET /knowledge/files：资料列表（主路径，游标分页）。\n\n`?library_id=` 精确过滤某个逻辑库（缺省 = 全部可展示库）；内置日记库\n不出现在列表里（查询层过滤，不靠前端）。`?q=` 在服务端按文件名模糊\n搜索、`?status=` 精确过滤状态，两者与分页同时生效，`total` 与\n`total_bytes` 始终是过滤后的全量口径（不是当前页）。翻页用响应里的\n`next_cursor` 原样回传，直到其为 `null`；游标不透明、非法游标按第一页\n降级。`limit` 缺省 50，收口到 1..200。契约见 docs/design/knowledge-api.md §2.1。",
         "operationId": "knowledge_files_list_knowledge_files_get",
         "parameters": [
           {
@@ -6367,6 +6367,64 @@
                 }
               ],
               "title": "Library Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
             }
           }
         ],

@@ -5,7 +5,14 @@
  * 与电脑端第三批同口径：数字卡 + 资料列表 + 日记/图库入口。
  * - GET /recall/status → 对话原文索引（条数 / 切块 / 向量）；
  * - GET /knowledge/libraries?include=index → 逐库索引计数；
- * - GET /knowledge/files → 知识资料列表（服务端已排除日记与图库）。
+ * - GET /knowledge/files → 知识资料列表（服务端已排除日记与图库），键集游标分页。
+ *
+ * 分页口径（docs/design/knowledge-api.md §2.1.1）：
+ * - 列表按 next_cursor 逐页累积，末页（next_cursor=null）停止；筛选交给服务端
+ *   （library_id），不对已加载页本地过滤/统计；
+ * - 「共 N 条」读 total、「失败 N 件」读 status=failed 的 total、「存储占用」用
+ *   ?limit=1 读 total_bytes，三者都是过滤后全库口径，不遍历已加载条目累加；
+ * - 刷新或筛选变化一律回到第一页重新取，避免累积页里残留已删除条目。
  *
  * 任一来源失败或字段缺席 = 对应数字显示「状态不可用」，不用 0 冒充。
  * 手机端只读：建库、改设置、按库重建仍在电脑端；日记编辑也未在手机端提供。
@@ -13,6 +20,11 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { apiRequest } from '../api/client'
+import {
+  KNOWLEDGE_PAGE_SIZE,
+  listKnowledgeFiles,
+  type KnowledgeDocumentRow,
+} from '../api/knowledge'
 
 const emit = defineEmits<{
   (event: 'close'): void
@@ -42,20 +54,8 @@ interface LibraryRow {
   index?: LibraryIndexStatus
 }
 
-interface DocumentRow {
-  doc_id: string
-  filename?: string
-  library_id?: string | null
-  ext?: string | null
-  content_type?: string | null
-  size?: number | null
-  status?: string
-  updated_at?: string | null
-}
-
 const EXCLUDED_LIBRARIES = ['diary', 'gallery']
 const UNAVAILABLE = '状态不可用'
-const PAGE_SIZE = 20
 
 const sources = ref<Record<'recall' | 'libraries' | 'files', SourceState>>({
   recall: 'loading',
@@ -64,11 +64,19 @@ const sources = ref<Record<'recall' | 'libraries' | 'files', SourceState>>({
 })
 const conversationIndex = ref<ConversationIndexStatus | null>(null)
 const libraries = ref<LibraryRow[]>([])
-const documents = ref<DocumentRow[]>([])
+const documents = ref<KnowledgeDocumentRow[]>([])
 const libraryFilter = ref('')
-const visibleCount = ref(PAGE_SIZE)
+const filesTotal = ref<number | null>(null)
+const knowledgeBytes = ref<number | null>(null)
+const failedCount = ref<number | null>(null)
+const nextCursor = ref<string | null>(null)
+const loadingMore = ref(false)
+const loadMoreFailed = ref(false)
 const refreshing = ref(false)
 const loadedOnce = ref(false)
+
+/** 列表请求代次：筛选变化/刷新会让旧请求的结果作废（防止乱序覆盖）。 */
+let filesRequestId = 0
 
 function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -131,22 +139,80 @@ async function loadLibraries(): Promise<void> {
   }
 }
 
-async function loadFiles(): Promise<void> {
+/** 当前库筛选的查询参数（空串 = 全部）。 */
+function filterQuery(): { library_id?: string } {
+  return libraryFilter.value ? { library_id: libraryFilter.value } : {}
+}
+
+/**
+ * 取第一页（清除已累积页）。返回时只有仍是最新代次的请求能落状态，
+ * 避免快速切库时旧响应覆盖新结果。
+ */
+async function loadFirstFilesPage(requestId: number): Promise<void> {
   try {
-    const body = await apiRequest<{ documents?: DocumentRow[] }>('GET', 'knowledge/files')
-    documents.value = Array.isArray(body?.documents) ? body.documents : []
+    const page = await listKnowledgeFiles({ ...filterQuery(), limit: KNOWLEDGE_PAGE_SIZE })
+    if (requestId !== filesRequestId) return
+    documents.value = page.documents
+    filesTotal.value = page.total
+    nextCursor.value = page.next_cursor
+    loadMoreFailed.value = false
     sources.value.files = 'ready'
   } catch {
+    if (requestId !== filesRequestId) return
     documents.value = []
+    filesTotal.value = null
+    nextCursor.value = null
     sources.value.files = 'unavailable'
   }
+}
+
+/**
+ * 占用与失败件数：都读服务端过滤后的全量聚合值，不遍历已加载条目。
+ * - 占用 = 全库知识资料原件（不含日记与图库），只要数字 → limit=1；
+ * - 失败件数跟随当前库筛选 → status=failed 的 total。
+ */
+async function loadFilesSummary(requestId: number): Promise<void> {
+  try {
+    const page = await listKnowledgeFiles({ limit: 1 })
+    if (requestId !== filesRequestId) return
+    knowledgeBytes.value = page.total_bytes
+  } catch {
+    if (requestId !== filesRequestId) return
+    knowledgeBytes.value = null
+  }
+  try {
+    const page = await listKnowledgeFiles({
+      ...filterQuery(),
+      status: 'failed',
+      limit: 1,
+    })
+    if (requestId !== filesRequestId) return
+    failedCount.value = page.total
+  } catch {
+    if (requestId !== filesRequestId) return
+    failedCount.value = null
+  }
+}
+
+/** 回到第一页重新取（首次加载、刷新、筛选变化、新增/删除后的统一入口）。 */
+async function resetFiles(): Promise<void> {
+  const requestId = ++filesRequestId
+  sources.value.files = 'loading'
+  documents.value = []
+  filesTotal.value = null
+  knowledgeBytes.value = null
+  failedCount.value = null
+  nextCursor.value = null
+  loadingMore.value = false
+  loadMoreFailed.value = false
+  await Promise.all([loadFirstFilesPage(requestId), loadFilesSummary(requestId)])
 }
 
 async function refresh(): Promise<void> {
   if (refreshing.value) return
   refreshing.value = true
   sources.value = { recall: 'loading', libraries: 'loading', files: 'loading' }
-  await Promise.all([loadRecall(), loadLibraries(), loadFiles()])
+  await Promise.all([loadRecall(), loadLibraries(), resetFiles()])
   refreshing.value = false
   loadedOnce.value = true
 }
@@ -207,44 +273,43 @@ const aggregate = computed<{
   return seen ? total : null
 })
 
-const knowledgeBytes = computed<number | null>(() => {
-  if (sources.value.files !== 'ready') return null
-  const docs = documents.value.filter(
-    (doc) => !EXCLUDED_LIBRARIES.includes(String(doc.library_id || 'default')))
-  if (!docs.length) return 0
-  let total = 0
-  let known = 0
-  for (const doc of docs) {
-    const size = numeric(doc.size)
-    if (size === null) continue
-    total += size
-    known += 1
-  }
-  return known ? total : null
-})
-
-/** 防御性过滤：日记与图库永不进普通资料列表（服务端已过滤，这里双保险）。 */
-const visibleDocuments = computed(() => {
-  const filtered = documents.value.filter((doc) => {
-    const key = String(doc.library_id || 'default')
-    if (EXCLUDED_LIBRARIES.includes(key)) return false
-    if (libraryFilter.value && key !== libraryFilter.value) return false
-    return true
-  })
-  return filtered
-})
-const shownDocuments = computed(() => visibleDocuments.value.slice(0, visibleCount.value))
-const hasMore = computed(() => visibleDocuments.value.length > shownDocuments.value.length)
-const failedCount = computed(() =>
-  visibleDocuments.value.filter((doc) => doc.status === 'failed').length)
+/** 还有下一页：服务端 next_cursor 非 null（末页停止，不再发请求）。 */
+const hasMore = computed(() => nextCursor.value !== null)
 
 function setLibraryFilter(libraryId: string): void {
+  if (libraryFilter.value === libraryId) return
   libraryFilter.value = libraryId
-  visibleCount.value = PAGE_SIZE
+  void resetFiles()
 }
 
-function showMore(): void {
-  visibleCount.value += PAGE_SIZE
+/** 取下一页并追加；游标不前进或返回空页时按末页停止，避免死循环。 */
+async function showMore(): Promise<void> {
+  const cursor = nextCursor.value
+  if (!cursor || loadingMore.value) return
+  const requestId = filesRequestId
+  loadingMore.value = true
+  loadMoreFailed.value = false
+  try {
+    const page = await listKnowledgeFiles({
+      ...filterQuery(),
+      limit: KNOWLEDGE_PAGE_SIZE,
+      cursor,
+    })
+    if (requestId !== filesRequestId) return
+    const seen = new Set(documents.value.map((doc) => doc.doc_id))
+    documents.value = [
+      ...documents.value,
+      ...page.documents.filter((doc) => !seen.has(doc.doc_id)),
+    ]
+    filesTotal.value = page.total
+    nextCursor.value = page.next_cursor && page.next_cursor !== cursor
+      ? page.next_cursor
+      : null
+  } catch {
+    if (requestId === filesRequestId) loadMoreFailed.value = true
+  } finally {
+    if (requestId === filesRequestId) loadingMore.value = false
+  }
 }
 
 function openGallery(): void {
@@ -367,8 +432,12 @@ onMounted(() => {
       <section class="memory-files" aria-label="知识资料">
         <div class="files-head">
           <h2>知识资料</h2>
-          <span v-if="sources.files === 'ready'" class="files-count">
-            共 {{ visibleDocuments.length }} 条<template v-if="hasMore">，显示前 {{ shownDocuments.length }} 条</template>
+          <span
+            v-if="sources.files === 'ready'"
+            class="files-count"
+            data-testid="memory-files-count"
+          >
+            共 {{ formatNumber(filesTotal) }} 条<template v-if="hasMore">，已加载 {{ documents.length }} 条</template>
           </span>
         </div>
 
@@ -395,7 +464,7 @@ onMounted(() => {
           知识资料读取失败：请确认后端可达后重试。
           <button type="button" :disabled="refreshing" @click="refresh">重试</button>
         </div>
-        <p v-else-if="!visibleDocuments.length" class="files-hint" data-testid="memory-files-empty">
+        <p v-else-if="!documents.length" class="files-hint" data-testid="memory-files-empty">
           {{ libraryFilter ? '这个知识库里还没有资料。' : '还没有知识资料；上传入口在电脑端。' }}
         </p>
         <template v-else>
@@ -404,7 +473,7 @@ onMounted(() => {
           </p>
           <ul class="file-list">
             <li
-              v-for="doc in shownDocuments"
+              v-for="doc in documents"
               :key="doc.doc_id"
               class="file-row"
               data-testid="memory-file-item"
@@ -424,9 +493,18 @@ onMounted(() => {
               </span>
             </li>
           </ul>
-          <button v-if="hasMore" class="files-more" type="button" @click="showMore">
-            显示更多（剩余 {{ visibleDocuments.length - shownDocuments.length }} 条）
-          </button>
+          <p v-if="loadMoreFailed" class="files-warn" data-testid="memory-files-more-failed">
+            下一页加载失败，已加载的 {{ documents.length }} 条照常显示。
+            <button type="button" :disabled="loadingMore" @click="showMore">重试</button>
+          </p>
+          <button
+            v-if="hasMore"
+            class="files-more"
+            type="button"
+            data-testid="memory-files-more"
+            :disabled="loadingMore"
+            @click="showMore"
+          >{{ loadingMore ? '加载中…' : '显示更多' }}</button>
         </template>
       </section>
 
@@ -601,7 +679,8 @@ onMounted(() => {
 }
 
 .memory-banner button,
-.files-hint button {
+.files-hint button,
+.files-warn button {
   flex: none;
   padding: 3px 10px;
   border-radius: 8px;
@@ -784,6 +863,10 @@ onMounted(() => {
   border: 1px solid var(--border);
   color: var(--text-dim);
   font-size: 12px;
+}
+
+.files-more:disabled {
+  opacity: 0.5;
 }
 
 .memory-note {

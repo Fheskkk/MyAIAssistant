@@ -127,6 +127,16 @@
 * 是否不兼容：否。只放宽预检允许动词，未新增/修改端点，未放宽来源白名单与鉴权。
 * 用户操作：无需操作。更新服务端后，桌面「图库条目编辑」与安卓「保存备注/相册/标签」直接恢复。
 
+* 变更内容（知识资料列表分页，第二批）：`GET /knowledge/files` 改为**键集游标分页**，取消「一次返回全库」的旧形态（不留两套）。
+  * 新增查询参数：`limit`（缺省 50，收口 1..200；`0`/负数按 1，超上限按 200；非整数 → 422 `validation_error`）、`cursor`（上一页 `next_cursor` 原样回传，不透明；空/无法解码 → 按第一页降级，不报 5xx）、`q`（文件名/失败原因模糊搜索）、`status`（状态精确过滤）；既有 `library_id` 精确过滤不变，缺省仍为「全部可展示库」并在查询层排除日记与图库。
+  * 响应只增键：保留 `documents`（当前页）与 `count`（当前页条数），新增 `total`（过滤后**全库**条数，与 `limit`/`cursor` 无关）、`total_bytes`（过滤后**全库原件字节合计**，与 `total` 同一条聚合查询、同一组过滤；空库 0）、`limit`（实际生效页大小）、`next_cursor`（`null` = 最后一页）。
+  * 「知识资料占用」改由服务端汇总：`total_bytes` 就是两端原先「对全量列表累加 `size`」的数字（`size` 列为 NOT NULL，逐条求和口径一致），按库/搜索/状态筛选时即筛选后的合计；客户端只需 `GET /knowledge/files?limit=1`（或复用列表响应）读该字段，不再为算占用而拉全库，也不会因分页变成「不可用」或偏小。按库筛选时该值自动是该库总字节（桌面资料表按库筛选可直接用）。
+  * 实现：`src/knowledge/documents.py` 的 `page_documents` 成为列表读面唯一实现（`_filters` 让列表、计数与字节合计共用同一组 WHERE；`_aggregate_rows` 一条 SQL 同时出 `count(*)` 与 `SUM(size)`），`/knowledge/libraries/{id}/files` 同步获得 `total`/`total_bytes`/`limit` 增量键；`src/adapters/web/routers/knowledge.py` 的列表路由改调分页，不再调用 `list_documents` 全量读。
+  * 键集翻页（`(created_at, doc_id) < 上一页末尾`）在新增/删除后不重复、不跳项；翻页期间新入库的条目不出现在本次后续页，刷新即可见。
+* 契约文档：`docs/design/knowledge-api.md` §2.1/§2.1.1/§3/§6/§7 更新分页与字节合计契约；`docs/api/openapi.json`、`docs/api/server-api.md` 由 `scripts/generate_openapi.py` 重新生成（新增四个查询参数）。
+* 是否不兼容：**是（仅列表返回量语义）**。不传 `limit` 时也只返回前 50 条，必须按 `next_cursor` 翻页；只读 `documents`/`count` 的旧客户端不会报错但只看到第一页，且本地对已加载数据的搜索/统计不再覆盖全库。桌面端 `frontend/src/views/settings/KnowledgeFilesTable.vue`（全量拉取 + 本地筛选/截断/失败计数）、`frontend/src/views/MemoryView.vue`（用全量列表累加原件字节）、安卓端 `mobile/src/views/MemoryView.vue`（同样的全量拉取与字节累加）需在下一轮按 `limit`/`cursor`/`total`/`q` 改造；其中「知识资料占用」改为读 `total_bytes` 即可，不需要服务端再补统计接口。`total`/`total_bytes`/`limit`/`next_cursor` 都是增量键，响应键只增不改；上传、详情、删除、事件流与数据库结构零变化，无迁移。
+* 用户操作：升级后端后，资料很多（>50 份）的用户在未升级的客户端里只能看到前 50 条、占用数字也只按第一页显示；升级客户端后恢复正常翻页，占用数字与服务端全库合计一致。无需迁移数据或改配置。
+
 ## 0.10.0
 
 * 变更内容：首次发布。后端采用 PostgreSQL/pgvector 存储与本地分类资产目录，提供 HTTP/WebSocket 接口、对话原文回忆、知识库、日记与灵魂演化等能力；提供只读版本查询接口 `GET /version`。

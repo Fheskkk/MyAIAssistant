@@ -5,8 +5,8 @@
  * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、软删除/恢复、索引状态/重建）。
  * - 按库资料：`/knowledge/libraries/{id}/files`（文本/混合库，游标分页）。
  * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
- * - 旧 `/knowledge/files` 与 `/files` 族仍在（KnowledgeFilesTable / 聊天上传继续用），
- *   本模块不替代它们。
+ * - 主资料列表：`/knowledge/files`（键集游标分页；KnowledgeFilesTable 用）。
+ * - 旧 `/files` 族仍在（聊天上传继续用），本模块不替代它们。
  *
  * 约定：错误体是扁平 `{error, detail}`，`apiRequest` 已抛 `ApiError`，界面上层只
  * 需要把 `message` 呈给用户；409 的 `current_revision` 等附加键从 `error.body` 读。
@@ -160,8 +160,28 @@ export interface LibraryFile {
   version?: number | null
 }
 
+/**
+ * 按库资料页码：`total` / `total_bytes` 是**过滤后全量**的口径（不是当前页），
+ * `limit` 回显服务端采用的页大小。旧服务端可能缺席这三个键，界面按已加载条数降级。
+ */
 export interface LibraryFilePage {
   items: LibraryFile[]
+  total?: number
+  total_bytes?: number
+  limit?: number
+  next_cursor?: string | null
+}
+
+/**
+ * 主端点 `GET /knowledge/files` 的页码：`documents` 是当前页，
+ * `count` 是当前页条数，`total` / `total_bytes` 是过滤后全量。
+ */
+export interface KnowledgeFilePage {
+  documents: LibraryFile[]
+  count?: number
+  total?: number
+  total_bytes?: number
+  limit?: number
   next_cursor?: string | null
 }
 
@@ -254,6 +274,31 @@ export function getLibraryIndexJob(libraryId: string, jobId: string): Promise<Li
   return apiRequest<LibraryIndexJob>(
     'GET',
     `${libraryPath(libraryId)}/index/jobs/${encodeURIComponent(jobId)}`,
+  )
+}
+
+// ---------------------------------------------------------------- 主资料列表
+
+/**
+ * `GET /knowledge/files`：键集游标分页（`limit` 默认 50、上限 200；
+ * `next_cursor` 为 null = 末页）。`library_id` 过滤在服务端做。
+ */
+export function listKnowledgeFiles(options?: {
+  library_id?: string | null
+  q?: string
+  status?: string
+  limit?: number
+  cursor?: string | null
+}): Promise<KnowledgeFilePage> {
+  return apiRequest<KnowledgeFilePage>(
+    'GET',
+    `knowledge/files${query({
+      library_id: options?.library_id,
+      q: options?.q,
+      status: options?.status,
+      limit: options?.limit,
+      cursor: options?.cursor,
+    })}`,
   )
 }
 

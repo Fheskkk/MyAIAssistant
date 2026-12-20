@@ -66,8 +66,28 @@ const DOCUMENTS = [
 
 const GALLERY_STORAGE = { items: 3, bytes: 4096, trash_items: 1, trash_bytes: 1024 }
 
+/** 占用只看服务端全量口径：`limit=1` 拿 `total_bytes`，不遍历 documents 累加。 */
+const USAGE = { documents: [], count: 0, total: 2, total_bytes: 2176, limit: 1, next_cursor: null }
+
+function listPage(path: string): Record<string, unknown> {
+  const search = new URLSearchParams(path.split('?')[1] || '')
+  const libraryId = search.get('library_id')
+  const status = search.get('status')
+  let rows = DOCUMENTS as Record<string, unknown>[]
+  if (libraryId) rows = rows.filter((row) => row.library_id === libraryId)
+  if (status) rows = rows.filter((row) => row.status === status)
+  return {
+    documents: rows,
+    count: rows.length,
+    total: rows.length,
+    total_bytes: rows.reduce((sum, row) => sum + Number(row.size || 0), 0),
+    limit: Number(search.get('limit') || '50'),
+    next_cursor: null,
+  }
+}
+
 type Overrides = Partial<Record<
-  'recall' | 'libraries' | 'files' | 'gallery' | 'access' | 'libraryIndex', unknown
+  'recall' | 'libraries' | 'files' | 'usage' | 'gallery' | 'access' | 'libraryIndex', unknown
 >>
 
 /** 后端假面：按路径前缀分发（含知识库管理卡与授权卡的请求）。 */
@@ -99,9 +119,17 @@ function mockBackend(overrides: Overrides = {}): void {
       if (overrides.libraries) return overrides.libraries
       return { default_library_id: 'default', libraries: LIBRARIES, count: LIBRARIES.length }
     }
-    if (path === 'knowledge/files') {
+    if (path.startsWith('knowledge/files')) {
+      if (path.includes('status=failed')) {
+        return { documents: [], count: 0, total: 0, total_bytes: 0, limit: 1, next_cursor: null }
+      }
+      // 记忆页自己只发 `limit=1` 取占用；资料列表由表格分页请求。
+      if (path.includes('limit=1')) {
+        if (overrides.usage instanceof Error) throw overrides.usage
+        return overrides.usage ?? USAGE
+      }
       if (overrides.files instanceof Error) throw overrides.files
-      return overrides.files ?? { documents: DOCUMENTS }
+      return overrides.files ?? listPage(path)
     }
     if (path === 'knowledge/access') return ACCESS_VIEW
     if (method === 'DELETE') return { deleted: 'ok', status: 'ok' }
@@ -154,6 +182,9 @@ describe('记忆页数字卡', () => {
     // 存储：知识资料 128+2048=2176 B（2.1 KB）+ 图库 4096+1024=5120 B（5.0 KB）
     expect(statValue(host, 'stat-storage-value')).toBe('7.1 KB')
     expect(host.textContent).toContain('有新消息待处理')
+    // 占用只读服务端全量口径：发 limit=1 取 total_bytes，不拉全量 documents。
+    expect(mockedRequest.mock.calls.some((call) => String(call[1]) === 'knowledge/files?limit=1'))
+      .toBe(true)
   })
 
   it('conversation_index 键缺席时显示「状态不可用」，不展示 0', async () => {
@@ -194,13 +225,39 @@ describe('记忆页数字卡', () => {
 
   it('全部来源失败：显示可重试的失败态，不伪造数字', async () => {
     const failure = new Error('后端不可达')
-    mockBackend({ recall: failure, libraries: failure, files: failure, gallery: failure })
+    mockBackend({
+      recall: failure, libraries: failure, files: failure, usage: failure, gallery: failure,
+    })
     const host = mountPage()
     await flush()
 
     expect(host.querySelector('[data-testid="memory-load-failure"]')?.textContent)
       .toContain('不会用 0 冒充数据')
     expect(host.querySelectorAll('[data-testid="memory-overview"] .stat-unavailable')).toHaveLength(5)
+  })
+
+  it('占用读取失败只影响存储卡，资料列表照常', async () => {
+    mockBackend({ usage: new ApiError('http', 503, '知识资料读取失败') })
+    const host = mountPage()
+    await flush()
+
+    // 图库仍在：只把知识资料部分标为不可用，总占用不伪造知识部分。
+    expect(statValue(host, 'stat-storage-value')).toBe('5.0 KB')
+    expect(host.querySelector('[data-testid="stat-storage"]')?.textContent).toContain('知识资料不可用')
+    expect(host.textContent).toContain('知识资料占用')
+    expect(host.querySelector('[data-testid="knowledge-files-table"]')?.textContent)
+      .toContain('notes.md')
+  })
+
+  it('服务端没给 total_bytes 时存储卡按不可用降级，不用已加载条数冒充', async () => {
+    mockBackend({ usage: { documents: DOCUMENTS, count: DOCUMENTS.length, total: 3 } })
+    const host = mountPage()
+    await flush()
+
+    expect(host.querySelector('[data-testid="stat-storage"]')?.textContent).toContain('知识资料不可用')
+    // 只剩图库占用；知识部分不拿 documents 的 size 累加冒充。
+    expect(statValue(host, 'stat-storage-value')).toBe('5.0 KB')
+    expect(host.textContent).toContain('知识资料占用')
   })
 
   it('刷新按钮会重新请求全部来源', async () => {
@@ -237,6 +294,8 @@ describe('记忆页资料表与入口', () => {
 
     expect(host.querySelector('[data-testid="knowledge-files-failure"]')).not.toBeNull()
     expect(statValue(host, 'stat-documents')).toContain('5')
+    // 占用来自独立的 limit=1 请求，列表失败不影响存储卡。
+    expect(statValue(host, 'stat-storage-value')).toBe('7.1 KB')
   })
 
   it('按库筛选后表格只剩该库资料', async () => {
