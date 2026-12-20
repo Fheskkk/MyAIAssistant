@@ -37,6 +37,7 @@ vi.mock('@capacitor/preferences', () => ({
 import { ApiError } from '../src/api/client'
 import {
   deleteItem,
+  describeError,
   enqueueFiles,
   gallery,
   retryImport,
@@ -200,5 +201,21 @@ describe('批量与删除', () => {
     expect(result.ok).toBe(true)
     expect(gallery.items).toEqual([])
     expect(gallery.notice).toContain('30 天内可以恢复')
+  })
+})
+
+describe('错误提示口径（统一错误契约 {error: 码, detail: 中文}）', () => {
+  it('优先展示 detail，不把稳定错误码当提示', () => {
+    const error = new ApiError(
+      'http', 400, '请求失败（HTTP 400）：图库标识非法', 'invalid_library', '图库标识非法')
+
+    expect(describeError(error)).toBe('图库标识非法')
+    expect(describeError(error)).not.toContain('invalid_library')
+  })
+
+  it('detail 缺失时退回 error 兜底', () => {
+    const error = new ApiError('http', 400, '请求失败（HTTP 400）：invalid_library', 'invalid_library', '')
+
+    expect(describeError(error)).toBe('请求失败（HTTP 400）：invalid_library')
   })
 })
