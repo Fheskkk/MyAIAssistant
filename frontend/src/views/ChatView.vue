@@ -14,8 +14,8 @@
  *
  * 数据面（全部为现存端点）：
  * - POST /chat 发送（body {session_id, text}）；无会话时先 POST /session 取 id 并首连 WS；
- * - WS /stream/{sid}：chunk 增量渲染、tool_call/confirm_request
- *   请求帧渲染内联卡、断线重连沿用既有机制；
+ * - WS /stream/{sid}：chunk 增量渲染、confirm_request/confirm_result
+ *   确认卡（请求帧开卡，终态回执按 proposal_id 收口）、断线重连沿用既有机制；
  * - GET /history/{sid}：开场回看整段会话历史；上滚重取并在本地去重。
  *
  * UI：双向气泡 + 头像珠（青玉珠/墨玉盘）、飞书/Web 渠道徽章、
@@ -27,7 +27,7 @@
  * - 焦点流：挂载自聚焦（无其他焦点占用时）、发送落定回焦（无论成败）、空态 chip
  *   回填 + 聚焦 + 光标置末（不直发）；
  * - 流式滚动跟随态机：following 默认 true，距底 >80px 暂停（浮钮显形 + 新消息计数点，
- *   delta 首帧记 1；tool_call/确认卡不计）、回底 ≤80px 恢复；自己发言强制跟随；
+ *   delta 首帧记 1；确认卡不计）、回底 ≤80px 恢复；自己发言强制跟随；
  *   历史翻页游标与视口锚定公式零改动、不触发浮钮；切窗复位跟随；
  * - 思考中三点呼吸（role=status + aria-live=polite）；消息动作条（hover/focus-within
  *   视觉显隐、DOM 恒在、复制对勾反馈 1.2s）；键盘语义（Enter/Shift+Enter/IME）零漂移。
@@ -47,6 +47,12 @@ import { normalizeMessageList, normalizeVoiceAssetMap } from '../api/normalize'
 import type { HistoryMessage, VoiceAssetRef } from '../api/normalize'
 // 跨端同步：他端发起/断线窗口的服务端历史增量合并（纯函数，单测覆盖）
 import { mergeServerHistory } from '../chat/historyMerge'
+import {
+  confirmStatusLabel,
+  confirmStatusText,
+  parseConfirmOutcome,
+} from '../chat/confirmCard'
+import type { ConfirmOutcome, ConfirmStatus } from '../chat/confirmCard'
 import { filterAuthorisedLibraries } from '../chat/libraryAccess'
 // 语音输入状态机（composable 抽取——录音面采集/计时/编码/上传全在此）
 import { useVoiceInput } from '../composables/useVoiceInput'
@@ -111,9 +117,9 @@ import type {
   CitationDto,
   CommandFrameEvent,
   ConfirmRequestEvent,
+  ConfirmResultEvent,
   RunStateEvent,
   StreamStatus,
-  ToolCallEvent,
   ToolResultFrameEvent,
   UserActivityEvent,
   UserMessageEvent,
@@ -142,9 +148,11 @@ interface InteractiveEntry {
   title: string
   body: string
   options: string[]
-  /** '' = 待确认；'done' = 已响应（选择经 POST /chat interactive_action 回传） */
-  status: '' | 'done'
+  /** '' = 待确认；其余 = 服务端回执终态（提交时不乐观置位，等回执） */
+  status: '' | ConfirmStatus
   resultText: string
+  /** 已提交但还没收到终态（HTTP 响应无 confirm 且 WS 未回帧）：可再次提交（幂等） */
+  submitted?: boolean
   /** 提交中（防重复点击） */
   busy?: boolean
 }
@@ -233,7 +241,7 @@ const hasAssistantReplied = ref(false)
 const showSlashPopover = ref(false)
 
 // ── 滚动跟随态机（替代「每个 delta 无条件滚底」）──
-/** 跟随中：delta/tool_call/确认卡到达滚底；false = 用户上滚暂停（浮钮显形） */
+/** 跟随中：delta/确认卡到达滚底；false = 用户上滚暂停（浮钮显形） */
 const following = ref(true)
 /** 暂停期到达的新 assistant 消息计数（浮钮计数点；恢复跟随/切窗归零消点） */
 const newMsgCount = ref(0)
@@ -517,23 +525,8 @@ function handleDelta(delta: string): void {
   }
 }
 
-function handleToolCall(event: ToolCallEvent): void {
-  hasAssistantReplied.value = true
-  awaitingReply.value = false
-  const entry = ensureAssistantEntry()
-  if (!entry.toolCalls) entry.toolCalls = []
-  entry.toolCalls.push({
-    id: event.id || `tool_${entry.toolCalls.length}`,
-    tool_name: event.name,
-    args: JSON.stringify(event.args, null, 2),
-    open: false,
-  })
-  // 跟随态照常滚底；暂停期不拽底、不计新消息（错误与边界）
-  if (following.value) void scrollToBottom()
-}
-
-/**tool_result 资产帧 → 对应 tool-call 卡挂缩略图（按 call_id 倒序找卡；
- *  找不到 = 当前助手条目补一张卡——真实后端不推 tool_call 帧，资产帧自带工具名） */
+/**tool_result 资产帧 → 对应工具卡挂缩略图（按 call_id 倒序找卡；
+ *  找不到 = 当前助手条目补一张卡——服务端不推工具开始帧，资产帧自带工具名） */
 function handleToolResult(event: ToolResultFrameEvent): void {
   hasAssistantReplied.value = true
   awaitingReply.value = false
@@ -661,10 +654,17 @@ function handleAudioDone(event: AudioDoneEvent): void {
   voicePlaying.value = isPlaying()
 }
 
+/** confirm_request → 开一张待确认卡。同一 proposal_id 重复下发（首连缓冲回放）
+ *  不重复开卡：已有卡片原样保留。 */
 function handleConfirmRequest(event: ConfirmRequestEvent): void {
   hasAssistantReplied.value = true
   awaitingReply.value = false
   const confirmId = event.id || `confirm_${transcript.value.length}`
+  const proposalId = event.proposalId || confirmId
+  if (transcript.value.some((entry) => entry.interactive
+    && (entry.interactive.proposalId === proposalId || entry.interactive.confirm_id === confirmId))) {
+    return
+  }
   transcript.value.push({
     id: nextEntryId(),
     role: 'assistant',
@@ -673,7 +673,7 @@ function handleConfirmRequest(event: ConfirmRequestEvent): void {
     channel: 'web',
     interactive: {
       confirm_id: confirmId,
-      proposalId: event.proposalId || confirmId,
+      proposalId,
       title: event.title || '请确认',
       body: event.question,
       options: event.options,
@@ -682,6 +682,39 @@ function handleConfirmRequest(event: ConfirmRequestEvent): void {
     },
   })
   if (following.value) void scrollToBottom()
+}
+
+/** 终态写卡：状态与文案只来自服务端（WS 回执或 POST 响应），后者覆盖先到。 */
+function applyConfirmOutcome(interactive: InteractiveEntry, outcome: ConfirmOutcome): void {
+  interactive.status = outcome.status
+  interactive.resultText = confirmStatusText(outcome.status, outcome.message)
+  interactive.submitted = true
+  interactive.busy = false
+}
+
+/** confirm_result → 按 proposal_id 找到卡片并写终态（幂等；找不到卡片说明
+ *  不是本窗发起的提案，静默忽略——不回放历史确认）。 */
+function handleConfirmResult(event: ConfirmResultEvent): void {
+  for (let i = transcript.value.length - 1; i >= 0; i -= 1) {
+    const interactive = transcript.value[i].interactive
+    if (!interactive) continue
+    if (interactive.proposalId !== event.proposalId && interactive.confirm_id !== event.id) continue
+    applyConfirmOutcome(interactive, event)
+    return
+  }
+}
+
+/** 确认卡状态徽标（'' = 待确认，其余为服务端终态）。 */
+function confirmBadge(interactive: InteractiveEntry): string {
+  return interactive.status ? confirmStatusLabel(interactive.status) : '待确认'
+}
+
+/** 确认卡图标（沿用既有符号族，不引入图形资源）。 */
+function confirmIcon(interactive: InteractiveEntry): string {
+  if (!interactive.status) return '!'
+  if (interactive.status === 'executed') return '✓'
+  if (interactive.status === 'rejected') return '×'
+  return '!'
 }
 
 /** command 帧 → 指令结果条目（命令不产对话 delta）。
@@ -799,8 +832,8 @@ function connectStream(sid: string): void {
       onDelta: handleStreamDelta,
       onDone: handleDone,
       onStatus: handleStatus,
-      onToolCall: handleToolCall,
       onConfirmRequest: handleConfirmRequest,
+      onConfirmResult: handleConfirmResult,
       onAudio: handleAudio,
       onToolResult: handleToolResult,
       onAudioBinary: handleAudioBinary,
@@ -1508,7 +1541,10 @@ function scheduleSendRefocus(): void {
 }
 
 /** 确认卡：点击确认/拒绝 → POST /chat 的 interactive_action（action_id = 卡片 id，
- *  value 携提案 id 与 accepted）。失败只提示，不把卡片标成已响应。 */
+ *  value 携提案 id 与 accepted）。终态只认服务端：
+ *  - 响应体带 `confirm`（WS 恰好断线时的兜底）→ 直接写终态；
+ *  - 没带 `confirm` → 保持待确认并标「已提交，等待回执」，可再次提交（服务端幂等）；
+ *  - POST 失败 → 只提示，不把卡片标成已响应。 */
 async function respondCard(entry: ChatEntry, action: string): Promise<void> {
   const interactive = entry.interactive
   if (!interactive || interactive.status || interactive.busy) return
@@ -1522,21 +1558,27 @@ async function respondCard(entry: ChatEntry, action: string): Promise<void> {
     const value = proposalId
       ? { proposal_id: proposalId, accepted }
       : action
-    await apiRequest('POST', 'chat', {
+    const response = await apiRequest<{ confirm?: unknown }>('POST', 'chat', {
       session_id: sid,
       interactive_action: {
         action_id: interactive.confirm_id,
         payload: { value },
       },
     })
-    interactive.status = 'done'
-    interactive.resultText = accepted ? '已确认' : '已拒绝'
+    const outcome = parseConfirmOutcome(response?.confirm)
+    if (outcome) {
+      applyConfirmOutcome(interactive, outcome)
+    } else {
+      // 旧服务端/响应缺 confirm：不臆造成功，等 WS confirm_result；
+      // 断线时用户可重复点击（服务端按 proposal_id 幂等返回原终态）。
+      interactive.submitted = true
+      interactive.busy = false
+    }
   } catch (e) {
     interactive.busy = false
     error.value = `操作没有送达：${e instanceof Error ? e.message : String(e)}`
     return
   }
-  interactive.busy = false
 }
 
 async function handleSend(e?: Event): Promise<void> {
@@ -1965,15 +2007,24 @@ onUnmounted(() => {
               </div>
 
               <!-- 统一确认卡（独立操作面板，与普通回复视觉隔离） -->
-              <div v-if="msg.interactive" class="confirm-card" :class="`cc-${msg.interactive.status || 'pending'}`">
+              <div
+                v-if="msg.interactive"
+                class="confirm-card"
+                :class="`cc-${msg.interactive.status || 'pending'}`"
+                data-testid="confirm-card"
+                :data-confirm-status="msg.interactive.status || 'pending'"
+              >
                 <div class="cc-head">
-                  <span class="cc-icon">{{ msg.interactive.status ? '✓' : '!' }}</span>
+                  <span class="cc-icon">{{ confirmIcon(msg.interactive) }}</span>
                   <span class="cc-title">{{ msg.interactive.title }}</span>
-                  <span class="cc-badge"><i class="cc-dot"></i>{{ msg.interactive.status ? '已响应' : '待确认' }}</span>
+                  <span class="cc-badge"><i class="cc-dot"></i>{{ confirmBadge(msg.interactive) }}</span>
                 </div>
                 <div class="cc-body">{{ msg.interactive.body }}</div>
                 <div v-if="msg.interactive.status" class="cc-result">{{ msg.interactive.resultText }}</div>
                 <div v-else class="cc-actions">
+                  <div v-if="msg.interactive.submitted" class="cc-hint" data-testid="confirm-pending-hint">
+                    已提交，正在等服务器回执。若一直没有变化，可以再点一次确认（重复提交不会重复执行）。
+                  </div>
                   <button
                     v-for="opt in msg.interactive.options"
                     :key="opt"
@@ -2687,7 +2738,10 @@ onUnmounted(() => {
 .cc-pending {
   box-shadow: var(--card-shadow), var(--cc-glow);
 }
-.cc-done { --cc-accent: var(--success); --cc-tint: var(--cc-done-wash); --cc-line: var(--cc-done-border); }
+.cc-executed { --cc-accent: var(--success); --cc-tint: var(--cc-done-wash); --cc-line: var(--cc-done-border); }
+.cc-rejected { --cc-accent: var(--text-dim); --cc-tint: var(--cc-wash); --cc-line: var(--border); }
+.cc-expired, .cc-unknown { --cc-accent: var(--warn); --cc-tint: var(--cc-wash); --cc-line: var(--border); }
+.cc-failed { --cc-accent: var(--danger); --cc-tint: var(--cc-wash); --cc-line: var(--border); }
 
 .cc-head {
   display: flex;
@@ -2767,6 +2821,13 @@ onUnmounted(() => {
   padding: 10px 12px;
   border-top: 1px solid var(--border-soft);
   background: var(--cc-footer-bg);
+}
+/* 已提交待回执：整行提示，不遮挡重复提交按钮（服务端按提案幂等） */
+.cc-hint {
+  flex: 1 0 100%;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-dim);
 }
 .cc-btn {
   font-size: 12px;

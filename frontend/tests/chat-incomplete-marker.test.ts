@@ -567,7 +567,12 @@ describe('ChatView 停止/中断后的对账', () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
-    streamHandlers.current?.onToolCall?.({ id: 'call_1', name: 'recall', args: { query: '资料' }, status: 'running' })
+    // 工具卡只来自 tool_result 资产帧（服务端不推工具开始帧）
+    streamHandlers.current?.onToolResult?.({
+      callId: 'call_1',
+      toolName: 'recall',
+      assets: ['ast_0123456789abcdef0123456789abcdef'],
+    })
     streamHandlers.current?.onCitations?.([{
       source: 'knowledge', source_type: '知识库-个人资料',
       filename: 'notes.md', location: '第 1 段',

@@ -799,11 +799,11 @@ function driveCompanionState(state: CompanionState): void {
 
 /**
  * 缝 A 包裹器（connectStream 构造点包一层——既有回调逻辑零改动）：
- * 流事件 handlers → 附加状态联动，六键（onDelta/onDone/onStatus/onToolCall/
- * onConfirmRequest/onAudio）原样透传。驱动面：
+ * 流事件 handlers → 附加状态联动，既有键（onDelta/onDone/onStatus/
+ * onConfirmRequest/onConfirmResult/onAudio 等）原样透传。驱动面：
  * - onDelta 非 speaking 态首帧 → speaking（后续 delta 零重复迁移——同回合多次
- *   增量与 tool 帧不产生额外 setState）；tool_call/confirm_request/audio 帧
- *   不改状态（说话中遇到工具卡保持 speaking）；
+ *   增量与工具资产帧不产生额外 setState）；confirm_request/confirm_result/audio 帧
+ *   不改状态（说话中遇到确认卡保持 speaking）；
  * - onDone → idle（流收尾）；
  * - onStatus 'closed' = 客户端主动 dispose（StreamConnection.setStatus('closed')
  * 唯一来源 = 切窗/换会话/卸载）→ clean close 不进失败支，并落

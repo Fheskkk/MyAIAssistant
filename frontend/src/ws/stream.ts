@@ -8,9 +8,9 @@
  * - 不缓冲不重放：客户端只追加增量，重连后不回放既有消息。
  * - 帧解析 parseStreamFrame：只接受当前后端 JSON 文本帧——
  *   {type:'chunk', session_id, delta} 产生文本增量，{type:'done'} 产生收尾；
- *   非 JSON、无 type 和未知 type 不产文本或收尾。
- * -  扩展（tool-call 内联卡 / 统一确认卡）：{type:'tool_call'}
- *   与 {type:'confirm_request'} 请求帧解析为结构化事件。
+ *   非 JSON、无 type、未知 type 与畸形字段不产文本或收尾（也不断流）。
+ * -  扩展（统一确认卡）：{type:'confirm_request'} 请求帧与 {type:'confirm_result'}
+ *   终态帧解析为结构化事件。服务端从不发送「工具开始」帧（旧解析分支已删除）。
  * -  扩展（白名单第六族帧）：{type:'emotion', label} 显式识别
  *   为非收尾元数据帧——label 合法字符串 → {emotion:{label}} 解析产物（与 chunk/audio
  *   平级）；label 畸形（缺失/非串/空串）→ 忽略整帧零产物且不触发 done。
@@ -52,15 +52,10 @@ import { currentApiBase, toWsUrl } from '../api/client'
 // 单向，shell/capture 零回指本件——无环）
 import { createShellCapture } from '../shell/capture'
 import { notifyCaptureBadge } from '../stores/captureBadge'
+import { toConfirmStatus } from '../chat/confirmCard'
+import type { ConfirmStatus } from '../chat/confirmCard'
 
 export type StreamStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
-
-export interface ToolCallEvent {
-  id: string
-  name: string
-  args: Record<string, unknown>
-  status: string
-}
 
 export interface ConfirmRequestEvent {
   id: string
@@ -70,6 +65,18 @@ export interface ConfirmRequestEvent {
   title?: string
   /** 确认流提案 id（确认时配对用；缺省 = id） */
   proposalId?: string
+}
+
+/**confirm_result 终态回执（契约状态 executed/rejected/expired/failed/unknown；
+ *  同一提案的后到终态覆盖先到） */
+export interface ConfirmResultEvent {
+  /** 提案 id（卡片配对键；`proposal_id` 缺省回退 `id`） */
+  proposalId: string
+  /** 服务端回执的 id（契约要求与 proposal_id 相同） */
+  id: string
+  status: ConfirmStatus
+  /** 给用户看的中文（与 POST /chat 响应同源；缺席时由界面兜底） */
+  message: string
 }
 
 /**audio 附加帧（与 chunk 平级——句级 TTS 合成产物投递载体）；
@@ -169,8 +176,8 @@ export interface CitationDto {
 export interface ParsedStreamFrame {
   delta?: string
   done?: boolean
-  toolCall?: ToolCallEvent
   confirmRequest?: ConfirmRequestEvent
+  confirmResult?: ConfirmResultEvent
   audio?: AudioFrameEvent
   emotion?: EmotionFrameEvent
   toolResult?: ToolResultFrameEvent
@@ -190,10 +197,10 @@ export interface StreamHandlers {
   onDelta: (delta: string) => void
   onDone?: () => void
   onStatus?: (status: StreamStatus) => void
-  /**tool_call 请求帧（tool-call 内联卡数据源） */
-  onToolCall?: (event: ToolCallEvent) => void
   /**confirm_request 请求帧（统一确认卡数据源） */
   onConfirmRequest?: (event: ConfirmRequestEvent) => void
+  /**confirm_result 终态回执（卡片终态数据源；非收尾元数据帧） */
+  onConfirmResult?: (event: ConfirmResultEvent) => void
   /**audio 附加帧（语音播放条数据源） */
   onAudio?: (event: AudioFrameEvent) => void
   /**emotion 附加帧（情绪叠加层数据源；可选挂接——不挂零影响） */
@@ -224,6 +231,23 @@ export interface StreamHandlers {
 
 const RECONNECT_BASE_DELAY_MS = 500
 const RECONNECT_MAX_DELAY_MS = 5000
+
+/** 服务端关闭码 → 可读说明（契约 §6 唯一定义在服务端 ws_contract.py）。
+ *  仅用于诊断与重连决策文案，不改变既有重连曲线。 */
+const CLOSE_CODE_NOTES: Record<number, string> = {
+  1000: '连接正常关闭',
+  1003: '服务端不接受该帧类型（1003）',
+  1008: '服务端按策略关闭连接（1008）',
+  1009: '帧超过服务端上限（1009）',
+  1013: '服务暂时不可用（1013）',
+  4401: '访问令牌无效或缺失（4401）',
+}
+
+/** 关闭码说明（'' 码 = 未知）。 */
+export function describeStreamClose(code?: number): string {
+  if (typeof code !== 'number') return '连接已关闭'
+  return CLOSE_CODE_NOTES[code] ?? `连接已关闭（${code}）`
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -304,16 +328,6 @@ export function parseStreamFrame(text: string): ParsedStreamFrame {
           return typeof frame.delta === 'string' && frame.delta ? { delta: frame.delta } : {}
         }
         if (type === 'done') return { done: true }
-        if (type === 'tool_call') {
-          return {
-            toolCall: {
-              id: typeof frame.id === 'string' ? frame.id : '',
-              name: typeof frame.name === 'string' ? frame.name : 'tool',
-              args: isRecord(frame.args) ? frame.args : {},
-              status: typeof frame.status === 'string' ? frame.status : 'running',
-            },
-          }
-        }
         if (type === 'confirm_request') {
           const options = parseConfirmOptions(frame.options)
           const question = typeof frame.question === 'string'
@@ -334,6 +348,23 @@ export function parseStreamFrame(text: string): ParsedStreamFrame {
             confirmRequest.proposalId = frame.proposal_id
           }
           return { confirmRequest }
+        }
+        if (type === 'confirm_result') {
+          // 终态回执显式认帧（非收尾元数据帧）：proposal_id 缺省回退 id；
+          // status 非法/缺失 → 忽略整帧（不得把未知状态当成功），也不触发 done。
+          const proposalId = typeof frame.proposal_id === 'string' && frame.proposal_id
+            ? frame.proposal_id
+            : typeof frame.id === 'string' ? frame.id : ''
+          const status = toConfirmStatus(frame.status)
+          if (!proposalId || !status) return {}
+          return {
+            confirmResult: {
+              proposalId,
+              id: typeof frame.id === 'string' && frame.id ? frame.id : proposalId,
+              status,
+              message: typeof frame.message === 'string' ? frame.message : '',
+            },
+          }
         }
         if (type === 'audio') {
           // audio 帧解析（asset_id 必须是 ast_ 前缀形态、speech_id 非空——畸形帧忽略不炸流）
@@ -588,8 +619,8 @@ export class StreamConnection {
       }
       if (frame.audioDone) this.handlers.onAudioDone?.(frame.audioDone)
       if (frame.delta) this.handlers.onDelta(frame.delta)
-      if (frame.toolCall) this.handlers.onToolCall?.(frame.toolCall)
       if (frame.confirmRequest) this.handlers.onConfirmRequest?.(frame.confirmRequest)
+      if (frame.confirmResult) this.handlers.onConfirmResult?.(frame.confirmResult)
       if (frame.audio) this.handlers.onAudio?.(frame.audio)
       if (frame.emotion) this.handlers.onEmotion?.(frame.emotion)
       if (frame.toolResult) this.handlers.onToolResult?.(frame.toolResult)
@@ -608,11 +639,18 @@ export class StreamConnection {
     socket.addEventListener('close', (event: CloseEvent) => {
       if (this.ws !== socket) return
       this.ws = null
+      const code = event?.code
       // 4401 = 认证失败关闭（令牌被后端拒绝）——置 auth-failed 态
       // 且不再重连（状态留待用户改 token；其余关闭码维持原有重连语义——指数退避 5s 封顶）。
-      if (event?.code === 4401) {
+      if (code === 4401) {
+        console.warn(`[stream] ${describeStreamClose(code)}，停止重连`)
         markConnectionAuthFailed()
         return
+      }
+      // 1003/1008/1009/1013 等异常码：给出可读说明，随后照常退避重连
+      // （服务端暂不可用/协议层拒绝多为可恢复；网络断开 1006 不额外提示）。
+      if (code !== undefined && code !== 1000 && code !== 1005 && code !== 1006) {
+        console.warn(`[stream] ${describeStreamClose(code)}，准备重连`)
       }
       this.scheduleReconnect()
     })
