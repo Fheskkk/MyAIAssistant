@@ -31,7 +31,7 @@
 | 逐库 embedding | 先「跟随全局」，不做逐库模型选择 | `embedding_space_id` 恒为 `NULL`，响应里 `inherited: true` / `跟随全局` |
 | 图库检索 | 只做文本检索（备注 + 标签 + 画面文字/AI 描述），不做以图搜图 | `GET /knowledge/libraries/{id}/search` |
 | 音视频上传 | **拦下**：415 `unsupported_media`，文案「暂不支持音视频，请先转成文字或图片」 | `src/common/media.py`（魔数 + 扩展名双闸） |
-| 删库 | **软删除**（`status='archived'`，保留文档与原件，可恢复）；**不物理删原件**——设计文档 §7.4 未定论，标为**待确认** | `DELETE /knowledge/libraries/{id}` + `POST .../restore` |
+| 删库 | **硬删除、不可恢复**：文档/切片/向量/库行与原件一起清理；删除事实写库/文档墓碑，重建/同步/备份恢复对账不得复活 | `DELETE /knowledge/libraries/{id}?confirm=<id>`（`POST .../restore` 固定 410 `endpoint_gone`） |
 
 ## 2. 数据表（迁移 `015_knowledge_libraries.sql`）
 
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS knowledge_libraries (
         CHECK (status IN ('active','indexing','error','archived')),
     settings JSONB NOT NULL DEFAULT '{}'::jsonb,
     revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
-    archived_at TIMESTAMPTZ,          -- A9a 增量：软删除时刻（设计文档未列，软删除需要）
+    archived_at TIMESTAMPTZ,          -- 历史软删除遗留列；新删库为硬删除，不再写该列
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -202,8 +202,8 @@ CREATE TABLE IF NOT EXISTS knowledge_gallery_item_tags (
 | `POST /knowledge/libraries` | `{name, description?, type}` | 201 `Library` | 400 `invalid_name` / `invalid_type` / `invalid_description`；409 `library_exists`；503 |
 | `GET /knowledge/libraries/{library_id}` | — | `Library`（含 `index`） | 404 `library_not_found`；503 |
 | `PATCH /knowledge/libraries/{library_id}` | `{name?, description?, type?, ai_access?, expected_revision?}` | `Library` | 400 `invalid_*`；403 `library_builtin_protected`（内置库改 `type`）；404；409 `library_revision_conflict`（带 `current_revision`）/ `library_type_change_requires_rebuild`（库内已有文档）；503 `library_access_unavailable` |
-| `DELETE /knowledge/libraries/{library_id}` | `?confirm=<library_id>` | `{deleted, mode:"archive", library_id, documents_kept}` | 400 `confirm_required`；403 `library_builtin_protected`；404；409 `library_already_archived` |
-| `POST /knowledge/libraries/{library_id}/restore` | — | `Library` | 404；409 `library_not_archived` |
+| `DELETE /knowledge/libraries/{library_id}` | `?confirm=<library_id>` | `{deleted, mode:"hard", library_id, documents_removed, assets_removed, restorable:false}` | 400 `confirm_required`；403 `library_builtin_protected`；404；409 `index_job_running` |
+| `POST /knowledge/libraries/{library_id}/restore` | — | 固定 410 `endpoint_gone`（删库不可恢复） | 410 |
 
 内置库规则：**不可删除**（403）；`diary` 除名称/说明外不可改（类型改动 403，上传/删除文档 403 `library_readonly`）；
 `default`、`gallery` 可改名/改说明/改 AI 访问，类型改动 403。
@@ -212,10 +212,8 @@ CREATE TABLE IF NOT EXISTS knowledge_gallery_item_tags (
 
 | 方法 路径 | 请求 | 成功 | 错误码 |
 |---|---|---|---|
-| `GET /knowledge/libraries/{id}/files` | `?limit=50&cursor=&status=&q=` | `{items:[Document], next_cursor}` | 404 `library_not_found`；400 `invalid_library` |
-| `POST /knowledge/libraries/{id}/files` | multipart `file` | 201 新资料 / 200 重复（`duplicate:true`） | 400 `library_type_mismatch`（image 库）；403 `library_readonly`（diary）；404；413 `file_too_large`；415 `unsupported_media` / `unsupported_media_type`；422 `empty_text`/`parse_failed`；503 `asset_store_missing`/`storage_failed`/`pg_failed` |
-| `GET /knowledge/libraries/{id}/files/{doc_id}` | — | Document + `summary`/`preview`/`chunks[]` | 404 `document_not_found`；400 `library_mismatch`（文档不属于该库） |
-| `DELETE /knowledge/libraries/{id}/files/{doc_id}` | — | `{deleted, asset_disposition}` | 403 `library_readonly`（diary）；404；409 `document_indexing`（该库重建作业运行中） |
+| `GET/POST /knowledge/libraries/{id}/files` | — | 410 `endpoint_gone`（资料统一走 `/knowledge/files?library_id=`） | 410 |
+| `GET/DELETE /knowledge/libraries/{id}/files/{doc_id}` | — | 410 `endpoint_gone`（统一走 `/knowledge/files/{doc_id}`） | 410 |
 
 `status` 过滤值：`ready` / `failed` / `deleted`（软删除只出现在图库条目上，文本资料删除仍是硬删除）。
 
@@ -310,7 +308,8 @@ CREATE TABLE IF NOT EXISTS knowledge_gallery_item_tags (
 ```
 
 上新与授权解耦：**上传不受 `ai_access` 限制**（用户总能管理自己的库），只有模型可读性受它控制。
-软删除库时尽力把 `ai_access` 置 `false`（授权记录不可写时只告警，因为记录缺席/损坏时检索本就为空集）。
+硬删除库时先尽力把 `ai_access` 置 `false`（授权记录不可写时只告警，因为记录缺席/损坏时检索本就为空集），
+随后文档/切片/向量/库行与原件一起清理；该库不进入「最近删除」，不可恢复。
 
 ## 7. 事件（本阶段不做，标记为待办）
 
@@ -321,8 +320,9 @@ A9a **不写事件**：库 CRUD 目前同步跑在线程池里，事件追加需
 
 ## 8. 待确认（不自行假设）
 
-1. **删库是否物理删除原件**：本阶段取可恢复软删除（`status='archived'`，文档、切片、向量、原件全保留），
-   不提供 `purge`。设计文档 §7.4 只给了「默认 trash + 显式 `purge_asset=true`」的建议，未定论。
+1. **删库是否物理删除原件**：**已定**——硬删除，文档/切片/向量/库行与原件一起清理，
+   删除事实写墓碑，重建/同步/备份恢复对账不得复活；`POST .../restore` 固定 410。
+   历史版本遗留的 `status='archived'` 库行不在本期自动清理（见后续清单）。
 2. **库标识生成规则**：`POST /knowledge/libraries` 不接受自定义 `library_id`，服务端生成 `lib_<8 位十六进制>`。
    若产品希望「用中文名做标识」或「用户可自定义标识」，需要先定 URL 编码与重名规则。
 3. **图库条目收藏来源**：`POST .../items` 接受任意 `asset_id` 引用（对话里点「收藏」直接传 `ast_`）。

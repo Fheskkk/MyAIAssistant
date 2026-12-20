@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as knowledgeApi from '../src/api/knowledge'
 import type { KnowledgeLibrary } from '../src/api/knowledge'
+import { ApiError } from '../src/api/client'
 import KnowledgeLibrariesCard from '../src/views/settings/KnowledgeLibrariesCard.vue'
 
 vi.mock('../src/api/client', async () => {
@@ -19,7 +20,6 @@ vi.mock('../src/api/knowledge', async () => {
     createLibrary: vi.fn(),
     updateLibrary: vi.fn(),
     deleteLibrary: vi.fn(),
-    restoreLibrary: vi.fn(),
     rebuildLibraryIndex: vi.fn(),
   }
 })
@@ -142,7 +142,7 @@ describe('知识库管理卡', () => {
     const { host } = mount()
     await flush()
 
-    expect(api.listLibraries).toHaveBeenCalledWith({ includeIndex: true, includeArchived: true })
+    expect(api.listLibraries).toHaveBeenCalledWith({ includeIndex: true })
     expect(host.textContent).toContain('默认知识库')
     expect(host.textContent).toContain('日记')
     expect(host.textContent).toContain('读书笔记')
@@ -162,6 +162,18 @@ describe('知识库管理卡', () => {
     expect(host.querySelector('[data-testid="library-edit"]')).toBeNull()
     expect(host.querySelector('[data-testid="library-delete"]')).toBeNull()
     expect(host.querySelector('[data-testid="library-rebuild"]')).toBeNull()
+    expect(host.textContent).toContain('内置库不可删除')
+  })
+
+  it('内置默认库也不显示删除入口', async () => {
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="default"]') as HTMLElement).click()
+    await flush()
+
+    expect(host.querySelector('[data-testid="library-delete"]')).toBeNull()
+    expect(host.textContent).toContain('内置库不可删除')
   })
 
   it('默认库：可编辑、可改 AI 访问（PATCH 带 ai_access）', async () => {
@@ -204,9 +216,17 @@ describe('知识库管理卡', () => {
     expect(host.querySelector('[data-testid="library-notice"]')?.textContent).toContain('已创建')
   })
 
-  it('删除库要二次确认，确认后走软删除', async () => {
-    api.deleteLibrary.mockResolvedValue({ deleted: true })
-    const { host } = mount()
+  it('删除库要二次确认，文案写明不可恢复；成功后展示移除/清理数量并通知刷新', async () => {
+    api.deleteLibrary.mockResolvedValue({
+      deleted: true,
+      mode: 'hard',
+      library_id: 'lib_abc',
+      documents_removed: 7,
+      assets_removed: 5,
+      restorable: false,
+    })
+    const changed = vi.fn()
+    const { host } = mount({ onChanged: changed })
     await flush()
 
     ;(host.querySelector('[data-library-id="lib_abc"]') as HTMLElement).click()
@@ -215,29 +235,78 @@ describe('知识库管理卡', () => {
     await flush()
 
     expect(api.deleteLibrary).not.toHaveBeenCalled()
-    expect(host.textContent).toContain('软删除')
+    expect(host.textContent).toContain('不可恢复，会删除原件并释放空间')
     ;(host.querySelector('[data-testid="library-delete-confirm"]') as HTMLButtonElement).click()
     await flush()
 
     expect(api.deleteLibrary).toHaveBeenCalledWith('lib_abc')
-    expect(host.querySelector('[data-testid="library-notice"]')?.textContent)
-      .toContain('可恢复')
+    const notice = host.querySelector('[data-testid="library-notice"]')?.textContent || ''
+    expect(notice).toContain('移除 7 份资料')
+    expect(notice).toContain('清理 5 个原件')
+    expect(notice).toContain('不可恢复')
+    // 删库后记忆页要刷新资料列表与存储占用。
+    expect(changed).toHaveBeenCalled()
   })
 
-  it('已删除的库显示恢复入口，恢复后提示 AI 访问仍关闭', async () => {
+  it.each([
+    [400, 'confirm_required', '删库需要显式确认'],
+    [409, 'index_job_running', '正在重建索引'],
+    [503, 'catalog_unavailable', '知识库目录暂不可用'],
+  ])('删库 %i %s 给出明确提示且保留库', async (status, code, message) => {
+    api.deleteLibrary.mockRejectedValue(new ApiError(
+      'http', status, `请求失败（HTTP ${status}）：${code}`, undefined, { error: code }))
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="lib_abc"]') as HTMLElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="library-delete"]') as HTMLButtonElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="library-delete-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(host.textContent).toContain(message)
+    expect(host.querySelector('[data-library-id="lib_abc"]')).not.toBeNull()
+  })
+
+  it('删库 404 视为已被删除：刷新列表并移除该条目', async () => {
+    api.deleteLibrary.mockRejectedValue(new ApiError(
+      'http', 404, '请求失败（HTTP 404）：library_not_found',
+      undefined, { error: 'library_not_found' }))
+    const changed = vi.fn()
+    const { host } = mount({ onChanged: changed })
+    await flush()
+
+    ;(host.querySelector('[data-library-id="lib_abc"]') as HTMLElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="library-delete"]') as HTMLButtonElement).click()
+    await flush()
+
+    // 服务端下一次列表不再返回该库（已被别处删除）。
+    api.listLibraries.mockResolvedValue({
+      default_library_id: 'default',
+      libraries: [DEFAULT_LIB, DIARY_LIB],
+      count: 2,
+    })
+    ;(host.querySelector('[data-testid="library-delete-confirm"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+
+    expect(host.textContent).toContain('已经不存在')
+    expect(host.querySelector('[data-library-id="lib_abc"]')).toBeNull()
+    expect(changed).toHaveBeenCalled()
+  })
+
+  it('不再提供恢复入口：历史 archived 库也没有「恢复知识库」', async () => {
     seed([DEFAULT_LIB, ARCHIVED_LIB])
-    api.restoreLibrary.mockResolvedValue({ ...ARCHIVED_LIB, status: 'active' })
     const { host } = mount()
     await flush()
 
     ;(host.querySelector('[data-library-id="lib_gone"]') as HTMLElement).click()
     await flush()
-    ;(host.querySelector('[data-testid="library-restore"]') as HTMLButtonElement).click()
-    await flush()
 
-    expect(api.restoreLibrary).toHaveBeenCalledWith('lib_gone')
-    expect(host.querySelector('[data-testid="library-notice"]')?.textContent)
-      .toContain('AI 访问仍保持关闭')
+    expect(host.querySelector('[data-testid="library-restore"]')).toBeNull()
+    expect(host.textContent).not.toContain('恢复知识库')
   })
 
   it('重建索引要二次确认，并把模式传给服务端（只影响该库）', async () => {

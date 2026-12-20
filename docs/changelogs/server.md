@@ -2,6 +2,21 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（知识入口合并 + 删除不复活，A2）：
+  * 唯一资料入口：`/knowledge/files*`（上传/列表/详情/删除）+ `POST /knowledge/files/{doc_id}/promote`（临时资料转长期，仍走确认流）。旧 `/files*` 四个路由只保留 410 `endpoint_gone` 声明；旧按库资料 `/knowledge/libraries/{id}/files*` 四个路由同样只保留 410（改用 `library_id` 查询参数）。两类旧路由都不读知识面、不写数据、不进 OpenAPI；下一个发布周期可删除声明变 404。
+  * 身份统一：资料响应只用 `doc_id` + `library_id`；旧 `kb_id` 不再由资料入口返回（值相同）。列表保留 `limit/cursor/total/total_bytes/q/status`，游标键集分页与全量口径不变。
+  * 内置库：`default`/`diary`/`gallery` 都是知识库。普通资料列表默认排除日记与图库；显式 `?library_id=` 才按库查；日记在资料面仍只读（上传/删除 403）。
+  * 删除语义：删资料写 `knowledge_document_tombstones` 后硬删文档/切片/向量，并按引用计数物理清理原件；删库写库/文档墓碑后硬删文档、向量、库行与不再被引用的原件，返回 `mode:"hard"`、`restorable:false`。`POST /knowledge/libraries/{id}/restore` 固定 410。
+  * 不复活：自动集合写入（目录同步/重建）先查墓碑并跳过；列表/详情/检索/续读排除墓碑身份；备份包新增两张墓碑表，`verify_knowledge` 校验墓碑数量与“墓碑 + ready 文档”的复活嫌疑（必须为 0），否则恢复判失败。
+  * 检索工具合并：`file_search` 工具名与按需激活槽下线，统一为 `knowledge_search(scope="files")`（可 `doc_id` 限定单文件）；`knowledge_search(scope="libraries")` 不变。
+  * 迁移：`migrations/017_knowledge_tombstones.sql` 只新增两张表（文档墓碑、库墓碑），不改既有列，零回填。回退代码可保留两张表。
+* 不兼容：
+  * 旧 `/files*` 直接 410（不再有业务实现）；
+  * 工具名 `file_search` 移除（旧提示词/旧白名单调用会走未知工具拒绝面）；
+  * 删库由“软删可恢复”改为“硬删不可恢复”，restore 410。
+* 用户操作：桌面端下一轮删除“恢复知识库”按钮并把删库确认文案改为不可恢复；桌面/安卓资料列表改用 `library_id` + 游标分页；无需手工迁移数据。历史遗留 `status='archived'` 库行不在本期自动清理。
+* 测试：`tests/unit/test_knowledge_entry_merge.py`（唯一入口/410/promote 迁移/列表按库/隐藏日记/墓碑/自动写入跳过/备份对账）、`tests/unit/test_knowledge_libraries_a9.py`（硬删 + 原件清理 + restore 410）、`tests/unit/test_tool_families.py`（file_search 下线）、`tests/unit/test_web_route_snapshot.py`、`tests/integration/test_knowledge_libraries_pg.py`（PG 硬删与墓碑，设置 DSN 时运行）。
+
 * 变更内容（形象导入自动识别 + AI 按名字调用，服务端部分）：
   * 新增 `src/companion/capabilities.py`：只读 JSON 面扫描 `*.model3.json` 的 `Motions`/`Expressions`/`Groups`/`HitAreas`，并读 motion3 的 `Meta.Duration`/`Meta.Loop`、exp3 的 `Parameters[{Id,Value,Blend}]`。稳定 id：表情 `exp:<Name>`（重名/空名回落 `exp:<文件名>`，再冲突 `-2`）、动作 `motion:<组名>:<索引>`（索引 = model3 数组下标）；VTS 导入继续用它自己的 `vts:<HotkeyID>`。给模型看的名字唯一化（作者 `Name` 优先 > 组名 + 1 起序号；重名追加「（2）」；≤24 字符；去控制字符；不编情绪语义）。路径复用 `avatar_store._safe_relative` 口径（绝对/`..` 逃逸/协议/反斜杠/空字节拒绝），引用缺失或逃逸只跳过该项并写 warning；单文件 ≤2MB 才解析（不读 `.moc3` 与贴图）；能力总数 ≤200、清单 JSON ≤256KB，超限从尾部截断并写 warning；同一目录两次扫描逐字节相同（幂等）。`Add`/`Multiply`/`Overwrite` 之外的表情混法（如 `Subtract`）`supported:false` 并写 warning。
   * 写入：`avatar_import.py` 的预设路径（内置日和）生成 manifest 后立即扫描并写入 `capabilities`（同时写 `source.scan = {generator:"live2d-scan/1", model_entry_sha256, scanned_at}`）；用户 ZIP 自带 `avatar.json` 时**只在 `capabilities` 缺席时补写**，作者手写清单原样保留、不覆盖。`vts_import.py` 保留现有 `vts:*` id，只追加 `source`/`duration_s`/`loop`/`params` 等新键，并对同名热键做唯一化（`兔牙（2）`）。

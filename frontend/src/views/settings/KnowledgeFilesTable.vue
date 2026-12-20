@@ -3,7 +3,8 @@
  * KnowledgeFilesTable —— 记忆页的「知识资料」表格。
  *
  * 列：文件名 / 所属库 / 类型 / 大小 / 更新时间 / 索引状态；支持按库筛选。
- * 数据源：`GET /knowledge/files`（键集游标分页；服务端已排除内置日记库与图库）。
+ * 数据源：`GET /knowledge/files`（唯一资料入口；键集游标分页；不传 `library_id`
+ * 时服务端已排除内置日记库与图库，客户端不做本地过滤）。
  *
  * 分页口径：
  * - 列表按 `next_cursor` 逐页累积，「加载更多」只取下一页；`next_cursor=null` 即末页，停止加载；
@@ -11,18 +12,23 @@
  * - 总数用 `total`、占用用 `total_bytes`、失败数用 `status=failed` 的 `total`（都是全量口径）；
  * - 上传 / 删除 / 重建后回到第一页并刷新；不再有全量拉取路径。
  *
+ * 删除：`DELETE /knowledge/files/{doc_id}`（硬删除，无 confirm）。200 与 404 都从
+ * 本地列表移除（404 = 已经不存在）；403 `library_readonly` 不重试；503
+ * `pg_failed` 时条目保留、可稍后重试。不使用已下线的 `/knowledge/libraries/{id}/files*`。
+ *
  * 更新时间：`Document` 目前不带 `updated_at`（服务端只有入库时间），本列按
  * 「不可用」降级显示「—」，不拿 `created_at` 冒充；字段补上后自动显示。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   apiRequest,
+  ApiError,
   authHeaders,
   currentApiBase,
   joinUrl,
   noteUnauthorized,
 } from '../../api/client'
-import { listKnowledgeFiles } from '../../api/knowledge'
+import { deleteKnowledgeFile, listKnowledgeFiles } from '../../api/knowledge'
 import ErrorBanner from '../../components/ErrorBanner.vue'
 import { connectionEpoch } from '../../stores/connectionEpoch'
 
@@ -64,7 +70,7 @@ const emit = defineEmits<{ changed: [] }>()
 const ACCEPT = '.txt,.md,.markdown,.pdf'
 /** 请求页大小（服务端默认 50、上限 200）。 */
 const PAGE_SIZE = 50
-/** 内置库：服务端已排除，这里只做双保险，不参与按库筛选。 */
+/** 内置库：不进普通资料的库选择器（服务端列表已排除，这里只约束下拉选项）。 */
 const EXCLUDED_LIBRARIES = ['diary', 'gallery']
 
 /** 已累积的资料（跨页拼接，顺序即服务端顺序）。 */
@@ -98,6 +104,10 @@ const libraryNames = computed<Record<string, string>>(() => {
   return map
 })
 
+/** 库选择器排掉日记与图库：这两个库有自己的页面，不在这里筛选/上传。 */
+const selectableLibraries = computed(() =>
+  props.libraries.filter((lib) => !EXCLUDED_LIBRARIES.includes(lib.library_id)))
+
 const totalCount = computed(() => total.value ?? documents.value.length)
 const hasMore = computed(() => Boolean(nextCursor.value))
 const failedCount = computed(() => failedTotal.value ?? 0)
@@ -113,16 +123,6 @@ const isFilterEmpty = computed(() => isEmpty.value && Boolean(listLibrary.value)
 
 function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-/** 内置日记/图库条目永远不进普通资料表（服务端已过滤，这里双保险）。 */
-function isBuiltinLibrary(libraryId: string | null | undefined): boolean {
-  return EXCLUDED_LIBRARIES.includes(String(libraryId || 'default'))
-}
-
-function acceptDocuments(rows: unknown): KnowledgeDocument[] {
-  if (!Array.isArray(rows)) return []
-  return (rows as KnowledgeDocument[]).filter((doc) => !isBuiltinLibrary(doc?.library_id))
 }
 
 function currentLibraryId(): string | null {
@@ -208,7 +208,7 @@ async function reload(): Promise<void> {
   try {
     const page = await listKnowledgeFiles({ library_id: libraryId, limit: PAGE_SIZE })
     if (seq !== requestSeq) return
-    documents.value = acceptDocuments(page?.documents)
+    documents.value = Array.isArray(page?.documents) ? page.documents : []
     nextCursor.value = page?.next_cursor ?? null
     total.value = numeric(page?.total) ?? documents.value.length
     totalBytes.value = numeric(page?.total_bytes)
@@ -253,7 +253,7 @@ async function loadMore(): Promise<void> {
     })
     if (seq !== requestSeq) return
     const seen = new Set(documents.value.map((doc) => doc.doc_id))
-    for (const doc of acceptDocuments(page?.documents)) {
+    for (const doc of Array.isArray(page?.documents) ? page.documents : []) {
       if (seen.has(doc.doc_id)) continue
       seen.add(doc.doc_id)
       documents.value.push(doc)
@@ -343,19 +343,52 @@ function cancelDelete(): void {
   pendingDelete.value = null
 }
 
+/** 从已加载列表移除（200 与 404 共用）；总数/占用同步扣减，再通知记忆页刷新。 */
+function removeDocument(docId: string): void {
+  const index = documents.value.findIndex((doc) => doc.doc_id === docId)
+  if (index >= 0) {
+    const [removed] = documents.value.splice(index, 1)
+    if (total.value !== null) total.value = Math.max(0, total.value - 1)
+    const size = numeric(removed?.size)
+    if (totalBytes.value !== null && size !== null) {
+      totalBytes.value = Math.max(0, totalBytes.value - size)
+    }
+  }
+  if (summaryDoc.value?.doc_id === docId) summaryDoc.value = null
+}
+
+function describeDeleteError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403 || String(error.body?.error || '') === 'library_readonly') {
+      return '这条资料在只读库（日记）里，不能在这里删除'
+    }
+    if (error.status === 503) {
+      return '暂时无法删除：资料还在，请稍后重试'
+    }
+    return error.message
+  }
+  return error instanceof Error ? error.message : '删除失败'
+}
+
 async function confirmDelete(): Promise<void> {
   const docId = pendingDelete.value
   if (!docId) return
   deleting.value = docId
   actionError.value = ''
   try {
-    await apiRequest<{ status?: string }>('DELETE', `knowledge/files/${docId}`)
+    await deleteKnowledgeFile(docId)
     pendingDelete.value = null
-    if (summaryDoc.value?.doc_id === docId) summaryDoc.value = null
-    await reload()
+    removeDocument(docId)
     emit('changed')
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : String(e)
+    if (e instanceof ApiError && e.status === 404) {
+      // 已经不存在 = 删除目标已达成：本地移除，不再重试。
+      pendingDelete.value = null
+      removeDocument(docId)
+      emit('changed')
+      return
+    }
+    actionError.value = describeDeleteError(e)
   } finally {
     deleting.value = null
   }
@@ -365,11 +398,15 @@ function clearFilter(): void {
   listLibrary.value = ''
 }
 
-/** 库清单到位/变化后保证「归属」指向一个真实存在的库。 */
+/** 库清单到位/变化后保证「归属」指向一个真实存在、可上传的库。 */
 function setSelectedFromLibraries(list: LibraryOption[]): void {
-  if (!list.length) return
-  if (list.some((item) => item.library_id === selectedLibrary.value)) return
-  selectedLibrary.value = list[0]?.library_id || ''
+  const usable = list.filter((item) => !EXCLUDED_LIBRARIES.includes(item.library_id))
+  if (!usable.length) {
+    selectedLibrary.value = ''
+    return
+  }
+  if (usable.some((item) => item.library_id === selectedLibrary.value)) return
+  selectedLibrary.value = usable[0]?.library_id || ''
 }
 
 // 切库 = 服务端过滤 + 回到第一页（不对已加载页做本地筛选）。
@@ -417,7 +454,7 @@ defineExpose({
         </div>
       </div>
       <div class="files-actions">
-        <label v-if="libraries.length" class="files-pick">
+        <label v-if="selectableLibraries.length" class="files-pick">
           筛选
           <select
             v-model="listLibrary"
@@ -426,7 +463,7 @@ defineExpose({
           >
             <option value="">全部库</option>
             <option
-              v-for="lib in libraries"
+              v-for="lib in selectableLibraries"
               :key="lib.library_id"
               :value="lib.library_id"
             >
@@ -437,7 +474,7 @@ defineExpose({
         <span v-else-if="!librariesReady" class="files-filter-note" data-testid="files-filter-unavailable">
           库清单不可用，暂不能按库筛选
         </span>
-        <label v-if="libraries.length" class="files-pick">
+        <label v-if="selectableLibraries.length" class="files-pick">
           归属
           <select
             v-model="selectedLibrary"
@@ -445,7 +482,7 @@ defineExpose({
             aria-label="上传资料归属知识库"
           >
             <option
-              v-for="lib in libraries"
+              v-for="lib in selectableLibraries"
               :key="lib.library_id"
               :value="lib.library_id"
             >

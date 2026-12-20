@@ -76,23 +76,30 @@
 
 ## `routers/knowledge.py` —— 资料与知识库
 
-依赖注入面：`kb`（KnowledgeBase 鸭子面，旧 /files 族）、`knowledge_store`（PG 文档面）、`library_access`（库级授权）、`asset_store` + `vision_client`（图片资料）。
+依赖注入面：`kb`（KnowledgeBase 鸭子面，`{doc_id}/promote` 与旧集合写路径）、`knowledge_store`（PG 文档面）、`library_access`（库级授权）。
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
-| POST | `/files` | `upload_file` |
-| GET | `/files/{kb_id}` | `file_meta` |
-| DELETE | `/files/{kb_id}` | `delete_file` |
-| POST | `/files/{kb_id}/promote` | `promote_file` |
+| POST | `/files` | `legacy_upload_file_gone`（410，不进 OpenAPI） |
+| GET | `/files/{kb_id}` | `legacy_file_meta_gone`（410，不进 OpenAPI） |
+| DELETE | `/files/{kb_id}` | `legacy_delete_file_gone`（410，不进 OpenAPI） |
+| POST | `/files/{kb_id}/promote` | `legacy_promote_file_gone`（410，不进 OpenAPI） |
 | GET | `/knowledge/libraries` | `knowledge_libraries` |
+| GET/POST | `/knowledge/libraries/{library_id}/files` | `library_files_list` / `library_files_upload`（410，不进 OpenAPI） |
+| GET/DELETE | `/knowledge/libraries/{library_id}/files/{doc_id}` | `library_file_detail` / `library_file_delete`（410，不进 OpenAPI） |
+| POST | `/knowledge/files/{doc_id}/promote` | `knowledge_file_promote` |
 | GET | `/knowledge/files` | `knowledge_files_list` |
 | POST | `/knowledge/files` | `knowledge_files_upload` |
 | GET | `/knowledge/files/{doc_id}` | `knowledge_file_detail` |
 | DELETE | `/knowledge/files/{doc_id}` | `knowledge_file_delete` |
 
+旧 `/files*` 与旧按库资料 `/knowledge/libraries/{id}/files*` 只保留 410 声明：不读
+知识面、不写数据、不在 OpenAPI；唯一资料入口是 `/knowledge/files*`。删除资料是
+硬删除 + 墓碑 + 原件物理清理。
+
 ## `routers/knowledge_libraries.py` —— 库实体与图库（A9a）
 
-依赖注入面：`library_service`（库 CRUD/保护位/软删除/索引状态与重建）、
+依赖注入面：`library_service`（库 CRUD/保护位/**硬删除 + 原件清理**/索引状态与重建）、
 `gallery_service`（图库条目/相册/标签/最近删除）、`knowledge_store`（按库文件）、
 `asset_store` + `vision_client`（图片入库的 caption）。未注入 = 端点族声明式 503。
 

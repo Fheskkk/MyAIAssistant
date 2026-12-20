@@ -1,12 +1,14 @@
 /**
- * api/knowledge ——A9a 冻结的知识库/图库端点（只封装已有契约，不造新端点）。
+ * api/knowledge —— 知识库/图库端点封装（资料唯一入口 `/knowledge/files*`）。
  *
  * 分工：
- * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、软删除/恢复、索引状态/重建）。
- * - 按库资料：`/knowledge/libraries/{id}/files`（文本/混合库，游标分页）。
+ * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、硬删除、索引状态/重建）。
+ * - 资料：`/knowledge/files*`（上传、列表、详情、删除、`{doc_id}/promote` 转长期）。
  * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
- * - 主资料列表：`/knowledge/files`（键集游标分页；KnowledgeFilesTable 用）。
- * - 旧 `/files` 族仍在（聊天上传继续用），本模块不替代它们。
+ *
+ * 已下线（410 `endpoint_gone`，本模块不再封装）：旧 `/files*`、
+ * `/knowledge/libraries/{id}/files*`、`POST /knowledge/libraries/{id}/restore`。
+ * 删除是硬删除：删库不可恢复，删资料不进回收站。
  *
  * 约定：错误体是扁平 `{error, detail}`，`apiRequest` 已抛 `ApiError`，界面上层只
  * 需要把 `message` 呈给用户；409 的 `current_revision` 等附加键从 `error.body` 读。
@@ -142,7 +144,7 @@ export interface TrashPage extends GalleryPage {
   purged_expired: number
 }
 
-/** 按库资料（与 `/knowledge/files` 的 Document 同形状，服务端分页）。 */
+/** 资料条目（`/knowledge/files` 的 `Document` 形状，服务端分页）。 */
 export interface LibraryFile {
   doc_id: string
   filename: string
@@ -161,20 +163,9 @@ export interface LibraryFile {
 }
 
 /**
- * 按库资料页码：`total` / `total_bytes` 是**过滤后全量**的口径（不是当前页），
- * `limit` 回显服务端采用的页大小。旧服务端可能缺席这三个键，界面按已加载条数降级。
- */
-export interface LibraryFilePage {
-  items: LibraryFile[]
-  total?: number
-  total_bytes?: number
-  limit?: number
-  next_cursor?: string | null
-}
-
-/**
- * 主端点 `GET /knowledge/files` 的页码：`documents` 是当前页，
+ * 资料列表（`GET /knowledge/files`）的页码：`documents` 是当前页，
  * `count` 是当前页条数，`total` / `total_bytes` 是过滤后全量。
+ * 不传 `library_id` 时服务端已排除日记与图库；客户端不得再本地筛选。
  */
 export interface KnowledgeFilePage {
   documents: LibraryFile[]
@@ -246,14 +237,28 @@ export function updateLibrary(
   return apiRequest<KnowledgeLibrary>('PATCH', libraryPath(libraryId), payload)
 }
 
-/** 软删除（库记录标记删除，原件与索引保留；恢复走 restoreLibrary）。 */
-export function deleteLibrary(libraryId: string): Promise<{ deleted: boolean }> {
-  return apiRequest<{ deleted: boolean }>(
-    'DELETE', `${libraryPath(libraryId)}${query({ confirm: libraryId })}`)
+/** 硬删除结果：`restorable` 恒 false，原件按引用计数物理清理。 */
+export interface LibraryDeleteResult {
+  deleted: boolean
+  mode: 'hard'
+  library_id: string
+  documents_removed: number
+  assets_removed: number
+  restorable: false
 }
 
-export function restoreLibrary(libraryId: string): Promise<KnowledgeLibrary> {
-  return apiRequest<KnowledgeLibrary>('POST', `${libraryPath(libraryId)}/restore`)
+/**
+ * 硬删除知识库：文档/切片/向量/库行与不再被引用的原件一起清理，**不可恢复**。
+ * `confirm` 必须在 query 且等于库 ID（缺省即用库 ID）。
+ * 错误：400 `confirm_required`；403 `library_builtin_protected`；404
+ * `library_not_found`；409 `index_job_running`；503 `catalog_unavailable`。
+ */
+export function deleteLibrary(
+  libraryId: string,
+  confirm: string = libraryId,
+): Promise<LibraryDeleteResult> {
+  return apiRequest<LibraryDeleteResult>(
+    'DELETE', `${libraryPath(libraryId)}${query({ confirm })}`)
 }
 
 // ---------------------------------------------------------------- 逐库索引
@@ -280,8 +285,9 @@ export function getLibraryIndexJob(libraryId: string, jobId: string): Promise<Li
 // ---------------------------------------------------------------- 主资料列表
 
 /**
- * `GET /knowledge/files`：键集游标分页（`limit` 默认 50、上限 200；
- * `next_cursor` 为 null = 末页）。`library_id` 过滤在服务端做。
+ * `GET /knowledge/files`：唯一资料列表入口。键集游标分页（`limit` 默认 50、上限
+ * 200；`next_cursor` 为 null = 末页）。`library_id` / `q` / `status` 都在服务端
+ * 过滤：不传 `library_id` 时默认排除日记与图库，客户端不再本地筛选。
  */
 export function listKnowledgeFiles(options?: {
   library_id?: string | null
@@ -302,37 +308,20 @@ export function listKnowledgeFiles(options?: {
   )
 }
 
-// ---------------------------------------------------------------- 按库资料
-
-export function listLibraryFiles(
-  libraryId: string,
-  options?: { status?: string; q?: string; limit?: number; cursor?: string | null },
-): Promise<LibraryFilePage> {
-  return apiRequest<LibraryFilePage>(
-    'GET',
-    `${libraryPath(libraryId)}/files${query({
-      status: options?.status,
-      q: options?.q,
-      limit: options?.limit,
-      cursor: options?.cursor,
-    })}`,
-  )
+/** 删资料结果（硬删除，不进回收站）。 */
+export interface KnowledgeFileDeleteResult {
+  deleted: boolean
+  status: string
 }
 
-export function uploadLibraryFile(
-  libraryId: string, file: File | Blob, filename?: string,
-): Promise<Record<string, unknown>> {
-  const form = new FormData()
-  form.append('file', file, filename ?? (file instanceof File ? file.name : 'upload'))
-  return apiRequest<Record<string, unknown>>(
-    'POST', `${libraryPath(libraryId)}/files`, form)
-}
-
-export function deleteLibraryFile(
-  libraryId: string, docId: string,
-): Promise<{ deleted: boolean }> {
-  return apiRequest<{ deleted: boolean }>(
-    'DELETE', `${libraryPath(libraryId)}/files/${encodeURIComponent(docId)}`)
+/**
+ * 删除资料：`DELETE /knowledge/files/{doc_id}`（无 confirm）。
+ * 200 `{deleted, status:"ok"}`；404 视为已删除；403 `library_readonly`（日记）
+ * 不重试；503 `pg_failed` 时资料仍在，可稍后重试。
+ */
+export function deleteKnowledgeFile(docId: string): Promise<KnowledgeFileDeleteResult> {
+  return apiRequest<KnowledgeFileDeleteResult>(
+    'DELETE', `knowledge/files/${encodeURIComponent(docId)}`)
 }
 
 // ---------------------------------------------------------------- 图库条目

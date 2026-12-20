@@ -6,8 +6,8 @@ AI 访问授权（`knowledge.access.LibraryAccess` 仍是唯一权威）。
 
 两条产品默认在这里落地：
 - **内置库不可删除**、类型不可改（`default` / `diary` / `gallery`）；
-- **删库先软删除**（`status='archived'`，文档/切片/向量/原件全保留，可恢复），
-  不物理删原件——设计文档未定论，见 docs/design/knowledge-gallery.md §8。
+- **删库不可恢复**：文档/切片/向量/库行与原件一起硬删除，删除事实写墓碑，
+  重建索引、目录同步与备份恢复对账都不得复活（见 docs/design/knowledge-api.md §4）。
 """
 
 from __future__ import annotations
@@ -64,7 +64,8 @@ class LibraryService:
 
     def __init__(self, store: LibraryStore, *, library_access=None,
                  plans_provider=None, registry_provider=None, pg_library_ids=None,
-                 embedding_view=None, reindex=None) -> None:
+                 embedding_view=None, reindex=None, asset_store=None,
+                 asset_referenced=None) -> None:
         self._store = store
         self._access = library_access
         self._plans = plans_provider
@@ -72,6 +73,8 @@ class LibraryService:
         self._pg_ids = pg_library_ids
         self._embedding_view = embedding_view
         self._reindex = reindex
+        self._asset_store = asset_store
+        self._asset_referenced = asset_referenced
         self._ready = False
 
     # ------------------------------------------------------------- 启动准备
@@ -470,7 +473,11 @@ class LibraryService:
         return self.get_library(key)
 
     def delete_library(self, library_id: str, *, confirm: str | None) -> dict:
-        """软删除：库行标记 archived，文档/切片/向量/原件全部保留，可恢复。"""
+        """硬删除知识库：文档/切片/向量/库行/原件一起清理，不可恢复。
+
+        产品决定：删库要释放空间，原件物理删除；删除前必须 ``?confirm=<id>``。
+        删除事实写库/文档墓碑，之后重建索引、目录同步与备份恢复对账都不得复活。
+        """
         self._ensure()
         key = str(library_id or "").strip()
         row = self._store.get(key)
@@ -482,44 +489,52 @@ class LibraryService:
         if str(confirm or "").strip() != key:
             raise LibraryError(
                 "confirm_required", 400, f"删库需要显式确认：?confirm={key}")
-        if row.get("status") == "archived":
-            raise LibraryError("library_already_archived", 409, "该库已是删除状态")
-        documents = self._store.count_documents(key)
-        archived = self._store.archive(key, expected_revision=int(row.get("revision") or 1))
-        if archived is None:
+        running = self._store.running_job(key)
+        if running is not None:
             raise LibraryError(
-                "library_revision_conflict", 409, "库元信息已被修改",
-                current_revision=self._store.revision_of(key) or 0)
-        # 尽力关掉 AI 访问：软删除的库不应再被检索。授权记录不可写时只告警——
-        # 记录缺席/损坏时 authorised_ids() 本就是空集，不会误放行。
+                "index_job_running", 409, "该库正在重建索引，稍后再删",
+                job_id=running["job_id"])
+        # 先关 AI 访问：即使后面的物理清理失败，已删库也不会继续被检索。
         try:
             self._set_access(key, False)
         except LibraryError as exc:
-            logger.warning("软删除库时关闭 AI 访问失败（{}）：{}", key, exc.code)
-        logger.info("知识库已软删除：{}（保留 {} 份文档，可恢复）", key, documents)
+            logger.warning("硬删除库时关闭 AI 访问失败（{}）：{}", key, exc.code)
+        result = self._store.delete_library(key)
+        if result is None:
+            raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
+        assets_purged = self._purge_assets(result.get("assets") or [])
+        logger.info(
+            "知识库已硬删除：{}（{} 份文档，物理清理 {} 个原件）",
+            key, result["documents"], assets_purged,
+        )
         return {
             "deleted": True,
-            "mode": "archive",
+            "mode": "hard",
             "library_id": key,
-            "documents_kept": documents,
-            "restorable": True,
+            "documents_removed": int(result["documents"]),
+            "assets_removed": assets_purged,
+            "restorable": False,
         }
 
-    def restore_library(self, library_id: str) -> dict:
-        self._ensure()
-        key = str(library_id or "").strip()
-        row = self._store.get(key)
-        if row is None:
-            raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
-        if row.get("status") != "archived":
-            raise LibraryError("library_not_archived", 409, "该库不在删除状态")
-        restored = self._store.restore(key, expected_revision=int(row.get("revision") or 1))
-        if restored is None:
-            raise LibraryError(
-                "library_revision_conflict", 409, "库元信息已被修改",
-                current_revision=self._store.revision_of(key) or 0)
-        logger.info("知识库已恢复：{}", key)
-        return self._view(key, restored, authorized=self._authorised(), include_index=True)
+    def _purge_assets(self, asset_ids) -> int:
+        """原件物理清理（共享引用保留）。失败只记日志，不反转已提交的库删除。"""
+        if self._asset_store is None:
+            return 0
+        purged = 0
+        for asset_id in dict.fromkeys(str(item or "") for item in asset_ids):
+            if not asset_id:
+                continue
+            try:
+                if self._asset_referenced is not None and self._asset_referenced(asset_id):
+                    continue
+                purge = getattr(self._asset_store, "purge", None)
+                if callable(purge):
+                    purged += 1 if purge(asset_id) else 0
+                else:  # 旧资产存储只有 delete（移入 trash）
+                    purged += 1 if self._asset_store.delete(asset_id) else 0
+            except Exception as exc:  # noqa: BLE001 — 原件清理失败留日志
+                logger.warning("知识库原件物理清理失败（{}）：{!r}", asset_id, exc)
+        return purged
 
     def _set_access(self, library_id: str, ai_access: bool) -> None:
         if self._access is None:

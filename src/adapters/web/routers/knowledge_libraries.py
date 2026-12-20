@@ -4,9 +4,9 @@
 知识文档面，把结果映射成 HTTP 形状。我不是：业务实现（保护位、软删除、最近
 删除、索引重建都在知识域服务里；caption 与图片魔数嗅探在适配器的图片支路）。
 
-契约见 docs/design/knowledge-gallery.md。既有 `/knowledge/files`、`/knowledge/libraries`
-（列表）、`/files` 族仍注册在 routers/knowledge.py，**一个都不删**；本模块只追加
-库级与图库端点。
+契约见 docs/design/knowledge-gallery.md。资料入口已收口到 `/knowledge/files*`；
+旧 `/files` 族与旧按库资料 `/knowledge/libraries/{id}/files*` 都只留 410 声明。
+本模块只提供库级与图库端点。删库不可恢复（硬删除 + 原件物理清理），restore 固定 410。
 
 服务缺席（未注入）= 端点族声明式 503，不注册假实现；路由集合恒定，
 `tests/unit/test_web_route_snapshot.py` 逐条守护。
@@ -21,9 +21,8 @@ from loguru import logger
 from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from src.adapters.web import _MAX_IMAGE_BYTES, _MAX_UPLOAD_BYTES
-from src.adapters.web.errors import code_for_status, error_response, resolve_code
-from src.common.library import DIARY_LIBRARY_ID
+from src.adapters.web import _MAX_IMAGE_BYTES
+from src.adapters.web.errors import error_response
 from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
 from src.knowledge.catalog import LibraryError, LibraryService
 from src.knowledge.documents import ReadOnlyLibraryError
@@ -107,7 +106,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.delete("/knowledge/libraries/{library_id}")
     async def library_delete(library_id: str, confirm: str | None = None) -> JSONResponse:
-        """DELETE：软删除（`status='archived'`，文档与原件保留，可恢复）。"""
+        """DELETE：硬删除（文档/切片/向量/原件一起清理，不可恢复；需 confirm）。"""
         service = _libraries(web)
         if service is None:
             return _absent("知识库实体面")
@@ -122,17 +121,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.post("/knowledge/libraries/{library_id}/restore")
     async def library_restore(library_id: str) -> JSONResponse:
-        """POST restore：把软删除的库恢复为 active（不自动恢复 AI 访问）。"""
-        service = _libraries(web)
-        if service is None:
-            return _absent("知识库实体面")
-        try:
-            return JSONResponse(await _call(service.restore_library, library_id))
-        except LibraryError as exc:
-            return _error(exc)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("库恢复失败（{}）：{!r}", library_id, exc)
-            return error_response("catalog_unavailable", "库恢复失败")
+        """POST restore：删库不可恢复（产品决定），固定 410。"""
+        return error_response(
+            "endpoint_gone",
+            f"知识库 {library_id} 删除后不可恢复；该接口已下线。",
+        )
 
     # ---------------------------------------------------------------- 索引
 
@@ -189,120 +182,37 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             logger.warning("重建作业读取失败（{}）：{!r}", job_id, exc)
             return error_response("catalog_unavailable", "重建作业读取失败")
 
-    # ---------------------------------------------------------------- 按库文件
+    # ------------------------------------------------- 按库资料（已并入唯一入口）
+    # 旧“按库文件”族不再保留第二套实现：资料上传/列表/详情/删除统一走
+    # /knowledge/files*（用 library_id 指定库）。这四个路由只返回 410，不进 OpenAPI。
 
-    @app.get("/knowledge/libraries/{library_id}/files")
-    async def library_files_list(library_id: str, limit: int = 50,
-                                 cursor: str | None = None, status: str | None = None,
-                                 q: str | None = None) -> JSONResponse:
-        """GET 按库资料分页（``?limit&cursor&status&q``）。"""
-        service = _libraries(web)
-        knowledge = web._knowledge_store
-        if service is None or knowledge is None:
-            return _absent("知识库实体面" if service is None else "知识资料面")
-        try:
-            row = await _call(service.require_library, library_id)
-            key = str(row["library_id"])
-            if key == DIARY_LIBRARY_ID:
-                raise LibraryError(
-                    "library_readonly", 403, "内置日记库的资料只在日记页查看")
-            page = await _call(
-                knowledge.page_documents, key, status=status, query=q,
-                limit=limit, cursor=cursor)
-        except LibraryError as exc:
-            return _error(exc)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("按库资料列表读取失败（{}）：{!r}", library_id, exc)
-            return error_response("pg_failed", "资料列表读取失败")
-        return JSONResponse(page)
+    _LIBRARY_FILES_GONE = (
+        "按库资料接口已下线；请改用 /knowledge/files（library_id 指定知识库）。"
+    )
 
-    @app.post("/knowledge/libraries/{library_id}/files")
-    async def library_files_upload(library_id: str,
-                                   file: UploadFile | None = File(default=None)
-                                   ) -> JSONResponse:
-        """POST 向某个文本/混合库上传资料（图库请走 /images 或 /items）。"""
-        service = _libraries(web)
-        knowledge = web._knowledge_store
-        if service is None or knowledge is None:
-            return _absent("知识库实体面" if service is None else "知识资料面")
-        if file is None:
-            return error_response("missing_file", "multipart 缺 file 字段")
-        content = await file.read(_MAX_UPLOAD_BYTES + 1)
-        if len(content) > _MAX_UPLOAD_BYTES:
-            return error_response("file_too_large", "文件超过上传上限 20MB")
-        filename = str(file.filename or "")
-        try:
-            row = await _call(service.require_library, library_id)
-        except LibraryError as exc:
-            return _error(exc)
-        key = str(row["library_id"])
-        denied = _media_response(filename, content)
-        if denied is not None:
-            return denied
-        if str(row.get("type") or "text") not in ("text", "mixed"):
-            return error_response(
-                "library_type_mismatch",
-                f"知识库 {key} 只接受图片条目（请用图库接口）")
-        try:
-            result = await _call(
-                knowledge.ingest, filename, content, file.content_type,
-                library_id=key)
-        except Exception as exc:  # noqa: BLE001 — 入库异常不伪造成功
-            logger.warning("按库资料入库失败（{}）：{!r}", filename, exc)
-            return error_response("pg_failed", "资料入库失败")
-        if result.get("status") != "ready":
-            # 结构化失败结果（status=failed + error_kind）也收口同一信封：
-            # error 取 error_kind（须是注册表稳定码），中文原文进 detail。
-            kind = str(result.get("error_kind") or "")
-            status = _ingest_status(result)
-            code, _fallback = resolve_code(kind, fallback=code_for_status(status))
-            return error_response(
-                code, result.get("error"), status=status,
-                extra={"error_kind": kind})
-        return JSONResponse(result, status_code=200 if result.get("duplicate") else 201)
+    @app.get("/knowledge/libraries/{library_id}/files", include_in_schema=False)
+    async def library_files_list(library_id: str) -> JSONResponse:
+        return error_response("endpoint_gone", _LIBRARY_FILES_GONE)
 
-    @app.get("/knowledge/libraries/{library_id}/files/{doc_id}")
+    @app.post("/knowledge/libraries/{library_id}/files", include_in_schema=False)
+    async def library_files_upload(library_id: str) -> JSONResponse:
+        return error_response("endpoint_gone", _LIBRARY_FILES_GONE)
+
+    @app.get("/knowledge/libraries/{library_id}/files/{doc_id}",
+             include_in_schema=False)
     async def library_file_detail(library_id: str, doc_id: str) -> JSONResponse:
-        knowledge = web._knowledge_store
-        service = _libraries(web)
-        if knowledge is None or service is None:
-            return _absent("知识资料面")
-        try:
-            detail = await _call(knowledge.get, doc_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("资料详情读取失败（{}）：{!r}", doc_id, exc)
-            return error_response("pg_failed", "资料详情读取失败")
-        if detail is None:
-            return error_response("document_not_found", f"资料不存在：{doc_id}")
-        if str(detail.get("library_id") or "") != str(library_id):
-            return error_response(
-                "library_mismatch", f"资料 {doc_id} 不属于知识库 {library_id}",
-                status=400)
-        return JSONResponse(detail)
+        return error_response(
+            "endpoint_gone",
+            f"按库资料详情已下线；请改用 GET /knowledge/files/{doc_id}。",
+        )
 
-    @app.delete("/knowledge/libraries/{library_id}/files/{doc_id}")
+    @app.delete("/knowledge/libraries/{library_id}/files/{doc_id}",
+                include_in_schema=False)
     async def library_file_delete(library_id: str, doc_id: str) -> JSONResponse:
-        knowledge = web._knowledge_store
-        service = _libraries(web)
-        if knowledge is None or service is None:
-            return _absent("知识资料面")
-        try:
-            detail = await _call(knowledge.get, doc_id)
-            if detail is None or str(detail.get("library_id") or "") != str(library_id):
-                return error_response("document_not_found", f"资料不存在：{doc_id}")
-            running = await _call(service.index_status, library_id)
-            if (running.get("job") or {}).get("state") in ("queued", "running"):
-                return error_response(
-                    "document_indexing", "该库正在重建索引，稍后再删")
-            deleted = await _call(knowledge.delete, doc_id)
-        except ReadOnlyLibraryError as exc:
-            return error_response("library_readonly", str(exc))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("按库资料删除失败（{}）：{!r}", doc_id, exc)
-            return error_response("pg_failed", "资料删除失败")
-        if not deleted:
-            return error_response("document_not_found", f"资料不存在：{doc_id}")
-        return JSONResponse({"deleted": doc_id, "status": "ok"})
+        return error_response(
+            "endpoint_gone",
+            f"按库资料删除已下线；请改用 DELETE /knowledge/files/{doc_id}。",
+        )
 
     # ---------------------------------------------------------------- 图库条目
 
@@ -688,19 +598,3 @@ def _media_response(filename: str, content: bytes) -> JSONResponse | None:
     if not is_media_upload(filename, content):
         return None
     return error_response("unsupported_media", UNSUPPORTED_MEDIA_MESSAGE)
-
-
-def _ingest_status(result: dict) -> int:
-    """资料入库失败 → 状态码（与既有 /knowledge/files 映射同口径）。"""
-    return {
-        "unsupported_media": 415,
-        "unsupported": 415,
-        "library_readonly": 403,
-        "library_type_mismatch": 400,
-        "invalid_library": 400,
-        "empty_text": 422,
-        "parse_failed": 422,
-        "asset_store_missing": 503,
-        "storage_failed": 503,
-        "pg_failed": 503,
-    }.get(str(result.get("error_kind") or ""), 400)

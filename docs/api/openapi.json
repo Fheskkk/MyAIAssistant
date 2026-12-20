@@ -147,25 +147,6 @@
         "title": "Body_knowledge_files_upload_knowledge_files_post",
         "type": "object"
       },
-      "Body_library_files_upload_knowledge_libraries__library_id__files_post": {
-        "properties": {
-          "file": {
-            "anyOf": [
-              {
-                "contentMediaType": "application/octet-stream",
-                "format": "binary",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "File"
-          }
-        },
-        "title": "Body_library_files_upload_knowledge_libraries__library_id__files_post",
-        "type": "object"
-      },
       "Body_library_image_upload_knowledge_libraries__library_id__images_post": {
         "properties": {
           "album_id": {
@@ -224,35 +205,6 @@
         "title": "Body_upload_brand_avatar_config_brand_avatar__role__post",
         "type": "object"
       },
-      "Body_upload_file_files_post": {
-        "properties": {
-          "file": {
-            "anyOf": [
-              {
-                "contentMediaType": "application/octet-stream",
-                "format": "binary",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "File"
-          },
-          "scope": {
-            "default": "",
-            "title": "Scope",
-            "type": "string"
-          },
-          "session_id": {
-            "default": "",
-            "title": "Session Id",
-            "type": "string"
-          }
-        },
-        "title": "Body_upload_file_files_post",
-        "type": "object"
-      },
       "ErrorResponse": {
         "additionalProperties": true,
         "description": "统一错误信封：error 是稳定码，detail 是给用户看的中文提示，request_id 与响应头 X-Request-ID 同值。",
@@ -295,6 +247,7 @@
               "embedding_unavailable",
               "empty_file",
               "empty_text",
+              "endpoint_gone",
               "file_too_large",
               "forbidden",
               "gone",
@@ -409,7 +362,7 @@
     }
   },
   "info": {
-    "description": "自部署个人 AI 助手的服务端 HTTP 接口契约。\n\n## 鉴权\n除 `GET /healthz`（仅回环可达）外，所有接口都需要 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。\n未配置令牌时，非回环请求返回 503 `token_not_configured`；令牌缺失或错误返回 401 `unauthorized`。\n\n## 错误信封\n所有错误（参数校验、鉴权失败、业务错误、未捕获异常）统一为同一 JSON 结构：\n\n```json\n{\"error\": \"<稳定错误码>\", \"detail\": \"<给用户看的中文提示>\"}\n```\n\n`error` 恒为稳定码（ASCII，`ErrorResponse.error` 的 enum 即全部取值），\n`detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、\n`current_revision`），客户端可从错误体直接读取。\n\n## 请求编号\n\n每个接口响应都带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）；\n错误体同时带同值的 `request_id`，服务端日志也用同一编号。客户端可传合法\n`X-Request-ID`（8–64 字符，仅字母、数字、`.`、`_`、`-`）便于跨系统关联；\n非法值由服务端替换为 `req_<32 位十六进制>`。401 响应带\n`WWW-Authenticate: Bearer`。\n\n## 分组\n接口按域标签分组；`/files` 族为已标记 `deprecated` 的兼容面，\n`/knowledge/*` 是知识域权威面。状态码约定：语法/类型错误 422，语义/业务\n规则错误 400，业务冲突 409，组件未装配 503。\n",
+    "description": "自部署个人 AI 助手的服务端 HTTP 接口契约。\n\n## 鉴权\n除 `GET /healthz`（仅回环可达）外，所有接口都需要 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。\n未配置令牌时，非回环请求返回 503 `token_not_configured`；令牌缺失或错误返回 401 `unauthorized`。\n\n## 错误信封\n所有错误（参数校验、鉴权失败、业务错误、未捕获异常）统一为同一 JSON 结构：\n\n```json\n{\"error\": \"<稳定错误码>\", \"detail\": \"<给用户看的中文提示>\"}\n```\n\n`error` 恒为稳定码（ASCII，`ErrorResponse.error` 的 enum 即全部取值），\n`detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、\n`current_revision`），客户端可从错误体直接读取。\n\n## 请求编号\n\n每个接口响应都带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）；\n错误体同时带同值的 `request_id`，服务端日志也用同一编号。客户端可传合法\n`X-Request-ID`（8–64 字符，仅字母、数字、`.`、`_`、`-`）便于跨系统关联；\n非法值由服务端替换为 `req_<32 位十六进制>`。401 响应带\n`WWW-Authenticate: Bearer`。\n\n## 分组\n接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除/\n转长期都在 `/knowledge/files*`）。旧 `/files*` 已不在 OpenAPI 中，请求会得到\n410 `endpoint_gone`。状态码约定：语法/类型错误 422，语义/业务规则错误 400，\n业务冲突 409，组件未装配 503。\n",
     "title": "MyAIAssistant 服务端 API",
     "version": "0.11.0"
   },
@@ -5044,317 +4997,6 @@
         ]
       }
     },
-    "/files": {
-      "post": {
-        "deprecated": true,
-        "description": "POST /files（旧上传 API，已废弃：请改用 POST /knowledge/files）。\n\nmultipart 上传 → 图片字节（魔数嗅探/\n扩展名自称图片）走 caption-then-embed 支路（_ingest_kb_image）；\n其余 → file_parser 解析 → 知识面三档路由 → {kb_id, mode}。scope 缺省 =\n长期库；会话临时件有两种写法：scope=session:{sid}，或 scope=session 加\nsession_id 表单字段。20MB 上限（413）；\n解析失败已由 file_parser 降级——本路由对损坏文件照常返回 <400\n（不炸上传 API）。上传不产 T0 事件（资料不入对话流）。",
-        "operationId": "upload_file_files_post",
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_upload_file_files_post"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Upload File",
-        "tags": [
-          "知识库"
-        ]
-      }
-    },
-    "/files/{kb_id}": {
-      "delete": {
-        "deprecated": true,
-        "description": "DELETE /files/{kb_id}（旧上传 API，已废弃：改用 DELETE /knowledge/files/{id}）。\n\n仅长期库（用户手术权\n作用于资料）；会话临时件 403（随会话清理或 promote，不走手术）；\n未知 404。删除后检索不再命中（手术权闭环）。",
-        "operationId": "delete_file_files__kb_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "kb_id",
-            "required": true,
-            "schema": {
-              "title": "Kb Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Delete File",
-        "tags": [
-          "知识库"
-        ]
-      },
-      "get": {
-        "deprecated": true,
-        "description": "GET /files/{kb_id}（旧上传 API，已废弃：改用 GET /knowledge/files）。\n\n资料元信息。未知/已删除\n→ 410 Gone——路由面冻结（/files/{kb_id} 恒在），404 表示路由缺席，\n资源缺席须与之可区分：元信息缺席恒 410。",
-        "operationId": "file_meta_files__kb_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "kb_id",
-            "required": true,
-            "schema": {
-              "title": "Kb Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "File Meta",
-        "tags": [
-          "知识库"
-        ]
-      }
-    },
-    "/files/{kb_id}/promote": {
-      "post": {
-        "description": "POST /files/{kb_id}/promote：临时资料转长期不直接\n迁移——本路由只**登记提案**（kernel 确认流 ConfirmFlow.propose）并\n返回 proposal_id；确认（interactive_action 按钮 value 携 proposal_id）\n到达后由确认流执行落账（KB scope 迁移 permanent）。确认前 KB 零迁移。\n高危动作的失败方向：确认流缺席 = 503（不默认放行）；仅会话临时件可\n转长期（永久件 400）；资料缺席 410（元信息路由同款语义）。\n\n提案登记后经确认流观察缝向发起的会话推 confirm_request 帧（桌面端\n确认卡：id=proposal_id、question、options），用户确认/拒绝以\nPOST /chat {interactive_action} 回传；/files 族其余端点已标记废弃，\n本端点仍是会话临时件转长期的唯一业务入口。",
-        "operationId": "promote_file_files__kb_id__promote_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "kb_id",
-            "required": true,
-            "schema": {
-              "title": "Kb Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "anyOf": [
-                  {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Payload"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Promote File",
-        "tags": [
-          "知识库"
-        ]
-      }
-    },
     "/healthz": {
       "get": {
         "description": "GET /healthz：进程存活探针（容器/落地探针专用）。\n\n刻意保持轻量——只看 HTTP 服务能否应答，不查 PostgreSQL、不调模型、\n不读配置，避免把存储抖动或模型渠道故障误判成「进程已死」。不要求\ntoken（token 是远程访问控制，探针只在本机/容器内部发起），但仅回环\n客户端可达：非回环请求由认证中间件统一回 404（不宣告该路径存在）。\n响应体只有 status 一个键，不携带版本或依赖细节。",
@@ -6399,7 +6041,7 @@
     },
     "/knowledge/files": {
       "get": {
-        "description": "GET /knowledge/files：资料列表（主路径，游标分页）。\n\n`?library_id=` 精确过滤某个逻辑库（缺省 = 全部可展示库）；内置日记库\n不出现在列表里（查询层过滤，不靠前端）。`?q=` 在服务端按文件名模糊\n搜索、`?status=` 精确过滤状态，两者与分页同时生效，`total` 与\n`total_bytes` 始终是过滤后的全量口径（不是当前页）。翻页用响应里的\n`next_cursor` 原样回传，直到其为 `null`；游标不透明、非法游标按第一页\n降级。`limit` 缺省 50，收口到 1..200。契约见 docs/design/knowledge-api.md §2.1。",
+        "description": "GET /knowledge/files：资料列表（唯一主路径，游标分页）。\n\n`?library_id=` 精确过滤某个逻辑库（缺省 = 全部普通资料，内置日记库与\n图库不出现）；传了才按库查（`library_id=diary` 可只读查看日记索引，\n`library_id=gallery` 可查看图库条目文档）。`?q=` 在服务端按文件名模糊\n搜索、`?status=` 精确过滤状态，两者与分页同时生效，`total` 与\n`total_bytes` 始终是过滤后的全量口径（不是当前页）。翻页用响应里的\n`next_cursor` 原样回传，直到其为 `null`；游标不透明、非法游标按第一页\n降级。`limit` 缺省 50，收口到 1..200。契约见 docs/design/knowledge-api.md §2.1。",
         "operationId": "knowledge_files_list_knowledge_files_get",
         "parameters": [
           {
@@ -6737,6 +6379,82 @@
         ]
       }
     },
+    "/knowledge/files/{doc_id}/promote": {
+      "post": {
+        "description": "POST /knowledge/files/{doc_id}/promote：会话临时件转长期（只登记提案）。\n\n临时资料转长期不直接迁移——本路由只登记提案（kernel 确认流\nConfirmFlow.propose）并返回 proposal_id；确认（interactive_action 按钮\nvalue 携 proposal_id）到达后由确认流执行落账（KB scope 迁移 permanent）。\n确认前 KB 零迁移。高危动作的失败方向：确认流缺席 = 503（不默认放行）；\n仅会话临时件可转长期（永久件 400）；资料缺席 410。",
+        "operationId": "knowledge_file_promote_knowledge_files__doc_id__promote_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "资源不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Knowledge File Promote",
+        "tags": [
+          "知识库"
+        ]
+      }
+    },
     "/knowledge/libraries": {
       "get": {
         "description": "逻辑知识库清单与逐库生效方案。\n\nA9a 起：注入了库实体面时改读 `LibraryService`（响应**只增键**：\n`name/description/type/type_label/builtin/source_kind/status/created_at/\nupdated_at/revision`，`retrieval`/`generation`/`ai_access` 与\n`default_library_id`/`count` 逐字不变；`?include=index` 才附带 `index`\n——避免每次列表都做逐库聚合查询）。库实体面缺席时沿用配置装载（旧行为）。",
@@ -6893,7 +6611,7 @@
     },
     "/knowledge/libraries/{library_id}": {
       "delete": {
-        "description": "DELETE：软删除（`status='archived'`，文档与原件保留，可恢复）。",
+        "description": "DELETE：硬删除（文档/切片/向量/原件一起清理，不可恢复；需 confirm）。",
         "operationId": "library_delete_knowledge_libraries__library_id__delete",
         "parameters": [
           {
@@ -7495,389 +7213,6 @@
           }
         ],
         "summary": "Library Album Update",
-        "tags": [
-          "知识库"
-        ]
-      }
-    },
-    "/knowledge/libraries/{library_id}/files": {
-      "get": {
-        "description": "GET 按库资料分页（``?limit&cursor&status&q``）。",
-        "operationId": "library_files_list_knowledge_libraries__library_id__files_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "library_id",
-            "required": true,
-            "schema": {
-              "title": "Library Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "cursor",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Cursor"
-            }
-          },
-          {
-            "in": "query",
-            "name": "status",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Status"
-            }
-          },
-          {
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Q"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Library Files List",
-        "tags": [
-          "知识库"
-        ]
-      },
-      "post": {
-        "description": "POST 向某个文本/混合库上传资料（图库请走 /images 或 /items）。",
-        "operationId": "library_files_upload_knowledge_libraries__library_id__files_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "library_id",
-            "required": true,
-            "schema": {
-              "title": "Library Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_library_files_upload_knowledge_libraries__library_id__files_post"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Library Files Upload",
-        "tags": [
-          "知识库"
-        ]
-      }
-    },
-    "/knowledge/libraries/{library_id}/files/{doc_id}": {
-      "delete": {
-        "operationId": "library_file_delete_knowledge_libraries__library_id__files__doc_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "library_id",
-            "required": true,
-            "schema": {
-              "title": "Library Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "doc_id",
-            "required": true,
-            "schema": {
-              "title": "Doc Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Library File Delete",
-        "tags": [
-          "知识库"
-        ]
-      },
-      "get": {
-        "operationId": "library_file_detail_knowledge_libraries__library_id__files__doc_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "library_id",
-            "required": true,
-            "schema": {
-              "title": "Library Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "doc_id",
-            "required": true,
-            "schema": {
-              "title": "Doc Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Library File Detail",
         "tags": [
           "知识库"
         ]
@@ -8910,7 +8245,7 @@
     },
     "/knowledge/libraries/{library_id}/restore": {
       "post": {
-        "description": "POST restore：把软删除的库恢复为 active（不自动恢复 AI 访问）。",
+        "description": "POST restore：删库不可恢复（产品决定），固定 410。",
         "operationId": "library_restore_knowledge_libraries__library_id__restore_post",
         "parameters": [
           {

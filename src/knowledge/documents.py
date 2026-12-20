@@ -179,6 +179,11 @@ class PGKnowledgeStore:
                 name, raw, digest, ext, content_type, "unsupported_media",
                 UNSUPPORTED_MEDIA_MESSAGE, library_id=library,
             )
+        if self._library_tombstoned(library):
+            return self._invalid(
+                name, digest, f"知识库已删除，不能继续写入：{library}",
+                kind="library_not_found", library_id=library,
+            )
 
         existing = self._existing_for_ingest(digest, library)
         if existing is not None and existing.get("error_kind"):
@@ -472,16 +477,24 @@ class PGKnowledgeStore:
     def _filters(self, *, library_id: str | None, include_diary: bool,
                  status: str | None = None,
                  query: str | None = None) -> tuple[list[str], list]:
-        """列表与计数共用的过滤条件（单一口径，避免两套 WHERE 漂移）。"""
-        clauses = ["d.mode = 'document'", "d.status <> 'deleted'"]
+        """列表与计数共用的过滤条件（单一口径，避免两套 WHERE 漂移）。
+
+        缺省（不传 ``library_id``）只列「普通资料」：内置日记库与图库都不出现。
+        显式传 ``library_id`` 才按库查——这是「各自独立、统一归入知识库体系」的
+        入口语义；日记仍只读、图库仍以图库条目接口写入。
+        墓碑身份（已删除 doc_id）在读面也排除：坏数据/旧备份恢复后的兜底。
+        """
+        clauses = ["d.mode = 'document'", "d.status <> 'deleted'",
+                   "NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t "
+                   "WHERE t.doc_id = d.doc_id)"]
         params: list = []
-        if not include_diary:
-            clauses.append("d.library_id <> %s")
-            params.append(DIARY_LIBRARY_ID)
         if library_id:
             clauses.append("d.library_id = %s")
             params.append(str(library_id))
         else:
+            if not include_diary:
+                clauses.append("d.library_id <> %s")
+                params.append(DIARY_LIBRARY_ID)
             # 图库条目（modality='image'）不进普通资料列表：图库有自己的条目端点，
             # 与日记「只在日记页操作」同一规则（显式 ?library_id=gallery 才能列出）。
             clauses.append("d.library_id <> 'gallery'")
@@ -559,6 +572,15 @@ class PGKnowledgeStore:
             documents.append(item)
         return documents
 
+    def _library_tombstoned(self, library_id: str) -> bool:
+        """库是否已被硬删除（删库后任何自动/显式写入都不得复活）。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
+                (str(library_id),),
+            ).fetchone()
+        return row is not None
+
     def get(self, doc_id: str) -> dict | None:
         with self._connect() as conn:
             row = conn.execute(
@@ -573,6 +595,8 @@ class PGKnowledgeStore:
                     WHERE doc_id = d.doc_id ORDER BY version DESC LIMIT 1
                 ) v ON true
                 WHERE d.doc_id = %s
+                  AND NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t
+                                  WHERE t.doc_id = d.doc_id)
                 """,
                 (doc_id,),
             ).fetchone()
@@ -619,6 +643,8 @@ class PGKnowledgeStore:
                     WHERE v.doc_id = c.doc_id
                 ) latest ON latest.version = c.version
                 WHERE d.status = 'ready' AND d.scope = 'permanent'
+                  AND NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t
+                                  WHERE t.doc_id = d.doc_id)
                 ORDER BY c.doc_id, c.version, c.seq
                 """
             ).fetchall()
@@ -650,7 +676,9 @@ class PGKnowledgeStore:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT DISTINCT library_id FROM knowledge_documents "
-                "WHERE status = 'ready' AND scope = 'permanent'"
+                "WHERE status = 'ready' AND scope = 'permanent' "
+                "AND NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t "
+                "                WHERE t.doc_id = knowledge_documents.doc_id)"
             ).fetchall()
         return sorted({str(row[0] or DEFAULT_LIBRARY_ID) for row in rows})
 
@@ -678,7 +706,9 @@ class PGKnowledgeStore:
             doc_row = conn.execute(
                 "SELECT doc_id, filename, library_id, scope, status "
                 "FROM knowledge_documents "
-                "WHERE doc_id = %s AND status = 'ready' AND scope = 'permanent'",
+                "WHERE doc_id = %s AND status = 'ready' AND scope = 'permanent' "
+                "AND NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t "
+                "                WHERE t.doc_id = knowledge_documents.doc_id)",
                 (doc_id,),
             ).fetchone()
             if doc_row is None:
@@ -731,21 +761,42 @@ class PGKnowledgeStore:
 
     # ------------------------------------------------------------------ 删除
 
+    def tombstone_stats(self) -> dict:
+        """删除墓碑统计（备份/恢复对账用）：文档墓碑、库墓碑、复活嫌疑数。
+
+        ``resurrected`` = 同时存在删除墓碑与 ready 文档行的 doc_id 数；正常应为 0，
+        大于 0 说明读面之外有旧路径/旧备份把已删内容写回来了，恢复对账应失败。
+        """
+        with self._connect() as conn:
+            documents = conn.execute(
+                "SELECT count(*) FROM knowledge_document_tombstones").fetchone()[0]
+            libraries = conn.execute(
+                "SELECT count(*) FROM knowledge_library_tombstones").fetchone()[0]
+            resurrected = conn.execute(
+                "SELECT count(*) FROM knowledge_documents d "
+                "JOIN knowledge_document_tombstones t ON t.doc_id = d.doc_id"
+            ).fetchone()[0]
+        return {
+            "documents": int(documents or 0),
+            "libraries": int(libraries or 0),
+            "resurrected": int(resurrected or 0),
+        }
+
     def delete(self, doc_id: str) -> bool:
-        """删除文档（级联版本/chunk）与其在所有向量空间的向量，并尽力把原件移入资产 trash。
+        """硬删除文档：写墓碑 + 级联版本/chunk/向量 + 原件物理清理。
 
-        knowledge_chunk_vectors 没有指向 knowledge_documents/knowledge_chunks 的外键
-        （见 migrations/005_pgvector.sql），文档删除不会级联清理向量；必须在同一
-        事务内显式删除，否则会在每个向量空间（含已归档的空间）留下冒充当前内容的
-        孤儿向量。
+        删除是不可恢复的用户动作（产品决定）：墓碑与行删除同一事务提交，之后
+        自动重建/同步/旧备份恢复对账都不得再把该 ``doc_id`` 当作 ready 文档；
+        用户显式重新上传同一内容时由上传路径清墓碑（显式动作允许重建）。
 
-        内置只读库（日记）的文档不在此删除：抛出 ``ReadOnlyLibraryError``（路由层
-        403）。日记索引的权威是原文，资料面删掉索引只会被夜间对账重建，因此这条
-        路径必须关闭（见 docs/design/knowledge-api.md §4）。
+        原件按引用计数处理：仍被其他文档/会话事件引用则保留；否则调用
+        ``AssetStore.purge`` 物理删除（活动文件与 trash 副本），释放磁盘空间。
+        内置只读库（日记）仍拒绝删除：日记索引的权威是原文，删索引会被对账重建。
         """
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT asset_id, library_id FROM knowledge_documents WHERE doc_id = %s",
+                "SELECT asset_id, library_id, sha256, scope FROM knowledge_documents "
+                "WHERE doc_id = %s",
                 (doc_id,),
             ).fetchone()
             if row is None:
@@ -755,18 +806,34 @@ class PGKnowledgeStore:
                     f"内置库 {row[1]} 在资料面只读（日记条目由日记页管理）：{doc_id}"
                 )
             with conn.transaction():
+                self._writes.insert_document_tombstones(conn, [{
+                    "doc_id": doc_id,
+                    "library_id": str(row[1] or DEFAULT_LIBRARY_ID),
+                    "sha256": row[2],
+                    "scope": row[3],
+                    "reason": "document_deleted",
+                }])
                 self._writes.delete_documents(conn, [doc_id])
         asset_id = row[0]
-        if asset_id and self.asset_store is not None:
-            try:
-                # 同一原件可被多个逻辑库的同内容文档共享：仍被引用则不删
-                if self._asset_referenced(asset_id):
-                    logger.info("知识原件仍被其他文档引用，保留：{}", asset_id)
-                else:
-                    self.asset_store.delete(asset_id)
-            except Exception as exc:  # noqa: BLE001 — DB 已失效语料，原件清理留日志
-                logger.warning("知识原件删除失败（{}）：{}", exc.__class__.__name__, asset_id)
+        self._purge_asset(asset_id)
         return True
+
+    def _purge_asset(self, asset_id: str | None) -> None:
+        """删除不再被引用的原件（物理删除；失败只留日志，不反转已提交的删除）。"""
+        if not asset_id or self.asset_store is None:
+            return
+        try:
+            # 同一原件可被多个逻辑库的同内容文档/会话事件共享：仍被引用则保留。
+            if self._asset_referenced(asset_id):
+                logger.info("知识原件仍被其他文档或事件引用，保留：{}", asset_id)
+                return
+            purge = getattr(self.asset_store, "purge", None)
+            if callable(purge):
+                purge(asset_id)
+            else:  # 旧资产存储只有 delete（移入 trash），保持兼容
+                self.asset_store.delete(asset_id)
+        except Exception as exc:  # noqa: BLE001 — DB 已失效语料，原件清理留日志
+            logger.warning("知识原件删除失败（{}）：{}", exc.__class__.__name__, asset_id)
 
     def asset_referenced(self, asset_id: str) -> bool:
         """原件是否仍被知识文档或对话事件引用（图库清空/回收前判定）。"""

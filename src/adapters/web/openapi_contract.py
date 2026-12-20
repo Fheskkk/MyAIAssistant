@@ -49,9 +49,10 @@ API_DESCRIPTION = """\
 `WWW-Authenticate: Bearer`。
 
 ## 分组
-接口按域标签分组；`/files` 族为已标记 `deprecated` 的兼容面，
-`/knowledge/*` 是知识域权威面。状态码约定：语法/类型错误 422，语义/业务
-规则错误 400，业务冲突 409，组件未装配 503。
+接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除/
+转长期都在 `/knowledge/files*`）。旧 `/files*` 已不在 OpenAPI 中，请求会得到
+410 `endpoint_gone`。状态码约定：语法/类型错误 422，语义/业务规则错误 400，
+业务冲突 409，组件未装配 503。
 """
 
 BEARER_SCHEME = "bearerAuth"
@@ -76,7 +77,6 @@ TAG_DEFINITIONS: tuple[tuple[str, str], ...] = (
 # 路径首段 → 标签（按顺序匹配，长前缀先匹配）。
 _TAG_PREFIXES: tuple[tuple[str, str], ...] = (
     ("/knowledge", "知识库"),
-    ("/files", "知识库"),
     ("/history", "历史"),
     ("/sessions", "历史"),
     ("/chat", "对话"),

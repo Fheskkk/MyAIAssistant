@@ -628,7 +628,7 @@ state       = empty | ready | partial | indexing | error
 | 删单个文档 | 删 `knowledge_documents`（级联版本/chunk）→ 删所有空间的该 doc 向量 → 原件按引用计数移入 `assets/trash` → `knowledge_document_removed` 事件 |
 | 删除自建库 | 需 `?confirm=<library_id>`；先删文档（同上）→ 删库行 → `knowledge_library_deleted` 事件；不删内置库 |
 | 清空图库 | 只删条目与引用，原件按引用计数处理（仍被对话引用则保留） |
-| 归档库 | `status='archived'`：不再检索、仍可查看/导出；可恢复 |
+| 删除库 | 硬删除：文档/切片/向量/库行与不再被引用的原件一起清理；写库/文档墓碑，不可恢复（历史 `archived` 行仅为旧数据兼容） |
 
 ---
 
@@ -687,8 +687,8 @@ state       = empty | ready | partial | indexing | error
 | `POST /knowledge/libraries` | `{name, description?, type, embedding_space_id?}` | 201 `Library` | 400 `invalid_name` / `invalid_type` / `invalid_description`；409 `library_exists`；409 `embedding_space_incompatible`；503 `catalog_unavailable` |
 | `GET /knowledge/libraries/{id}` | — | `Library` | 404 `library_not_found`；503 |
 | `PATCH /knowledge/libraries/{id}` | `{name?,description?,type?,embedding_space_id?,retrieval?,generation?,expected_revision?}` | `Library` | 400 `invalid_*`；403 `library_builtin_protected`（改 `type`/`source_kind`）；404；409 `library_revision_conflict`（带 `current_revision`）；409 `library_type_change_requires_rebuild`；409 `embedding_space_incompatible`；503 |
-| `DELETE /knowledge/libraries/{id}` | `?confirm=<id>&mode=purge|archive` | 200 `{deleted, mode, documents_removed}` / 202 `{job_id}` | 400 `confirm_required`；403 `library_builtin_protected`；404；409 `library_has_documents`（未带 confirm）；503 |
-| `POST /knowledge/libraries/{id}/restore` | — | `Library`（`status=active`） | 404；409 `library_not_archived` |
+| `DELETE /knowledge/libraries/{id}` | `?confirm=<id>` | 200 `{deleted, mode:"hard", library_id, documents_removed, assets_removed, restorable:false}` | 400 `confirm_required`；403 `library_builtin_protected`；404；409 `index_job_running`；503 |
+| `POST /knowledge/libraries/{id}/restore` | — | 410 `endpoint_gone`（不可恢复） | 410 |
 
 > 兼容：`GET /knowledge/libraries` 的响应保留现有键（`retrieval`/`generation`/`ai_access`/`default_library_id`），新增字段为**加法**，旧前端不破。
 

@@ -43,6 +43,9 @@ const PAGE_SIZE = 50
 const DOC_SIZE = 1024
 let serverDocs: FakeDoc[] = []
 let requests: string[] = []
+let deleteCalls: string[] = []
+/** 下一次删资料的服务端答复；null = 正常硬删除成功。 */
+let deleteOutcome: { status: number; code: string; detail: string } | null = null
 
 function makeDoc(index: number, library = 'default'): FakeDoc {
   const prefix = library === 'proj' ? '项目' : '默认'
@@ -65,9 +68,24 @@ function seedDocs(): void {
   serverDocs[1].filename = '坏文件.md'
 }
 
-/** 假服务端：只实现本页用到的三个端点 + 键集游标（stub 用下标当游标）。 */
-async function fakeApi(_method: string, path: string): Promise<unknown> {
+function fakeError(status: number, code: string, detail: string): Error {
+  // 与真实 ApiError 同形：界面按 status/code 分类，不解析中文
+  return Object.assign(new Error(detail), { status, code, detail })
+}
+
+/** 假服务端：只实现本页用到的端点 + 键集游标（stub 用下标当游标）。 */
+async function fakeApi(method: string, path: string): Promise<unknown> {
   requests.push(path)
+  if (method === 'DELETE' && path.startsWith('knowledge/files/')) {
+    deleteCalls.push(path)
+    if (deleteOutcome) {
+      throw fakeError(deleteOutcome.status, deleteOutcome.code, deleteOutcome.detail)
+    }
+    const docId = decodeURIComponent(path.slice('knowledge/files/'.length))
+    // 硬删除：文档/切片/向量与原件一起消失，total / total_bytes 随之减少
+    serverDocs = serverDocs.filter((doc) => doc.doc_id !== docId)
+    return { deleted: true, status: 'ok' }
+  }
   if (path.startsWith('recall/status')) return RECALL
   if (path.startsWith('knowledge/libraries')) return LIBRARIES
   if (!path.startsWith('knowledge/files')) throw new Error(`unexpected path ${path}`)
@@ -75,7 +93,9 @@ async function fakeApi(_method: string, path: string): Promise<unknown> {
   const params = new URLSearchParams(path.includes('?') ? path.slice(path.indexOf('?') + 1) : '')
   let rows = serverDocs.slice()
   const libraryId = params.get('library_id')
+  // 与服务端一致：不传 library_id 时默认排除日记与图库
   if (libraryId) rows = rows.filter((doc) => doc.library_id === libraryId)
+  else rows = rows.filter((doc) => doc.library_id !== 'diary' && doc.library_id !== 'gallery')
   const status = params.get('status')
   if (status) rows = rows.filter((doc) => doc.status === status)
   const limit = Number(params.get('limit') || String(PAGE_SIZE))
@@ -118,10 +138,28 @@ function moreButton(host: HTMLElement): HTMLElement | null {
   return host.querySelector('[data-testid="memory-files-more"]')
 }
 
+function deleteButtons(host: HTMLElement): HTMLElement[] {
+  return [...host.querySelectorAll('[data-testid="memory-file-delete"]')] as HTMLElement[]
+}
+
+function confirmBox(host: HTMLElement): HTMLElement | null {
+  return host.querySelector('[data-testid="memory-delete-confirm"]')
+}
+
+async function deleteThenConfirm(host: HTMLElement): Promise<void> {
+  deleteButtons(host)[0]?.click()
+  await flush()
+  ;(host.querySelector('[data-testid="memory-delete-confirm-yes"]') as HTMLElement | null)
+    ?.click()
+  await flush()
+}
+
 beforeEach(() => {
   document.body.innerHTML = ''
   seedDocs()
   requests = []
+  deleteCalls = []
+  deleteOutcome = null
   api.apiRequest.mockReset()
   api.apiRequest.mockImplementation(fakeApi)
 })
@@ -303,5 +341,188 @@ describe('MemoryView 图库/日记入口与失败降级', () => {
     expect(host.querySelector('[data-testid="memory-files-count"]')?.textContent)
       .toContain('共 1 条')
     expect(moreButton(host)).toBeNull()
+  })
+})
+
+describe('MemoryView 删除资料（硬删除、不可恢复）', () => {
+  it('默认列表不传 library_id（日记/图库由服务端排除），删除走唯一入口', async () => {
+    const host = mount()
+    await flush()
+
+    const firstPage = fileRequests().filter((path) => path.includes('limit=50'))
+    expect(firstPage.length).toBeGreaterThan(0)
+    for (const path of firstPage) expect(path).not.toContain('library_id=')
+
+    await deleteThenConfirm(host)
+
+    expect(deleteCalls).toHaveLength(1)
+    expect(deleteCalls[0]).toBe('knowledge/files/default-001')
+    // 旧入口（/files*、库级 files、库恢复）一律不调用
+    for (const path of deleteCalls) {
+      expect(path).not.toMatch(/^files\//)
+      expect(path).not.toContain('/restore')
+      expect(path).not.toContain('libraries/')
+    }
+  })
+
+  it('删除前二次确认：文案写明不可恢复、会删除原件并释放空间；取消不发请求', async () => {
+    const host = mount()
+    await flush()
+
+    deleteButtons(host)[0].click()
+    await flush()
+
+    const box = confirmBox(host)
+    expect(box).not.toBeNull()
+    expect(box?.textContent).toContain('不可恢复')
+    expect(box?.textContent).toContain('删除原件')
+    expect(box?.textContent).toContain('释放空间')
+    expect(deleteCalls).toHaveLength(0)
+    expect(fileNames(host)).toHaveLength(PAGE_SIZE)
+
+    ;(host.querySelector('[data-testid="memory-delete-cancel"]') as HTMLElement).click()
+    await flush()
+
+    expect(confirmBox(host)).toBeNull()
+    expect(deleteCalls).toHaveLength(0)
+    expect(fileNames(host)).toHaveLength(PAGE_SIZE)
+  })
+
+  it('200：本地立即移除该条，success 提示，并按服务端刷新 total / total_bytes', async () => {
+    const host = mount()
+    await flush()
+    const removed = fileNames(host)[0]
+    expect(host.querySelector('[data-testid="memory-files-count"]')?.textContent)
+      .toContain('共 120 条')
+    expect(host.querySelector('[data-testid="memory-stat-storage"]')?.textContent)
+      .toContain('120.0 KB')
+
+    await deleteThenConfirm(host)
+
+    expect(confirmBox(host)).toBeNull()
+    expect(fileNames(host)).not.toContain(removed)
+    expect(fileNames(host)).toHaveLength(PAGE_SIZE - 1)
+    expect(host.querySelector('[data-testid="memory-delete-notice"]')?.textContent)
+      .toContain('不可恢复')
+    expect(host.querySelector('[data-testid="memory-files-count"]')?.textContent)
+      .toContain('共 119 条')
+    expect(host.querySelector('[data-testid="memory-stat-storage"]')?.textContent)
+      .toContain('119.0 KB')
+    // 删除后仍以服务端 limit=1 的全量口径复核，不靠本地累加
+    expect(fileRequests().filter((path) => path.includes('limit=1')).length)
+      .toBeGreaterThanOrEqual(4)
+  })
+
+  it('404：视为已删除，从本地列表移除并提示，不报错误', async () => {
+    deleteOutcome = { status: 404, code: 'not_found', detail: '资料不存在' }
+    const host = mount()
+    await flush()
+    const removed = fileNames(host)[0]
+
+    await deleteThenConfirm(host)
+
+    expect(deleteCalls).toHaveLength(1)
+    expect(fileNames(host)).not.toContain(removed)
+    expect(host.querySelector('[data-testid="memory-delete-notice"]')?.textContent)
+      .toContain('已不存在')
+    expect(host.querySelector('[data-testid="memory-delete-issue"]')).toBeNull()
+  })
+
+  it('403 library_readonly：条目保留、提示只读，且不给重试', async () => {
+    deleteOutcome = { status: 403, code: 'library_readonly', detail: '日记库只读' }
+    const host = mount()
+    await flush()
+
+    await deleteThenConfirm(host)
+
+    expect(deleteCalls).toHaveLength(1)
+    expect(fileNames(host)).toHaveLength(PAGE_SIZE)
+    expect(host.querySelector('[data-testid="memory-delete-issue"]')?.textContent)
+      .toContain('只读')
+    expect(host.querySelector('[data-testid="memory-delete-retry"]')).toBeNull()
+    expect(host.querySelector('[data-testid="memory-delete-notice"]')).toBeNull()
+  })
+
+  it('503 pg_failed：条目保留可重试，重试成功后移除', async () => {
+    deleteOutcome = { status: 503, code: 'pg_failed', detail: '数据库暂时不可用' }
+    const host = mount()
+    await flush()
+    const removed = fileNames(host)[0]
+
+    await deleteThenConfirm(host)
+
+    expect(fileNames(host)).toContain(removed)
+    expect(host.querySelector('[data-testid="memory-delete-issue"]')?.textContent)
+      .toContain('稍后重试')
+    const retry = host.querySelector('[data-testid="memory-delete-retry"]') as HTMLElement | null
+    expect(retry).not.toBeNull()
+
+    deleteOutcome = null
+    retry?.click()
+    await flush()
+
+    expect(deleteCalls).toHaveLength(2)
+    expect(fileNames(host)).not.toContain(removed)
+    expect(host.querySelector('[data-testid="memory-delete-issue"]')).toBeNull()
+    expect(host.querySelector('[data-testid="memory-delete-notice"]')?.textContent)
+      .toContain('不可恢复')
+  })
+
+  it('日记资料只读：不给删除入口，只显示只读标记', async () => {
+    api.apiRequest.mockImplementation(async (_method: string, path: string) => {
+      if (path.startsWith('recall/status')) return RECALL
+      if (path.startsWith('knowledge/libraries')) return LIBRARIES
+      if (path.startsWith('knowledge/files')) {
+        return {
+          documents: [
+            {
+              doc_id: 'diary-1',
+              filename: '日记-2026-12-18.md',
+              library_id: 'diary',
+              size: 512,
+              status: 'ready',
+            },
+          ],
+          count: 1,
+          total: 1,
+          total_bytes: 512,
+          limit: PAGE_SIZE,
+          next_cursor: null,
+        }
+      }
+      throw new Error(`unexpected path ${path}`)
+    })
+    const host = mount()
+    await flush()
+
+    expect(fileNames(host)).toEqual(['日记-2026-12-18.md'])
+    expect(deleteButtons(host)).toHaveLength(0)
+    expect(host.querySelector('[data-testid="memory-file-readonly"]')?.textContent)
+      .toContain('只读')
+  })
+
+  it('410 endpoint_gone：列表提示升级且不给「重试」，不假装空列表', async () => {
+    api.apiRequest.mockImplementation(async (_method: string, path: string) => {
+      if (path.startsWith('recall/status')) return RECALL
+      if (path.startsWith('knowledge/libraries')) return LIBRARIES
+      if (path.startsWith('knowledge/files')) {
+        throw fakeError(410, 'endpoint_gone', '旧资料入口已下线')
+      }
+      throw new Error(`unexpected path ${path}`)
+    })
+    const host = mount()
+    await flush()
+
+    const block = host.querySelector('[data-testid="memory-files-unavailable"]')
+    expect(block).not.toBeNull()
+    expect(block?.textContent).toContain('410')
+    expect(block?.textContent).toContain('升级')
+    expect(block?.querySelector('button')).toBeNull()
+    // 顶部部分失败横幅同样不给「重试」，避免误导
+    const banner = host.querySelector('[data-testid="memory-partial-failure"]')
+    expect(banner?.textContent).toContain('410')
+    expect(banner?.querySelector('button')).toBeNull()
+    expect(host.querySelector('[data-testid="memory-file-item"]')).toBeNull()
+    expect(host.querySelector('[data-testid="memory-files-empty"]')).toBeNull()
   })
 })

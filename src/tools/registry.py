@@ -38,8 +38,10 @@ intention_id 进 tool_call 事件的方式：prepare 钩子机制——@tool 可
 from __future__ import annotations
 
 import contextvars
+import errno
 import inspect
 import json
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -214,7 +216,17 @@ def path_within_whitelist(path, roots: list[Path], base: Path | None = None) -> 
     """
     raw = Path(str(path)).expanduser()
     base = (base or Path.cwd()).resolve()
-    target = (raw if raw.is_absolute() else base / raw).resolve()
+    candidate = raw if raw.is_absolute() else base / raw
+    # Python 3.13 的 Path.resolve()/realpath(strict=False) 会把符号链接自环解析回
+    # 自身而不报错；显式用 strict 探测一次，ELOOP 统一拒绝（ENOENT 是正常的
+    # 不存在路径，继续按原逻辑解析）。3.11/3.12 此处也会抛 ELOOP，行为一致。
+    try:
+        os.path.realpath(candidate, strict=True)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            logger.warning("拒绝符号链接环：{}", candidate)
+            raise ToolRejected(_ACCESS_DENIED_TEXT) from None
+    target = candidate.resolve()
     for root in roots:
         if target == root or root in target.parents:
             return target

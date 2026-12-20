@@ -7,7 +7,8 @@
  * - `GET /knowledge/libraries?include=index` → 逐库索引计数（文档 / 片段 / 向量 /
  *   待补 / 失败），页面按「不含日记与图库」的口径汇总；
  * - `GET /knowledge/files?limit=1` → 知识资料原件占用（读过滤后全量 `total_bytes`，
- *   不遍历 documents 累加）；资料列表本身在 KnowledgeFilesTable 里分页加载；
+ *   不遍历 documents 累加）；不传 `library_id`，服务端默认已排除日记与图库，
+ *   页面不做本地过滤；资料列表本身在 KnowledgeFilesTable 里分页加载；
  * - `GET /knowledge/libraries/gallery/storage` → 图库占用（在架 + 最近删除）。
  *
  * 任一来源失败或字段缺席 = 对应数字卡显示「状态不可用」，并给出可重试的说明；
@@ -126,6 +127,7 @@ async function loadLibraries(): Promise<void> {
 async function loadFiles(): Promise<void> {
   try {
     // 只要全量口径：limit=1 拿 `total_bytes`，不再把 documents 全量拉回来累加。
+    // 不传 library_id = 服务端默认排除日记与图库；本页不做本地过滤。
     const body = await listKnowledgeFiles({ limit: 1 })
     knowledgeTotalBytes.value = numeric(body?.total_bytes)
     sources.value.files = knowledgeTotalBytes.value === null ? 'unavailable' : 'ready'

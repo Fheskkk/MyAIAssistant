@@ -132,21 +132,21 @@
 
 - **编号**：A2
 - **名称**：`/files` 与 `/knowledge/files` 统一，保留 `library_id/doc_id`；`file_search` 合并；记忆页资料列表按库过滤、隐藏日记；修“删了又回来”
-- **当前状态**：已完成（契约见 `docs/design/knowledge-api.md`：`/knowledge/files` 为主路径并支持 `?library_id=`，`/files` 保留为 deprecated 薄适配层并增量返回 `doc_id`/`library_id`；列表查询层排除内置日记库；日记库上传/删除 403；`file_search` 收敛为 `knowledge_search` 的 `scope=files`。图库、自建库、分页留 A9/P1+）
+- **当前状态**：已完成（2026-12-20 收口：`/knowledge/files*` 为唯一入口；旧 `/files*` 只保留 410 `endpoint_gone` 声明，不进 OpenAPI、不读知识面；`promote` 迁到 `/knowledge/files/{doc_id}/promote`；列表查询层默认排除日记/图库、显式 `library_id` 才按库返回；`file_search` 工具名下线，统一 `knowledge_search(scope="files")`；删资料/库写墓碑并硬删，重建/同步/备份恢复对账不得复活。图库条目、逐库 embedding 仍属 A9）
 - **优先级**：P0
 - **开始前依赖**：
   - A1 完成（单一写入管线）
   - OpenAPI/契约盘点完成：`/files` 系列在两端客户端的实际调用点已列全（桌面 `KnowledgeFilesCard` / 移动端为空）
 - **上游产物**：
-  - `docs/design/knowledge-api.md`：目标路由表（保留 `library_id/doc_id`，`scope` 降为查询参数）、错误码表、兼容窗口说明
+  - `docs/design/knowledge-api.md`：目标路由表（唯一入口、`library_id/doc_id` 身份、错误码、兼容/下线路径、删除墓碑语义）
   - 旧路由调用点清单（含“无调用方”的确认结论）
   - 记忆页信息架构草案：资料列表按库分组、内置库（default/日记/图库）显隐规则
 - **涉及文件与模块**：
-  - `src/adapters/web/__init__.py`（`/files` 系列、`/knowledge/files` 系列收敛；`/files` 保留为薄适配层并标记 deprecated）
-  - `src/knowledge/base.py`（collection/`kb_id` 概念退场或降级为 scope）
-  - `src/tools/builtin.py`（`file_search` 合并进 `knowledge_search` 的作用域参数；`read_file/list_files` 与 `knowledge_read` 的职责边界写进工具说明）
-  - `src/storage/pg_knowledge.py`（列表查询按 `library_id` 过滤）
-  - `frontend/src/views/MemoryView.vue`、`views/settings/KnowledgeFilesCard.vue`、`KnowledgeLibraryAccessCard.vue`、`api/client.ts`
+  - `src/adapters/web/routers/knowledge.py`（唯一资料入口；旧 `/files*` 410 声明）
+  - `src/knowledge/documents.py`、`writes.py`、`catalog/service.py`、`catalog/store.py`（墓碑、硬删除、原件清理）
+  - `src/tools/builtin.py`、`families.py`、`storage/extension.py`（`file_search` 下线）
+  - `src/storage/joint_backup.py`、`src/knowledge/backup_check.py`（墓碑备份与恢复对账）
+  - `frontend/src/views/MemoryView.vue`、`views/settings/KnowledgeFilesCard.vue`、`KnowledgeLibraryAccessCard.vue`、`api/client.ts`（下一轮按客户端清单改）
 - **完成后对后续任务的影响**：
   - **A6 的工具家族统一有一半在这一项完成**：合并后只剩一套知识检索工具，A6 只处理“主对话与任务执行体的白名单差异”。
   - **A9 图库可以直接作为内置库接入**，不需要再新增路由族；图库“不混进普通知识资料列表”与日记的显隐规则同一套机制。
@@ -155,7 +155,7 @@
 - **可以和哪些并行**：A7（命名与观测收口，端点前缀调整需与 A2 协商顺序，建议 A2 先定最终路径）。
 - **必须等哪些完成**：A0、A1。
 - **验收要点**：
-  1. 路由唯一性：同一能力只有一条主路径；`/files` 若保留，OpenAPI 中标记 deprecated 且行为等价（同一 `doc_id` 语义）。
+  1. 路由唯一性：同一能力只有一条主路径；旧 `/files*` 不提供业务实现，请求 410 且不在 OpenAPI。
   2. 记忆页资料列表**不出现**日记文档；日记只能从日记页操作；图库同理（A9 落地后复用同一规则）。
   3. 删除一致性：从任一列表删除 `doc_id` 后，检索、日记视图、索引状态一致；不存在“被补偿扫描重建”的路径（有单测覆盖）。
   4. 检索工具：`knowledge_search` 覆盖原 `file_search` 场景（同一份资料不再被两个工具重复命中），引用格式统一。

@@ -3001,6 +3001,8 @@ async def _amain() -> None:
             pg_library_ids=knowledge_store.permanent_library_ids,
             embedding_view=_embedding_view,  # 逐库 embedding 恒「跟随全局」
             reindex=knowledge_retriever.reindex,
+            asset_store=asset_store,  # 删库不可恢复：原件物理清理
+            asset_referenced=knowledge_store.asset_referenced,
         )
         logger.info("知识库实体初始化：{}", library_service.ensure_ready())
         gallery_service = GalleryService(

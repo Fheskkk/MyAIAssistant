@@ -23,7 +23,7 @@ import json
 from datetime import datetime
 
 from src.common.timeutil import SHANGHAI
-from src.tools.families import KNOWLEDGE_FAMILY_NAMES
+from src.tools.families import KNOWLEDGE_TOOL_NAMES
 
 # 自主上下文基础只读工具（接口契约硬编码冻结：全只读硬禁写——比确认流
 # 更硬的闸门，ConfirmFlow 接入自主上下文留）。基础集 + 知识家族（单一来源
@@ -36,13 +36,12 @@ AUTONOMOUS_BASE_TOOL_NAMES: frozenset[str] = frozenset({
     "intention_list",
 })
 
-# 任务执行体白名单 = 基础只读 + 知识家族（knowledge_search / knowledge_read 与
-# 兼容别名 file_search）。知识工具与主对话同源同形，差异只在「是否直调」：
-# 主对话直调（结果回传同一个模型续跑），本环按只读工具轮计预算。
-# file_search 为按需注册工具：未注册时调用走未知工具拒绝面，白名单声明不等于
-# 注册承诺。
+# 任务执行体白名单 = 基础只读 + 知识家族（knowledge_search / knowledge_read）。
+# 知识工具与主对话同源同形，差异只在「是否直调」：主对话直调（结果回传同一个
+# 模型续跑），本环按只读工具轮计预算。旧 file_search 已下线，大文件检索统一走
+# knowledge_search(scope="files")。
 AUTONOMOUS_TOOL_WHITELIST: frozenset[str] = (
-    AUTONOMOUS_BASE_TOOL_NAMES | KNOWLEDGE_FAMILY_NAMES
+    AUTONOMOUS_BASE_TOOL_NAMES | KNOWLEDGE_TOOL_NAMES
 )
 
 # 系统提示词模板（接口契约骨架，代码常量冻结不进配置）：title/instruction

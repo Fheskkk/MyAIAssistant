@@ -19,13 +19,25 @@ def verify_knowledge(dsn: str, schema: str, baseline: dict) -> dict:
     # 计数口径与 A1 前一致：恢复对账含内置日记库（资料面列表默认不列日记）。
     documents = store.list_documents(include_diary=True)
     golden = baseline.get("golden_query")
+    tombstones = store.tombstone_stats()
+    expected_tombstones = baseline.get("tombstones") or {}
     result = {
         "status": "ok",
         "documents": len(documents),
         "chunks": len(store.iter_chunks()),
         "golden_query": golden,
+        "tombstones": tombstones,
         "hits": [],
     }
+    # 删除墓碑属于恢复必须保留的事实：数量漂移或出现“墓碑 + ready 文档”的复活
+    # 迹象都判失败，避免备份恢复后重建索引把已删内容带回来。
+    if expected_tombstones:
+        if int(expected_tombstones.get("documents") or 0) != tombstones["documents"]:
+            result["status"] = "failed"
+        if int(expected_tombstones.get("libraries") or 0) != tombstones["libraries"]:
+            result["status"] = "failed"
+    if tombstones["resurrected"]:
+        result["status"] = "failed"
     if golden:
         hits = PgBM25Recaller(store).recall(str(golden.get("query") or ""), 5)
         doc_ids = [str((hit.get("metadata") or {}).get("doc_id") or "") for hit in hits]

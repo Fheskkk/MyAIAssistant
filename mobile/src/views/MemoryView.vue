@@ -9,21 +9,32 @@
  *
  * 分页口径（docs/design/knowledge-api.md §2.1.1）：
  * - 列表按 next_cursor 逐页累积，末页（next_cursor=null）停止；筛选交给服务端
- *   （library_id），不对已加载页本地过滤/统计；
+ *   （library_id / q / status），不对已加载页本地过滤/统计；
  * - 「共 N 条」读 total、「失败 N 件」读 status=failed 的 total、「存储占用」用
  *   ?limit=1 读 total_bytes，三者都是过滤后全库口径，不遍历已加载条目累加；
  * - 刷新或筛选变化一律回到第一页重新取，避免累积页里残留已删除条目。
  *
+ * 删除口径（同文档 §4，硬删除）：
+ * - 唯一入口 DELETE /knowledge/files/{doc_id}（无 confirm），删前二次确认并写明
+ *   「不可恢复、会删除原件并释放空间」；
+ * - 200 → 本地立即移除该 doc，并按服务端重算 total / total_bytes（失败则保留本地扣除）；
+ *   404 视为已删除，同样移除；403 library_readonly 不重试；503 pg_failed 保留条目可重试；
+ * - 日记库资料只读，不提供删除入口。
+ *
  * 任一来源失败或字段缺席 = 对应数字显示「状态不可用」，不用 0 冒充。
- * 手机端只读：建库、改设置、按库重建仍在电脑端；日记编辑也未在手机端提供。
+ * 手机端不建库、不改库设置、不做按库重建；知识库管理仍在电脑端。
  */
 import { computed, onMounted, ref } from 'vue'
 
 import { apiRequest } from '../api/client'
 import {
+  KNOWLEDGE_FAILURE_TEXT,
   KNOWLEDGE_PAGE_SIZE,
+  deleteKnowledgeFile,
+  knowledgeFailure,
   listKnowledgeFiles,
   type KnowledgeDocumentRow,
+  type KnowledgeFailure,
 } from '../api/knowledge'
 
 const emit = defineEmits<{
@@ -55,6 +66,8 @@ interface LibraryRow {
 }
 
 const EXCLUDED_LIBRARIES = ['diary', 'gallery']
+/** 日记库只读：服务端删资料会 403 library_readonly，资料面也不给删除入口。 */
+const READONLY_LIBRARIES = ['diary']
 const UNAVAILABLE = '状态不可用'
 
 const sources = ref<Record<'recall' | 'libraries' | 'files', SourceState>>({
@@ -74,6 +87,20 @@ const loadingMore = ref(false)
 const loadMoreFailed = ref(false)
 const refreshing = ref(false)
 const loadedOnce = ref(false)
+/** 列表失败分类：410 旧入口只提示升级，不给「重试」误导。 */
+const filesFailure = ref<KnowledgeFailure | null>(null)
+/** 待二次确认删除的条目（null = 无确认框）。 */
+const pendingDelete = ref<KnowledgeDocumentRow | null>(null)
+const deleting = ref(false)
+/** 删除成功/已不存在的即时提示。 */
+const deleteNotice = ref('')
+/** 删除失败：保留条目，按分类决定是否给「重试」。 */
+const deleteIssue = ref<{
+  doc: KnowledgeDocumentRow
+  kind: KnowledgeFailure
+  text: string
+  retryable: boolean
+} | null>(null)
 
 /** 列表请求代次：筛选变化/刷新会让旧请求的结果作废（防止乱序覆盖）。 */
 let filesRequestId = 0
@@ -156,12 +183,14 @@ async function loadFirstFilesPage(requestId: number): Promise<void> {
     filesTotal.value = page.total
     nextCursor.value = page.next_cursor
     loadMoreFailed.value = false
+    filesFailure.value = null
     sources.value.files = 'ready'
-  } catch {
+  } catch (error) {
     if (requestId !== filesRequestId) return
     documents.value = []
     filesTotal.value = null
     nextCursor.value = null
+    filesFailure.value = knowledgeFailure(error)
     sources.value.files = 'unavailable'
   }
 }
@@ -205,12 +234,15 @@ async function resetFiles(): Promise<void> {
   nextCursor.value = null
   loadingMore.value = false
   loadMoreFailed.value = false
+  filesFailure.value = null
   await Promise.all([loadFirstFilesPage(requestId), loadFilesSummary(requestId)])
 }
 
 async function refresh(): Promise<void> {
   if (refreshing.value) return
   refreshing.value = true
+  deleteIssue.value = null
+  deleteNotice.value = ''
   sources.value = { recall: 'loading', libraries: 'loading', files: 'loading' }
   await Promise.all([loadRecall(), loadLibraries(), resetFiles()])
   refreshing.value = false
@@ -279,7 +311,139 @@ const hasMore = computed(() => nextCursor.value !== null)
 function setLibraryFilter(libraryId: string): void {
   if (libraryFilter.value === libraryId) return
   libraryFilter.value = libraryId
+  deleteIssue.value = null
+  deleteNotice.value = ''
   void resetFiles()
+}
+
+/** 列表失败文案：410 旧入口直接说「升级」，其余提示可重试。 */
+const filesFailureText = computed(() => {
+  if (filesFailure.value === 'endpoint_gone') {
+    return KNOWLEDGE_FAILURE_TEXT.endpoint_gone
+  }
+  return '知识资料读取失败：请确认后端可达后重试。'
+})
+const filesRetryable = computed(() => filesFailure.value !== 'endpoint_gone')
+
+function docLabel(doc: KnowledgeDocumentRow): string {
+  return doc.filename || doc.doc_id
+}
+
+/** 日记等只读库的资料不提供删除入口（服务端也会 403 library_readonly）。 */
+function canDelete(doc: KnowledgeDocumentRow): boolean {
+  return !READONLY_LIBRARIES.includes(String(doc.library_id || 'default'))
+}
+
+/** 删除前二次确认：文案固定写明不可恢复与释放空间。 */
+function askDelete(doc: KnowledgeDocumentRow): void {
+  if (!canDelete(doc) || deleting.value) return
+  deleteIssue.value = null
+  deleteNotice.value = ''
+  pendingDelete.value = doc
+}
+
+function cancelDelete(): void {
+  if (deleting.value) return
+  pendingDelete.value = null
+}
+
+/**
+ * 本地移除 + 扣减计数：不等重新拉全量。
+ * 服务端随后以 limit=1 复核 total / total_bytes（失败则保留本地扣除，不复活条目）。
+ */
+function removeLocal(doc: KnowledgeDocumentRow): void {
+  const before = documents.value.length
+  documents.value = documents.value.filter((item) => item.doc_id !== doc.doc_id)
+  if (documents.value.length === before) return
+  if (filesTotal.value !== null && filesTotal.value > 0) filesTotal.value -= 1
+  const size = numeric(doc.size)
+  if (knowledgeBytes.value !== null && size !== null) {
+    knowledgeBytes.value = Math.max(0, knowledgeBytes.value - size)
+  }
+}
+
+/** 删除后按服务端重算：过滤后 total、全库 total_bytes、失败件数。 */
+async function syncCounters(): Promise<void> {
+  const requestId = filesRequestId
+  try {
+    const page = await listKnowledgeFiles({ ...filterQuery(), limit: 1 })
+    if (requestId !== filesRequestId) return
+    filesTotal.value = page.total
+    // total_bytes 是「全部资料」口径，只有无库筛选时才与当前视图一致
+    if (!libraryFilter.value) knowledgeBytes.value = page.total_bytes
+  } catch {
+    /* 保留本地扣除，不把已删除条目加回来 */
+  }
+  try {
+    const page = await listKnowledgeFiles({
+      ...filterQuery(),
+      status: 'failed',
+      limit: 1,
+    })
+    if (requestId !== filesRequestId) return
+    failedCount.value = page.total
+  } catch {
+    /* 失败件数保持原值 */
+  }
+}
+
+/**
+ * 执行硬删除：200 / 404 → 移除；403 只读 → 不重试；503 及其他 → 保留条目可重试。
+ * 其余（410 旧入口）提示升级，不给重试。
+ */
+async function performDelete(doc: KnowledgeDocumentRow): Promise<void> {
+  if (deleting.value) return
+  deleting.value = true
+  pendingDelete.value = null
+  deleteIssue.value = null
+  try {
+    await deleteKnowledgeFile(doc.doc_id)
+    removeLocal(doc)
+    deleteNotice.value = `已删除「${docLabel(doc)}」：原件与索引已清理，不可恢复。`
+    void syncCounters()
+  } catch (error) {
+    const kind = knowledgeFailure(error)
+    if (kind === 'not_found') {
+      removeLocal(doc)
+      deleteNotice.value = `「${docLabel(doc)}」已不存在，已从列表移除。`
+      void syncCounters()
+    } else if (kind === 'library_readonly' || kind === 'endpoint_gone') {
+      deleteIssue.value = {
+        doc,
+        kind,
+        text: KNOWLEDGE_FAILURE_TEXT[kind],
+        retryable: false,
+      }
+    } else {
+      deleteIssue.value = {
+        doc,
+        kind,
+        text: kind === 'pg_failed'
+          ? KNOWLEDGE_FAILURE_TEXT.pg_failed
+          : `${KNOWLEDGE_FAILURE_TEXT.unknown}（${docLabel(doc)}）`,
+        retryable: true,
+      }
+    }
+  } finally {
+    deleting.value = false
+  }
+}
+
+function confirmDelete(): void {
+  const doc = pendingDelete.value
+  if (!doc) return
+  void performDelete(doc)
+}
+
+/** 503 等可重试失败：条目仍在列表里，重试即再删一次（已确认过，不再二次确认）。 */
+function retryDelete(): void {
+  const issue = deleteIssue.value
+  if (!issue || !issue.retryable) return
+  void performDelete(issue.doc)
+}
+
+function dismissDeleteIssue(): void {
+  deleteIssue.value = null
 }
 
 /** 取下一页并追加；游标不前进或返回空页时按末页停止，避免死循环。 */
@@ -404,8 +568,16 @@ onMounted(() => {
         class="memory-banner"
         data-testid="memory-partial-failure"
       >
-        <span>部分数据暂时不可用：{{ failedSources.join('、') }}，对应数字已显示「状态不可用」。</span>
-        <button type="button" :disabled="refreshing" @click="refresh">重试</button>
+        <span v-if="filesFailure === 'endpoint_gone'">
+          知识资料接口已下线（410），请把服务端与安卓端升级到同一版本；其他数据照常显示。
+        </span>
+        <span v-else>部分数据暂时不可用：{{ failedSources.join('、') }}，对应数字已显示「状态不可用」。</span>
+        <button
+          v-if="filesFailure !== 'endpoint_gone'"
+          type="button"
+          :disabled="refreshing"
+          @click="refresh"
+        >重试</button>
       </div>
       <div
         v-else-if="allFailed"
@@ -461,8 +633,13 @@ onMounted(() => {
 
         <p v-if="sources.files === 'loading'" class="files-hint">正在读取知识资料…</p>
         <div v-else-if="sources.files === 'unavailable'" class="files-hint" data-testid="memory-files-unavailable">
-          知识资料读取失败：请确认后端可达后重试。
-          <button type="button" :disabled="refreshing" @click="refresh">重试</button>
+          {{ filesFailureText }}
+          <button
+            v-if="filesRetryable"
+            type="button"
+            :disabled="refreshing"
+            @click="refresh"
+          >重试</button>
         </div>
         <p v-else-if="!documents.length" class="files-hint" data-testid="memory-files-empty">
           {{ libraryFilter ? '这个知识库里还没有资料。' : '还没有知识资料；上传入口在电脑端。' }}
@@ -471,6 +648,29 @@ onMounted(() => {
           <p v-if="failedCount" class="files-warn" data-testid="memory-files-failed">
             有 {{ failedCount }} 件资料处理失败，已在状态列标出。
           </p>
+          <p v-if="deleteNotice" class="files-note" data-testid="memory-delete-notice">
+            {{ deleteNotice }}
+          </p>
+          <div
+            v-if="deleteIssue"
+            class="files-warn delete-issue"
+            data-testid="memory-delete-issue"
+          >
+            <span>{{ deleteIssue.text }}</span>
+            <button
+              v-if="deleteIssue.retryable"
+              type="button"
+              data-testid="memory-delete-retry"
+              :disabled="deleting"
+              @click="retryDelete"
+            >{{ deleting ? '删除中…' : '重试' }}</button>
+            <button
+              v-else
+              type="button"
+              data-testid="memory-delete-dismiss"
+              @click="dismissDeleteIssue"
+            >知道了</button>
+          </div>
           <ul class="file-list">
             <li
               v-for="doc in documents"
@@ -491,6 +691,19 @@ onMounted(() => {
               <span class="file-status" :class="statusClass(doc.status)">
                 {{ statusLabel(doc.status) }}
               </span>
+              <button
+                v-if="canDelete(doc)"
+                class="file-delete"
+                type="button"
+                data-testid="memory-file-delete"
+                :disabled="deleting"
+                @click="askDelete(doc)"
+              >删除</button>
+              <span
+                v-else
+                class="file-readonly"
+                data-testid="memory-file-readonly"
+              >只读</span>
             </li>
           </ul>
           <p v-if="loadMoreFailed" class="files-warn" data-testid="memory-files-more-failed">
@@ -509,9 +722,47 @@ onMounted(() => {
       </section>
 
       <p class="memory-note">
-        手机端只读：建库、修改库设置、上传资料与按库重建仍在电脑端。
+        手机端可删除资料（不可恢复），但不建库、不改库设置、不上传资料；这些仍在电脑端。
       </p>
     </main>
+
+    <!-- 删除资料二次确认：硬删除，文案写明不可恢复与释放空间 -->
+    <div
+      v-if="pendingDelete"
+      class="memory-dialog-backdrop"
+      data-no-swipe
+      @click.self="cancelDelete"
+    >
+      <div
+        class="memory-dialog"
+        role="alertdialog"
+        aria-label="删除知识资料"
+        data-testid="memory-delete-confirm"
+      >
+        <h3>删除这份资料？</h3>
+        <p class="dialog-target" data-testid="memory-delete-target">
+          {{ pendingDelete.filename || pendingDelete.doc_id }}
+        </p>
+        <p class="dialog-copy">
+          不可恢复：会删除原件、切片与向量并释放空间，列表与检索里都不会再出现。
+        </p>
+        <div class="dialog-actions">
+          <button
+            type="button"
+            data-testid="memory-delete-cancel"
+            :disabled="deleting"
+            @click="cancelDelete"
+          >取消</button>
+          <button
+            type="button"
+            class="danger"
+            data-testid="memory-delete-confirm-yes"
+            :disabled="deleting"
+            @click="confirmDelete"
+          >{{ deleting ? '删除中…' : '删除' }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -854,6 +1105,107 @@ onMounted(() => {
 .file-status.bad {
   border-color: rgba(240, 129, 150, 0.42);
   color: var(--danger);
+}
+
+.file-delete {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
+.file-delete:disabled {
+  opacity: 0.5;
+}
+
+.file-readonly {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 99px;
+  border: 1px dashed var(--border);
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+
+.files-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ok);
+}
+
+.delete-issue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.memory-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 76;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(18, 12, 24, 0.55);
+}
+
+.memory-dialog {
+  width: 100%;
+  padding: 16px 16px calc(16px + var(--safe-bottom));
+  border-radius: 16px 16px 0 0;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.memory-dialog h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.dialog-target {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: var(--accent-warm);
+}
+
+.dialog-copy {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
+.dialog-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.dialog-actions button {
+  flex: 1;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.dialog-actions button.danger {
+  border-color: rgba(240, 129, 150, 0.5);
+  color: var(--danger);
+  background: rgba(240, 129, 150, 0.10);
+}
+
+.dialog-actions button:disabled {
+  opacity: 0.5;
 }
 
 .files-more {
