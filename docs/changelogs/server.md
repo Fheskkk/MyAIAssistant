@@ -6,7 +6,7 @@
   * 唯一资料入口：`/knowledge/files*`（上传/列表/详情/删除）+ `POST /knowledge/files/{doc_id}/promote`（临时资料转长期，仍走确认流）。旧 `/files*` 四个路由只保留 410 `endpoint_gone` 声明；旧按库资料 `/knowledge/libraries/{id}/files*` 四个路由同样只保留 410（改用 `library_id` 查询参数）。两类旧路由都不读知识面、不写数据、不进 OpenAPI；下一个发布周期可删除声明变 404。
   * 身份统一：资料响应只用 `doc_id` + `library_id`；旧 `kb_id` 不再由资料入口返回（值相同）。列表保留 `limit/cursor/total/total_bytes/q/status`，游标键集分页与全量口径不变。
   * 内置库：`default`/`diary`/`gallery` 都是知识库。普通资料列表默认排除日记与图库；显式 `?library_id=` 才按库查；日记在资料面仍只读（上传/删除 403）。
-  * 删除语义：删资料写 `knowledge_document_tombstones` 后硬删文档/切片/向量，并按引用计数物理清理原件；删库写库/文档墓碑后硬删文档、向量、库行与不再被引用的原件，返回 `mode:"hard"`、`restorable:false`。`POST /knowledge/libraries/{id}/restore` 固定 410。
+  * 删除语义：删资料写 `knowledge_document_tombstones` 后硬删文档/切片/向量，并按引用计数物理清理原件；删库写库/文档墓碑后硬删文档、向量、库行与不再被引用的原件，返回 `mode:"hard"`、`restorable:false`。`POST /knowledge/libraries/{id}/restore` 固定 410 `endpoint_gone` 且不进 OpenAPI（恢复入口不存在）。
   * 不复活：自动集合写入（目录同步/重建）先查墓碑并跳过；列表/详情/检索/续读排除墓碑身份；备份包新增两张墓碑表，`verify_knowledge` 校验墓碑数量与“墓碑 + ready 文档”的复活嫌疑（必须为 0），否则恢复判失败。
   * 检索工具合并：`file_search` 工具名与按需激活槽下线，统一为 `knowledge_search(scope="files")`（可 `doc_id` 限定单文件）；`knowledge_search(scope="libraries")` 不变。
   * 迁移：`migrations/017_knowledge_tombstones.sql` 只新增两张表（文档墓碑、库墓碑），不改既有列，零回填。回退代码可保留两张表。

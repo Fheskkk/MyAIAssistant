@@ -122,7 +122,8 @@ asset_id, status, error, created_at, version, chunk_count, updated_at`。
 响应：`{deleted:true, mode:"hard", library_id, documents_removed, assets_removed,
 restorable:false}`。
 
-`POST /knowledge/libraries/{id}/restore` 固定 **410 `endpoint_gone`**：删库不可恢复。
+`POST /knowledge/libraries/{id}/restore` 固定 **410 `endpoint_gone`**（`include_in_schema=False`，
+不进 OpenAPI）：删库不可恢复。
 历史版本遗留的 `status='archived'` 库行不再提供恢复入口；它们不出现在默认清单，
 按后续清理项处理（见 §7）。
 
@@ -179,4 +180,4 @@ restorable:false}`。
 3. 删除日记文档 403；删除普通资料后列表/详情/检索同时消失。
 4. 删除写墓碑；自动集合写入与备份恢复对账都拒绝复活。
 5. `knowledge_search(scope="files")` 可用；`file_search` 工具名不存在。
-6. 删库硬删除并返回 `restorable:false`；restore 接口 410。
+6. 删库硬删除并返回 `restorable:false`；restore 接口 410 且不在 OpenAPI。

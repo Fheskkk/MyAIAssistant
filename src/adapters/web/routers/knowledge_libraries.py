@@ -119,9 +119,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             logger.warning("库删除失败（{}）：{!r}", library_id, exc)
             return error_response("catalog_unavailable", "库删除失败")
 
-    @app.post("/knowledge/libraries/{library_id}/restore")
+    @app.post("/knowledge/libraries/{library_id}/restore", include_in_schema=False)
     async def library_restore(library_id: str) -> JSONResponse:
-        """POST restore：删库不可恢复（产品决定），固定 410。"""
+        """POST restore（已下线，不进 OpenAPI）：删库不可恢复（产品决定），固定 410。"""
         return error_response(
             "endpoint_gone",
             f"知识库 {library_id} 删除后不可恢复；该接口已下线。",

@@ -702,6 +702,8 @@ def test_restore_library_route_is_gone(tmp_path):
     assert response.status_code == 410
     assert response.json()["error"] == "endpoint_gone"
     assert "不可恢复" in response.json()["detail"]
+    # 「恢复入口不存在」：旧路径只留 410 声明，不进 OpenAPI（客户端无从发现）。
+    assert "/knowledge/libraries/{library_id}/restore" not in client.app.openapi()["paths"]
 
 
 def test_upload_route_blocks_audio_video_with_explicit_reason(tmp_path):

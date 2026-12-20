@@ -55,7 +55,6 @@
 | GET | `/knowledge/libraries/{library_id}` | GET /knowledge/libraries/{id}：库详情（含 embedding 与 index）。 | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}` | PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）。 | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}` | DELETE：硬删除（文档/切片/向量/原件一起清理，不可恢复；需 confirm）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/restore` | POST restore：删库不可恢复（产品决定），固定 410。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index` | Library Index Status | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/index/rebuild` | POST rebuild：只重建该库（202 + 作业；后台线程执行，轮询作业端点）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index/jobs/{job_id}` | Library Index Job | 200, 401, 404, 422, 500 |
