@@ -402,13 +402,21 @@ class PgKnowledgeRetriever:
         pipeline = self._last_pipeline or self._default_pipeline
         status = pipeline.status()
         plan = self._last_plan or self.default_plan()
+        embedding_available = bool(
+            self._embedder is not None or self._vector_store_provider is not None)
         status.update(
             plan=plan.library_id,
             top_k=plan.retrieval.top_k,
             bm25=plan.retrieval.bm25,
             vector=plan.retrieval.vector,
             rerank_enabled=plan.retrieval.rerank,
+            # 首次安装缺向量模型：BM25 照常可用，向量腿显式标注不可用，
+            # 管理面据此显示「知识检索为关键词模式」而不是静默降级。
+            embedding_configured=embedding_available,
+            vector_search="ready" if embedding_available else "unavailable",
         )
+        if not embedding_available:
+            status["embedding_reason"] = "向量模型未配置（知识库检索降级为关键词）"
         return status
 
     @property

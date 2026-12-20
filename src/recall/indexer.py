@@ -352,6 +352,15 @@ class ConversationIndexer:
         embedder = self.embedder
         stats["space_id"] = space_id
         stats["embedding_model"] = getattr(embedder, "model", None) if embedder is not None else None
+        # 首次安装可能没有向量模型：关键词腿照常可用，向量腿显式标注不可用，
+        # 客户端据此显示「记忆检索为关键词模式」而不是把空结果当成没有记忆。
+        stats["embedding_configured"] = embedder is not None
+        stats["vector_search"] = (
+            "ready" if (embedder is not None and space_id)
+            else ("unavailable" if embedder is None else "initializing")
+        )
+        if embedder is None:
+            stats["embedding_reason"] = "向量模型未配置（记忆检索降级为关键词）"
         stats["pending_messages"] = int(stats.get("latest_message_seq", 0)) > int(
             stats.get("cursor", 0))
         return stats

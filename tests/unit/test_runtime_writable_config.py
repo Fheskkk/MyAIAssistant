@@ -15,7 +15,8 @@ from src.llm.provider_admin import ProviderAdminBridge
 
 
 def test_runtime_dir_defaults_use_the_standard_locations():
-    env = {}
+    # prod 身份不猜位置：未显式设置运行根时各路径保持原有缺省（部署必须显式）。
+    env = {"ASSISTANT_PROFILE": "prod"}
     assert paths.data_root(env) == paths.DEFAULT_DATA_ROOT
     assert paths.log_dir(env) == Path("logs")
     assert paths.local_config_dir(env) == paths.TRACKED_CONFIG_DIR

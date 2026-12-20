@@ -16,9 +16,20 @@ src/common/config_lifecycle.py），不做任何写盘（标记文件写入只�
                                   （tracked 默认文件永远取自代码目录 configs/）
   .env   ASSISTANT_ENV_FILE       缺省 仓库根 .env
 
+新装与旧部署的缺省差异（不让升级把数据搬家）：
+  - 旧部署（仓库里已有 data/、logs/、.env 或 configs/*.local.yaml）保持原有
+    仓库内位置，不强制迁移；
+  - 全新安装（上述痕迹都不存在）使用代码目录外的统一运行根（Linux
+    XDG_DATA_HOME 或 ~/.local/share/MyAIAssistant、macOS
+    ~/Library/Application Support/MyAIAssistant、Windows
+    %LOCALAPPDATA%\\MyAIAssistant），数据、配置、日志与 .env 都在其中；
+  - 开发可在仓库根建 `.runtime/`（已 gitignore）作为统一运行根，优先级高于
+    平台缺省（仍低于 ASSISTANT_RUNTIME_DIR 与逐项显式变量）；
+  - prod 身份仍要求显式设置 ASSISTANT_RUNTIME_DIR 或四项路径（生产不猜位置）。
+
 身份约束：
-  - test：任一路径解析落在仓库真实运行时位置（data/、logs/、configs/ 作为覆盖层根、仓库根 .env）→ RuntimePathError
-    （fail-fast 哨兵；tests/conftest.py 目前不设测试身份，测试要自己把运行时路径指向 tmp_path）；
+  - test：任一路径解析落在仓库真实运行时位置（data/、logs/、configs/ 作为覆盖层根、仓库根 .env、.runtime）→ RuntimePathError
+    （fail-fast 哨兵；tests/conftest.py 的 autouse fixture 固定测试身份并把四项路径指向临时目录）；
   - prod：数据/日志/覆盖层/.env 四项必须显式设为绝对路径、两两不相等不嵌套
     （.env 不得位于数据/日志/覆盖层任一目录内；validate 报告问题，启动入口、
     doctor/plan/snapshot 据此拒绝）；
@@ -31,6 +42,7 @@ src/common/config_lifecycle.py），不做任何写盘（标记文件写入只�
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,6 +50,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]  # 仓库根（src/ 在根）
 TRACKED_CONFIG_DIR = REPO_ROOT / "configs"  # tracked 出厂默认（随代码发布）
 DEFAULT_DATA_ROOT = REPO_ROOT / "data"
 DEFAULT_ENV_FILE = REPO_ROOT / ".env"
+# 开发用统一运行根（gitignored）：仓库根存在该目录即自动采用。
+DEV_RUNTIME_DIR = REPO_ROOT / ".runtime"
+APP_DIR_NAME = "MyAIAssistant"
 
 PROFILES = ("dev", "test", "prod")
 ENV_PROFILE = "ASSISTANT_PROFILE"
@@ -79,7 +94,50 @@ def protected_runtime_paths() -> tuple[Path, ...]:
         REPO_ROOT / "backup",
         REPO_ROOT / "backups",
         DEFAULT_ENV_FILE,
+        DEV_RUNTIME_DIR,
     )
+
+
+def _platform_runtime_root(environ=None) -> Path:
+    """代码目录外的统一运行根（平台惯例；只做路径算术，不创建目录）。"""
+    env = os.environ if environ is None else environ
+    if os.name == "nt":
+        base = (env.get("LOCALAPPDATA") or "").strip() or str(
+            Path.home() / "AppData" / "Local")
+        return Path(base) / APP_DIR_NAME
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / APP_DIR_NAME
+    base = (env.get("XDG_DATA_HOME") or "").strip() or str(Path.home() / ".local" / "share")
+    return Path(base) / APP_DIR_NAME
+
+
+def legacy_layout_present() -> bool:
+    """仓库里是否已有旧部署痕迹（有则沿用原路径，绝不自动搬家）。
+
+    痕迹 = `data/`、`logs/`、仓库根 `.env` 或任一 `configs/*.local.yaml`。这是
+    「升级不迁移」的唯一判定面：老用户什么都不用做，新用户默认落到平台运行根。
+    """
+    if DEFAULT_DATA_ROOT.exists() or DEFAULT_ENV_FILE.exists():
+        return True
+    if (REPO_ROOT / "logs").exists():
+        return True
+    return any(TRACKED_CONFIG_DIR.glob("*.local.yaml"))
+
+
+def default_runtime_root(environ=None) -> Path | None:
+    """缺省统一运行根（dev 新装）；None = 保持旧位置/不适用。
+
+    prod 必须显式给出运行位置（validate 会拒绝猜测）；test 由 conftest 显式
+    指向临时目录，避免读写仓库真实运行时。
+    """
+    prof = profile(environ)
+    if prof != "dev":
+        return None
+    if legacy_layout_present():
+        return None
+    if DEV_RUNTIME_DIR.is_dir():
+        return DEV_RUNTIME_DIR
+    return _platform_runtime_root(environ)
 
 
 def _abs(path: Path) -> Path:
@@ -110,9 +168,14 @@ def _guard_test(kind: str, path: Path, prof: str) -> Path:
 
 
 def runtime_dir(environ=None) -> Path | None:
-    """可选统一运行根；未设置 = None（各路径逐项取缺省位置）。"""
+    """可选统一运行根；未设置 = None（各路径逐项取缺省位置）。
+
+    显式 ASSISTANT_RUNTIME_DIR 永远优先；其次 dev 新装缺省平台运行根（或已存在
+    的仓库 `.runtime/`）；旧部署/prod/test 返回 None，各路径沿用原有缺省。"""
     value = _env(ENV_RUNTIME_DIR, environ)
-    return Path(value) if value else None
+    if value:
+        return Path(value)
+    return default_runtime_root(environ)
 
 
 def _runtime_child(environ, var: str, default: Path, child: str) -> Path:
@@ -178,12 +241,13 @@ class RuntimePaths:
     tracked_config_dir: Path = TRACKED_CONFIG_DIR
     explicit: dict = field(default_factory=dict)
     runtime_dir: Path | None = None
+    runtime_dir_explicit: bool = False
 
     def as_report(self, *, reveal_paths: bool = False) -> dict:
         """结构化摘要（无任何配置值）。缺省**脱敏**：路径只报「来源」——
-        显式设置 → "<env:变量名>"，缺省 → "<default>"（本机绝对路径可能含
-        用户名/目录结构，不得进入入库报告）。reveal_paths=True 仅供本机终端
-        诊断，输出不得粘贴进任何 tracked 文件。"""
+        显式设置 → "<env:变量名>"，缺省（含新装平台运行根）→ "<default>"（本机
+        绝对路径可能含用户名/目录结构，不得进入入库报告）。reveal_paths=True
+        仅供本机终端诊断，输出不得粘贴进任何 tracked 文件。"""
         report: dict = {"profile": self.profile}
         for key, var in _PATH_VARS.items():
             if reveal_paths:
@@ -192,9 +256,13 @@ class RuntimePaths:
                 report[key] = f"<env:{var}>" if self.explicit.get(key) else "<default>"
         report["explicit"] = dict(self.explicit)
         if self.runtime_dir is not None:
-            report["runtime_dir"] = (
-                str(self.runtime_dir) if reveal_paths else f"<env:{ENV_RUNTIME_DIR}>"
-            )
+            if reveal_paths:
+                report["runtime_dir"] = str(self.runtime_dir)
+            else:
+                report["runtime_dir"] = (
+                    f"<env:{ENV_RUNTIME_DIR}>" if self.runtime_dir_explicit
+                    else "<default>"
+                )
         return report
 
 
@@ -212,6 +280,7 @@ def resolve(environ=None) -> RuntimePaths:
             "env_file": bool(_env(ENV_ENV_FILE, environ)),
         },
         runtime_dir=runtime_dir(environ),
+        runtime_dir_explicit=bool(_env(ENV_RUNTIME_DIR, environ)),
     )
 
 

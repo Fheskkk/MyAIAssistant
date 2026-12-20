@@ -4,7 +4,8 @@
 dashscope compatible-mode 等同形），鸭子面 `embed(texts) -> list[list[float]]`，
 供向量写入与检索（storage 的 pg_* 向量服务）注入使用。我不是：
 向量库——落库/检索/向量空间命名归 storage；也不是本地模型（红线：
-embedding 本地自托管禁止；roles.embedding 未绑定时装配根拒绝启动，不回退）。
+embedding 本地自托管禁止；roles.embedding 未绑定时装配根降级为空，不回退
+chat，知识库与记忆检索退回关键词并在状态里标注不可用）。
 
 装配：roles.embedding（models.yaml 第八角色位，ROLE_FALLBACKS["embedding"] = None
 ——chat 模型不是 embedding 模型，缺席不回退）→ load_chat_config → make_client(

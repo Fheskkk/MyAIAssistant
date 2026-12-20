@@ -53,15 +53,21 @@
 
 ## `routers/config.py` —— 配置与品牌
 
-依赖注入面：`provider_admin`（providers 名清单）、`model_override`（内存覆盖）、`brand_store`（品牌名/头像）。
+依赖注入面：`provider_admin`（providers 名清单）、`model_override`（内存覆盖）、`brand_store`（品牌名/头像）、`setup_status_source`（首次安装配置状态零参数据源）。
 
 | 方法 | 路径 | handler |
 | --- | --- | --- |
 | GET | `/config` | `get_config` |
 | PUT | `/config` | `put_config` |
+| GET | `/config/setup-status` | `setup_status` |
 | GET | `/config/brand` | `get_brand_config` |
 | POST | `/config/brand/avatar/{role}` | `upload_brand_avatar` |
 | DELETE | `/config/brand/avatar/{role}` | `delete_brand_avatar` |
+
+`GET /config/setup-status` 是首次安装的只读配置就绪状态（`ready` / `missing` /
+`items` / `required_missing` / `config`），完全空配置也照常 200；字段与错误码见
+`docs/design/setup-status.md`。`POST /chat` 在对话模型缺失时返回 503
+`model_not_configured`（同一契约文档）。
 
 ## `routers/knowledge.py` —— 资料与知识库
 

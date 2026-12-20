@@ -99,6 +99,19 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             )
         if not text:
             return JSONResponse({"error": "text 必填"}, status_code=400)
+        # 首次安装缺对话模型：入站前明确拒绝（不落用户消息、不吐堆栈），
+        # 客户端据 setup-status 显示醒目提示；补好配置后同一请求即可通过。
+        blocked = web._chat_model_block_reason()
+        if blocked is not None:
+            return JSONResponse(
+                {
+                    "error": "model_not_configured",
+                    "code": "model_not_configured",
+                    "reason": blocked,
+                    "setup_status": "/config/setup-status",
+                },
+                status_code=503,
+            )
         event, duplicate = await web._ingest_chat(
             session_id, text, library_id=library_id,
             client_message_id=client_message_id,

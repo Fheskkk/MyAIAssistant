@@ -30,6 +30,8 @@ secrets.local.yaml
 # 运行时数据与日志
 /data/
 /logs/
+# 开发用统一运行根（ASSISTANT_RUNTIME_DIR=.runtime 或自动发现）
+/.runtime/
 
 # 本机备份归档（0700，含密钥与用户数据）
 /backup/

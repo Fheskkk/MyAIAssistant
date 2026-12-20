@@ -23,7 +23,7 @@ src/main.py（唯一装配根）
        └─ WebAdapter(storage, queue, kernel_ref, kb=, mcp=, asset_store=,
                      knowledge_store=, diary_service=, accounting_service=,
                      provider_admin=, speech_admin=, tts_client=, asr_client=,
-                     vision_client=, chat_vision_probe=, …)
+                     vision_client=, chat_vision_probe=, setup_status_source=, …)
             ├─ attribute setters：api_token / static_dir / cors_origins /
             │                     companion_config / soul_operations /
             │                     conversation_index_source / guard /
@@ -32,7 +32,7 @@ src/main.py（唯一装配根）
             │    ├─ routers/middleware.py   认证 + 客户端标识（先装）、SPA 404 重写（最后装）
             │    ├─ routers/chat.py         /chat /chat/stop /tasks* /session /stream*
             │    ├─ routers/history.py      /history* /sessions*
-            │    ├─ routers/config.py       /config /config/brand*
+            │    ├─ routers/config.py       /config /config/brand* /config/setup-status
             │    ├─ routers/knowledge.py    /files* /knowledge/*
             │    ├─ routers/diary.py        /diary*
             │    ├─ routers/accounting.py   /accounting/*

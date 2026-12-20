@@ -842,6 +842,39 @@ def _rerank_availability(retriever) -> dict:
     }
 
 
+def _setup_status_source(pa=None):
+    """配置就绪状态零参数据源（GET /config/setup-status 与 /chat 前置判定）。
+
+    优先读 provider 管理桥的合并视图（与热载/设置页写入同源）；桥缺席或读失败
+    时回落运行时装载口径。任何异常都收敛为「缺配置」状态，绝不让读取状态本身
+    把只读端点打挂。"""
+    from src.llm import setup as llm_setup_unit
+
+    def _source() -> dict:
+        doc = None
+        if pa is not None:
+            try:
+                doc = pa.merged_document()
+            except Exception as exc:  # noqa: BLE001 — 桥视图失败 = 回落装载口径
+                logger.warning("配置状态读取桥视图失败（回落配置文件）：{!r}", exc)
+                doc = None
+        try:
+            return llm_setup_unit.build_setup_status(doc=doc)
+        except Exception as exc:  # noqa: BLE001 — 状态面故障不伪装成就绪
+            logger.warning("配置状态计算失败（按未就绪返回）：{!r}", exc)
+            return {
+                "schema_version": llm_setup_unit.SCHEMA_VERSION,
+                "ready": False,
+                "summary": "暂时无法读取配置状态",
+                "missing": [],
+                "required_missing": [],
+                "items": [],
+                "config": {"source": "unavailable", "providers": [], "roles": {}},
+            }
+
+    return _source
+
+
 def _quality_sources(retriever, embedding_client):
     """管理面数据源集合（能力声明、向量空间与重排），装配根一次构造；
     retriever 即知识检索器，向量空间与重排端点取它挂载的 embedding_admin。"""
@@ -910,24 +943,79 @@ def _sensitive_sources(storage_settings, refinement_runtime):
 
 def _build_embedding_client(pa=None):
     """embedding 角色客户端装配：roles.embedding 绑定 →
-    EmbeddingClient（单一工厂）。必须显式绑定；缺席/悬空/密钥缺失
-    = 启动失败关闭。不回落 chat（ROLE_FALLBACKS["embedding"] = None）。"""
+    EmbeddingClient（单一工厂）。首次安装允许缺席：未绑定/悬空/密钥缺失 =
+    降级 None（知识库与记忆检索退回关键词腿并在状态里标注），服务照常启动。
+    不回落 chat（ROLE_FALLBACKS["embedding"] = None）。"""
     try:
         config = _pa_role_config("embedding", fallback_role=None, pa=pa)
     except config_version.ConfigVersionError:
         raise  # 版本拒绝不是可降级的配置故障
     except llm_providers.UnknownRoleError:
-        raise RuntimeError(
-            "需要 models.yaml roles.embedding 绑定（缺席时拒绝启动）"
-        ) from None
-    except Exception as exc:  # noqa: BLE001 — 配置故障 = 启动失败关闭
-        raise RuntimeError(
-            f"embedding 角色装配失败（启动失败关闭）：{exc}"
-        ) from exc
-    client = llm_providers.make_client(config, "embedding") #  单一工厂（→ EmbeddingClient）
+        logger.warning(
+            "embedding 角色未配置（知识库/记忆检索降级为关键词检索）："
+            "models.yaml roles.embedding 未绑定")
+        return None
+    except Exception as exc:  # noqa: BLE001 — 配置故障 = 降级 None（首次安装合法状态）
+        logger.warning(
+            "embedding 角色装配失败（知识库/记忆检索降级为关键词检索）：{}",
+            str(exc)[:300])
+        return None
+    try:
+        client = llm_providers.make_client(config, "embedding")  # 单一工厂（→ EmbeddingClient）
+    except config_version.ConfigVersionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — 客户端构造故障同样降级（不拦启动）
+        logger.warning("embedding 客户端构造失败（向量检索降级）：{}", str(exc)[:300])
+        return None
     client.batch_size = retrieval_config_unit.load_retrieval_config().embedding_batch_size
     logger.info("embedding 角色已装配（model={}）", config.model)
     return client
+
+
+def _build_chat_client(pa=None):
+    """对话模型客户端装配（首次安装允许空配置）。
+
+    缺 roles.chat / 渠道悬空 / 密钥未填 = 返回未配置占位客户端并记日志：
+    服务与状态接口照常启动，`POST /chat` 在入站前返回 503
+    `model_not_configured`；用户在设置里补好配置后经热载换入真实客户端。
+    ConfigVersionError（未来/非法配置版本）仍拒绝启动——那不是「还没配」。
+    """
+    try:
+        client = _pa_build_role_client("chat", pa=pa)
+    except config_version.ConfigVersionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — 缺模型 = 声明式降级（不是配置损坏）
+        reason = str(exc)[:300]
+        logger.warning(
+            "对话模型未配置（服务照常启动，聊天接口返回 503 model_not_configured）：{}",
+            reason)
+        return llm_providers.unconfigured_client("chat", reason)
+    logger.info("对话模型已装配（model={}）", getattr(client, "model", ""))
+    return client
+
+
+def _build_role_client_or_placeholder(role: str, *, pa=None):
+    """可缺角色客户端：配置缺失/密钥未填 = 未配置占位（热载后换入真实客户端）。
+
+    ConfigVersionError 仍上抛（未来/非法配置版本不是「还没配」）。"""
+    try:
+        return _pa_build_role_client(role, pa=pa)
+    except config_version.ConfigVersionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — 缺模型 = 声明式降级
+        reason = str(exc)[:300]
+        logger.warning("{} 角色未配置（降级为占位客户端）：{}", role, reason)
+        return llm_providers.unconfigured_client(role, reason)
+
+
+def _build_soul_client_for_service(pa=None):
+    """服务常驻路径的灵魂提炼客户端：缺对话模型时用占位客户端降级。
+
+    夜间演化由时钟统一捕获异常（位点/账本下轮补齐），所以这里不需要让整台
+    服务因「还没配模型」而起不来；手动 `--refine-now` 仍走 `_build_soul_client`
+    的严格面（维护动作失败要人看见）。
+    """
+    return _build_role_client_or_placeholder("soul_refine", pa=pa)
 
 
 def _build_embedder_factory(pa=None):
@@ -2275,6 +2363,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
                                accounting_service=None, asset_store=None,
                                conversation_index_status=None, library_access=None,
                                summary_refiner=None,
+                               setup_status_source=None,
                                library_service=None, gallery_service=None):
     """web + 飞书感官装配（生命周期为工厂形态）。
 
@@ -2345,6 +2434,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
             confirm_flow=confirm_flow, # interactive_action 配对确认消费面
             accounting_service=accounting_service,
             summary_refiner=summary_refiner, # A8 中档资料摘要模型（None = 规则版）
+            setup_status_source=setup_status_source, # 首次安装配置状态（None = 不探测）
             library_service=library_service, # A9a 库实体面（None = 端点 503）
             gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
         )
@@ -2691,7 +2781,7 @@ async def _amain() -> None:
     ) # 主对话只暴露接力控制动作 + 账本 + 回忆 + 知识 + 意图 + 只读文件 + 预算延期
     pa_cells.update(embedding=embedding_client, reranker=reranker,
                     recall_indexer=recall_indexer) # embedding 热载换入槽位（对话原文索引同步换入）
-    client = _pa_build_role_client("chat", pa=provider_admin) # models.yaml → OpenAI 兼容（合并兜底装载）
+    client = _build_chat_client(provider_admin)  # models.yaml → OpenAI 兼容（缺模型 = 显式降级占位）
     # 当轮 chat 模型自述补绑给工具运行时面（补偿事件 model 键真值源，
     #  工具 append 领域事件的"谁在修正"审计面；bind 幂等，None 不覆盖）
     tools_builtin.bind(model=str(getattr(client, "model", "") or ""))
@@ -2737,7 +2827,7 @@ async def _amain() -> None:
     # 灵魂演化管道：时钟每小时消费日记、03:33 旁路直调；soul_refiner 只注入时钟。
     from src.kernel import assembly as refinement_assembly
     refinement_runtime = refinement_assembly.build_refinement_runtime(
-        writer=writer, soul_llm=_build_soul_client(provider_admin),
+        writer=writer, soul_llm=_build_soul_client_for_service(provider_admin),
         diary_dir=_DATA_ROOT / 'diary',
         soul_review_llm=_soul_review_client_or_none(provider_admin),
         now_fn=clock_unit._default_now, queue=queue, intention_view=intention_view,
@@ -2781,7 +2871,7 @@ async def _amain() -> None:
     # 上下文压缩器：compress 角色客户端（未绑定经
     # _PA_ROLE_FALLBACKS 回退 chat）→ ContextCompressor 装配根构造一次（共享
     # 实例约定）——初始实例与 kernel_factory 重建实例共用同一压缩器。
-    compress_client = _pa_build_role_client("compress", pa=provider_admin)
+    compress_client = _build_role_client_or_placeholder("compress", pa=provider_admin)
     compressor = compressor_unit.ContextCompressor(compress_client)
     # A8 中档资料摘要用模型（默认关闭）：仅在 knowledge.summary_model=true 且
     # compress 角色客户端在场时装配；规则摘要始终先生成，模型摘要后台替换。
@@ -2907,6 +2997,7 @@ async def _amain() -> None:
         conversation_index_status=getattr(recall_service, "status", None), # 对话原文索引状态（None = 降级缺席）
         library_access=library_access, # /knowledge/access 与 ai_access
         summary_refiner=summary_refiner, # A8 中档资料摘要模型（None = 规则版）
+        setup_status_source=_setup_status_source(provider_admin), # 首次安装配置状态（/config/setup-status）
         library_service=library_service, # A9a 库实体面（None = 端点 503）
         gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
     )
@@ -3026,7 +3117,7 @@ async def _amain() -> None:
         两个对象，换入原型 = 静默无效）。"""
         instance = kernel_unit.Kernel(
             writer, queue,
-            _pa_build_role_client("chat", pa=pa_cells.get("bridge")),
+            _build_chat_client(pa_cells.get("bridge")),  # 缺模型同启动口径（占位 + 状态说明）
             context_builder, sensory,
             tools=executor, dialogue_tools=dialogue_executor,
             intention_view=intention_view, # 统一意图视图同素材（注入缝）
