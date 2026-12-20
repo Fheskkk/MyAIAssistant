@@ -128,6 +128,8 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'DELETE', '/config/providers/{name}', 'providers_delete'),
     ('APIRoute', 'GET', '/config/providers/{name}/models', 'providers_models'),
     ('APIRoute', 'GET', '/config/providers/{name}/balance', 'providers_balance'),
+    # 渠道预设（数据层 configs/channel_presets.yaml；自定义卡由前端固定排第一）
+    ('APIRoute', 'GET', '/config/channel-presets', 'channel_presets'),
     ('APIRoute', 'GET', '/config/models', 'models_list'),
     ('APIRoute', 'PUT', '/config/models', 'models_upsert'),
     ('APIRoute', 'DELETE', '/config/models', 'models_delete'),

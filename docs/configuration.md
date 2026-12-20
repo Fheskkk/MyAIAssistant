@@ -32,6 +32,8 @@ python -m src.common.config_lifecycle check
 默认配置 `configs/models.yaml` 提供出厂模型绑定：
 
 - `providers`：厂商与 OpenAI 兼容接口地址，默认预置 `openai`、`dashscope`，密钥分别引用 `.env` 中的 `OPENAI_API_KEY`、`DASHSCOPE_API_KEY`。
+- `providers.<name>.display_name`（可选）：设置页展示名，支持中文、可随时修改，缺省等于 `<name>`。`<name>` 是内部 ID，创建后不可改——配置键、密钥键（`runtime:providers/<name>`）、模型 ref（`<name>/模型名`）、健康状态键与向量空间身份都用它；改显示名不会换向量空间，也不触发重载。
+- 预设渠道：`configs/channel_presets.yaml`（tracked 数据层，零密钥）平铺列出来源地址与候选模型：Kimi API、Kimi Code、DeepSeek API、Qwen API、Qwen Coding、GLM API、GLM Coding（按量 API 与 Coding Plan 套餐同数组，只靠 `label` 的「API / Code」区分，前端只显示 `label` 与 `base_url`；不设说明或推荐字段，套餐也不默认选中），经 `GET /config/channel-presets` 只读消费；自定义卡由前端固定排第一。
 - `roles`：全局角色到模型的绑定，例如 `chat`（对话）、`soul_refine`（灵魂提炼）、`soul_review`（灵魂修改复核）、`compress`（上下文压缩）、`injection_guard`（注入检测）、`task_runner`（定时任务）、`vision`（图片理解，出厂缺席）、`embedding`（检索向量，需显式绑定）、`rerank`（检索重排，出厂缺席；**必须是模型库里分类为「重排」的专用重排模型**，走标准 Rerank 协议，不回退聊天模型）。
 - `budgets`：各角色的最大输出 token 与超时，缺省使用程序内置值（重排不走 chat/completions，超时归 `memory.yaml retrieval.rerank_timeout`）。
 

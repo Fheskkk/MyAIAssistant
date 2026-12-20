@@ -17,11 +17,15 @@
 config_version: 1          # 配置格式版本（src/common/config_version；高于程序支持即拒绝装载）
 providers:            # 第一层：厂商（base_url + api_key 引用环境变量）
   openai:
+    display_name: OpenAI        # 显示名（可选、可中文、可改；缺省 = name）。name 是内部 ID，创建后不可改
     base_url: https://api.openai.com/v1
     api_key: ${OPENAI_API_KEY}
   dashscope:
+    display_name: 阿里云百炼（通义）
     base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
     api_key: ${DASHSCOPE_API_KEY}
+# display_name 只影响设置页展示：配置键、密钥键（runtime:providers/<name>）、
+# 模型 ref（name/模型名）、健康状态键与向量空间身份一律仍用 name——改名不动它们。
 # 视觉能力覆盖键（可选）：providers.<name>.vision: auto|always|never——
 # 缺键 = auto（按服务商注册表 configs/provider_registry.yaml 的 caps.vision 判定，；未知模型
 #   保守视为无视觉）；always/never 强制该渠道下全部模型有/无视觉。

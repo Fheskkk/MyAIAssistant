@@ -1502,7 +1502,9 @@ class WebAdapter:
                 "Content-Type",
                 "X-Client-Version",
                 "X-Client-Platform",
+                "X-Request-ID",
             ],
+            expose_headers=["X-Request-ID"],
             allow_credentials=False,
         )
         self._cors_installed = list(origins)
@@ -1556,7 +1558,9 @@ class WebAdapter:
             headers={"Cache-Control": "no-cache"} if brand_file else None,
         )
 
-    def _serve_static(self, full_path: str, accept: str = "text/html") -> Response:
+    def _serve_static(
+            self, full_path: str, accept: str = "text/html",
+            request_id: str | None = None) -> Response:
         """静态面响应构造（SPA fallback 重写中间件与单测直驱共用）：
         未挂载 → 统一 404 错误信封（errors.error_response，不再输出
         FastAPI 默认 detail 体）；文件命中 → 直返；缺席且首段 API 前缀形态
@@ -1564,7 +1568,9 @@ class WebAdapter:
         接受 text/html（浏览器导航）回 index.html（SPA 深链兜底）；资源请求
         （fetch/img/script，Accept 不含 text/html）→ 404 JSON——防止缺失的
         .json/.js/.png 被 SPA 回退伪装成 200 HTML（线上头像/模型因此静默坏
-        掉）；index.html 亦缺席（运行期 dist 删除）→ 退化 404。"""
+        掉）；index.html 亦缺席（运行期 dist 删除）→ 退化 404。
+        ``request_id`` 由 SPA 重写中间件透传：重写替换了整个响应，错误体仍须
+        与响应头同号。"""
         rel = str(full_path or "").lstrip("/")
         response = self._static_file_response(rel) if rel else None
         if response is not None:
@@ -1572,13 +1578,13 @@ class WebAdapter:
         from src.adapters.web.errors import error_response
 
         if rel and _is_api_like_path(rel):
-            return error_response("not_found")
+            return error_response("not_found", request_id=request_id)
         if "text/html" not in (accept or "").lower():
-            return error_response("not_found")
+            return error_response("not_found", request_id=request_id)
         index = self._static_file_response("index.html")
         if index is not None:
             return index
-        return error_response("not_found")
+        return error_response("not_found", request_id=request_id)
 
     def _static_exempts_auth(self, request) -> bool:
         """静态面认证豁免判据（页面/资产非敏感，敏感面全在 API/WS）：

@@ -29,7 +29,8 @@ src/main.py（唯一装配根）
             │                     conversation_index_source / guard /
             │                     sensitive_governance / proactive_status_source
             ├─ _register_routes()
-            │    ├─ routers/middleware.py   认证 + 客户端标识（先装）、SPA 404 重写（最后装）
+            │    ├─ routers/middleware.py   请求编号 + 认证 + 客户端标识（先装）、SPA 404 重写（最后装）
+            │    ├─ request_id.py           X-Request-ID 生成/校验/上下文绑定
             │    ├─ routers/chat.py         /chat /chat/stop /tasks* /session /stream*
             │    ├─ routers/history.py      /history* /sessions*
             │    ├─ routers/config.py       /config /config/brand* /config/setup-status
@@ -67,17 +68,21 @@ src/main.py（唯一装配根）
 
 ## 中间件与路由顺序
 
-1. `routers/middleware.register_middleware`：`_auth_guard`、`_client_identity`
-   （Starlette 后装者在外，认证在内层）。
+1. `routers/middleware.register_middleware`：`_auth_guard`、`_client_identity`、
+   `_request_id_guard`（Starlette 后装者在外：请求编号最外、认证在内层）。
 2. 各域路由按上表顺序注册。
 3. `routers/middleware.register_spa_fallback`：SPA 404 重写（最后装 = 最外层）。
 4. `WebAdapter.__init__` 末尾安装 CORS（最外层，预检不经认证）。
 
-鉴权、CORS 白名单（`ASSISTANT_WEB_CORS_ORIGINS`）与错误码映射都只在这一处实现，
-router 不重复实现。
+鉴权、CORS 白名单（`ASSISTANT_WEB_CORS_ORIGINS`）、请求编号（`request_id.py`：
+沿用/校验客户端 `X-Request-ID`、回写响应头、绑定日志上下文）与错误码映射都只
+在这一处实现，router 不重复实现。错误体与响应头的编号由
+`errors.error_response` 从同一来源写入，SPA 重写替换响应时重新补头。
 
 ## 验证
 
 - `tests/unit/test_web_route_snapshot.py`：冻结「方法 + 路径 + handler 名 + 顺序」，
   拆分前后零差异（A4 验收点 1）。
+- `tests/unit/test_web_request_id.py`：编号沿用/替换、500 头体一致、401 头、
+  日志绑定、并发不串号。
 - `python -m compileall -q src scripts` + `pytest tests -q` 全绿。

@@ -43,7 +43,7 @@ def _client(tmp_path, **kwargs) -> TestClient:
 
 
 def _assert_error(response, status: int, code: str) -> dict:
-    """统一信封断言：状态 + JSON + 稳定码 + 非空中文提示。"""
+    """统一信封断言：状态 + JSON + 稳定码 + 非空中文提示 + 请求编号一致。"""
     assert response.status_code == status, response.text
     assert response.headers["content-type"].startswith("application/json"), (
         response.headers.get("content-type"))
@@ -52,6 +52,10 @@ def _assert_error(response, status: int, code: str) -> dict:
     assert body.get("error") == code, body
     assert isinstance(body.get("detail"), str) and body["detail"].strip(), body
     assert not isinstance(body.get("detail"), list), body
+    trace_id = body.get("request_id")
+    assert isinstance(trace_id, str), body
+    assert re.fullmatch(r"[A-Za-z0-9._-]{8,64}", trace_id), body
+    assert response.headers.get("x-request-id") == trace_id, response.headers
     return body
 
 
@@ -70,8 +74,11 @@ def test_missing_or_wrong_token_is_401_with_the_same_shape(tmp_path):
 
     _assert_error(missing, 401, "unauthorized")
     _assert_error(wrong, 401, "unauthorized")
-    # 同形同码防 oracle：两条响应体逐字节一致
-    assert missing.json() == wrong.json()
+    # 同形同码防 oracle：除每次不同的请求编号外，两条响应体逐字节一致
+    assert ({k: v for k, v in missing.json().items() if k != "request_id"}
+            == {k: v for k, v in wrong.json().items() if k != "request_id"})
+    assert missing.headers["www-authenticate"] == "Bearer"
+    assert wrong.headers["www-authenticate"] == "Bearer"
 
 
 def test_token_not_configured_is_503_for_remote_clients(tmp_path):

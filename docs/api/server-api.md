@@ -7,6 +7,7 @@
 - 版本：0.11.0
 - 鉴权：除 `GET /healthz`（仅回环可达）外，全部接口要求 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。
 - 错误信封：`{"error": "<稳定错误码>", "detail": "<中文提示>"}`；`error` 可枚举（见文末错误码表），`detail` 恒为一句中文。
+- 请求编号：每个接口响应带 `X-Request-ID`（CORS 预检除外），错误体带同值 `request_id`，服务端日志用同一编号；客户端可传入合法编号（8–64 字符，字母/数字/`.`/`_`/`-`）关联追踪，非法值由服务端替换。401 带 `WWW-Authenticate: Bearer`。
 - 说明：成功状态码列取自 OpenAPI 自动声明；异步端点实际返回 202、创建端点可能返回 201/200（schema 尚未逐条声明真实成功码，见审计 P2-8）。
 
 ## 接口分组
@@ -173,6 +174,7 @@
 | DELETE | `/config/providers/{name}` | DELETE /config/providers/{name}（端点族）：删除——被守卫 | 200, 401, 404, 422, 500 |
 | GET | `/config/providers/{name}/models` | GET /config/providers/{name}/models（端点族）：模型清单 | 200, 401, 404, 422, 500 |
 | GET | `/config/providers/{name}/balance` | GET /config/providers/{name}/balance（端点族）：通用余额探测 | 200, 401, 404, 422, 500 |
+| GET | `/config/channel-presets` | GET /config/channel-presets（端点族）：渠道预设清单（数据源 | 200, 401, 500 |
 | GET | `/config/models` | GET /config/models（端点族）：模型库视图 [{ref, provider, model, | 200, 401, 500 |
 | PUT | `/config/models` | PUT /config/models（端点族）：模型库新增/更新 | 200, 401, 422, 500 |
 | DELETE | `/config/models` | DELETE /config/models?ref=provider/model（端点族）：仅摘模型库 | 200, 401, 422, 500 |

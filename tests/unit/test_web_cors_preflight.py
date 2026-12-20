@@ -16,7 +16,8 @@ from fastapi.testclient import TestClient
 from src.adapters.web import WebAdapter
 
 ORIGIN = "http://tauri.localhost"
-CLIENT_HEADERS = "authorization,content-type,x-client-version,x-client-platform"
+CLIENT_HEADERS = ("authorization,content-type,x-client-version,x-client-platform,"
+                  "x-request-id")
 
 
 def _client(tmp_path) -> TestClient:
@@ -71,7 +72,8 @@ def test_preflight_allows_the_client_reported_headers(tmp_path):
         .split(",")
         if item.strip()
     }
-    assert {"authorization", "content-type", "x-client-version", "x-client-platform"} <= allowed
+    assert {"authorization", "content-type", "x-client-version",
+            "x-client-platform", "x-request-id"} <= allowed
 
 
 def test_preflight_rejects_unlisted_origin(tmp_path):

@@ -681,6 +681,28 @@
   margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--text-dim); font-family: var(--font-mono); font-size: 10.5px;
 }
+/* 重名显示名：标题旁补内部 ID 消歧（不改变渠道主键） */
+.mm-ch-id { flex: none; color: var(--text-dim); font-family: var(--font-mono); font-size: 11px; }
+/* ── 添加渠道：预设卡（名称 + URL，平铺）── */
+.mm-preset-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 8px; margin-bottom: 14px;
+}
+.mm-preset-card {
+  display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; text-align: left;
+  border: 1px solid var(--border-dim); border-radius: var(--radius-md);
+  background: var(--card-bg); color: var(--text); cursor: pointer;
+  transition: border-color var(--dur-fast), background var(--dur-fast), color var(--dur-fast);
+}
+.mm-preset-card:hover { border-color: var(--card-hover-border); background: var(--bg-2); }
+.mm-preset-card.is-active { border-color: var(--accent); background: var(--hover-wash-strong); }
+.mm-preset-card:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
+.mm-preset-name { color: var(--text-hi); font-size: 13px; font-weight: 600; }
+.mm-preset-card.is-active .mm-preset-name { color: var(--accent); }
+.mm-preset-url {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-dim); font-family: var(--font-mono); font-size: 10px;
+}
 .mm-ch-models { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; }
 .mm-ch-status { display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
 .mm-status { display: inline-flex; align-items: center; gap: 5px; color: var(--text); white-space: nowrap; }

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 import yaml
+from fastapi.testclient import TestClient
 
+from src.adapters.web import WebAdapter
+from src.common import paths
+from src.common import runtime_secrets
 from src.llm.provider_admin import ProviderAdminBridge
 
 
@@ -153,3 +160,329 @@ def test_set_role_rejects_an_unknown_role(tmp_path):
         (tmp_path / "models.local.yaml").read_text(encoding="utf-8"))
     assert "memory_extract" not in overlay["roles"]
     assert callbacks == []
+
+
+# ----------------------------------------------------- 渠道显示名（display_name）
+#
+# 纪律：name 是内部 ID（配置键/密钥键/模型 ref/健康键/向量空间身份/URL 路径），
+# 创建后不可改；display_name 只进视图与 UI，可中文、可空（回落 id）、可重名。
+
+
+def _display_bridge(tmp_path: Path, *, providers=None, roles=None):
+    """带既有 provider 的桥：tracked 提供渠道，overlay 为空。"""
+    tracked = tmp_path / "models.yaml"
+    tracked.write_text(
+        yaml.safe_dump({
+            "config_version": 1,
+            "providers": providers or {
+                "custom": {
+                    "base_url": "http://127.0.0.1:19000/v1",
+                    "api_key": "",
+                },
+            },
+            "roles": roles or {},
+        }, allow_unicode=True),
+        encoding="utf-8",
+    )
+    overlay = tmp_path / "models.local.yaml"
+    overlay.write_text(
+        "config_version: 1\nproviders: {}\nroles: {}\n", encoding="utf-8")
+    callbacks: list[dict] = []
+    bridge = ProviderAdminBridge(
+        overlay,
+        tracked_path=tracked,
+        environ={},
+        reload_hook=lambda: callbacks.append({"reload": True}),
+        client_factory=lambda **kwargs: callbacks.append(kwargs),
+    )
+    return bridge, callbacks
+
+
+def _row(bridge: ProviderAdminBridge, provider_id: str) -> dict:
+    return next(row for row in bridge.view_providers() if row["id"] == provider_id)
+
+
+def _overlay_doc(tmp_path: Path) -> dict:
+    return yaml.safe_load(
+        (tmp_path / "models.local.yaml").read_text(encoding="utf-8"))
+
+
+def test_display_name_defaults_to_the_internal_id_for_old_configs(tmp_path):
+    """旧配置（无 display_name）零迁移：显示名回落 id，行里同时给出 id。"""
+    bridge, _callbacks = _display_bridge(tmp_path)
+
+    row = _row(bridge, "custom")
+
+    assert row["name"] == "custom"
+    assert row["id"] == "custom"
+    assert row["display_name"] == "custom"
+
+
+def test_rename_only_changes_display_name_and_keeps_every_identity(tmp_path):
+    """改名 = 只写 display_name：密钥键/模型绑定/健康键/向量空间身份全不动。"""
+    from src.storage.pg_vector_store import VectorSpace
+
+    runtime_secrets.RuntimeSecretStore(
+        tmp_path / "secrets.local.yaml").set("providers", "custom", "sk-keep-me")
+    bridge, callbacks = _display_bridge(
+        tmp_path,
+        providers={"custom": {
+            "base_url": "http://127.0.0.1:19000/v1",
+            "api_key_ref": "runtime:providers/custom",
+        }},
+        roles={"chat": "custom/model-a"},
+    )
+    assert bridge.upsert_model({"provider": "custom", "model": "model-a"})[0] == 201
+    callbacks.clear()
+    before = bridge.merged_document()
+    space_before = VectorSpace(
+        model="model-a", dimensions=8, provider=_row(bridge, "custom")["id"]).space_id
+
+    status, body = bridge.update_provider("custom", {"display_name": "  我的 Kimi 主力  "})
+
+    assert status == 200, body
+    row = _row(bridge, "custom")
+    assert row["display_name"] == "我的 Kimi 主力"  # trim 后落盘
+    assert row["name"] == row["id"] == "custom"
+    assert row["api_key_set"] is True  # 密钥键仍是 id，Key 照旧可解析
+    after = bridge.merged_document()
+    assert after["roles"] == before["roles"] == {"chat": "custom/model-a"}
+    assert set(after["providers"]) == set(before["providers"]) == {"custom"}
+    for doc in (before, after):
+        doc["providers"]["custom"].pop("display_name", None)
+    assert after == before  # base_url/api_key_ref/其余顶层键逐字不变
+    assert _overlay_doc(tmp_path)["providers"]["custom"]["api_key_ref"] == \
+        "runtime:providers/custom"
+    assert runtime_secrets.RuntimeSecretStore(
+        tmp_path / "secrets.local.yaml").get("runtime:providers/custom") == "sk-keep-me"
+    assert [model["ref"] for model in bridge.view_models()] == ["custom/model-a"]
+    assert VectorSpace(
+        model="model-a", dimensions=8, provider=row["id"]).space_id == space_before
+    assert callbacks == []  # 不触发 client_factory / reload_hook
+
+
+def test_display_name_update_does_not_clear_health_or_reload(tmp_path):
+    from src.llm import health
+
+    health.configure(tmp_path)
+    try:
+        bridge, callbacks = _display_bridge(tmp_path)
+        health.record_failure("custom", "model-a", health.FailureInfo(
+            error_code="insufficient_quota",
+            error_source="billing",
+            retryable=False,
+            pause=True,
+            http_status=403,
+            provider_code="insufficient_quota",
+            message="Free quota exhausted",
+            retry_after_s=60,
+        ))
+        callbacks.clear()
+
+        status, body = bridge.update_provider("custom", {"display_name": "备用渠道"})
+
+        assert status == 200, body
+        assert callbacks == []
+        assert health.provider_health("custom")["status"] == "paused"
+    finally:
+        health.configure(None)
+
+
+def test_blank_display_name_falls_back_to_the_internal_id(tmp_path):
+    bridge, _callbacks = _display_bridge(tmp_path)
+    assert bridge.update_provider("custom", {"display_name": "别名"})[0] == 200
+
+    status, body = bridge.update_provider("custom", {"display_name": "   "})
+
+    assert status == 200, body
+    assert "display_name" not in _overlay_doc(tmp_path)["providers"]["custom"]
+    assert _row(bridge, "custom")["display_name"] == "custom"
+
+
+def test_duplicate_display_names_are_allowed_and_disambiguated_by_id(tmp_path):
+    """重名策略（设计文档 §3.1）：显示名不要求唯一，前端用 id 消歧。"""
+    bridge, _callbacks = _display_bridge(tmp_path, providers={
+        "kimi": {"base_url": "https://api.moonshot.cn/v1", "api_key": ""},
+        "kimi_2": {"base_url": "https://api.moonshot.ai/v1", "api_key": ""},
+    })
+    assert bridge.update_provider("kimi", {"display_name": "Kimi"})[0] == 200
+    assert bridge.update_provider("kimi_2", {"display_name": "Kimi"})[0] == 200
+
+    rows = {row["id"]: row["display_name"] for row in bridge.view_providers()}
+
+    assert rows == {"kimi": "Kimi", "kimi_2": "Kimi"}
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("换行\n注入", "控制字符"),
+    ("制表\t符", "控制字符"),
+    ("x" * 41, "过长"),
+    (123, "字符串"),
+])
+def test_display_name_validation_rejects_control_chars_and_overlong(
+        tmp_path, value, expected):
+    bridge, callbacks = _display_bridge(tmp_path)
+
+    status, body = bridge.update_provider("custom", {"display_name": value})
+
+    assert status == 400, body
+    assert expected in body["error"]
+    # 拒绝路径零落盘（覆盖层 providers 段不新增条目）
+    assert "custom" not in (_overlay_doc(tmp_path).get("providers") or {})
+    assert callbacks == []
+
+
+def test_internal_id_cannot_be_renamed_through_put(tmp_path):
+    bridge, _callbacks = _display_bridge(tmp_path)
+
+    for field in ("name", "id"):
+        status, body = bridge.update_provider("custom", {field: "other"})
+        assert status == 400, body
+        assert "不可修改" in body["error"] and "display_name" in body["error"]
+
+    # 与路径相同的 name 不算改 ID（旧客户端回显整行也不被拒）
+    status, body = bridge.update_provider(
+        "custom", {"name": "custom", "display_name": "别名"})
+    assert status == 200, body
+
+
+def test_add_provider_accepts_optional_display_name_and_old_payload(tmp_path):
+    bridge, _callbacks = _display_bridge(tmp_path)
+
+    status, body = bridge.add_provider({
+        "name": "kimi",
+        "base_url": "https://api.moonshot.cn/v1",
+        "api_key": "sk-kimi-secret",
+        "display_name": "Kimi 主力",
+    })
+    assert status == 201, body
+    row = _row(bridge, "kimi")
+    assert row["display_name"] == "Kimi 主力"
+    assert "sk-kimi-secret" not in str(bridge.view_providers())
+
+    # 旧客户端只传 name/base_url/api_key：照旧可用，显示名回落 id
+    status, body = bridge.add_provider({
+        "name": "dashscope",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "api_key": "sk-dashscope-secret",
+    })
+    assert status == 201, body
+    assert _row(bridge, "dashscope")["display_name"] == "dashscope"
+
+
+# ----------------------------------------------------- 渠道预设（数据层）
+
+
+def test_tracked_channel_presets_are_flat_and_ordered(tmp_path):
+    """tracked 预设：API 与套餐平铺同一数组，顺序固定，只含事实字段。"""
+    bridge, _callbacks = _display_bridge(tmp_path)
+
+    data = bridge.view_channel_presets()
+
+    assert data["schema_version"] == 1
+    assert [preset["id"] for preset in data["presets"]] == [
+        "kimi", "kimi_code", "deepseek", "qwen", "qwen_coding", "glm", "glm_coding"]
+    assert [preset["label"] for preset in data["presets"]] == [
+        "Kimi API", "Kimi Code", "DeepSeek API", "Qwen API", "Qwen Coding",
+        "GLM API", "GLM Coding"]
+    kimi = data["presets"][0]
+    assert kimi["vendor"] == "moonshot"
+    assert kimi["base_url"] == "https://api.moonshot.cn/v1"
+    assert kimi["auth"] == "bearer"
+    assert kimi["model_list"]["endpoint"] == "/v1/models"
+    assert kimi["model_list"]["confirmed"] is True
+    # 套餐是普通预设：专用地址，靠 label 区分，没有说明/推荐式字段
+    kimi_code = next(item for item in data["presets"] if item["id"] == "kimi_code")
+    assert kimi_code["base_url"] == "https://api.kimi.com/coding/v1"
+    for preset in data["presets"]:
+        assert set(preset) == {
+            "id", "label", "vendor", "base_url", "auth", "model_list"}
+        assert set(preset["model_list"]) == {
+            "strategy", "endpoint", "models", "confirmed"}
+    # 未核实的模型列表接口必须留空（不猜）
+    for preset_id in ("qwen", "glm", "kimi_code", "qwen_coding", "glm_coding"):
+        preset = next(item for item in data["presets"] if item["id"] == preset_id)
+        assert preset["model_list"]["endpoint"] is None
+        assert preset["model_list"]["confirmed"] is False
+    assert "plans" not in data
+    text = (paths.TRACKED_CONFIG_DIR / "channel_presets.yaml").read_text(encoding="utf-8")
+    assert "sk-" not in text  # 预设零密钥
+
+
+def test_channel_presets_degrade_to_empty_on_bad_file(tmp_path):
+    presets = tmp_path / "channel_presets.yaml"
+    presets.write_text("presets: [broken\n", encoding="utf-8")
+    bridge = ProviderAdminBridge(
+        tmp_path / "models.local.yaml", presets_path=presets, environ={})
+
+    assert bridge.view_channel_presets() == {"schema_version": 1, "presets": []}
+
+
+def test_channel_presets_reject_an_unconfirmed_model_list_endpoint(tmp_path):
+    """schema 层兜底：未核实（confirmed=false）的模型列表接口不许写 endpoint。"""
+    presets = tmp_path / "channel_presets.yaml"
+    presets.write_text(
+        "schema_version: 1\n"
+        "presets:\n"
+        "  - id: kimi\n"
+        "    label: Kimi API\n"
+        "    vendor: moonshot\n"
+        "    base_url: https://api.moonshot.cn/v1\n"
+        "    auth: bearer\n"
+        "    model_list:\n"
+        "      strategy: manual\n"
+        "      endpoint: /models\n"
+        "      models: []\n"
+        "      confirmed: false\n",
+        encoding="utf-8",
+    )
+    bridge = ProviderAdminBridge(
+        tmp_path / "models.local.yaml", presets_path=presets, environ={})
+
+    assert bridge.view_channel_presets()["presets"] == []
+
+
+def test_channel_presets_reject_extra_explanatory_fields(tmp_path):
+    """只收事实字段：note/docs_url/warning/terms_url 等说明字段属 schema 外键。"""
+    presets = tmp_path / "channel_presets.yaml"
+    presets.write_text(
+        "schema_version: 1\n"
+        "presets:\n"
+        "  - id: kimi\n"
+        "    label: Kimi API\n"
+        "    vendor: moonshot\n"
+        "    base_url: https://api.moonshot.cn/v1\n"
+        "    auth: bearer\n"
+        "    note: 说明字段已移除\n"
+        "    model_list:\n"
+        "      strategy: api\n"
+        "      endpoint: /v1/models\n"
+        "      models: []\n"
+        "      confirmed: true\n",
+        encoding="utf-8",
+    )
+    bridge = ProviderAdminBridge(
+        tmp_path / "models.local.yaml", presets_path=presets, environ={})
+
+    assert bridge.view_channel_presets()["presets"] == []
+
+
+def test_channel_presets_http_endpoint_returns_the_schema(tmp_path):
+    bridge, _callbacks = _display_bridge(tmp_path)
+    client = TestClient(WebAdapter(
+        SimpleNamespace(root=tmp_path), asyncio.Queue(), provider_admin=bridge).app)
+
+    response = client.get("/config/channel-presets")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"schema_version", "presets"}
+    assert [preset["id"] for preset in body["presets"]] == [
+        "kimi", "kimi_code", "deepseek", "qwen", "qwen_coding", "glm", "glm_coding"]
+    assert all(set(preset) == {
+        "id", "label", "vendor", "base_url", "auth", "model_list",
+    } for preset in body["presets"])
+    assert all(set(preset["model_list"]) == {
+        "strategy", "endpoint", "models", "confirmed",
+    } for preset in body["presets"])
+    assert "api_key" not in response.text

@@ -122,6 +122,11 @@ def render_markdown(spec: dict) -> str:
         "`Authorization: Bearer <ASSISTANT_API_TOKEN>`。",
         "- 错误信封：`{\"error\": \"<稳定错误码>\", \"detail\": \"<中文提示>\"}`；"
         "`error` 可枚举（见文末错误码表），`detail` 恒为一句中文。",
+        "- 请求编号：每个接口响应带 `X-Request-ID`（CORS 预检除外），"
+        "错误体带同值 `request_id`，"
+        "服务端日志用同一编号；客户端可传入合法编号（8–64 字符，"
+        "字母/数字/`.`/`_`/`-`）关联追踪，非法值由服务端替换。401 带 "
+        "`WWW-Authenticate: Bearer`。",
         "- 说明：成功状态码列取自 OpenAPI 自动声明；异步端点实际返回 202、"
         "创建端点可能返回 201/200（schema 尚未逐条声明真实成功码，见审计 P2-8）。",
         "",

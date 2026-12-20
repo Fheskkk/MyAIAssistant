@@ -2,7 +2,13 @@ import { createApp, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { apiRequest } from '../src/api/client'
-import { providersLoading, registryVendors } from '../src/stores/modelAdmin'
+import {
+  channelPresets,
+  channelPresetsReady,
+  library,
+  providers,
+  registryVendors,
+} from '../src/stores/modelAdmin'
 import ChannelPullDialog from '../src/views/settings/ChannelPullDialog.vue'
 
 vi.mock('../src/api/client', () => ({
@@ -14,6 +20,104 @@ vi.mock('../src/api/client', () => ({
 }))
 
 const mockedRequest = vi.mocked(apiRequest)
+
+const PRESET_PAYLOAD = {
+  schema_version: 1,
+  presets: [
+    {
+      id: 'kimi',
+      label: 'Kimi API',
+      vendor: 'moonshot',
+      base_url: 'https://api.moonshot.cn/v1',
+      auth: 'bearer',
+      model_list: {
+        strategy: 'api',
+        endpoint: '/v1/models',
+        models: ['kimi-k3.1-pro'],
+        confirmed: true,
+      },
+    },
+    {
+      id: 'kimi_code',
+      label: 'Kimi Code',
+      vendor: 'moonshot',
+      base_url: 'https://api.kimi.com/coding/v1',
+      auth: 'bearer',
+      model_list: { strategy: 'manual', endpoint: null, models: [], confirmed: false },
+    },
+    {
+      id: 'deepseek',
+      label: 'DeepSeek API',
+      vendor: 'deepseek',
+      base_url: 'https://api.deepseek.com',
+      auth: 'bearer',
+      model_list: {
+        strategy: 'api', endpoint: '/models', models: ['deepseek-flash'], confirmed: true,
+      },
+    },
+    {
+      id: 'qwen',
+      label: 'Qwen API',
+      vendor: 'alibaba',
+      base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      auth: 'bearer',
+      model_list: {
+        strategy: 'manual',
+        endpoint: null,
+        models: ['qwen3.7-plus', 'qwen3.6-plus'],
+        confirmed: false,
+      },
+    },
+    {
+      id: 'qwen_coding',
+      label: 'Qwen Coding',
+      vendor: 'alibaba',
+      base_url: 'https://coding.dashscope.aliyuncs.com/v1',
+      auth: 'bearer',
+      model_list: { strategy: 'manual', endpoint: null, models: [], confirmed: false },
+    },
+    {
+      id: 'glm',
+      label: 'GLM API',
+      vendor: 'zhipu',
+      base_url: 'https://open.bigmodel.cn/api/paas/v4',
+      auth: 'bearer',
+      model_list: { strategy: 'manual', endpoint: null, models: ['glm-5.4'], confirmed: false },
+    },
+    {
+      id: 'glm_coding',
+      label: 'GLM Coding',
+      vendor: 'zhipu',
+      base_url: 'https://open.bigmodel.cn/api/coding/paas/v4',
+      auth: 'bearer',
+      model_list: { strategy: 'manual', endpoint: null, models: [], confirmed: false },
+    },
+  ],
+}
+
+interface ApiOptions {
+  failPresets?: boolean
+  failModels?: boolean
+  models?: string[]
+}
+
+function installApi(options: ApiOptions = {}): void {
+  mockedRequest.mockImplementation(async (method: string, path: string) => {
+    if (method === 'GET' && path === 'config/channel-presets') {
+      if (options.failPresets) throw new Error('请求失败（HTTP 404）')
+      return PRESET_PAYLOAD
+    }
+    if (method === 'GET' && path === 'config/providers') return { providers: [] }
+    if (method === 'GET' && path.endsWith('/models')) {
+      if (options.failModels) throw new Error('上游返回 404')
+      return { models: options.models ?? ['kimi-k3.1-pro'] }
+    }
+    if (method === 'POST' && path === 'config/providers') return {}
+    if (method === 'GET' && path === 'config/models') return { models: [] }
+    if (method === 'PUT' && path === 'config/models') return {}
+    throw new Error(`unexpected ${method} ${path}`)
+  })
+}
 
 function mountDialog(props: Record<string, unknown> = {}): { host: HTMLElement; app: ReturnType<typeof createApp> } {
   const host = document.createElement('div')
@@ -27,17 +131,25 @@ async function flush(): Promise<void> {
   for (let index = 0; index < 8; index += 1) await Promise.resolve()
 }
 
-function formInputs(host: HTMLElement): HTMLInputElement[] {
-  return [...host.querySelectorAll<HTMLInputElement>('.mm-field input')]
+function input(host: HTMLElement, testid: string): HTMLInputElement {
+  const found = host.querySelector<HTMLInputElement>(`[data-testid="${testid}"]`)
+  if (!found) throw new Error(`找不到输入框「${testid}」`)
+  return found
 }
 
-function fill(input: HTMLInputElement, value: string): void {
-  input.value = value
-  input.dispatchEvent(new Event('input'))
+function fill(element: HTMLInputElement, value: string): void {
+  element.value = value
+  element.dispatchEvent(new Event('input'))
 }
 
-function vendorButtons(host: HTMLElement): HTMLButtonElement[] {
-  return [...host.querySelectorAll<HTMLButtonElement>('.mm-vendor-row button')]
+function card(host: HTMLElement, key: string): HTMLButtonElement {
+  const found = host.querySelector<HTMLButtonElement>(`[data-testid="channel-preset-${key}"]`)
+  if (!found) throw new Error(`找不到预设卡「${key}」`)
+  return found
+}
+
+function cardKeys(host: HTMLElement): (string | null)[] {
+  return [...host.querySelectorAll('.mm-preset-card')].map((item) => item.getAttribute('data-testid'))
 }
 
 function footButton(host: HTMLElement, text: string): HTMLButtonElement {
@@ -49,51 +161,106 @@ function footButton(host: HTMLElement, text: string): HTMLButtonElement {
 
 beforeEach(() => {
   mockedRequest.mockReset()
-  providersLoading.value = false
+  channelPresets.value = []
+  channelPresetsReady.value = false
+  providers.value = []
   registryVendors.value = []
+  library.value = []
 })
 
 afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('添加渠道向导的常用服务商', () => {
-  it('常用服务商来自后端注册表，只列带 Base URL 的厂商，点一下就填好渠道名和地址', async () => {
-    registryVendors.value = [
-      { id: 'openai', display: 'OpenAI', base_url_shape: 'https://api.openai.com/v1' },
-      { id: 'generic', display: '通用型号形态', base_url_shape: null },
-    ]
+describe('添加渠道的厂商预设', () => {
+  it('预设卡自定义固定第一，随后按服务端顺序；点 Kimi 自动填 ID、显示名与地址', async () => {
+    installApi()
     const { host, app } = mountDialog()
     await flush()
 
-    const buttons = vendorButtons(host)
-    expect(buttons.map((button) => button.textContent?.trim()), '预设按钮应只来自注册表里带 Base URL 的厂商').toEqual(['OpenAI'])
-    expect(host.querySelector('[data-testid="vendor-presets-empty"]')).toBeNull()
+    expect(cardKeys(host), '自定义第一，服务端顺序即展示顺序').toEqual([
+      'channel-preset-custom',
+      'channel-preset-kimi',
+      'channel-preset-kimi_code',
+      'channel-preset-deepseek',
+      'channel-preset-qwen',
+      'channel-preset-qwen_coding',
+      'channel-preset-glm',
+      'channel-preset-glm_coding',
+    ])
 
-    buttons[0].click()
+    card(host, 'kimi').click()
     await nextTick()
-    const [name, baseUrl] = formInputs(host)
-    expect(name.value).toBe('openai')
-    expect(baseUrl.value).toBe('https://api.openai.com/v1')
+    expect(input(host, 'channel-form-id').value).toBe('kimi')
+    expect(input(host, 'channel-form-display-name').value).toBe('Kimi API')
+    expect(input(host, 'channel-form-base-url').value).toBe('https://api.moonshot.cn/v1')
+
+    // 用户只填 Key → 保存并拉取；显示名随请求提交（不传 name/id 之外的引用键）
+    fill(input(host, 'channel-form-api-key'), 'sk-kimi-secret')
+    footButton(host, '保存并拉取模型').click()
+    await flush()
+
+    expect(mockedRequest).toHaveBeenCalledWith('POST', 'config/providers', {
+      name: 'kimi',
+      base_url: 'https://api.moonshot.cn/v1',
+      api_key: 'sk-kimi-secret',
+      display_name: 'Kimi API',
+    })
+    expect(mockedRequest, 'strategy=api 才自动拉取模型').toHaveBeenCalledWith(
+      'GET',
+      'config/providers/kimi/models',
+    )
 
     app.unmount()
   })
 
-  it('注册表给不出厂商时显示说明，不凭空冒出预设，仍可手填新建渠道', async () => {
-    registryVendors.value = []
-    const onSaved = vi.fn()
-    const { host, app } = mountDialog({ onSaved })
+  it('预设 ID 已被占用时自动加序号，不覆盖已有渠道', async () => {
+    providers.value = [{
+      name: 'kimi', id: 'kimi', display_name: 'Kimi 旧', base_url: 'https://old.test/v1',
+      api_key_set: true, health: { status: 'ok', errors: [] },
+    }]
+    installApi()
+    const { host, app } = mountDialog()
     await flush()
 
-    expect(vendorButtons(host), '注册表为空时不应出现任何内置预设按钮').toHaveLength(0)
-    const hint = host.querySelector('[data-testid="vendor-presets-empty"]')
-    expect(hint, '注册表为空时应显示厂商清单取不到的说明').not.toBeNull()
-    expect(hint?.textContent).toContain('厂商清单暂时取不到')
+    card(host, 'kimi').click()
+    await nextTick()
+    expect(input(host, 'channel-form-id').value).toBe('kimi_2')
 
-    const [name, baseUrl, apiKey] = formInputs(host)
-    fill(name, 'siliconflow')
-    fill(baseUrl, 'https://api.siliconflow.cn/v1')
-    fill(apiKey, 'sk-test')
+    app.unmount()
+  })
+
+  it('旧服务端没有预设接口时退回服务商注册表，卡片仍保持自定义第一', async () => {
+    registryVendors.value = [
+      { id: 'openai', display: 'OpenAI', base_url_shape: 'https://api.openai.com/v1' },
+      { id: 'generic', display: '通用形态', base_url_shape: null },
+    ]
+    installApi({ failPresets: true })
+    const { host, app } = mountDialog()
+    await flush()
+
+    expect(cardKeys(host)).toEqual(['channel-preset-custom', 'channel-preset-openai'])
+    card(host, 'openai').click()
+    await nextTick()
+    expect(input(host, 'channel-form-id').value).toBe('openai')
+    expect(input(host, 'channel-form-display-name').value).toBe('OpenAI')
+    expect(input(host, 'channel-form-base-url').value).toBe('https://api.openai.com/v1')
+
+    app.unmount()
+  })
+
+  it('预设与注册表都取不到时只留自定义卡并给出说明，仍可手填新建', async () => {
+    installApi({ failPresets: true })
+    const { host, app } = mountDialog()
+    await flush()
+
+    expect(cardKeys(host)).toEqual(['channel-preset-custom'])
+    const hint = host.querySelector('[data-testid="vendor-presets-empty"]')
+    expect(hint?.textContent).toContain('预设清单暂不可用')
+
+    fill(input(host, 'channel-form-id'), 'siliconflow')
+    fill(input(host, 'channel-form-base-url'), 'https://api.siliconflow.cn/v1')
+    fill(input(host, 'channel-form-api-key'), 'sk-test')
     footButton(host, '仅保存渠道').click()
     await flush()
 
@@ -102,22 +269,97 @@ describe('添加渠道向导的常用服务商', () => {
       base_url: 'https://api.siliconflow.cn/v1',
       api_key: 'sk-test',
     })
-    expect(onSaved, '手填保存成功后应通知上层刷新').toHaveBeenCalledTimes(1)
+
+    app.unmount()
+  })
+})
+
+describe('模型选择策略', () => {
+  it('strategy=manual 且 endpoint=null 时不盲试拉取，直接给候选与手填入口', async () => {
+    installApi()
+    const { host, app } = mountDialog()
+    await flush()
+
+    card(host, 'qwen').click()
+    await nextTick()
+    fill(input(host, 'channel-form-api-key'), 'sk-qwen')
+    footButton(host, '保存并拉取模型').click()
+    await flush()
+
+    const modelCalls = mockedRequest.mock.calls.filter(
+      ([method, path]) => method === 'GET' && String(path).endsWith('/models'),
+    )
+    expect(modelCalls, 'endpoint=null 的预设不应盲试模型列表接口').toHaveLength(0)
+    expect(host.textContent).toContain('qwen3.7-plus')
+    expect(host.querySelector('.mm-custom-add input'), '保留手填模型名入口').not.toBeNull()
 
     app.unmount()
   })
 
-  it('厂商清单还在加载时不提示取不到，加载完仍为空才提示', async () => {
-    registryVendors.value = []
-    providersLoading.value = true
+  it('拉取失败时用预设候选兜底，并保留手填模型名入口', async () => {
+    installApi({ failModels: true })
     const { host, app } = mountDialog()
     await flush()
 
-    expect(host.querySelector('[data-testid="vendor-presets-empty"]'), '加载中不应误报取不到').toBeNull()
-
-    providersLoading.value = false
+    card(host, 'kimi').click()
     await nextTick()
-    expect(host.querySelector('[data-testid="vendor-presets-empty"]'), '加载结束仍为空应显示说明').not.toBeNull()
+    fill(input(host, 'channel-form-api-key'), 'sk-kimi')
+    footButton(host, '保存并拉取模型').click()
+    await flush()
+
+    expect(host.textContent).toContain('拉取失败')
+    expect(host.textContent).toContain('kimi-k3.1-pro')
+    expect(host.querySelector('.mm-custom-add input')).not.toBeNull()
+
+    app.unmount()
+  })
+})
+
+describe('套餐预设与 API 平铺', () => {
+  it('套餐是普通预设卡：没有高级折叠与确认门槛，只写事实说明', async () => {
+    installApi()
+    const { host, app } = mountDialog()
+    await flush()
+
+    expect(host.querySelector('[data-testid="channel-advanced-plans"]'), '不再有高级折叠区').toBeNull()
+    expect(host.querySelector('[data-testid="channel-plan-confirm"]'), '不再需要勾选确认').toBeNull()
+    expect(host.textContent).not.toContain('不推荐')
+    expect(host.textContent).not.toContain('高级')
+    expect(host.querySelectorAll('.mm-preset-meta, .mm-preset-note'), '预设卡不带说明文字').toHaveLength(0)
+    expect(card(host, 'kimi_code').textContent).toContain('Kimi Code')
+    expect(card(host, 'kimi_code').textContent).toContain('https://api.kimi.com/coding/v1')
+
+    card(host, 'kimi_code').click()
+    await nextTick()
+    expect(input(host, 'channel-form-id').value).toBe('kimi_code')
+    expect(input(host, 'channel-form-display-name').value).toBe('Kimi Code')
+    expect(input(host, 'channel-form-base-url').value).toBe('https://api.kimi.com/coding/v1')
+
+    app.unmount()
+  })
+
+  it('套餐端点只给手填模型入口，不盲试拉取', async () => {
+    installApi()
+    const { host, app } = mountDialog()
+    await flush()
+
+    card(host, 'glm_coding').click()
+    await nextTick()
+    fill(input(host, 'channel-form-api-key'), 'sk-glm-plan')
+    footButton(host, '保存并拉取模型').click()
+    await flush()
+
+    expect(mockedRequest).toHaveBeenCalledWith('POST', 'config/providers', {
+      name: 'glm_coding',
+      base_url: 'https://open.bigmodel.cn/api/coding/paas/v4',
+      api_key: 'sk-glm-plan',
+      display_name: 'GLM Coding',
+    })
+    const modelCalls = mockedRequest.mock.calls.filter(
+      ([method, path]) => method === 'GET' && String(path).endsWith('/models'),
+    )
+    expect(modelCalls, 'strategy=manual 的套餐不应拉取模型').toHaveLength(0)
+    expect(host.querySelector('.mm-custom-add input'), '仍保留手填模型名入口').not.toBeNull()
 
     app.unmount()
   })

@@ -40,6 +40,14 @@ API_DESCRIPTION = """\
 `detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、
 `current_revision`），客户端可从错误体直接读取。
 
+## 请求编号
+
+每个接口响应都带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）；
+错误体同时带同值的 `request_id`，服务端日志也用同一编号。客户端可传合法
+`X-Request-ID`（8–64 字符，仅字母、数字、`.`、`_`、`-`）便于跨系统关联；
+非法值由服务端替换为 `req_<32 位十六进制>`。401 响应带
+`WWW-Authenticate: Bearer`。
+
 ## 分组
 接口按域标签分组；`/files` 族为已标记 `deprecated` 的兼容面，
 `/knowledge/*` 是知识域权威面。状态码约定：语法/类型错误 422，语义/业务
@@ -136,7 +144,9 @@ def _decorate(spec: dict) -> dict:
         schemas.pop(stale, None)
     schemas["ErrorResponse"] = {
         "type": "object",
-        "description": "统一错误信封：error 是稳定码，detail 是给用户看的中文提示。",
+        "description": (
+            "统一错误信封：error 是稳定码，detail 是给用户看的中文提示，"
+            "request_id 与响应头 X-Request-ID 同值。"),
         "required": ["error", "detail"],
         "properties": {
             "error": {
@@ -147,6 +157,11 @@ def _decorate(spec: dict) -> dict:
             "detail": {
                 "type": "string",
                 "description": "一句给用户看的中文提示",
+            },
+            "request_id": {
+                "type": "string",
+                "description": (
+                    "请求编号，与响应头 X-Request-ID 同值，用于关联服务端日志"),
             },
         },
         "additionalProperties": True,

@@ -2,6 +2,27 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（渠道显示名 + 厂商预设）：渠道内部标识仍是 `providers.<name>` 的 `name`（创建后不可改，继续承担配置键、密钥键 `runtime:providers/<name>`、模型 ref、`roles`/`default_provider`、健康状态键、向量空间身份与 URL 路径）；新增可选 `display_name`（支持中文、可改、可空=回落 `name`、**可重名**——重名由前端标题旁用 id 消歧）。`GET /config/providers` 行追加 `id`/`display_name`（`name` 保留为兼容别名）；`PUT /config/providers/{name}` 接受 `display_name` 且只写该键——不触发热载、不清健康状态、不动模型绑定与向量空间；报体带不同的 `name`/`id` → 400「渠道 ID 不可修改」。`POST /config/providers` 接受可选 `display_name`，旧客户端只传 `name/base_url/api_key` 仍可用。出厂 `configs/models.yaml` 为 `openai`/`dashscope` 追加 `display_name`（纯附加键）。
+* 新增 `GET /config/channel-presets` 与 tracked 数据层 `configs/channel_presets.yaml`：七条预设**平铺**在同一 `presets` 数组，顺序即展示顺序——Kimi API、Kimi Code、DeepSeek API、Qwen API、Qwen Coding、GLM API、GLM Coding（**自定义卡由前端固定排第一**，不在接口内）。每条只保留事实字段 `id`/`label`/`vendor`/`base_url`/`auth`/`model_list{strategy, endpoint, models, confirmed}`：是否套餐只凭 `label`（「… API」= 按量，「… Code / Coding」= 套餐）区分，UI 只显示 `label` 与 `base_url`；**不设** `plans` 子数组与 `note`/`docs_url`/`level`/`recommended`/`warning`/`terms_url` 等说明或推荐式字段，套餐与按量 API 同等展示、不默认选中。模型列表接口只在官方文档明确时给 `endpoint`（Kimi `/v1/models`、DeepSeek `/models`）；Qwen、GLM 及三条套餐为 `endpoint: null` + `confirmed: false`——不猜接口。预设零密钥。
+* 契约文档：`docs/api/openapi.json`、`docs/api/server-api.md`（新增端点与行形态说明）、`docs/design/api-inventory.md`（路由清单）、`docs/configuration.md`（`display_name` 与预设数据层）。
+* 是否不兼容：**否**。全部为加法字段/端点；`name` 语义不变，密钥键、模型 ref、角色绑定、健康键与向量空间身份零变化，数据库零迁移。旧配置（无 `display_name`）读取时显示名自动回落 id。
+* 用户操作：无需操作。想改渠道显示名可在设置页编辑；现有英文名渠道继续显示原 id，直到用户主动改名（桌面端改造清单见本轮交付报告）。
+* 未验证项：四家厂商真实端点未联网复验（离线实现，地址按 2026-12-20 官方文档）；PostgreSQL/向量空间未实测（本变更不碰该路径）。桌面端已同步消费本契约（显示名、扁平预设卡、候选模型）；安卓端未改（本轮无需改动）。
+
+* 变更内容（可追踪请求编号 + 500 统一 JSON + 401 标准头）：
+  * 新增 `src/adapters/web/request_id.py` 与 `routers/middleware.py` 的 `_request_id_guard`（挂在认证外层）：每个 HTTP 接口响应带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）。客户端传入合法编号（8–64 字符，仅 `[A-Za-z0-9._-]`）即沿用，否则服务端生成 `req_<32 位小写十六进制>`；非法值被替换且不写日志（防换行/控制字符/超长注入）。编号写入 scope state、ContextVar 与 loguru 上下文，并发请求各持一份。
+  * 错误体新增 `request_id`，与响应头 `X-Request-ID` 恒同值；未捕获异常仍由全局 handler 统一为 JSON 500 `internal_error`（堆栈日志绑定同一编号），不再有非 JSON 或无编号的内部错误。SPA 404 重写替换响应时重新补头与体内编号。
+  * 401 统一补 `WWW-Authenticate: Bearer`（RFC 6750），错误体保持统一信封；WS 4401 不变。
+  * CORS 的 `allow_headers` 增加 `X-Request-ID`，并 `expose_headers` 暴露该头，浏览器/WebView 可读；预检由 CORS 中间件短路，自身不带业务编号。
+  * 契约：`openapi_contract.py` 的 `ErrorResponse` 增加 `request_id` 属性，接口说明补充请求编号与 401 头；`docs/api/openapi.json`、`docs/api/server-api.md` 已重新生成。
+  * 测试：新增 `tests/unit/test_web_request_id.py`（500 头体一致且日志绑定、合法编号沿用、非法编号替换、401 带头、并发不串号、生成编号唯一）；`tests/unit/test_web_error_contract.py` 统一断言错误体编号与响应头一致；CORS 预检测试补 `x-request-id`。
+* 契约文档：`docs/design/api-contract-audit.md`（§0.2 落地状态、P1-5/P1-6 关闭）、`docs/design/web-adapters.md`（中间件顺序与模块图）、`docs/api/openapi.json`、`docs/api/server-api.md`。
+* 是否不兼容：**否（加法变更）**。① 成功响应只多一个 `X-Request-ID` 头；② 错误体多一个 `request_id` 键，`error`/`detail` 语义不变；③ 401 多一个标准响应头。数据库零迁移，事件流、路径与成功响应体不变。
+* 用户操作：无需操作。排障时用响应头/错误体的 `request_id` 在 `logs/app.jsonl` 里检索同号日志（`grep '"request_id": "<编号>"' logs/app.jsonl`）。
+* 两端展示请求编号的改造清单（本轮未改 frontend/mobile）：
+  * 桌面端：`frontend/src/api/client.ts` 的成功/失败分支读取 `response.headers.get('x-request-id')`，失败时优先用 `body.request_id`；`ApiError` 增加 `requestId` 字段；错误提示条/设置页连接诊断展示「请求编号」并提供复制；`frontend/src/api/client.ts` 每次请求可生成并带 `X-Request-ID`（可选，便于跨端关联）。
+  * 安卓端：`mobile/src/api/client.ts` 同步读取响应头与 `body.request_id`，`ApiError` 增加 `requestId`；错误 Toast/诊断页展示并支持长按复制；连接设置页显示最近一次请求编号；可选在请求前生成编号并带 `X-Request-ID`。两端都应在日志上报（若有）中携带该编号。
+
 * 变更内容（WS 实时消息契约统一）：新增 `docs/design/ws-protocol.md` 作为两条 WS（`/stream/{sid}`、`/stream/{sid}/audio`）的唯一帧契约——16 个下行数据帧 + 壳控制帧 `capture_request`、上行控制帧、字段/必填/示例、发射顺序（`chunk* → audio* → [tool_result] → [citations] → [emotion] → done → run_state`）、去重键、断线重连（首连前有界缓冲、曾连过不重放）、错误与关闭码、未知帧处理。新增 `src/adapters/web/ws_contract.py`：帧类型/必填字段/确认终态/关闭码常量与 `frame_spec_errors` 出站帧校验，适配器与 `_asr_uplink` 全部改为从它引用。
   * 确认回执修完整：`confirm_result` 增加 `status=unknown`（提案不存在/服务重启后提交）与「无跃迁提交补发回执」（重复确认返回原终态）；`POST /chat` 的 `interactive_action` 响应体新增 `confirm: {proposal_id,status,message}`（与 WS 帧同源），WS 恰好断线时点确认也能看到结果；执行器抛错不再返回 500，改回 202 + `confirm.status=failed`。
   * 失效确认不再折进对话环：显式 `proposal_id` 配对不上时按「已消费、未执行」处理（此前 `consumed=false` 会入信箱让模型当作普通交互回答）；普通按钮 value 不受影响。
