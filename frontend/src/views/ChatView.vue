@@ -55,6 +55,7 @@ import { IMAGE_ACCEPT, useImageUpload } from '../composables/useImageUpload'
 import { audioWorkletSupported } from '../composables/useAudioCapture'
 import { useVoiceSession } from '../composables/useVoiceSession'
 import ErrorBanner from '../components/ErrorBanner.vue'
+import ModelSetupBanner from '../components/ModelSetupBanner.vue'
 import AuthedImage from '../components/AuthedImage.vue'
 import SaveToGalleryButton from '../components/gallery/SaveToGalleryButton.vue'
 import RunStopButton from '../components/RunStopButton.vue'
@@ -64,6 +65,13 @@ import { assetPreviewUrl, closeAssetPreview, openAssetPreview } from '../composa
 import { avatars, brand } from '../stores/brand'
 // 连接档案代次 + 按 profile_id:server_id 隔离的草稿
 import { connectionEpoch } from '../stores/connection'
+// 「模型未配置」状态：挂载/切连接/WS 重连后重拉；缺对话模型时拦发送（不拦向量/重排/识图）
+import {
+  chatModelMissing,
+  refreshSetupStatus,
+  startSetupStatusWatch,
+} from '../stores/setupStatus'
+import { MODEL_NOT_CONFIGURED_TEXT, isModelNotConfiguredError } from '../api/setupStatus'
 import { setTimelineTotal } from '../stores/messageSearch'
 import { readScopedState, writeScopedState } from '../stores/scopedState'
 // 形象状态联动：connectStream 包裹 + 发送/失败回调（不改动既有回调体与分支结构）
@@ -751,7 +759,11 @@ function handleStatus(status: StreamStatus): void {
   previousStreamStatus = status
   streamStatus.value = status
   // 断线恢复（reconnecting → open）：WS 不重放，用服务端快照补齐断线窗口
-  if (status === 'open' && previous === 'reconnecting') requestHistoryRefresh()
+  if (status === 'open' && previous === 'reconnecting') {
+    requestHistoryRefresh()
+    // 重连后模型配置可能已变（服务端刚装好模型/改了渠道）：重拉一次状态
+    void refreshSetupStatus()
+  }
 }
 
 /**  无会话首发（文本/语音共用）：POST /session 拿 id → 赋值 + WS 订阅 → 返回 id，
@@ -1414,6 +1426,8 @@ function newClientMessageId(): string {
 }
 
 async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
+  // 缺对话模型：服务端必然拒收，输入与消息都不动（提示条已说明原因与入口）
+  if (chatModelMissing.value) return
   voiceStreamPending = false //：文字轮的回复不得补「(语音)」条目
   // 自己发言必跟随：暂停态发送 → 强制 following=true 并滚底
   restoreFollow()
@@ -1458,6 +1472,14 @@ async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
     // POST 失败：助手不会应答，等待窗与思考中态随之关闭（错误横幅 + 原消息重试承托反馈）
     awaitingReply.value = false
     resetRun()
+    if (isModelNotConfiguredError(e)) {
+      // 服务端明确「模型未配置」：不是网络错误，不自动重试、不重复插用户消息；
+      // 重拉状态让顶部同一条提示条显形，原消息就地标未发出。
+      void refreshSetupStatus(true)
+      optimistic.sendFailed = MODEL_NOT_CONFIGURED_TEXT
+      notifyCompanionFailed()
+      return
+    }
     const message = e instanceof Error ? e.message : String(e)
     error.value = message
     optimistic.sendFailed = message
@@ -1470,7 +1492,7 @@ async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
 
 /** 原消息上重试发送失败的一轮（同一条消息、同一幂等键，不新插气泡）。 */
 function retrySend(entry: ChatEntry): void {
-  if (sending.value || !entry.sendFailed) return
+  if (sending.value || chatModelMissing.value || !entry.sendFailed) return
   error.value = ''
   void sendText(entry.content, entry)
 }
@@ -1520,7 +1542,8 @@ async function respondCard(entry: ChatEntry, action: string): Promise<void> {
 async function handleSend(e?: Event): Promise<void> {
   if (e && (e as KeyboardEvent).shiftKey) return
   const text = inputText.value.trim()
-  if (!text || sending.value) return
+  // 缺对话模型：发送被禁用（草稿原样保留，配置好后可直接发送）
+  if (!text || sending.value || chatModelMissing.value) return
   inputText.value = ''
   showSlashPopover.value = false
   await sendText(text)
@@ -1707,6 +1730,8 @@ const OVERLAY_REFRESH_DELAY_MS = 250
 let overlayRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let unsubscribeOverlayConversation: (() => void) | null = null
 let overlaySubscriptionActive = true
+/** 「模型未配置」状态订阅的取消函数（挂载订阅、卸载清表）。 */
+let stopSetupStatusWatch: (() => void) | null = null
 
 /** 仅「无 sid 的全局时间线」需要重拉：单会话窗与裸发已建 sid 的形态由本窗 WS
  *  实时消费，重拉会与流式帧重复/闪烁 */
@@ -1724,10 +1749,14 @@ function onOverlayConversationChanged(): void {
 watch(connectionEpoch, () => {
   libraryId.value = ''
   void loadKnowledgeLibraries()
+  // 切换后端：旧后端的配置状态作废，按新连接重拉（等在途旧请求落定后再拉）
+  void refreshSetupStatus(true)
 })
 
 onMounted(() => {
   void loadKnowledgeLibraries()
+  // 启动即拉「模型未配置」状态（缺配置期间低频轮询，ready 后停表）
+  stopSetupStatusWatch = startSetupStatusWatch()
   // 搜索跳转：`/?anchor=<event_id>` 挂载即定位（路由参数是唯一真相，可刷新）
   if (routeAnchor.value) {
     void jumpToAnchor(routeAnchor.value)
@@ -1808,6 +1837,8 @@ watch(inputText, (value) => {
 
 onUnmounted(() => {
   connection?.dispose()
+  stopSetupStatusWatch?.()
+  stopSetupStatusWatch = null
   clearAudioQueue()
   connection = null
   if (copyFeedbackTimer !== null) clearTimeout(copyFeedbackTimer)
@@ -1834,6 +1865,10 @@ onUnmounted(() => {
     <div class="chat-main">
       <!-- 后台任务面板：真实状态查询/取消；结果由主对话统一交付 -->
       <BackgroundTaskPanel :session-id="sessionId" />
+
+      <!-- 模型未配置提示条：正常文档流顶部，不遮挡消息与输入框；缺对话模型时
+           禁用发送（缺向量/重排/识图只提示，不拦聊天） -->
+      <ModelSetupBanner />
 
       <!-- 消息区（following=false 期间容器启用 scroll-behavior：浮钮点击的滚底直写
            在真实浏览器走平滑动画，jsdom 无布局面即时落底） -->
@@ -2057,7 +2092,7 @@ onUnmounted(() => {
                   class="msg-action-btn is-retry"
                   data-testid="msg-retry"
                   :title="msg.sendFailed"
-                  :disabled="sending"
+                  :disabled="sending || chatModelMissing"
                   @click="retrySend(msg)"
                 >
                   重试
@@ -2228,6 +2263,15 @@ onUnmounted(() => {
           </router-link>
           <span v-else class="mic-retry-hint">重新选择图片即可重试</span>
         </div>
+        <!-- 缺对话模型：发送被禁用，就地说明原因（草稿保留；配置入口在顶部提示条） -->
+        <p
+          v-if="chatModelMissing"
+          class="chat-send-blocked"
+          data-testid="chat-send-blocked"
+          role="status"
+        >
+          先在设置中配置对话模型，再发送消息。
+        </p>
         <div class="chat-input-box">
           <!-- 斜杠命令弹出层（过滤 + 选中回填） -->
           <div v-if="showSlashPopover && filteredSlashCommands.length" class="slash-popover">
@@ -2328,7 +2372,7 @@ onUnmounted(() => {
             type="button"
             data-testid="chat-send"
             class="send-btn"
-            :disabled="sending || runPhase === 'running' || runPhase === 'stopping' || !inputText.trim()"
+            :disabled="sending || chatModelMissing || runPhase === 'running' || runPhase === 'stopping' || !inputText.trim()"
             @click="handleSend()"
           >
             发送
@@ -2376,6 +2420,12 @@ onUnmounted(() => {
   color: var(--text-dim);
 }
 .chat-library-label { white-space: nowrap; }
+/* 缺对话模型的发送拦截说明（输入区上方一行；不挤占输入框高度预算） */
+.chat-send-blocked {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--warn);
+}
 .chat-library-select {
   max-width: 220px;
   padding: 4px 8px;
