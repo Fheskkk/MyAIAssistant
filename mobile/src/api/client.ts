@@ -5,7 +5,7 @@
  * - auth（401）：令牌无效/缺失 → 引导去设置更新令牌；
  * - server-config（503 token_not_configured）：服务端未配置 ASSISTANT_API_TOKEN；
  * - model-config（503 model_not_configured）：服务端缺模型配置 → 只读提示，不自动重试；
- * - http（其余非 2xx）：展示后端 error 文本；
+ * - http（其余非 2xx）：展示后端 detail 文本（缺失时退回 error 码）；
  * - network（0）：不可达/超时/未配置地址。
  * 令牌只进 Authorization 头（HTTP）与 WS 查询参数，不进任何日志/文案。
  */
@@ -18,7 +18,7 @@ export class ApiError extends Error {
   readonly status: number
   /** 服务端稳定错误码（`{error}`），缺失为空串；界面按码分支时用。 */
   readonly code: string
-  /** 服务端人类可读说明（`{detail}`），缺失为空串。 */
+  /** 服务端人类可读说明（`{detail}`）；缺失时退回错误码，不留空文案。 */
   readonly detail: string
 
   constructor(
@@ -69,13 +69,17 @@ export function wsUrlFor(base: string, token: string, sessionId: string): string
   return withToken.href
 }
 
+/**
+ * 读错误体：服务端统一为 `{error: 稳定错误码, detail: 一句中文}`。
+ * code 取 error（界面按码分支）；text 取 detail（展示给用户），
+ * detail 缺失时退回 error，避免空提示。
+ */
 async function readErrorDetail(response: Response): Promise<{ code: string; text: string }> {
   try {
-    const data = (await response.json()) as { error?: unknown; detail?: unknown; message?: unknown }
-    for (const key of ['error', 'detail', 'message'] as const) {
-      const value = data?.[key]
-      if (typeof value === 'string' && value) return { code: value, text: value }
-    }
+    const data = (await response.json()) as { error?: unknown; detail?: unknown }
+    const code = typeof data?.error === 'string' ? data.error : ''
+    const detail = typeof data?.detail === 'string' ? data.detail : ''
+    return { code, text: detail || code }
   } catch {
     /* 非 JSON 错误体 */
   }

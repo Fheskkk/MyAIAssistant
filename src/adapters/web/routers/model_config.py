@@ -16,6 +16,8 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
 
+from src.adapters.web.errors import bridge_response, error_response
+
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册模型渠道/用途配置与语音渠道管理。"""
@@ -31,9 +33,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         声明式缺席（与 /mcp 同型）。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         return JSONResponse({
             "providers": pa.view_providers(),
             #  加法字段：服务商注册表只读厂商清单（零既有键语义改动）
@@ -49,11 +49,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         的 503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         status, body = pa.add_provider(dict(payload or {}))
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.put("/config/providers/{name}")
     async def providers_update(name: str, payload: dict | None = None) -> JSONResponse:
@@ -62,11 +60,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         覆盖条目表达（tracked 逐字不动）。状态码/报文桥直译。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         status, body = pa.update_provider(name, dict(payload or {}))
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.delete("/config/providers/{name}")
     async def providers_delete(name: str) -> JSONResponse:
@@ -75,11 +71,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         影删条目）+ 该渠道运行时密钥摘除（桥内；环境变量里的 Key 不触碰）。状态码/报文桥直译。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         status, body = pa.delete_provider(name)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.get("/config/providers/{name}/models")
     async def providers_models(name: str) -> JSONResponse:
@@ -89,11 +83,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         上游失败/超时 502；未知 provider 404。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         status, body = await pa.list_models(name)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.get("/config/providers/{name}/balance")
     async def providers_balance(name: str) -> JSONResponse:
@@ -103,11 +95,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         缺席不是错误）。未知 provider 404；桥缺席 503。报文零密钥。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         status, body = await pa.fetch_balance(name)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     # ------------------------------------- /config/models 模型库（标签/价格）
 
@@ -118,9 +108,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         入库的模型与标签/价格（模型名即调用参数名）。桥缺席 503。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         return JSONResponse({"models": pa.view_models()})
 
     @app.put("/config/models")
@@ -132,11 +120,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体校验可达。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         status, body = pa.upsert_model(dict(payload or {}))
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.delete("/config/models")
     async def models_delete(ref: str = "") -> JSONResponse:
@@ -144,11 +130,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         元数据（不触碰角色绑定）。404 不存在；桥缺席 503。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         status, body = pa.delete_model(ref)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.get("/config/roles")
     async def roles_view() -> JSONResponse:
@@ -159,9 +143,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         装配根未注入该数据源时不出此键）。桥缺席 = 503。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         body: dict = {"roles": pa.view_roles()}
         availability = getattr(web, "role_availability_source", None)
         if callable(availability):
@@ -182,17 +164,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             （503 声明式缺席先于报体校验可达）。"""
         pa = web._provider_admin
         if pa is None:
-            return JSONResponse(
-                {"error": "provider_admin_disabled"}, status_code=503
-            )
+            return error_response("provider_admin_disabled")
         model = str((payload or {}).get("model") or "").strip()
         if not model:
-            return JSONResponse(
-                {"error": "请求体缺 model（应为 \"provider/model\"）"},
-                status_code=400,
-            )
+            return error_response(
+                "invalid_parameter", "请求体缺 model（应为 \"provider/model\"）")
         status, body = pa.set_role(role, model)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     # ------------------------------------- /config/speech 语音渠道管理
 
@@ -208,9 +186,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         同型）。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         return JSONResponse(
             {
                 "providers": sa.view_providers(),
@@ -227,11 +203,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         可选形参：桥缺席的 503 声明式缺席先于报体校验可达。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         status, body = sa.add_provider(dict(payload or {}))
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.put("/config/speech/providers/{name}")
     async def speech_providers_update(
@@ -243,11 +217,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         直译。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         status, body = sa.update_provider(name, dict(payload or {}))
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.delete("/config/speech/providers/{name}")
     async def speech_providers_delete(name: str) -> JSONResponse:
@@ -257,11 +229,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         状态码/报文桥直译。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         status, body = sa.delete_provider(name)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.get("/config/speech/roles")
     async def speech_roles_view() -> JSONResponse:
@@ -269,9 +239,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         视图（local > tracked；缺席合法）。桥缺席 = 503。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         return JSONResponse({"roles": sa.view_roles()})
 
     @app.put("/config/speech/roles/{role}")
@@ -283,17 +251,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         拒设 400 指名（写面比装载面更严）。载荷可选形参同 POST。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         model = str((payload or {}).get("model") or "").strip()
         if not model:
-            return JSONResponse(
-                {"error": "请求体缺 model（应为 \"provider/model\"）"},
-                status_code=400,
-            )
+            return error_response(
+                "invalid_parameter", "请求体缺 model（应为 \"provider/model\"）")
         status, body = sa.set_role(role, model)
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.get("/config/speech/params")
     async def speech_params_view() -> JSONResponse:
@@ -302,9 +266,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         回出厂默认）。桥缺席 = 503。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         return JSONResponse({"params": {"tts": sa.view_params()}})
 
     @app.put("/config/speech/params")
@@ -315,11 +277,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             POST。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         status, body = sa.set_params(dict(payload or {}))
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)
 
     @app.post("/config/speech/tts/test")
     async def speech_tts_test(payload: dict | None = None) -> Response:
@@ -330,11 +290,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             直译，本包零语音语义。"""
         sa = web._speech_admin
         if sa is None:
-            return JSONResponse(
-                {"error": "speech_admin_disabled"}, status_code=503
-            )
+            return error_response("speech_admin_disabled")
         text = str((payload or {}).get("text") or "")
         status, body = await sa.test_tts(text)
         if 200 <= int(status) < 300 and isinstance(body, (bytes, bytearray)):
             return Response(content=bytes(body), media_type="audio/mpeg")
-        return JSONResponse(body, status_code=status)
+        return bridge_response(status, body)

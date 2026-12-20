@@ -35,6 +35,7 @@ from src.adapters.web import (
     log_speech_call,
     new_session_id,
 )
+from src.adapters.web.errors import error_response
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
@@ -50,7 +51,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         一句一个资产，体量有界——流式 Range 为后续优化位）。"""
         store = web._asset_store
         if store is None:
-            return JSONResponse({"error": "资产存储未装配"}, status_code=404)
+            return error_response("asset_store_missing", "资产存储未装配", status=404)
         loaded = await asyncio.to_thread(store.load, ast_id)
         if loaded is None:
             # /assets 撞名面（API 优先的承接支）：资产 miss 且
@@ -59,7 +60,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             static_hit = web._static_file_response(f"assets/{ast_id}")
             if static_hit is not None:
                 return static_hit
-            return JSONResponse({"error": f"资产不存在：{ast_id}"}, status_code=404)
+            return error_response("asset_not_found", f"资产不存在：{ast_id}")
         data, ext = loaded
         content_type = asset_content_type(data, ext)
         return Response(
@@ -89,33 +90,23 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         永不进事件流。拒绝分支（400/413/503）零落账零入队零 asset 残留。"""
         asr = web._asr_client
         if asr is None:
-            return JSONResponse(
-                {"error": "语音转写未装配（/audio 功能缺席）"}, status_code=503
-            )
+            return error_response("unavailable", "语音转写未装配（/audio 功能缺席）")
         if web._asset_store is None:
-            return JSONResponse(
-                {"error": "资产存储未装配（/audio 功能缺席）"}, status_code=503
-            )
+            return error_response(
+                "asset_store_missing", "资产存储未装配（/audio 功能缺席）")
         if file is None:
-            return JSONResponse(
-                {"error": "multipart 缺 file 字段（音频上传必填）"}, status_code=400
-            )
+            return error_response("missing_file", "multipart 缺 file 字段（音频上传必填）")
         ext = str(file.filename or "").rsplit(".", 1)[-1].lower() \
             if "." in str(file.filename or "") else ""
         if ext not in _AUDIO_UPLOAD_EXTS:
-            return JSONResponse(
-                {"error": "音频格式不支持（白名单：wav/mp3/m4a）"}, status_code=400
-            )
+            return error_response(
+                "unsupported_media", "音频格式不支持（白名单：wav/mp3/m4a）", status=400)
         content = await file.read()
         if len(content) > _MAX_AUDIO_BYTES:
-            return JSONResponse(
-                {"error": "音频超过上传上限 10MB"}, status_code=413
-            )
+            return error_response("file_too_large", "音频超过上传上限 10MB")
         duration = _wav_duration_seconds(content)
         if duration is not None and duration > _MAX_AUDIO_DURATION_S:
-            return JSONResponse(
-                {"error": "音频时长超过 60s 上限"}, status_code=413
-            )
+            return error_response("file_too_large", "音频时长超过 60s 上限")
         logger.bind(session_id=session_id or None).info(
             "web 语音上传：{}（{} bytes）", file.filename, len(content),
         )
@@ -178,35 +169,30 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         拒绝分支（400/413/415/503）零落账零入队零 asset 残留。"""
         vision = web._vision_client
         if vision is None and not web._chat_sees_images():
-            return JSONResponse(
-                {"error": "图片理解未装配：vision 角色未绑定且对话模型无视觉能力"
-                          "（请在设置页绑定 vision 角色，/images 功能缺席）"},
-                status_code=503,
-            )
+            return error_response(
+                "vision_unavailable",
+                "图片理解未装配：vision 角色未绑定且对话模型无视觉能力"
+                "（请在设置页绑定 vision 角色，/images 功能缺席）")
         if web._asset_store is None:
-            return JSONResponse(
-                {"error": "资产存储未装配（/images 功能缺席）"}, status_code=503
-            )
+            return error_response(
+                "asset_store_missing", "资产存储未装配（/images 功能缺席）")
         if file is None:
-            return JSONResponse(
-                {"error": "multipart 缺 file 字段（图片上传必填）"}, status_code=400
-            )
+            return error_response("missing_file", "multipart 缺 file 字段（图片上传必填）")
         stem, dot, ext = str(file.filename or "").rpartition(".")
         ext = ext.lower() if dot else ""
         if ext not in _IMAGE_UPLOAD_EXTS or not stem.strip():  # 无主名（".png"）同拒
-            return JSONResponse(
-                {"error": "图片格式不支持（白名单：png/jpg/jpeg/webp/gif）"}, status_code=400
-            )
+            return error_response(
+                "unsupported_media",
+                "图片格式不支持（白名单：png/jpg/jpeg/webp/gif）", status=400)
         content = await file.read(_MAX_IMAGE_BYTES + 1)
         if len(content) > _MAX_IMAGE_BYTES:
-            return JSONResponse({"error": "图片超过上传上限 10MB"}, status_code=413)
+            return error_response("file_too_large", "图片超过上传上限 10MB")
         from src.storage.assets import sniff_image_ext
 
         real_ext = sniff_image_ext(content)
         if real_ext is None:
-            return JSONResponse(
-                {"error": "文件内容不是可识别的图片（png/jpeg/webp/gif）"}, status_code=415
-            )
+            return error_response(
+                "unsupported_media", "文件内容不是可识别的图片（png/jpeg/webp/gif）")
         logger.bind(session_id=session_id or None).info(
             "web 图片上传：{} bytes（{}）", len(content), real_ext,
         )

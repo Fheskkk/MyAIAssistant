@@ -5,9 +5,12 @@ const { apiRequestMock } = vi.hoisted(() => ({ apiRequestMock: vi.fn() }))
 vi.mock('../src/api/client', () => {
   class ApiError extends Error {
     status: number
-    constructor(message: string, status = 0) {
+    detail?: unknown
+    body?: Record<string, unknown>
+    constructor(message: string, status = 0, body?: Record<string, unknown>) {
       super(message)
       this.status = status
+      this.body = body
     }
   }
   return {
@@ -35,6 +38,7 @@ import {
   disposeCompanion,
   initCompanion,
 } from '../src/stores/companion'
+import { ApiError } from '../src/api/client'
 
 describe('companion unavailable reason', () => {
   beforeEach(() => {
@@ -56,6 +60,7 @@ describe('companion unavailable reason', () => {
 
   afterEach(() => {
     disposeCompanion()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -63,5 +68,37 @@ describe('companion unavailable reason', () => {
     await initCompanion()
     expect(companionAvailability.value).toBe('unavailable')
     expect(companionUnavailableReason.value).toContain('运行库')
+  })
+
+  it('新错误契约下按错误体 error 判定 companion_disabled：永久缺席且不再重试', async () => {
+    vi.useFakeTimers()
+    apiRequestMock.mockRejectedValueOnce(new ApiError(
+      '请求失败（HTTP 503）：形象功能已关闭',
+      503,
+      { error: 'companion_disabled', detail: '形象功能已关闭' },
+    ))
+    await initCompanion()
+
+    expect(companionAvailability.value).toBe('disabled')
+    expect(apiRequestMock).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(31000)
+    expect(apiRequestMock, '声明式缺席不排重试').toHaveBeenCalledTimes(1)
+  })
+
+  it('503 但不是 companion_disabled：仍按瞬时失败静默退避重试', async () => {
+    vi.useFakeTimers()
+    apiRequestMock.mockRejectedValueOnce(new ApiError(
+      '请求失败（HTTP 503）：形象服务暂不可用',
+      503,
+      { error: 'companion_unavailable', detail: '形象服务暂不可用' },
+    ))
+    await initCompanion()
+
+    expect(companionAvailability.value).toBe('disabled')
+    expect(apiRequestMock).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(apiRequestMock).toHaveBeenCalledTimes(2)
   })
 })

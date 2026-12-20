@@ -18,6 +18,30 @@
 
 一句话判断：**这是一套“内部可用、契约欠账”的私有 API，不是面向第三方的开放平台。** 应该补齐最低限度的机器契约与错误一致性，但不应该引入多租户、RBAC、OAuth2、全量 RFC 9457 或 URL 版本化。
 
+### 0.1 第一批落地状态（2026-12-20，基线 `8bb77f8`）
+
+| 条目 | 状态 | 证据 | 未做/边界 |
+| --- | --- | --- | --- |
+| P1-1 统一错误契约 | **已完成** | `src/adapters/web/errors.py`（`ERROR_SPECS` 121 个稳定码 + `error_response` + 全局 handler）；全部 router/中间件/管理面已迁移；`tests/unit/test_web_error_contract.py` | 旧码 `code`、结构化失败 `error_kind` 保留一个周期作兼容别名 |
+| P1-2 OpenAPI + 静态说明书 | **已完成（本轮范围）** | `src/adapters/web/openapi_contract.py`（标题/版本/说明/中文域标签/`bearerAuth`/统一 `ErrorResponse`）；`scripts/generate_openapi.py` 生成 `docs/api/openapi.json`、`docs/api/server-api.md`；CI backend job 跑 `--check` | 请求体 Pydantic 模型（§1.2 #7）与真实成功码声明（P2-8）不在本轮 |
+| P1-5 全局异常/校验 handler | **部分完成（本轮范围）** | 422/404/405/500 已统一 JSON 信封，不再输出 FastAPI 列表体或 text/plain；`tests/unit/test_web_error_contract.py` | `X-Request-ID` 按本轮范围未做 |
+| P1-6 401 `WWW-Authenticate` | **本轮不做** | 401 体已统一为 `{"error":"unauthorized","detail":…}` | 响应头待下一批 |
+
+**残留扫描（本轮验收，应全部为空或仅命中说明文字）：**
+
+```bash
+# 1) 旧错误体构造（全仓应为空；errors.py 除外）
+grep -rn 'JSONResponse({"error"' src --include=*.py
+grep -rn "JSONResponse({'error'" src --include=*.py
+# 2) FastAPI 默认 404 体（应只在 errors.py 的说明文字里）
+grep -rn '"detail": "Not Found"' src --include=*.py
+# 3) 错误码登记与旧形状扫描（测试守护，0 failed）
+python -m pytest tests/unit/test_web_error_contract.py -q
+```
+
+> 说明：`scripts/web_proxy.py` 的上游不可达 502 也补了 `detail`，与统一信封同形；
+> 它是独立反代脚本，不 import 服务端注册表。
+
 ---
 
 ## 1. 路由清单：实际 vs 文档 vs OpenAPI vs 快照
@@ -82,6 +106,9 @@
 ## 2. 契约层审计
 
 ### 2.1 错误响应：两代并存，且文档承诺与实现不一致
+
+> **2026-12-20 第一批已统一**：下表「新/旧/结构化/FastAPI 默认/未捕获」五种形状收口为
+> `{"error": "<稳定码>", "detail": "<中文提示>", …附加字段}`，见 §0.1。以下保留审计时的历史记录。
 
 | 代际 | 形状 | 典型位置 | 客户端如何消费 |
 | --- | --- | --- | --- |
@@ -205,6 +232,8 @@
 - **无 `X-Request-ID` / correlation id**；日志用 `session_id`/`event_id` 关联，但 HTTP 错误响应无法与日志对上。
 - **无限流/429**；单用户自部署应由反代/VPN 负责，**不建议应用层实现**。
 - **无全局异常处理器**：未捕获异常 → text/plain 500；422/404 是 FastAPI 默认体。这是 P1-5。
+  （2026-12-20 第一批已补 `RequestValidationError` / `StarletteHTTPException` / `Exception`
+  三个 handler，统一 JSON 信封；`X-Request-ID` 按范围仍未做，见 §0.1。）
 
 ---
 

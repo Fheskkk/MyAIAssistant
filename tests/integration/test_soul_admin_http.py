@@ -88,7 +88,10 @@ def test_soul_history_rejects_bad_query_parameters_with_a_stable_400_code(tmp_pa
     response = client.get(f"/soul/history?{query}", headers=AUTH)
 
     assert response.status_code == 400
-    assert response.json() == {"error": error}
+    body = response.json()
+    # 统一错误信封：error 是稳定码，detail 是中文提示（本轮契约变更）。
+    assert body["error"] == error
+    assert isinstance(body.get("detail"), str) and body["detail"]
 
 
 def test_soul_history_answers_the_documented_shape_and_accepts_the_limit_boundaries(tmp_path):

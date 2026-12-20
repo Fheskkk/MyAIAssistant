@@ -183,16 +183,20 @@ export async function importAccountingFile(
   const response = await fetch(joinUrl(settings.serverBase, 'accounting/import'), {
     method: 'POST', headers: authHeaders(), body: form,
   })
-  const body = await response.json().catch(() => ({})) as CsvImportResult & { error?: string }
-  if (!response.ok) throw new Error(body.error || `导入失败（HTTP ${response.status}）`)
+  const body = await response.json().catch(() => ({})) as CsvImportResult & {
+    error?: string
+    detail?: string
+  }
+  // 错误体统一为 {error: 稳定码, detail: 中文}：提示取 detail，缺 detail 时用 error 兜底
+  if (!response.ok) throw new Error(body.detail || body.error || `导入失败（HTTP ${response.status}）`)
   return body
 }
 
 async function download(path: string): Promise<DownloadedAccountingFile> {
   const response = await fetch(joinUrl(settings.serverBase, path), { headers: authHeaders() })
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { error?: string }
-    throw new Error(body.error || `下载失败（HTTP ${response.status}）`)
+    const body = await response.json().catch(() => ({})) as { error?: string; detail?: string }
+    throw new Error(body.detail || body.error || `下载失败（HTTP ${response.status}）`)
   }
   const disposition = response.headers.get('content-disposition') || ''
   const match = /filename="?([^";]+)"?/i.exec(disposition)

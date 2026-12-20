@@ -110,7 +110,7 @@ def test_invalid_client_message_id_rejected(tmp_path):
     for bad in ("", "   ", "有中文", "a" * 129, "cmid 001", "cmid/001"):
         response = client.post("/chat", json={"text": "x", "client_message_id": bad})
         assert response.status_code == 400, bad
-        assert "client_message_id" in response.json()["error"]
+        assert "client_message_id" in response.json()["detail"]
 
 
 def test_message_view_passes_client_message_id_only_when_present(make_event):

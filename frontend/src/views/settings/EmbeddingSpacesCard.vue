@@ -319,7 +319,7 @@ function apiErrorView(value: unknown): ErrorView {
   if (value.kind === 'network') return { text: value.message, detail: '' }
   const body = value.body ?? {}
   const code = text(body.error_code) || text(body.code) || text(body.error)
-  const label = text(body.error_label) || text(body.message)
+  const label = text(body.error_label) || text(body.message) || text(body.detail)
   const mapped = embedErrorLabel(code)
   const readable = label && CJK_RE.test(label) ? label : ''
   const textValue = mapped || readable || '操作没有成功，服务器拒绝了这次请求。可以先点「检测」确认渠道是否可用。'

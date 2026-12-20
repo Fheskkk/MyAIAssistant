@@ -117,12 +117,14 @@ function apiBody(error: unknown): Record<string, unknown> | null {
     : null
 }
 
-/** 保存被拒时的可读原因：重排优先解释分类错误，其余保留后端原文。 */
+/** 保存被拒时的可读原因：重排优先解释分类错误；其余用错误体里的 detail
+ *  （契约 {"error": "<code>", "detail": "<中文>"}）兜底，再回落到 ApiError.message。 */
 function bindErrorText(token: string, error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  if (token !== 'rerank') return message
   const body = apiBody(error)
   const code = typeof body?.error === 'string' ? body.error : ''
+  const detail = typeof body?.detail === 'string' ? body.detail : ''
+  if (token !== 'rerank') return detail || message
   const category = typeof body?.category === 'string'
     ? body.category
     : typeof body?.model_category === 'string' ? body.model_category : ''
@@ -133,7 +135,7 @@ function bindErrorText(token: string, error: unknown): string {
   if (code === 'unbound') {
     return '保存被拒绝：请先选择一个分类为「重排」的模型。'
   }
-  return message
+  return detail || message
 }
 
 function modelTitle(row: PurposeRow): string {

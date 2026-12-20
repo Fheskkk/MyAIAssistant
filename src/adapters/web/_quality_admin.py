@@ -23,6 +23,8 @@ from __future__ import annotations
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from src.adapters.web.errors import error_response, resolve_code
+
 
 def register(app, adapter):
     def source(name):
@@ -36,7 +38,7 @@ def register(app, adapter):
         return value if isinstance(value, dict) else {}
 
     def unavailable(key: str):
-        return JSONResponse({'error': key}, status_code=503)
+        return error_response(key)
 
     # ------------------------------------------------------ 能力声明 / 显式自检
     @app.get('/config/capabilities')
@@ -47,7 +49,7 @@ def register(app, adapter):
         try:
             return JSONResponse(runner())
         except Exception:
-            return JSONResponse({'error': 'capabilities_unavailable'}, status_code=503)
+            return error_response('capabilities_unavailable')
 
     @app.post('/config/capabilities/probe')
     async def capability_probe(request: Request):
@@ -57,11 +59,11 @@ def register(app, adapter):
         body = await payload(request)
         role = str(body.get('role') or 'chat')
         if role not in ('chat', 'embedding', 'vision'):
-            return JSONResponse({'error': 'invalid_role'}, status_code=400)
+            return error_response('invalid_role')
         try:
             return JSONResponse(runner(role))
         except Exception:
-            return JSONResponse({'error': 'probe_failed'}, status_code=503)
+            return error_response('probe_failed')
 
     # ------------------------------------------- 向量空间生命周期 / 构建作业
     # A7 命名收口：/knowledge/embeddings/* 是规范路径；/memory/embedding/* 保留为
@@ -74,7 +76,7 @@ def register(app, adapter):
         try:
             return JSONResponse(runner())
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     async def build_body(request: Request) -> JSONResponse:
         runner = source('embedding_build_source')
@@ -83,9 +85,10 @@ def register(app, adapter):
         try:
             return JSONResponse(runner(await payload(request)))
         except ValueError as exc:
-            return JSONResponse({'error': str(exc) or 'invalid_request'}, status_code=400)
+            code, detail = resolve_code(str(exc), fallback='invalid_request')
+            return error_response(code, detail, status=400)
         except Exception:
-            return JSONResponse({'error': 'build_failed'}, status_code=503)
+            return error_response('build_failed')
 
     def job_body(job_id: str) -> JSONResponse:
         runner = source('embedding_job_source')
@@ -94,9 +97,9 @@ def register(app, adapter):
         try:
             return JSONResponse(runner(job_id))
         except KeyError:
-            return JSONResponse({'error': 'not_found'}, status_code=404)
+            return error_response('not_found')
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     def switch_body(space_id: str) -> JSONResponse:
         runner = source('embedding_switch_source')
@@ -105,11 +108,12 @@ def register(app, adapter):
         try:
             return JSONResponse(runner(space_id))
         except KeyError:
-            return JSONResponse({'error': 'not_found'}, status_code=404)
+            return error_response('not_found')
         except ValueError as exc:
-            return JSONResponse({'error': str(exc) or 'space_not_ready'}, status_code=400)
+            code, detail = resolve_code(str(exc), fallback='space_not_ready')
+            return error_response(code, detail, status=400)
         except Exception:
-            return JSONResponse({'error': 'switch_failed'}, status_code=503)
+            return error_response('switch_failed')
 
     def retry_body(job_id: str) -> JSONResponse:
         runner = source('embedding_retry_source')
@@ -118,11 +122,12 @@ def register(app, adapter):
         try:
             return JSONResponse(runner(job_id))
         except KeyError:
-            return JSONResponse({'error': 'not_found'}, status_code=404)
+            return error_response('not_found')
         except ValueError as exc:
-            return JSONResponse({'error': str(exc) or 'not_retryable'}, status_code=400)
+            code, detail = resolve_code(str(exc), fallback='not_retryable')
+            return error_response(code, detail, status=400)
         except Exception:
-            return JSONResponse({'error': 'retry_failed'}, status_code=503)
+            return error_response('retry_failed')
 
     def probe_body(space_id: str) -> JSONResponse:
         """手动检测：成功解除暂停/失败保持暂停。
@@ -136,11 +141,12 @@ def register(app, adapter):
         try:
             return JSONResponse(runner(space_id))
         except KeyError:
-            return JSONResponse({'error': 'not_found'}, status_code=404)
+            return error_response('not_found')
         except ValueError as exc:
-            return JSONResponse({'error': str(exc) or 'invalid_space'}, status_code=400)
+            code, detail = resolve_code(str(exc), fallback='invalid_space')
+            return error_response(code, detail, status=400)
         except Exception:
-            return JSONResponse({'error': 'probe_failed'}, status_code=503)
+            return error_response('probe_failed')
 
     @app.get('/knowledge/embeddings/spaces')
     async def knowledge_embedding_spaces():
@@ -215,7 +221,7 @@ def register(app, adapter):
         try:
             return JSONResponse(runner())
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     @app.put('/config/rerank')
     async def rerank_update(request: Request):
@@ -225,6 +231,7 @@ def register(app, adapter):
         try:
             return JSONResponse(runner(await payload(request)))
         except ValueError as exc:
-            return JSONResponse({'error': str(exc) or 'invalid_rerank'}, status_code=400)
+            code, detail = resolve_code(str(exc), fallback='invalid_rerank')
+            return error_response(code, detail, status=400)
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')

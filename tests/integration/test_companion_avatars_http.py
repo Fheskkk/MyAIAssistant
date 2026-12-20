@@ -282,7 +282,8 @@ def test_active_skin_without_directory_is_declared_absent(tmp_path):
 
     absent = client.get("/companion/config")
     assert absent.status_code == 503
-    assert absent.json() == {"error": "companion_disabled"}
+    body = absent.json()
+    assert body["error"] == "companion_disabled" and body["detail"]
 
     listing = client.get("/companion/avatars")
     assert listing.status_code == 200

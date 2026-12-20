@@ -57,6 +57,14 @@ def submit_body(**overrides):
             **overrides}
 
 
+def assert_error(response, status: int, code: str) -> None:
+    """统一错误信封断言：HTTP 状态 + 稳定码 + 非空中文提示。"""
+    assert response.status_code == status, response.text
+    body = response.json()
+    assert body["error"] == code, body
+    assert isinstance(body.get("detail"), str) and body["detail"], body
+
+
 def test_every_route_answers_503_when_the_governance_service_is_not_wired(tmp_path):
     client, _root = make_client(tmp_path, service=None)
 
@@ -72,7 +80,7 @@ def test_every_route_answers_503_when_the_governance_service_is_not_wired(tmp_pa
     assert [call.status_code for call in calls] == [503] * 6
     assert {call.json()["error"] for call in calls} == {"sensitive_unavailable"}
     erase = client.post("/memory/sensitive/erase", json={})
-    assert (erase.status_code, erase.json()) == (409, {"error": "hard_delete_unavailable"})
+    assert_error(erase, 409, "hard_delete_unavailable")
 
 
 def test_preview_returns_the_plan_without_recording_anything(tmp_path):
@@ -102,7 +110,7 @@ def test_preview_rejects_unusable_scopes_with_a_short_code(tmp_path, body, code)
 
     response = client.post("/memory/sensitive/preview", json=body)
 
-    assert (response.status_code, response.json()) == (400, {"error": code})
+    assert_error(response, 400, code)
 
 
 def test_submit_status_retry_and_undo_round_trip(tmp_path):
@@ -131,7 +139,7 @@ def test_submit_status_retry_and_undo_round_trip(tmp_path):
     # 已撤销的请求 id 不能再重试或重新提交
     for response in (client.post("/memory/sensitive/requests/req_1/retry"),
                      client.post("/memory/sensitive/requests", json=submit_body())):
-        assert (response.status_code, response.json()) == (409, {"error": "request_revoked"})
+        assert_error(response, 409, "request_revoked")
 
 
 @pytest.mark.parametrize(("body", "status", "code"), [
@@ -146,7 +154,7 @@ def test_submit_rejections_map_to_short_codes(tmp_path, body, status, code):
 
     response = client.post("/memory/sensitive/requests", json=body)
 
-    assert (response.status_code, response.json()) == (status, {"error": code})
+    assert_error(response, status, code)
     assert deletion_control.current_generation(root) == 0
 
 
@@ -157,7 +165,7 @@ def test_reusing_a_request_id_for_another_scope_is_a_conflict(tmp_path):
     response = client.post("/memory/sensitive/requests",
                            json=submit_body(scope={"source_event_ids": ["evt_2"]}))
 
-    assert (response.status_code, response.json()) == (409, {"error": "request_id_reused"})
+    assert_error(response, 409, "request_id_reused")
 
 
 @pytest.mark.parametrize(("scope", "code"), [
@@ -178,7 +186,7 @@ def test_retry_of_a_recorded_scope_that_cannot_be_located_again_is_a_conflict_an
 
     response = client.post("/memory/sensitive/requests/hand_1/retry")
 
-    assert (response.status_code, response.json()) == (409, {"error": code})
+    assert_error(response, 409, code)
     assert ledger.read_bytes() == before
 
 
@@ -193,7 +201,8 @@ def test_a_busy_barrier_answers_503_for_submit_retry_and_undo(tmp_path):
             client.post("/memory/sensitive/requests/req_1/undo"),
         ]
 
-    assert [(r.status_code, r.json()) for r in responses] == [(503, {"error": "barrier_busy"})] * 3
+    for response in responses:
+        assert_error(response, 503, "barrier_busy")
     assert deletion_control.read_request(root, "req_2") is None
     assert deletion_control.read_request(root, "req_1")["status"] == "located"
 
@@ -262,7 +271,7 @@ def test_unexpected_failures_answer_a_generic_code_without_leaking_the_message(t
     submit = client.post("/memory/sensitive/requests", json=submit_body())
 
     for response in (preview, submit):
-        assert (response.status_code, response.json()) == (503, {"error": "state_unreadable"})
+        assert_error(response, 503, "state_unreadable")
         assert "secret" not in response.text and "hunter2" not in response.text
 
 

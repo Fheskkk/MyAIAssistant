@@ -20,6 +20,8 @@ from loguru import logger
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import JSONResponse
 
+from src.adapters.web.errors import error_response
+
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册GET/PUT /config 与品牌配置/头像。"""
@@ -37,10 +39,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         一律 400；切后 GET 即见新值（内存覆盖，重启语义归装配面）。"""
         ref = web._extract_model_ref(payload or {})
         if not ref:
-            return JSONResponse(
-                {"error": "请求体需要 roles.chat（非空字符串）"},
-                status_code=400,
-            )
+            return error_response(
+                "invalid_parameter", "请求体需要 roles.chat（非空字符串）")
         web._model_override = ref
         logger.info("web 侧切换 chat 模型（用户确认语义）：{}", ref)
         return JSONResponse({"roles": {"chat": ref}, "status": "ok"})
@@ -66,9 +66,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             config = await asyncio.to_thread(web._brand_config)
         except Exception as exc:  # noqa: BLE001 — 品牌存储故障 = 503 声明式缺席
             logger.warning("品牌配置读取失败：{!r}", exc)
-            return JSONResponse({"error": "品牌配置暂时不可用"}, status_code=503)
+            return error_response("unavailable", "品牌配置暂时不可用")
         if config is None:
-            return JSONResponse({"error": "品牌头像存储未装配"}, status_code=503)
+            return error_response("unavailable", "品牌头像存储未装配")
         return JSONResponse(web._brand_payload(config))
 
     @app.post("/config/brand/avatar/{role}")
@@ -81,26 +81,26 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         store = web._brand_store
         if store is None:
-            return JSONResponse({"error": "品牌头像存储未装配"}, status_code=503)
+            return error_response("unavailable", "品牌头像存储未装配")
         if role not in AVATAR_ROLES:
-            return JSONResponse({"error": f"未知头像角色：{role}"}, status_code=400)
+            return error_response("invalid_parameter", f"未知头像角色：{role}")
         if file is None:
-            return JSONResponse({"error": "multipart 缺 file 字段"}, status_code=400)
+            return error_response("missing_file", "multipart 缺 file 字段")
         content = await file.read(MAX_AVATAR_BYTES + 1)
         if len(content) > MAX_AVATAR_BYTES:
-            return JSONResponse(
-                {"error": f"头像文件不能超过 {MAX_AVATAR_BYTES // (1024 * 1024)} MB"},
-                status_code=413,
+            return error_response(
+                "file_too_large",
+                f"头像文件不能超过 {MAX_AVATAR_BYTES // (1024 * 1024)} MB",
             )
         try:
             config = await asyncio.to_thread(
                 store.save_avatar, role, content, web._brand_defaults(),
             )
         except BrandValidationError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return error_response("invalid_parameter", str(exc))
         except Exception as exc:  # noqa: BLE001 — 写盘故障不泄露路径
             logger.warning("品牌头像写入失败：{!r}", exc)
-            return JSONResponse({"error": "头像保存失败"}, status_code=503)
+            return error_response("unavailable", "头像保存失败")
         logger.info("品牌头像已更新：role={} bytes={}", role, len(content))
         return JSONResponse(web._brand_payload(config))
 
@@ -111,17 +111,17 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         store = web._brand_store
         if store is None:
-            return JSONResponse({"error": "品牌头像存储未装配"}, status_code=503)
+            return error_response("unavailable", "品牌头像存储未装配")
         if role not in AVATAR_ROLES:
-            return JSONResponse({"error": f"未知头像角色：{role}"}, status_code=400)
+            return error_response("invalid_parameter", f"未知头像角色：{role}")
         try:
             config = await asyncio.to_thread(
                 store.delete_avatar, role, web._brand_defaults(),
             )
         except BrandValidationError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return error_response("invalid_parameter", str(exc))
         except Exception as exc:  # noqa: BLE001 — 删除故障不泄露路径
             logger.warning("品牌头像删除失败：{!r}", exc)
-            return JSONResponse({"error": "头像移除失败"}, status_code=503)
+            return error_response("unavailable", "头像移除失败")
         logger.info("品牌头像已移除：role={}", role)
         return JSONResponse(web._brand_payload(config))

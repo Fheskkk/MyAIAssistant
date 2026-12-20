@@ -76,7 +76,7 @@ def test_put_config_rejects_other_request_shapes_and_keeps_binding(client: TestC
     response = client.put("/config", json=body)
 
     assert response.status_code == 400, f"请求体 {body} 应被拒绝（400），实际 {response.status_code} {response.text}"
-    assert "roles.chat" in response.json()["error"], f"400 应指出要用 roles.chat，实际 {response.json()}"
+    assert "roles.chat" in response.json()["detail"], f"400 应指出要用 roles.chat，实际 {response.json()}"
     unchanged = client.get("/config").json()
     assert unchanged["roles"]["chat"] == "demo/base-model", f"请求体 {body} 被拒绝后聊天模型不应变化，实际 {unchanged}"
     assert unchanged["source"] == "file", f"请求体 {body} 被拒绝后不应出现覆盖，实际 {unchanged}"

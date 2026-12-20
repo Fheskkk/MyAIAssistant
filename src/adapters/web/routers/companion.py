@@ -22,6 +22,8 @@ from loguru import logger
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import JSONResponse, Response
 
+from src.adapters.web.errors import error_response
+
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册形象配置、资源清单与头像管理。"""
@@ -46,9 +48,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         descriptor = web._companion_descriptor()
         if descriptor is None:
-            return JSONResponse(
-                {"error": "companion_disabled"}, status_code=503
-            )
+            return error_response("companion_disabled")
         ai_name = web._resolve_ai_name()
         if ai_name:
             descriptor["ai_name"] = ai_name  # 命中才落键（扩不删、零伪造）
@@ -64,7 +64,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         root = web._events_root()
         if root is None:
-            return JSONResponse({"error": "identity_unavailable"}, status_code=503)
+            return error_response("identity_unavailable")
         try:
             server_id = await asyncio.to_thread(get_or_create_server_id, root)
             if web._brand_store is not None:
@@ -82,7 +82,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             )
         except Exception as exc:  # noqa: BLE001 — 清单失败由客户端回退原加载链
             logger.warning("资源清单生成失败：{!r}", exc)
-            return JSONResponse({"error": "resource_manifest_unavailable"}, status_code=503)
+            return error_response("resource_manifest_unavailable")
         return JSONResponse(payload)
 
     # ------------------------------- /companion/default-avatar 初始形象下载
@@ -91,9 +91,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         return getattr(web, "default_avatar_service", None)
 
     def _default_avatar_unavailable() -> JSONResponse:
-        return JSONResponse(
-            {"error": "default_avatar_unavailable"}, status_code=503
-        )
+        return error_response("default_avatar_unavailable")
 
     @app.get("/companion/default-avatar/status")
     async def companion_default_avatar_status() -> JSONResponse:
@@ -129,9 +127,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return JSONResponse(await service.ensure())
         except Exception as exc:  # noqa: BLE001 — 开始失败只进状态机/日志
             logger.warning("默认形象 ensure 失败：{!r}", exc)
-            return JSONResponse(
-                {"error": "default_avatar_unavailable"}, status_code=503
-            )
+            return error_response("default_avatar_unavailable")
 
     @app.post("/companion/default-avatar/skip")
     async def companion_default_avatar_skip() -> JSONResponse:
@@ -146,9 +142,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return JSONResponse(await service.skip())
         except Exception as exc:  # noqa: BLE001 — 状态写盘失败仍返回当前内存态
             logger.warning("默认形象 skip 失败：{!r}", exc)
-            return JSONResponse(
-                {"error": "default_avatar_unavailable"}, status_code=503
-            )
+            return error_response("default_avatar_unavailable")
 
     @app.post("/companion/default-avatar/retry")
     async def companion_default_avatar_retry() -> JSONResponse:
@@ -165,15 +159,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         try:
             return JSONResponse(await service.retry())
         except DefaultAvatarUnconfigured as exc:
-            return JSONResponse(
-                {"error": "default_avatar_unconfigured", "detail": str(exc)},
-                status_code=409,
-            )
+            return error_response("default_avatar_unconfigured", str(exc))
         except Exception as exc:  # noqa: BLE001 — 下载启动失败只进状态机/日志
             logger.warning("默认形象 retry 失败：{!r}", exc)
-            return JSONResponse(
-                {"error": "default_avatar_unavailable"}, status_code=503
-            )
+            return error_response("default_avatar_unavailable")
 
     # ------------------------------- /companion/avatars 目录形象管理
 
@@ -194,47 +183,24 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         )
 
         if isinstance(exc, AvatarDuplicateError):
-            return JSONResponse(
-                {"error": "avatar_exists"}, status_code=409
-            )
+            return error_response("avatar_exists")
         if isinstance(exc, AvatarInUseError):
-            return JSONResponse(
-                {"error": "avatar_in_use", "detail": str(exc)},
-                status_code=409,
-            )
+            return error_response("avatar_in_use", str(exc))
         if isinstance(exc, AvatarArchiveError):
-            return JSONResponse(
-                {"error": "invalid_avatar_archive", "detail": str(exc)},
-                status_code=400,
-            )
+            return error_response("invalid_avatar_archive", str(exc))
         if isinstance(exc, AvatarLimitError):
-            return JSONResponse(
-                {"error": "invalid_avatar_archive", "detail": str(exc)},
-                status_code=400,
-            )
+            return error_response("invalid_avatar_archive", str(exc))
         if isinstance(exc, AvatarManifestError):
-            return JSONResponse(
-                {"error": "invalid_avatar_manifest", "detail": str(exc)},
-                status_code=400,
-            )
+            return error_response("invalid_avatar_manifest", str(exc))
         if isinstance(exc, AvatarNotFoundError):
-            return JSONResponse(
-                {"error": "avatar_not_found"}, status_code=404
-            )
+            return error_response("avatar_not_found")
         if isinstance(exc, AvatarSwitchError):
             logger.warning("形象切换失败（旧形象保持）：{!r}", exc)
-            return JSONResponse(
-                {"error": "avatar_switch_failed"}, status_code=409
-            )
+            return error_response("avatar_switch_failed")
         if isinstance(exc, AvatarImportError):
-            return JSONResponse(
-                {"error": "invalid_avatar_archive", "detail": str(exc)},
-                status_code=400,
-            )
+            return error_response("invalid_avatar_archive", str(exc))
         logger.warning("形象管理面异常：{!r}", exc)
-        return JSONResponse(
-            {"error": "avatar_unavailable"}, status_code=503
-        )
+        return error_response("avatar_unavailable")
 
     def _avatar_summary(entry, active_id: str) -> dict:
         return {
@@ -254,17 +220,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         store = web._avatar_store
         if store is None:
-            return JSONResponse(
-                {"error": "companion_avatars_disabled"}, status_code=503
-            )
+            return error_response("companion_avatars_disabled")
         try:
             entries = await asyncio.to_thread(store.scan)
             active_id = await asyncio.to_thread(store.active_id)
         except Exception as exc:  # noqa: BLE001 — 只读面故障声明式缺席
             logger.warning("avatar 列表扫描失败：{!r}", exc)
-            return JSONResponse(
-                {"error": "avatar_unavailable"}, status_code=503
-            )
+            return error_response("avatar_unavailable")
         service = _default_avatar_service()
         default_id = ""
         if service is not None and service.config is not None:
@@ -283,9 +245,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         同形的全键 + 受控 model_url）。坏 manifest → 400；未知 → 404。"""
         store = web._avatar_store
         if store is None:
-            return JSONResponse(
-                {"error": "companion_avatars_disabled"}, status_code=503
-            )
+            return error_response("companion_avatars_disabled")
         try:
             descriptor = await asyncio.to_thread(store.descriptor, avatar_id)
         except Exception as exc:  # noqa: BLE001 — 具名映射见 _avatar_error
@@ -299,9 +259,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         前端无需重启即可重载运行时。"""
         store = web._avatar_store
         if store is None:
-            return JSONResponse(
-                {"error": "companion_avatars_disabled"}, status_code=503
-            )
+            return error_response("companion_avatars_disabled")
         try:
             await asyncio.to_thread(store.set_active, avatar_id)
             descriptor = await asyncio.to_thread(store.descriptor, avatar_id)
@@ -328,19 +286,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         store = web._avatar_store
         if store is None:
-            return JSONResponse(
-                {"error": "companion_avatars_disabled"}, status_code=503
-            )
+            return error_response("companion_avatars_disabled")
         if file is None:
-            return JSONResponse(
-                {"error": "multipart 缺 file 字段（ZIP 形象包必填）"},
-                status_code=400,
-            )
+            return error_response(
+                "missing_file", "multipart 缺 file 字段（ZIP 形象包必填）")
         filename = str(file.filename or "")
         if filename and not filename.lower().endswith(".zip"):
-            return JSONResponse(
-                {"error": "只接受 .zip 形象包"}, status_code=400
-            )
+            return error_response("invalid_avatar_archive", "只接受 .zip 形象包")
         content = await file.read()
         from src.companion import avatar_import as _avatar_import
 
@@ -368,9 +320,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         store = web._avatar_store
         if store is None:
-            return JSONResponse(
-                {"error": "companion_avatars_disabled"}, status_code=503
-            )
+            return error_response("companion_avatars_disabled")
         from src.companion import avatar_import as _avatar_import
 
         try:
@@ -397,9 +347,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         store = web._avatar_store
         if store is None:
-            return JSONResponse(
-                {"error": "companion_avatars_disabled"}, status_code=503
-            )
+            return error_response("companion_avatars_disabled")
         from src.companion import avatar_import as _avatar_import
 
         service = _default_avatar_service()
@@ -435,9 +383,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         store = web._avatar_store
         if store is None:
-            return JSONResponse(
-                {"error": "companion_avatars_disabled"}, status_code=503
-            )
+            return error_response("companion_avatars_disabled")
         try:
             await asyncio.to_thread(store.clear_active)
         except Exception as exc:  # noqa: BLE001 — 具名映射见 _avatar_error
@@ -457,16 +403,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         store = web._avatar_store
         if store is None:
-            return JSONResponse(
-                {"error": "companion_avatars_disabled"}, status_code=503
-            )
+            return error_response("companion_avatars_disabled")
         try:
             target = await asyncio.to_thread(
                 store.resolve_file, avatar_id, file_path
             )
             data = await asyncio.to_thread(target.read_bytes)
         except Exception:  # noqa: BLE001 — 未知/穿越/缺失统一 404 不泄露路径
-            return JSONResponse({"error": "avatar_file_not_found"}, status_code=404)
+            return error_response("avatar_file_not_found")
         media_type = (
             mimetypes.guess_type(str(target))[0] or "application/octet-stream"
         )

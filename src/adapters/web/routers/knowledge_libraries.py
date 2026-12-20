@@ -22,6 +22,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from src.adapters.web import _MAX_IMAGE_BYTES, _MAX_UPLOAD_BYTES
+from src.adapters.web.errors import code_for_status, error_response, resolve_code
 from src.common.library import DIARY_LIBRARY_ID
 from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
 from src.knowledge.catalog import LibraryError, LibraryService
@@ -32,10 +33,10 @@ _IMAGE_TYPES = ("image", "mixed")
 
 
 def _error(exc) -> JSONResponse:
-    """域错误 → HTTP 错误体（``error`` 是稳定码，``detail`` 可改）。"""
-    body = {"error": exc.code, "detail": exc.detail}
-    body.update(getattr(exc, "extra", {}) or {})
-    return JSONResponse(body, status_code=exc.status)
+    """域错误 → 统一错误信封（``error`` 是稳定码，``detail`` 可改）。"""
+    return error_response(
+        exc.code, exc.detail, status=exc.status,
+        extra=getattr(exc, "extra", {}) or None)
 
 
 def _libraries(web) -> LibraryService | None:
@@ -47,10 +48,7 @@ def _gallery(web) -> GalleryService | None:
 
 
 def _absent(what: str) -> JSONResponse:
-    return JSONResponse(
-        {"error": "unavailable", "detail": f"{what}未装配（装配根未接线）"},
-        status_code=503,
-    )
+    return error_response("unavailable", f"{what}未装配（装配根未接线）")
 
 
 async def _call(fn, *args, **kwargs):
@@ -75,8 +73,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001 — 未预期故障不伪装成功
             logger.warning("建库失败：{!r}", exc)
-            return JSONResponse(
-                {"error": "catalog_unavailable", "detail": "建库失败"}, status_code=503)
+            return error_response("catalog_unavailable", "建库失败")
         return JSONResponse(view, status_code=201)
 
     @app.get("/knowledge/libraries/{library_id}")
@@ -91,9 +88,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("库详情读取失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "catalog_unavailable", "detail": "库详情读取失败"},
-                status_code=503)
+            return error_response("catalog_unavailable", "库详情读取失败")
 
     @app.patch("/knowledge/libraries/{library_id}")
     async def library_update(library_id: str, payload: dict | None = None) -> JSONResponse:
@@ -108,8 +103,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("库更新失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "catalog_unavailable", "detail": "库更新失败"}, status_code=503)
+            return error_response("catalog_unavailable", "库更新失败")
 
     @app.delete("/knowledge/libraries/{library_id}")
     async def library_delete(library_id: str, confirm: str | None = None) -> JSONResponse:
@@ -124,8 +118,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("库删除失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "catalog_unavailable", "detail": "库删除失败"}, status_code=503)
+            return error_response("catalog_unavailable", "库删除失败")
 
     @app.post("/knowledge/libraries/{library_id}/restore")
     async def library_restore(library_id: str) -> JSONResponse:
@@ -139,8 +132,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("库恢复失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "catalog_unavailable", "detail": "库恢复失败"}, status_code=503)
+            return error_response("catalog_unavailable", "库恢复失败")
 
     # ---------------------------------------------------------------- 索引
 
@@ -156,9 +148,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("索引状态读取失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "catalog_unavailable", "detail": "索引状态读取失败"},
-                status_code=503)
+            return error_response("catalog_unavailable", "索引状态读取失败")
         return JSONResponse({"library_id": library_id, **status})
 
     @app.post("/knowledge/libraries/{library_id}/index/rebuild")
@@ -176,9 +166,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("索引重建登记失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "catalog_unavailable", "detail": "索引重建登记失败"},
-                status_code=503)
+            return error_response("catalog_unavailable", "索引重建登记失败")
         background.add_task(service.run_job, job)
         return JSONResponse({
             "job_id": job["job_id"],
@@ -199,9 +187,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("重建作业读取失败（{}）：{!r}", job_id, exc)
-            return JSONResponse(
-                {"error": "catalog_unavailable", "detail": "重建作业读取失败"},
-                status_code=503)
+            return error_response("catalog_unavailable", "重建作业读取失败")
 
     # ---------------------------------------------------------------- 按库文件
 
@@ -227,8 +213,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("按库资料列表读取失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "资料列表读取失败"}, status_code=503)
+            return error_response("pg_failed", "资料列表读取失败")
         return JSONResponse(page)
 
     @app.post("/knowledge/libraries/{library_id}/files")
@@ -241,14 +226,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         if service is None or knowledge is None:
             return _absent("知识库实体面" if service is None else "知识资料面")
         if file is None:
-            return JSONResponse(
-                {"error": "missing_file", "detail": "multipart 缺 file 字段"},
-                status_code=400)
+            return error_response("missing_file", "multipart 缺 file 字段")
         content = await file.read(_MAX_UPLOAD_BYTES + 1)
         if len(content) > _MAX_UPLOAD_BYTES:
-            return JSONResponse(
-                {"error": "file_too_large", "detail": "文件超过上传上限 20MB"},
-                status_code=413)
+            return error_response("file_too_large", "文件超过上传上限 20MB")
         filename = str(file.filename or "")
         try:
             row = await _call(service.require_library, library_id)
@@ -259,20 +240,25 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         if denied is not None:
             return denied
         if str(row.get("type") or "text") not in ("text", "mixed"):
-            return JSONResponse(
-                {"error": "library_type_mismatch",
-                 "detail": f"知识库 {key} 只接受图片条目（请用图库接口）"},
-                status_code=400)
+            return error_response(
+                "library_type_mismatch",
+                f"知识库 {key} 只接受图片条目（请用图库接口）")
         try:
             result = await _call(
                 knowledge.ingest, filename, content, file.content_type,
                 library_id=key)
         except Exception as exc:  # noqa: BLE001 — 入库异常不伪造成功
             logger.warning("按库资料入库失败（{}）：{!r}", filename, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "资料入库失败"}, status_code=503)
+            return error_response("pg_failed", "资料入库失败")
         if result.get("status") != "ready":
-            return JSONResponse(result, status_code=_ingest_status(result))
+            # 结构化失败结果（status=failed + error_kind）也收口同一信封：
+            # error 取 error_kind（须是注册表稳定码），中文原文进 detail。
+            kind = str(result.get("error_kind") or "")
+            status = _ingest_status(result)
+            code, _fallback = resolve_code(kind, fallback=code_for_status(status))
+            return error_response(
+                code, result.get("error"), status=status,
+                extra={"error_kind": kind})
         return JSONResponse(result, status_code=200 if result.get("duplicate") else 201)
 
     @app.get("/knowledge/libraries/{library_id}/files/{doc_id}")
@@ -285,17 +271,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             detail = await _call(knowledge.get, doc_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("资料详情读取失败（{}）：{!r}", doc_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "资料详情读取失败"}, status_code=503)
+            return error_response("pg_failed", "资料详情读取失败")
         if detail is None:
-            return JSONResponse(
-                {"error": "document_not_found", "detail": f"资料不存在：{doc_id}"},
-                status_code=404)
+            return error_response("document_not_found", f"资料不存在：{doc_id}")
         if str(detail.get("library_id") or "") != str(library_id):
-            return JSONResponse(
-                {"error": "library_mismatch",
-                 "detail": f"资料 {doc_id} 不属于知识库 {library_id}"},
-                status_code=400)
+            return error_response(
+                "library_mismatch", f"资料 {doc_id} 不属于知识库 {library_id}",
+                status=400)
         return JSONResponse(detail)
 
     @app.delete("/knowledge/libraries/{library_id}/files/{doc_id}")
@@ -307,27 +289,19 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         try:
             detail = await _call(knowledge.get, doc_id)
             if detail is None or str(detail.get("library_id") or "") != str(library_id):
-                return JSONResponse(
-                    {"error": "document_not_found", "detail": f"资料不存在：{doc_id}"},
-                    status_code=404)
+                return error_response("document_not_found", f"资料不存在：{doc_id}")
             running = await _call(service.index_status, library_id)
             if (running.get("job") or {}).get("state") in ("queued", "running"):
-                return JSONResponse(
-                    {"error": "document_indexing",
-                     "detail": "该库正在重建索引，稍后再删"},
-                    status_code=409)
+                return error_response(
+                    "document_indexing", "该库正在重建索引，稍后再删")
             deleted = await _call(knowledge.delete, doc_id)
         except ReadOnlyLibraryError as exc:
-            return JSONResponse(
-                {"error": "library_readonly", "detail": str(exc)}, status_code=403)
+            return error_response("library_readonly", str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.warning("按库资料删除失败（{}）：{!r}", doc_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "资料删除失败"}, status_code=503)
+            return error_response("pg_failed", "资料删除失败")
         if not deleted:
-            return JSONResponse(
-                {"error": "document_not_found", "detail": f"资料不存在：{doc_id}"},
-                status_code=404)
+            return error_response("document_not_found", f"资料不存在：{doc_id}")
         return JSONResponse({"deleted": doc_id, "status": "ok"})
 
     # ---------------------------------------------------------------- 图库条目
@@ -348,8 +322,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库条目列表读取失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "图库条目读取失败"}, status_code=503)
+            return error_response("pg_failed", "图库条目读取失败")
         return JSONResponse(page)
 
     @app.post("/knowledge/libraries/{library_id}/items/batch")
@@ -365,8 +338,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库批量操作失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "批量操作失败"}, status_code=503)
+            return error_response("pg_failed", "批量操作失败")
 
     @app.post("/knowledge/libraries/{library_id}/items")
     async def library_item_reference(library_id: str,
@@ -378,18 +350,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         body = payload or {}
         asset_id = str(body.get("asset_id") or "").strip()
         if not asset_id:
-            return JSONResponse(
-                {"error": "invalid_asset", "detail": "asset_id 必填"}, status_code=400)
+            return error_response("invalid_asset", "asset_id 必填")
         store = getattr(web, "_asset_store", None)
         if store is None:
-            return JSONResponse(
-                {"error": "asset_store_missing", "detail": "资产存储未装配"},
-                status_code=503)
+            return error_response("asset_store_missing", "资产存储未装配")
         loaded = await _call(store.load, asset_id)
         if loaded is None:
-            return JSONResponse(
-                {"error": "asset_not_found", "detail": f"资产不存在：{asset_id}"},
-                status_code=404)
+            return error_response("asset_not_found", f"资产不存在：{asset_id}")
         data, ext = loaded
         denied = _media_response(f"{asset_id}.{ext}", data)
         if denied is not None:
@@ -413,8 +380,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库收藏失败（{}）：{!r}", asset_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "图库收藏失败"}, status_code=503)
+            return error_response("pg_failed", "图库收藏失败")
         return JSONResponse(item, status_code=201)
 
     @app.post("/knowledge/libraries/{library_id}/images")
@@ -429,14 +395,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         if gallery is None:
             return _absent("图库面")
         if file is None:
-            return JSONResponse(
-                {"error": "missing_file", "detail": "multipart 缺 file 字段"},
-                status_code=400)
+            return error_response("missing_file", "multipart 缺 file 字段")
         content = await file.read(_MAX_IMAGE_BYTES + 1)
         if len(content) > _MAX_IMAGE_BYTES:
-            return JSONResponse(
-                {"error": "file_too_large", "detail": "图片超过上传上限 10MB"},
-                status_code=413)
+            return error_response("file_too_large", "图片超过上传上限 10MB")
         filename = str(file.filename or "")
         denied = _media_response(filename, content)
         if denied is not None:
@@ -460,8 +422,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库图片入库失败（{}）：{!r}", filename, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "图片入库失败"}, status_code=503)
+            return error_response("pg_failed", "图片入库失败")
         return JSONResponse(item, status_code=201)
 
     @app.get("/knowledge/libraries/{library_id}/items/{doc_id}")
@@ -475,8 +436,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库条目读取失败（{}）：{!r}", doc_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "图库条目读取失败"}, status_code=503)
+            return error_response("pg_failed", "图库条目读取失败")
 
     @app.patch("/knowledge/libraries/{library_id}/items/{doc_id}")
     async def library_item_update(library_id: str, doc_id: str,
@@ -491,8 +451,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库条目更新失败（{}）：{!r}", doc_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "图库条目更新失败"}, status_code=503)
+            return error_response("pg_failed", "图库条目更新失败")
 
     @app.delete("/knowledge/libraries/{library_id}/items/{doc_id}")
     async def library_item_delete(library_id: str, doc_id: str) -> JSONResponse:
@@ -506,8 +465,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库条目删除失败（{}）：{!r}", doc_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "图库条目删除失败"}, status_code=503)
+            return error_response("pg_failed", "图库条目删除失败")
 
     @app.get("/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail")
     async def library_item_thumbnail(library_id: str, doc_id: str):
@@ -521,11 +479,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库缩略图解析失败（{}）：{!r}", doc_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "缩略图解析失败"}, status_code=503)
+            return error_response("pg_failed", "缩略图解析失败")
         if not asset_id:
-            return JSONResponse(
-                {"error": "item_not_found", "detail": "条目没有关联原件"}, status_code=404)
+            return error_response("item_not_found", "条目没有关联原件")
         return RedirectResponse(f"/assets/{asset_id}", status_code=302)
 
     @app.get("/knowledge/libraries/{library_id}/search")
@@ -544,8 +500,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库检索失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "检索失败"}, status_code=503)
+            return error_response("pg_failed", "检索失败")
 
     @app.get("/knowledge/libraries/{library_id}/storage")
     async def library_storage(library_id: str) -> JSONResponse:
@@ -559,8 +514,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库占用统计失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "占用统计失败"}, status_code=503)
+            return error_response("pg_failed", "占用统计失败")
 
     # ---------------------------------------------------------------- 相册
 
@@ -575,8 +529,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("相册列表读取失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "相册列表读取失败"}, status_code=503)
+            return error_response("pg_failed", "相册列表读取失败")
 
     @app.post("/knowledge/libraries/{library_id}/albums")
     async def library_album_create(library_id: str,
@@ -592,8 +545,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("相册创建失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "相册创建失败"}, status_code=503)
+            return error_response("pg_failed", "相册创建失败")
 
     @app.patch("/knowledge/libraries/{library_id}/albums/{album_id}")
     async def library_album_update(library_id: str, album_id: str,
@@ -608,8 +560,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("相册更新失败（{}）：{!r}", album_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "相册更新失败"}, status_code=503)
+            return error_response("pg_failed", "相册更新失败")
 
     @app.delete("/knowledge/libraries/{library_id}/albums/{album_id}")
     async def library_album_delete(library_id: str, album_id: str) -> JSONResponse:
@@ -623,8 +574,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("相册删除失败（{}）：{!r}", album_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "相册删除失败"}, status_code=503)
+            return error_response("pg_failed", "相册删除失败")
 
     # ---------------------------------------------------------------- 标签
 
@@ -639,8 +589,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("标签列表读取失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "标签列表读取失败"}, status_code=503)
+            return error_response("pg_failed", "标签列表读取失败")
 
     @app.post("/knowledge/libraries/{library_id}/tags")
     async def library_tag_create(library_id: str,
@@ -656,8 +605,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("标签创建失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "标签创建失败"}, status_code=503)
+            return error_response("pg_failed", "标签创建失败")
 
     @app.patch("/knowledge/libraries/{library_id}/tags/{tag_id}")
     async def library_tag_update(library_id: str, tag_id: str,
@@ -672,8 +620,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("标签更新失败（{}）：{!r}", tag_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "标签更新失败"}, status_code=503)
+            return error_response("pg_failed", "标签更新失败")
 
     @app.delete("/knowledge/libraries/{library_id}/tags/{tag_id}")
     async def library_tag_delete(library_id: str, tag_id: str) -> JSONResponse:
@@ -686,8 +633,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("标签删除失败（{}）：{!r}", tag_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "标签删除失败"}, status_code=503)
+            return error_response("pg_failed", "标签删除失败")
 
     # ---------------------------------------------------------------- 最近删除
 
@@ -705,8 +651,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("最近删除读取失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "最近删除读取失败"}, status_code=503)
+            return error_response("pg_failed", "最近删除读取失败")
 
     @app.post("/knowledge/libraries/{library_id}/trash/{doc_id}/restore")
     async def library_trash_restore(library_id: str, doc_id: str) -> JSONResponse:
@@ -719,8 +664,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("最近删除恢复失败（{}）：{!r}", doc_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "恢复失败"}, status_code=503)
+            return error_response("pg_failed", "恢复失败")
 
     @app.delete("/knowledge/libraries/{library_id}/trash")
     async def library_trash_purge(library_id: str, confirm: str | None = None
@@ -736,17 +680,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("最近删除清空失败（{}）：{!r}", library_id, exc)
-            return JSONResponse(
-                {"error": "pg_failed", "detail": "清空失败"}, status_code=503)
+            return error_response("pg_failed", "清空失败")
 
 
 def _media_response(filename: str, content: bytes) -> JSONResponse | None:
     """音视频闸：415 `unsupported_media`，文案明确（不是静默失败）。"""
     if not is_media_upload(filename, content):
         return None
-    return JSONResponse(
-        {"error": "unsupported_media", "detail": UNSUPPORTED_MEDIA_MESSAGE},
-        status_code=415)
+    return error_response("unsupported_media", UNSUPPORTED_MEDIA_MESSAGE)
 
 
 def _ingest_status(result: dict) -> int:

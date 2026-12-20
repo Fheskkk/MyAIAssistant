@@ -26,6 +26,7 @@ from src.adapters.web import (
     _MAX_UPLOAD_BYTES,
     valid_library_id,
 )
+from src.adapters.web.errors import code_for_status, error_response, resolve_code
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
@@ -51,19 +52,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         （不炸上传 API）。上传不产 T0 事件（资料不入对话流）。"""
         kb = web._kb
         if kb is None:
-            return JSONResponse(
-                {"error": "知识面未装配（/files 资料功能缺席）"}, status_code=503
-            )
+            return error_response("unavailable", "知识面未装配（/files 资料功能缺席）")
         if file is None:
-            return JSONResponse(
-                {"error": "multipart 缺 file 字段（上传文件必填）"}, status_code=400
-            )
+            return error_response("missing_file", "multipart 缺 file 字段（上传文件必填）")
         content = await file.read()
         if len(content) > _MAX_UPLOAD_BYTES:
-            return JSONResponse(
-                {"error": "文件超过上传上限 20MB"},
-                status_code=413,
-            )
+            return error_response("file_too_large", "文件超过上传上限 20MB")
         # —— 图片类型白名单扩展：魔数嗅探命中的字节（或扩展名自称
         # 图片）走 caption-then-embed 支路（_ingest_kb_image）；其余类型
         # 走 file_parser 三档路由。
@@ -73,10 +67,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
 
         if is_media_upload(filename, content):
-            return JSONResponse(
-                {"error": "unsupported_media", "detail": UNSUPPORTED_MEDIA_MESSAGE},
-                status_code=415,
-            )
+            return error_response("unsupported_media", UNSUPPORTED_MEDIA_MESSAGE)
         _stem, _dot, _ext = filename.rpartition(".")
         from src.storage.assets import sniff_image_ext # 魔数表单点（纯函数）
         sniffed = sniff_image_ext(content)
@@ -99,9 +90,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                                     session_id=sid_value, filename=file.filename or "")
         except Exception as exc:  # noqa: BLE001 — 入库失败不炸 API（带说明 4xx）
             logger.warning("资料入库失败（{}）：{}", file.filename, exc)
-            return JSONResponse(
-                {"error": f"资料入库失败：{exc}"}, status_code=400
-            )
+            return error_response("invalid_content", f"资料入库失败：{exc}")
         # A8 中档资料摘要用模型（默认关闭）：上传仍按规则摘要立即返回，模型摘要
         # 作为后台任务替换待注入态；失败/超时保留规则摘要。mode 字面值与
         # knowledge.names.MODE_INDEXED 契约同源（adapters 不 import 知识单元）。
@@ -125,14 +114,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         资源缺席须与之可区分：元信息缺席恒 410。"""
         kb = web._kb
         if kb is None:
-            return JSONResponse(
-                {"error": "知识面未装配（/files 资料功能缺席）"}, status_code=503
-            )
+            return error_response("unavailable", "知识面未装配（/files 资料功能缺席）")
         info = kb.meta(kb_id)
         if info is None:
-            return JSONResponse(
-                {"error": f"资料不存在或已删除：{kb_id}"}, status_code=410
-            )
+            return error_response("gone", f"资料不存在或已删除：{kb_id}")
         # A2 身份增量：同一资料的身份统一为 doc_id + library_id；旧键不变。
         info = dict(info)
         info.setdefault("doc_id", info.get("kb_id") or kb_id)
@@ -148,17 +133,15 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         未知 404。删除后检索不再命中（手术权闭环）。"""
         kb = web._kb
         if kb is None:
-            return JSONResponse(
-                {"error": "知识面未装配（/files 资料功能缺席）"}, status_code=503
-            )
+            return error_response("unavailable", "知识面未装配（/files 资料功能缺席）")
         try:
             kb.delete(kb_id)
         except KeyError:
-            return JSONResponse({"error": f"未知资料 kb_id：{kb_id}"}, status_code=404)
+            return error_response("not_found", f"未知资料 kb_id：{kb_id}")
         except PermissionError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=403)
+            return error_response("forbidden", str(exc))
         except Exception as exc:  # noqa: BLE001 — 删除失败带说明（不炸 5xx 之外面）
-            return JSONResponse({"error": f"资料删除失败：{exc}"}, status_code=400)
+            return error_response("invalid_content", f"资料删除失败：{exc}")
         return JSONResponse({"deleted": kb_id, "status": "ok"})
 
     @app.post("/files/{kb_id}/promote")
@@ -176,25 +159,18 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         本端点仍是会话临时件转长期的唯一业务入口。"""
         kb = web._kb
         if kb is None:
-            return JSONResponse(
-                {"error": "知识面未装配（/files 资料功能缺席）"}, status_code=503
-            )
+            return error_response("unavailable", "知识面未装配（/files 资料功能缺席）")
         info = kb.meta(kb_id)
         if info is None:
-            return JSONResponse(
-                {"error": f"资料不存在或已删除：{kb_id}"}, status_code=410
-            )
+            return error_response("gone", f"资料不存在或已删除：{kb_id}")
         scope_value = str(info.get("scope") or "")
         if not scope_value.startswith("session:"):
-            return JSONResponse(
-                {"error": "仅会话临时件可转长期（永久件已在长期库）"}, status_code=400
-            )
+            return error_response(
+                "invalid_content", "仅会话临时件可转长期（永久件已在长期库）")
         flow = getattr(web._kernel_ref, "confirm_flow", None)
         if flow is None or not callable(getattr(flow, "propose", None)):
-            return JSONResponse(
-                {"error": "确认流未装配（转长期需用户确认，拒绝直接迁移）"},
-                status_code=503,
-            )
+            return error_response(
+                "unavailable", "确认流未装配（转长期需用户确认，拒绝直接迁移）")
         sid = scope_value.split(":", 1)[1].strip()
         proposal = {
             "session_id": sid,
@@ -211,9 +187,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             logger.bind(session_id=sid, kb_id=kb_id).warning(
                 "promote 提案登记失败：{!r}", exc
             )
-            return JSONResponse(
-                {"error": f"promote 提案登记失败：{exc}"}, status_code=500
-            )
+            return error_response("internal_error", f"promote 提案登记失败：{exc}")
         return JSONResponse(
             {
                 "proposal_id": proposal_id,
@@ -253,20 +227,16 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 )
             except Exception as exc:  # noqa: BLE001 — 库实体面失败明确降级
                 logger.warning("知识库清单读取失败：{}", exc.__class__.__name__)
-                return JSONResponse(
-                    {"error": "catalog_unavailable", "detail": "知识库清单读取失败"},
-                    status_code=503,
-                )
+                return error_response("catalog_unavailable", "知识库清单读取失败")
             return JSONResponse(body)
 
         try:
             plans = await asyncio.to_thread(load_library_plans)
         except Exception as exc:  # noqa: BLE001 — 配置坏 = 明确降级
             logger.warning("知识库方案读取失败：{}", exc.__class__.__name__)
-            return JSONResponse(
-                {"error": f"知识库方案读取失败：{exc.__class__.__name__}"},
-                status_code=503,
-            )
+            return error_response(
+                "catalog_unavailable",
+                f"知识库方案读取失败：{exc.__class__.__name__}")
         access = web._library_access
         authorised = frozenset()
         if access is not None:
@@ -320,19 +290,15 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             非法库标识 → 400。契约见 docs/design/knowledge-api.md §3。
             """
             if library_id is not None and not valid_library_id(library_id):
-                return JSONResponse(
-                    {"error": f"知识库标识非法：{library_id}"}, status_code=400
-                )
+                return error_response("invalid_library", f"知识库标识非法：{library_id}")
             try:
                 documents = await asyncio.to_thread(
                     knowledge.list_documents, library_id
                 )
             except Exception as exc:  # noqa: BLE001 — 读面失败明确降级
                 logger.warning("知识资料列表读取失败：{}", exc.__class__.__name__)
-                return JSONResponse(
-                    {"error": f"知识资料读取失败：{exc.__class__.__name__}"},
-                    status_code=503,
-                )
+                return error_response(
+                    "pg_failed", f"知识资料读取失败：{exc.__class__.__name__}")
             return JSONResponse(
                 {"documents": documents, "count": len(documents)}
             )
@@ -343,15 +309,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             library_id: str | None = Form(default=None),
         ) -> JSONResponse:
             if file is None:
-                return JSONResponse(
-                    {"error": "multipart 缺 file 字段（上传文件必填）"},
-                    status_code=400,
-                )
+                return error_response("missing_file", "multipart 缺 file 字段（上传文件必填）")
             content = await file.read(_MAX_UPLOAD_BYTES + 1)
             if len(content) > _MAX_UPLOAD_BYTES:
-                return JSONResponse(
-                    {"error": "文件超过上传上限 20MB"}, status_code=413
-                )
+                return error_response("file_too_large", "文件超过上传上限 20MB")
             try:
                 result = await asyncio.to_thread(
                     knowledge.ingest,
@@ -365,18 +326,18 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                     "知识资料入库失败（{}）：{}",
                     file.filename, exc.__class__.__name__,
                 )
-                return JSONResponse(
-                    {
-                        "status": "failed",
-                        "error": f"知识资料入库失败：{exc.__class__.__name__}",
-                    },
-                    status_code=503,
-                )
+                return error_response(
+                    "pg_failed", f"知识资料入库失败：{exc.__class__.__name__}",
+                    extra={"status": "failed"})
             if result.get("status") != "ready":
-                return JSONResponse(
-                    result,
-                    status_code=_knowledge_failure_status(result.get("error_kind")),
-                )
+                # 结构化失败结果（status=failed + error_kind）也收口同一信封：
+                # error 取 error_kind（须是注册表稳定码），中文原文进 detail。
+                kind = str(result.get("error_kind") or "")
+                status = _knowledge_failure_status(kind)
+                code, _fallback = resolve_code(kind, fallback=code_for_status(status))
+                return error_response(
+                    code, result.get("error"), status=status,
+                    extra={"error_kind": kind})
             return JSONResponse(
                 result, status_code=200 if result.get("duplicate") else 201
             )
@@ -387,14 +348,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 detail = await asyncio.to_thread(knowledge.get, doc_id)
             except Exception as exc:  # noqa: BLE001 — 读面失败明确降级
                 logger.warning("知识资料读取失败：{}", exc.__class__.__name__)
-                return JSONResponse(
-                    {"error": f"知识资料读取失败：{exc.__class__.__name__}"},
-                    status_code=503,
-                )
+                return error_response(
+                    "pg_failed", f"知识资料读取失败：{exc.__class__.__name__}")
             if detail is None:
-                return JSONResponse(
-                    {"error": f"知识资料不存在或已删除：{doc_id}"}, status_code=404
-                )
+                return error_response("not_found", f"知识资料不存在或已删除：{doc_id}")
             return JSONResponse(detail)
 
         @app.delete("/knowledge/files/{doc_id}")
@@ -406,17 +363,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             except ReadOnlyLibraryError as exc:
                 # 内置日记库在资料面只读：删了也会被夜间对账重建，必须 403。
                 logger.info("拒绝从资料面删除内置库文档：{}", doc_id)
-                return JSONResponse(
-                    {"error": str(exc), "library_readonly": True}, status_code=403
-                )
+                return error_response(
+                    "library_readonly", str(exc), extra={"library_readonly": True})
             except Exception as exc:  # noqa: BLE001 — 删除失败带说明
                 logger.warning("知识资料删除失败：{}", exc.__class__.__name__)
-                return JSONResponse(
-                    {"error": f"知识资料删除失败：{exc.__class__.__name__}"},
-                    status_code=503,
-                )
+                return error_response(
+                    "pg_failed", f"知识资料删除失败：{exc.__class__.__name__}")
             if not deleted:
-                return JSONResponse(
-                    {"error": f"知识资料不存在或已删除：{doc_id}"}, status_code=404
-                )
+                return error_response("not_found", f"知识资料不存在或已删除：{doc_id}")
             return JSONResponse({"deleted": doc_id, "status": "ok"})

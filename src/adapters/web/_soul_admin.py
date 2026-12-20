@@ -9,21 +9,24 @@ import asyncio
 
 from fastapi.responses import JSONResponse
 
+from src.adapters.web.errors import error_response, resolve_code
+
 
 def register(app, adapter):
     async def invoke(method, *args, **kwargs):
         try:
             service = getattr(adapter, 'soul_operations', None)
             if service is None:
-                return JSONResponse({'error': 'soul_operations_unavailable'}, status_code=503)
+                return error_response('soul_operations_unavailable')
             result = await asyncio.to_thread(getattr(service, method), *args, **kwargs)
             if result is None:
-                return JSONResponse({'error': 'not_found'}, status_code=404)
+                return error_response('not_found')
             return JSONResponse(result)
         except ValueError as exc:
-            return JSONResponse({'error': str(exc)}, status_code=400)
+            code, detail = resolve_code(str(exc), fallback='invalid_parameter')
+            return error_response(code, detail, status=400)
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     @app.get('/soul/operations/{request_id}')
     async def status(request_id: str):
@@ -34,7 +37,7 @@ def register(app, adapter):
         try:
             value = int(limit)
         except ValueError:
-            return JSONResponse({'error': 'invalid_limit'}, status_code=400)
+            return error_response('invalid_limit')
         return await invoke('history', file=file, limit=value, cursor=cursor)
 
     @app.get('/soul/history/{version}')

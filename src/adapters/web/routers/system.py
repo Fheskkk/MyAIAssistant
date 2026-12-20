@@ -26,6 +26,7 @@ from src.adapters.web import (
     _MIN_PC_VERSION_ENV_VAR,
     _load_min_client_version,
 )
+from src.adapters.web.errors import error_response
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
@@ -83,11 +84,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         本端点 GET 单方法，灵魂页纯只读。"""
         service = getattr(web, 'soul_operations', None)
         if service is None:
-            return JSONResponse({'error': 'soul_operations_unavailable'}, status_code=503)
+            return error_response('soul_operations_unavailable')
         try:
             return JSONResponse({**service.view(), 'status': web._soul_status()})
         except Exception:
-            return JSONResponse({'error': 'state_unreadable'}, status_code=503)
+            return error_response('state_unreadable')
 
     # ------------------------------------- /identity 服务端持久身份
 
@@ -101,14 +102,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         root = web._events_root()
         if root is None:
-            return JSONResponse({"error": "identity_unavailable"}, status_code=503)
+            return error_response("identity_unavailable")
         from src.storage.server_identity import get_or_create_server_id
 
         try:
             server_id = await asyncio.to_thread(get_or_create_server_id, root)
         except OSError as exc:
             logger.warning("/identity 读取/生成失败：{!r}", exc)
-            return JSONResponse({"error": "identity_unavailable"}, status_code=503)
+            return error_response("identity_unavailable")
         return JSONResponse({"server_id": server_id})
 
     @app.get("/version")

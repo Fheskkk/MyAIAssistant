@@ -20,6 +20,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from src.adapters.web import _CLIENT_MESSAGE_ID_RE, _uplink, new_session_id
+from src.adapters.web.errors import error_response
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
@@ -54,18 +55,18 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         if client_message_id is not None:
             client_message_id = str(client_message_id).strip()
             if not _CLIENT_MESSAGE_ID_RE.fullmatch(client_message_id):
-                return JSONResponse(
-                    {"error": "client_message_id 非法（1-128 位字母/数字/_/-）"},
-                    status_code=400,
+                return error_response(
+                    "invalid_parameter",
+                    "client_message_id 非法（1-128 位字母/数字/_/-）",
                 )
         if library_id is not None:
             from src.common.library import valid_library_id
 
             library_id = str(library_id).strip() or None
             if library_id and not valid_library_id(library_id):
-                return JSONResponse(
-                    {"error": "library_id 非法（不得为空/含路径分隔符/..）"},
-                    status_code=400,
+                return error_response(
+                    "invalid_library",
+                    "library_id 非法（不得为空/含路径分隔符/..）",
                 )
         if not session_id:
             # 缺省新生成：会话由本渠道
@@ -98,19 +99,19 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 status_code=202,
             )
         if not text:
-            return JSONResponse({"error": "text 必填"}, status_code=400)
+            return error_response("invalid_parameter", "text 必填")
         # 首次安装缺对话模型：入站前明确拒绝（不落用户消息、不吐堆栈），
         # 客户端据 setup-status 显示醒目提示；补好配置后同一请求即可通过。
         blocked = web._chat_model_block_reason()
         if blocked is not None:
-            return JSONResponse(
-                {
-                    "error": "model_not_configured",
-                    "code": "model_not_configured",
+            return error_response(
+                "model_not_configured",
+                extra={
                     "reason": blocked,
                     "setup_status": "/config/setup-status",
+                    # 一周期兼容别名：旧客户端仍读 code 判断缺模型
+                    "code": "model_not_configured",
                 },
-                status_code=503,
             )
         event, duplicate = await web._ingest_chat(
             session_id, text, library_id=library_id,
@@ -140,14 +141,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         body_in = payload or {}
         session_id = str(body_in.get("session_id") or "").strip()
         if not session_id:
-            return JSONResponse({"error": "session_id 必填"}, status_code=400)
+            return error_response("invalid_parameter", "session_id 必填")
         turn_ref = body_in.get("turn_ref")
         cancel = getattr(web._kernel_ref, "cancel", None)
         if not callable(cancel):
-            return JSONResponse({"error": "运行停止面缺席"}, status_code=503)
+            return error_response("unavailable", "运行停止面缺席")
         accepted = cancel(session_id, str(turn_ref) if turn_ref else None)
         if accepted is None:
-            return JSONResponse({"error": "无活动运行"}, status_code=409)
+            return error_response("no_active_run", "无活动运行")
         return JSONResponse(accepted, status_code=202)
 
     # ----------------------------------------------------- 后台任务
@@ -160,11 +161,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """
         service = web.task_service
         if service is None:
-            return JSONResponse({"error": "后台任务面缺席"}, status_code=503)
+            return error_response("unavailable", "后台任务面缺席")
         body_in = payload or {}
         instruction = str(body_in.get("instruction") or "").strip()
         if not instruction:
-            return JSONResponse({"error": "instruction 必填"}, status_code=400)
+            return error_response("invalid_parameter", "instruction 必填")
         session_id = body_in.get("session_id")
         session_id = str(session_id) if session_id else None
         try:
@@ -182,7 +183,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 user_original=body_in.get("user_original"),
             )
         except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return error_response("invalid_parameter", str(exc))
         supervisor = web.task_supervisor
         if supervisor is not None:
             await supervisor.submit(record.task_id)
@@ -199,7 +200,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def list_tasks(session_id: str | None = None) -> JSONResponse:
         service = web.task_service
         if service is None:
-            return JSONResponse({"error": "后台任务面缺席"}, status_code=503)
+            return error_response("unavailable", "后台任务面缺席")
         records = service.list(session_id) if session_id else service.list()
         return JSONResponse(
             {"tasks": [record.to_public_dict() for record in records]}
@@ -209,10 +210,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def get_task(task_id: str) -> JSONResponse:
         service = web.task_service
         if service is None:
-            return JSONResponse({"error": "后台任务面缺席"}, status_code=503)
+            return error_response("unavailable", "后台任务面缺席")
         record = service.get(task_id)
         if record is None:
-            return JSONResponse({"error": "任务不存在"}, status_code=404)
+            return error_response("task_not_found", "任务不存在")
         return JSONResponse(record.to_public_dict())
 
     @app.post("/tasks/{task_id}/cancel")
@@ -220,17 +221,17 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """取消被接受才返回 202；终态任务 409，未知任务 404。"""
         service = web.task_service
         if service is None:
-            return JSONResponse({"error": "后台任务面缺席"}, status_code=503)
+            return error_response("unavailable", "后台任务面缺席")
         record = service.get(task_id)
         if record is None:
-            return JSONResponse({"error": "任务不存在"}, status_code=404)
+            return error_response("task_not_found", "任务不存在")
         supervisor = web.task_supervisor
         if supervisor is not None:
             accepted = await supervisor.cancel(task_id)
         else:
             accepted = (await service.cancel(task_id)) is not None
         if not accepted:
-            return JSONResponse({"error": "任务已结束"}, status_code=409)
+            return error_response("task_finished", "任务已结束")
         return JSONResponse(
             {"task_id": task_id, "state": "accepted"}, status_code=202
         )

@@ -109,4 +109,5 @@ def test_identity_endpoint_is_declaratively_absent_without_data_root():
     response = client.get("/identity")
 
     assert response.status_code == 503
-    assert response.json() == {"error": "identity_unavailable"}
+    body = response.json()
+    assert body["error"] == "identity_unavailable" and body["detail"]
