@@ -37,6 +37,7 @@ const refreshBusy = ref(false)
 const status = computed(() => defaultAvatarStatus.value)
 const state = computed(() => status.value?.state ?? '')
 const avatarLabel = computed(() => status.value?.display_name || DEFAULT_LABEL)
+const removedByUser = computed(() => status.value?.removed_by_user === true)
 const visible = computed(() => {
   if (defaultAvatarUnsupported.value) return false
   const current = status.value
@@ -54,7 +55,9 @@ const title = computed(() => {
     case 'failed':
       return `内置形象「${avatarLabel.value}」下载未完成`
     case 'skipped':
-      return `已跳过内置形象「${avatarLabel.value}」`
+      return removedByUser.value
+        ? `内置形象「${avatarLabel.value}」已删除`
+        : `已跳过内置形象「${avatarLabel.value}」`
     case 'ready':
       return `内置形象「${avatarLabel.value}」已就绪`
     default:
@@ -72,7 +75,9 @@ const subtitle = computed(() => {
       return max > 0 ? `已尝试 ${attempts} 次，最多 ${max} 次。` : `已尝试 ${attempts} 次。`
     }
     case 'skipped':
-      return '已跳过，可手动重新下载。'
+      return removedByUser.value
+        ? '删除后不会自动下载；需要时点「恢复默认形象」，下载完成后再自行选择是否使用。'
+        : '已跳过，可手动重新下载。'
     case 'ready':
       return '服务端已自动把它设为当前形象；桌面界面没有替你切换。'
     default:
@@ -245,11 +250,11 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="btn-sm"
-          data-testid="default-avatar-redownload"
+          :data-testid="removedByUser ? 'default-avatar-restore' : 'default-avatar-redownload'"
           :disabled="actionBusy !== ''"
           @click="runAction('retry')"
         >
-          {{ actionBusy === 'retry' ? '开始中…' : '重新下载' }}
+          {{ actionBusy === 'retry' ? '开始中…' : removedByUser ? '恢复默认形象' : '重新下载' }}
         </button>
       </div>
     </template>

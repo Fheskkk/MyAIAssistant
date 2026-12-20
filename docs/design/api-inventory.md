@@ -286,4 +286,5 @@
 | POST | `/companion/avatars/import` | `companion_avatar_import` |
 | GET | `/companion/avatars/{avatar_id}/export` | `companion_avatar_export` |
 | DELETE | `/companion/avatars/{avatar_id}` | `companion_avatar_delete` |
+| POST | `/companion/avatars/deactivate` | `companion_avatar_deactivate` |
 | GET | `/companion/avatars/{avatar_id}/files/{file_path:path}` | `companion_avatar_file` |

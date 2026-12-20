@@ -5,6 +5,7 @@ import {
   activateCompanionAvatar,
   companionAvailability,
   companionUnavailableReason,
+  deactivateCompanionAvatar,
   deleteCompanionAvatar,
   exportCompanionAvatar,
   importCompanionAvatar,
@@ -12,6 +13,8 @@ import {
   previewCompanionAvatar,
   type CompanionAvatarSummary,
 } from '../../stores/companion'
+import { refreshDefaultAvatarStatus } from '../../stores/defaultAvatar'
+import { clearResourceCache, detectServerId } from '../../companion/resourceCache'
 import {
   applyAvatarAsAppIcon,
   readOverlayVisible,
@@ -34,6 +37,7 @@ const PREF_OPTIONS: Array<{ key: ThemePreference; label: string; en: string; des
 // ── 形象目录（任务 15：后端 avatars/<id>/avatar.json 是唯一注册权威）──────────
 const avatars = ref<CompanionAvatarSummary[]>([])
 const activeAvatarId = ref('')
+const defaultAvatarId = ref('')
 const selected = ref<CompanionDescriptor | null>(null)
 const avatarLoading = ref(false)
 const avatarError = ref('')
@@ -41,6 +45,7 @@ const previewLoading = ref(false)
 const previewError = ref('')
 const switchingId = ref('')
 const switchError = ref('')
+const deactivateBusy = ref(false)
 const appIconBusy = ref(false)
 const appIconError = ref('')
 
@@ -69,6 +74,10 @@ function errText(value: unknown): string {
 
 const currentAvatar = computed<CompanionAvatarSummary | null>(() => {
   return avatars.value.find((item) => item.id === activeAvatarId.value) ?? null
+})
+
+const otherAvatars = computed(() => {
+  return avatars.value.filter((item) => item.id !== activeAvatarId.value)
 })
 
 const selectedSummary = computed<CompanionAvatarSummary | null>(() => {
@@ -171,13 +180,55 @@ async function performDelete(id: string): Promise<void> {
   deletingId.value = id
   deleteConfirmId.value = ''
   deleteError.value = ''
+  const isDefault = id === defaultAvatarId.value
   try {
     await deleteCompanionAvatar(id)
+    if (isDefault) {
+      // 服务端已删除模型并写 removed_by_user；同步清客户端资源缓存与状态卡。
+      await clearAvatarResourceCache()
+      await refreshDefaultAvatarStatus({ silent: true })
+    }
     await loadAvatars()
   } catch (error) {
     deleteError.value = `删除失败：${errText(error)}`
   } finally {
     deletingId.value = ''
+  }
+}
+
+async function clearAvatarResourceCache(): Promise<void> {
+  try {
+    const serverId = await detectServerId()
+    if (serverId) await clearResourceCache(serverId)
+  } catch {
+    /* 无桌面壳/缓存不可用时忽略；下次资源同步会按清单收敛 */
+  }
+}
+
+/** 「去切换形象」：只把预览切到另一个可用形象，仍需用户点「使用此形象」。 */
+async function focusOtherAvatar(): Promise<void> {
+  const target = otherAvatars.value[0]
+  if (target) await selectAvatar(target.id)
+}
+
+/** 「关闭虚拟形象」：清空 active_skin 并关闭桌面形象窗口；聊天/语音不受影响。 */
+async function closeCompanionAvatar(): Promise<void> {
+  if (deactivateBusy.value) return
+  deactivateBusy.value = true
+  deleteError.value = ''
+  try {
+    await deactivateCompanionAvatar()
+    activeAvatarId.value = ''
+    avatars.value = avatars.value.map((item) => ({ ...item, active: false }))
+    if (overlayVisibilityAvailable.value) {
+      await setOverlayVisible(false)
+      overlayVisible.value = false
+    }
+    await loadAvatars()
+  } catch (error) {
+    deleteError.value = `关闭形象失败：${errText(error)}`
+  } finally {
+    deactivateBusy.value = false
   }
 }
 
@@ -189,6 +240,7 @@ async function loadAvatars(): Promise<void> {
     const payload = await listCompanionAvatars()
     avatars.value = payload.avatars
     activeAvatarId.value = payload.active_avatar_id
+    defaultAvatarId.value = payload.default_avatar_id ?? ''
     const preferred =
       payload.avatars.find((item) => item.id === payload.active_avatar_id)
       ?? payload.avatars[0]
@@ -215,6 +267,7 @@ async function syncAvatarsAfterDefaultDownload(): Promise<void> {
     const payload = await listCompanionAvatars()
     avatars.value = payload.avatars
     activeAvatarId.value = payload.active_avatar_id
+    defaultAvatarId.value = payload.default_avatar_id ?? ''
     const selectedId = selected.value?.id ?? ''
     if (payload.avatars.some((item) => item.id === selectedId)) return
     const preferred =
@@ -519,7 +572,27 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div v-if="selected.id === activeAvatarId" class="form-note" data-testid="avatar-delete-protected">
-            当前使用中的形象不可删除；请先切换到其他形象。
+            当前使用中的形象不可删除；请先切换到其他形象，或关闭虚拟形象后再删除。
+            <div class="avatar-actions">
+              <button
+                v-if="otherAvatars.length > 0"
+                type="button"
+                class="btn-sm"
+                data-testid="avatar-delete-switch-hint"
+                @click="focusOtherAvatar"
+              >
+                去切换形象
+              </button>
+              <button
+                type="button"
+                class="btn-sm"
+                data-testid="avatar-deactivate"
+                :disabled="deactivateBusy"
+                @click="closeCompanionAvatar"
+              >
+                {{ deactivateBusy ? '关闭中…' : '关闭虚拟形象' }}
+              </button>
+            </div>
           </div>
           <div v-else-if="deleteConfirmId === selected.id" class="form-note" data-testid="avatar-delete-confirm">
             再次点击「确认删除」将永久移除该形象目录（不可撤销）。

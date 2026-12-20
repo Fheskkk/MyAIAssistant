@@ -201,6 +201,7 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'POST', '/companion/avatars/import', 'companion_avatar_import'),
     ('APIRoute', 'GET', '/companion/avatars/{avatar_id}/export', 'companion_avatar_export'),
     ('APIRoute', 'DELETE', '/companion/avatars/{avatar_id}', 'companion_avatar_delete'),
+    ('APIRoute', 'POST', '/companion/avatars/deactivate', 'companion_avatar_deactivate'),
     ('APIRoute', 'GET', '/companion/avatars/{avatar_id}/files/{file_path:path}', 'companion_avatar_file'),
 ]
 

@@ -15,6 +15,8 @@
   - 用户手动上传（`preset=None`）仍走原有单根/自带 manifest/VTS 严格规则，未放宽；
   - 校验通过后 `os.replace` 原子发布为 `avatars/<id>`，永不覆盖既有目录。
 - 本服务不接收客户端传入的下载地址；客户端只能选择“确保开始 / 跳过 / 手动重试”。
+- 用户已有自定义形象或已设置 `active_skin` 时，仍下载并注册内置形象作为可选项；
+  用户选择只影响“是否自动切换”，不阻止下载。
 
 ## 2. 条款事实（仅陈述，不构成法律意见）
 
@@ -196,6 +198,8 @@ default_avatar:
   "reason": null,
   "skipped": false,
   "auto_activated": false,
+  "removed_by_user": false,
+  "manual_restore": false,
   "updated_at": null,
   "started_at": null,
   "completed_at": null,
@@ -210,12 +214,23 @@ default_avatar:
 - `error = {code, message}`，稳定短码：
   `http_status`、`network_error`、`size_mismatch`、`checksum_mismatch`、
   `invalid_avatar_archive`、`storage_error`、`interrupted`、`download_failed`；
-- `reason`：`avatar_present`、`avatars_present`、`active_skin_set`、`user_skipped`、
-  `disabled`、`not_configured`、配置问题码、`downloaded_activated` 等；
+- `reason`：`avatar_present`、`user_skipped`、`deleted_by_user`、`disabled`、
+  `not_configured`、配置问题码、`downloaded_activated`、`downloaded_active_exists`、
+  `downloaded_other_avatar_present`、`downloaded_not_activated_manual_restore` 等；
 - `next_retry_at`：下一次自动重试时间（UTC ISO8601）；`null` = 不计划重试；
-- `retry_exhausted`：连续失败达到 6 次后为 `true`，此后只能 `POST retry` 或 `POST skip`。
+- `retry_exhausted`：连续失败达到 6 次后为 `true`，此后只能 `POST retry` 或 `POST skip`；
+- `removed_by_user`：用户主动删除内置形象的持久墓碑；只有 `retry` 清除；
+- `manual_restore`：本次下载来自用户显式恢复，成功后不自动切换。
 
-### 5.2 错误码
+### 5.2 相关形象接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/companion/avatars` | 列表含 `default_avatar_id`；日和下载后无论是否激活都出现 |
+| DELETE | `/companion/avatars/{id}` | 活动形象 → 409 `avatar_in_use`（不自动切换/不改状态/不删文件） |
+| POST | `/companion/avatars/deactivate` | 关闭虚拟形象：清空 `active_skin`，不删目录 |
+
+### 5.3 错误码
 
 | 场景 | 状态码 | body |
 | --- | --- | --- |
@@ -256,17 +271,49 @@ idle ──ensure──► downloading ──成功──► ready
   - `skipped` 与 `failed` 原样恢复；
 - 隐藏临时目录 `.default-avatar-*` 启动时清理；扫描/列表天然忽略。
 
-## 8. 不覆盖用户选择
+## 8. 已有形象 / 用户选择 / 删除
+
+### 8.1 已有形象不阻止下载
 
 1. `avatars/<id>` 已存在（含坏目录）→ `ready` + `reason=avatar_present`，不重下、不覆盖；
-2. `avatars/` 存在任何非隐藏目录，或 `active_skin` 非空 → `skipped` +
-   `reason=avatars_present|active_skin_set`，不下载；
-3. 下载期间用户导入/启用别的形象 → 本次下载允许完成，但发布后不自动切换；
-4. 自动激活仅一次，且必须同时满足：
-   - 开始下载时 `avatars/` 为空、`active_skin` 为空（全新安装）；
+2. `avatars/` 有其它形象或 `active_skin` 非空 → **仍下载并注册** `avatars/hiyori`，
+   作为列表中的可选项出现；
+3. 是否自动切换只看“全新安装”条件：
+   - 开始下载时 `avatars/` 为空、`active_skin` 为空；
    - 发布后仍只有该形象、`active_skin` 仍为空；
-   - 状态里此前从未 `auto_activated`。
-   否则只发布、不激活；用户可继续用既有 `POST /companion/avatars/{id}/activate`。
+   - 状态里此前从未 `auto_activated`，且本次不是「恢复默认形象」。
+   否则只发布、不激活，`reason` 区分：
+   - `downloaded_active_exists`：用户已有当前形象；
+   - `downloaded_other_avatar_present`：已有其它形象但未选中；
+   - `downloaded_not_activated_manual_restore`：用户点「恢复默认形象」后下载完成，
+     不替用户切过去；
+   - `downloaded_activated`：全新安装自动激活；
+   - `downloaded_already_activated_once` / `downloaded_activation_failed`：边界情况。
+4. 下载期间用户导入/启用别的形象 → 允许本次下载完成，但发布后不自动切换。
+
+### 8.2 显式跳过与删除
+
+- `POST /companion/default-avatar/skip`：持久 `skipped`，之后 `ensure` 不自动开始；
+  手动 `retry` 可恢复。
+- `DELETE /companion/avatars/{id}`：
+  - 目标等于当前 `active_skin` → `409 avatar_in_use`，中文提示“这个形象正在使用，
+    请先切换到其他形象或关闭虚拟形象后再删除”，**不自动切换、不改状态、不删文件**；
+  - 删除内置默认形象成功 → 状态写 `removed_by_user=true`、`status=skipped`、
+    `reason=deleted_by_user`；列表/资源清单立即消失；
+  - 重启、`ensure` 都不会复活；只有用户显式 `POST retry`（恢复默认形象）才清除
+    墓碑并重新下载，下载完成后不自动切换；
+  - 全新数据根没有状态文件 → 按全新安装处理，可以自动下载；已有数据根的状态文件
+    随备份保留，升级不复活已删除形象。
+- `POST /companion/avatars/deactivate`：关闭虚拟形象（清空 `active_skin`），不删目录；
+  关闭后聊天、语音不受影响，原活动形象变为可删除。
+
+### 8.3 客户端同步
+
+- `GET /companion/avatars` 返回 `default_avatar_id`；日和下载完成后无论是否激活都会
+  出现在 `avatars` 列表中，设置页可预览/切换；
+- `GET /companion/resources/manifest` 按目录扫描，包含日和模型入口与引用文件；
+- 删除内置形象后，客户端应清空该服务端的资源缓存（桌面设置页删除成功后会调用
+  `clearResourceCache`），并刷新列表/状态卡，避免“服务端已删、客户端还缓存”。
 
 ## 9. 数据与许可
 
@@ -285,7 +332,8 @@ idle ──ensure──► downloading ──成功──► ready
 - 新客户端连旧服务端：四个端点 404，客户端按“服务端不支持”降级；
 - 数据库无迁移；`avatars/` 目录结构与既有注册权威不变；
 - 首次启动会在后台下载约 46 MB；离线/失败按 30s→24h 退避重试 6 次，之后停在
-  `failed`，客户端可展示重试/跳过；用户已有形象时直接跳过，不下载不覆盖。
+  `failed`，客户端可展示重试/跳过；用户已有形象时照常下载并出现在列表，但不自动切换；
+- 删除内置形象后写墓碑，重启不复活；恢复需用户显式点「恢复默认形象」。
 
 ## 11. 仍未验证/需产品确认
 

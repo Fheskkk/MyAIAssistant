@@ -2,6 +2,11 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（内置形象「日和」可见性修正）：已有自定义形象或 `active_skin` 已设置时，不再跳过默认形象下载；服务端仍下载并注册 `avatars/hiyori`，`GET /companion/avatars` 会列出（新增 `default_avatar_id`），设置页可预览/切换。用户当前选择只阻止“自动切换”，不阻止下载。下载成功原因区分 `downloaded_active_exists`（用户已有当前形象）、`downloaded_other_avatar_present`（已有其它形象未选中）、`downloaded_not_activated_manual_restore`（用户恢复后不替其切换）、`downloaded_activated`（全新安装自动激活）。修复用户删除内置形象后静默复活：删除成功写 `removed_by_user` 持久墓碑，重启/`ensure` 不再下载，列表与资源清单立即消失；只有显式 `retry`（恢复默认形象）才清除墓碑并重新下载，成功后不自动切换。删除当前使用中的形象仍返回 `409 avatar_in_use` 并附带中文说明，不自动切换、不改状态、不删文件；新增 `POST /companion/avatars/deactivate` 关闭虚拟形象（清空 `active_skin`，不删目录），关闭后该形象可删除，聊天/语音不受影响。默认形象下载失败不影响当前形象与聊天，状态卡显示失败/重试。
+* 契约文档：`docs/design/default-avatar-download.md` 增补“已有形象仍下载、删除墓碑、关闭后删除、客户端列表/资源同步”；路由清单同步 `docs/design/api-inventory.md`。
+* 是否不兼容：否。`GET /companion/avatars` 只新增 `default_avatar_id` 键；新增 `deactivate` 端点；删除活动形象的 409 行为保持并补充 `detail`。数据库零迁移。
+* 用户操作：已有形象用户首次启动也会后台下载日和作为可选项；不想下载可点跳过。删除日和需先切换或关闭虚拟形象；删除后不会自动复活，可在状态卡点「恢复默认形象」重新下载。
+
 * 变更内容（首次安装允许空模型/空密钥，0.11.0）：
   * 删除「缺对话模型/缺向量模型就拒绝启动」的硬失败：空 `.env`、空 `models` 配置下服务照常启动并完成数据库迁移。缺对话模型时装配根使用显式未配置占位（`UnconfiguredChatClient`，调用即抛 `ModelNotConfiguredError`，不伪造模型能力）；缺向量模型时装配根返回 `None`，知识库与记忆检索自动只走关键词腿。
   * 新增只读 `GET /config/setup-status`（需鉴权，空配置也可调用）：返回 `ready`、`missing`、`items`、`required_missing`、`config`、`checked_at`；每项含 `role/label/required/optional/state/code/reason/provider/model/fix`，只出现渠道名、模型名与环境变量名，不返回密钥值。必需项为对话模型与向量模型，重排与图片理解为 `optional`。数据源不可用时 `ready=null`（未知），不冒充缺失。字段与错误码见 `docs/design/setup-status.md`，路由已登记进 `docs/design/api-inventory.md`。

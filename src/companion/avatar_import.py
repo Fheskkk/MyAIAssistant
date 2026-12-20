@@ -506,7 +506,9 @@ def delete_avatar(store: AvatarStore, avatar_id: str) -> None:
     if entry is None:
         raise AvatarNotFoundError(f"形象未注册：{avatar_id!r}")
     if store.active_id() == avatar_id:
-        raise AvatarInUseError(f"当前活动形象不可删除：{avatar_id!r}")
+        raise AvatarInUseError(
+            "这个形象正在使用，请先切换到其他形象或关闭虚拟形象后再删除"
+        )
 
     directory = entry.directory
     root = Path(store.root).resolve()

@@ -18,15 +18,16 @@
 - ``ready``：已发布（同 id 目录存在即 ready，永不重下/覆盖）；
 - ``failed``：失败（指数退避 30s 起、24h 上限、带抖动自动重试；连续失败 6 次
   后停止自动重试，只能手动 retry 或 skip）；
-- ``skipped``：跳过（用户显式 skip 持久生效；或检测到 avatars/ 非空 /
-  active_skin 非空时自动跳过并记录原因）。
+- ``skipped``：跳过（用户显式 skip，或用户删除内置形象后的持久 tombstone）。
 
-不覆盖用户选择：
+已有形象/当前选择只影响自动激活：
 - 同 id 目录已存在 → ready，不重下、不覆盖（坏目录也算用户数据）；
-- ``avatars/`` 非空或 ``active_skin`` 非空 → skipped + reason；
+- ``avatars/`` 非空或 ``active_skin`` 非空时仍下载并注册为可选项，但不自动切换；
 - 下载期间用户启用/导入别的形象 → 允许本次下载完成，但绝不自动切换；
-- 只有开始下载时 ``avatars/`` 为空、``active_skin`` 为空的全新安装，且此前
-  从未自动激活过，才在发布后自动激活一次（状态记录 ``auto_activated``）。
+- 只有开始下载时 ``avatars/`` 为空、``active_skin`` 为空、未处于「恢复默认形象」
+  且此前从未自动激活过，才在发布后自动激活一次（状态记录 ``auto_activated``）；
+- 用户删除内置形象后写 ``removed_by_user`` tombstone：重启/ensure 不自动重下，
+  只有显式 retry（恢复默认形象）才清除标记；恢复后不自动切换。
 
 许可与来源：发布后向形象目录写 ``LICENSE.txt`` / ``SOURCE.txt``，并只在
 ``avatar.json`` 缺席时追加 ``license`` / ``author`` / ``source_url`` 三个可选键
@@ -302,6 +303,8 @@ def empty_state(avatar_id: str = DEFAULT_AVATAR_ID) -> dict:
         "reason": None,
         "skipped": False,
         "auto_activated": False,
+        "removed_by_user": False,
+        "manual_restore": False,
         "started_at": None,
         "completed_at": None,
         "last_attempt_at": None,
@@ -333,7 +336,7 @@ def _normalise_state(raw: object, avatar_id: str) -> dict:
             "code": error["code"],
             "message": str(error.get("message") or ""),
         }
-    for key in ("skipped", "auto_activated"):
+    for key in ("skipped", "auto_activated", "removed_by_user", "manual_restore"):
         if isinstance(raw.get(key), bool):
             state[key] = raw[key]
     return state
@@ -385,6 +388,7 @@ class DefaultAvatarService:
         retry_max_seconds: float = 86400.0,
         max_attempts: int = 6,
         http_timeout: float = 30.0,
+        on_active_changed=None,
     ) -> None:
         self._store = avatar_store
         self._root = Path(avatar_store.root)
@@ -399,6 +403,7 @@ class DefaultAvatarService:
         self._retry_max = float(retry_max_seconds)
         self._max_attempts = int(max_attempts)
         self._http_timeout = float(http_timeout)
+        self._on_active_changed = on_active_changed
         self._state_store = _StateStore(self._data_root)
         self._lock = asyncio.Lock()
         self._worker: asyncio.Task | None = None
@@ -418,6 +423,10 @@ class DefaultAvatarService:
     @property
     def config(self) -> DefaultAvatarConfig | None:
         return self._config
+
+    def set_on_active_changed(self, callback) -> None:
+        """装配根注入：自动激活后重载 companion 配置（/companion/config 立即可见）。"""
+        self._on_active_changed = callback
 
     def snapshot(self) -> dict:
         """客户端状态模型（GET status 与 ensure/skip/retry 共用）。"""
@@ -467,6 +476,8 @@ class DefaultAvatarService:
             "reason": reason,
             "skipped": bool(state.get("skipped")),
             "auto_activated": bool(state.get("auto_activated")),
+            "removed_by_user": bool(state.get("removed_by_user")),
+            "manual_restore": bool(state.get("manual_restore")),
             "updated_at": state.get("updated_at"),
             "started_at": state.get("started_at"),
             "completed_at": state.get("completed_at"),
@@ -503,6 +514,16 @@ class DefaultAvatarService:
     def _save(self) -> None:
         self._state["updated_at"] = _iso(self._clock())
         self._state_store.save(self._state)
+
+    def _notify_active_changed(self) -> None:
+        """自动激活后通知装配根重载 companion 配置（否则 descriptor 缓存仍旧）。"""
+        callback = self._on_active_changed
+        if not callable(callback):
+            return
+        try:
+            callback()
+        except Exception as exc:  # noqa: BLE001 — 通知失败不影响已发布的形象
+            logger.warning("默认形象激活后通知 companion 重载失败：{!r}", exc)
 
     def _recover(self) -> None:
         """重启恢复：downloading 残留按 interrupted 失败；ready 但目录没了回 idle。"""
@@ -549,14 +570,6 @@ class DefaultAvatarService:
             logger.warning("默认形象目录检查失败（按空目录处理）：{!r}", exc)
             return False
 
-    def _eligibility_reason(self) -> str | None:
-        """开始/重试前的资格检查：用户已有选择就不碰。"""
-        if self._store.active_id():
-            return "active_skin_set"
-        if self._has_avatar_dirs():
-            return "avatars_present"
-        return None
-
     def _mark_ready(self, reason: str) -> None:
         state = self._state
         total = (self._config.size_bytes if self._config is not None else 0)
@@ -567,6 +580,8 @@ class DefaultAvatarService:
             error=None,
             reason=reason,
             skipped=False,
+            removed_by_user=False,
+            manual_restore=False,
             downloaded_bytes=total,
             total_bytes=total,
             completed_at=state.get("completed_at") or _iso(self._clock()),
@@ -668,24 +683,23 @@ class DefaultAvatarService:
                     and int(state.get("attempts") or 0) >= self._max_attempts):
                 return self.snapshot()
 
-            reason = self._eligibility_reason()
-            if reason:
-                self._mark_skipped(reason)
-                return self.snapshot()
+            # 用户已有形象/当前选择只影响自动激活，不再阻止下载与注册。
             self._start_worker()
             return self.snapshot()
 
     async def skip(self) -> dict:
         """用户跳过（持久）：取消在飞下载，之后 ensure 不再自动开始。"""
         async with self._lock:
-            if self._state["status"] == STATUS_READY or self._target_exists():
+            if self._state["status"] in (STATUS_READY, STATUS_SKIPPED):
+                return self.snapshot()
+            if self._target_exists():
                 return self.snapshot()
             await self._cancel_worker_locked()
             self._mark_skipped("user_skipped")
             return self.snapshot()
 
     async def retry(self) -> dict:
-        """手动重试：清空跳过标记与失败计数后立即开始（校验失败字段则拒绝）。"""
+        """手动重试/恢复默认形象：清空跳过与删除标记后立即开始。"""
         async with self._lock:
             self.reload_config()
             if not self._config_ready():
@@ -696,14 +710,38 @@ class DefaultAvatarService:
             if self._target_exists():
                 self._mark_ready("avatar_present")
                 return self.snapshot()
+            was_removed = bool(self._state.get("removed_by_user"))
             await self._cancel_worker_locked()
             self._state = empty_state(self._config.avatar_id)
+            # 用户点「恢复默认形象」是显式动作：下载成功后不替用户切过去。
+            self._state["manual_restore"] = was_removed
             self._save()
-            reason = self._eligibility_reason()
-            if reason:
-                self._mark_skipped(reason)
-                return self.snapshot()
             self._start_worker()
+            return self.snapshot()
+
+    async def mark_deleted(self, avatar_id: str | None = None) -> dict:
+        """记录用户主动删除内置形象（tombstone）：持久跳过，重启不复活。"""
+        async with self._lock:
+            config = self.reload_config()
+            if config is None:
+                return self.snapshot()
+            if avatar_id is not None and avatar_id != config.avatar_id:
+                return self.snapshot()
+            await self._cancel_worker_locked()
+            self._state.update(
+                status=STATUS_SKIPPED,
+                skipped=True,
+                removed_by_user=True,
+                manual_restore=False,
+                reason="deleted_by_user",
+                attempts=0,
+                next_retry_at=None,
+                error=None,
+                downloaded_bytes=0,
+                completed_at=None,
+                auto_activated=False,
+            )
+            self._save()
             return self.snapshot()
 
     async def wait_idle(self, timeout: float = 10.0) -> dict:
@@ -751,10 +789,6 @@ class DefaultAvatarService:
                     if self._target_exists():
                         self._mark_ready("avatar_present")
                         return
-                    reason = self._eligibility_reason()
-                    if reason:
-                        self._mark_skipped(reason)
-                        return
                     if (state["status"] == STATUS_FAILED
                             and int(state.get("attempts") or 0) >= self._max_attempts):
                         return
@@ -794,7 +828,8 @@ class DefaultAvatarService:
             raise DefaultAvatarUnconfigured("默认形象下载配置未就绪")
 
         async with self._lock:
-            fresh = self._is_fresh_install()
+            manual_restore = bool(self._state.get("manual_restore"))
+            fresh = self._is_fresh_install() and not manual_restore
             total = config.size_bytes
             self._state.update(
                 status=STATUS_DOWNLOADING,
@@ -827,7 +862,11 @@ class DefaultAvatarService:
                     self._mark_ready("avatar_present")
                 return
             await asyncio.to_thread(self._write_license_metadata, config)
-            reason = await asyncio.to_thread(self._maybe_activate, fresh)
+            reason = await asyncio.to_thread(
+                self._maybe_activate, fresh, manual_restore
+            )
+            if reason == "downloaded_activated":
+                self._notify_active_changed()
             async with self._lock:
                 state = self._state
                 state.update(
@@ -837,6 +876,8 @@ class DefaultAvatarService:
                     error=None,
                     reason=reason,
                     skipped=False,
+                    removed_by_user=False,
+                    manual_restore=False,
                     downloaded_bytes=total,
                     total_bytes=total,
                     completed_at=_iso(self._clock()),
@@ -993,27 +1034,43 @@ class DefaultAvatarService:
                 json.dumps(raw, ensure_ascii=False, indent=2) + "\n",
             )
 
-    def _maybe_activate(self, fresh: bool) -> str:
-        """仅全新安装、零形象、未选择过、且从未自动激活时自动激活一次。"""
-        if not fresh:
-            return "downloaded"
-        if self._state.get("auto_activated"):
-            return "downloaded"
-        if self._store.active_id():
-            return "downloaded_active_exists"
-        others = set()
+    def _maybe_activate(self, fresh: bool, manual_restore: bool = False) -> str:
+        """仅全新安装、零形象、未选择过、且从未自动激活时自动激活一次。
+
+        已有形象/当前 active_skin 只阻止自动切换，不再阻止下载与注册；
+        「恢复默认形象」也明确不替用户切过去。
+        """
+        target_id = self._config.avatar_id if self._config else DEFAULT_AVATAR_ID
+        others: set[str] = set()
         try:
             others = {
                 path.name
                 for path in Path(self._root).iterdir()
                 if path.is_dir() and not path.name.startswith(".")
-            }
+            } - {target_id}
         except OSError:
+            others = set()
+        active_id = self._store.active_id()
+
+        if manual_restore:
+            return (
+                "downloaded_active_exists" if active_id
+                else "downloaded_not_activated_manual_restore"
+            )
+        if not fresh:
+            if active_id:
+                return "downloaded_active_exists"
+            if others:
+                return "downloaded_other_avatar_present"
             return "downloaded"
-        if others - {self._config.avatar_id if self._config else DEFAULT_AVATAR_ID}:
+        if self._state.get("auto_activated"):
+            return "downloaded_already_activated_once"
+        if active_id:
+            return "downloaded_active_exists"
+        if others:
             return "downloaded_other_avatar_present"
         try:
-            self._store.set_active(self._config.avatar_id if self._config else DEFAULT_AVATAR_ID)
+            self._store.set_active(target_id)
             return "downloaded_activated"
         except Exception as exc:  # noqa: BLE001 — 激活失败不否定已下载的形象
             logger.warning("默认形象自动激活失败（保持未选中）：{!r}", exc)

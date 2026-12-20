@@ -293,6 +293,8 @@ export interface CompanionAvatarSummary {
 
 export interface CompanionAvatarList {
   active_avatar_id: string;
+  /** 服务端配置的内置默认形象 id（旧后端无此键 = 空串）。 */
+  default_avatar_id?: string;
   avatars: CompanionAvatarSummary[];
 }
 
@@ -421,6 +423,8 @@ export async function listCompanionAvatars(): Promise<CompanionAvatarList> {
   return {
     active_avatar_id:
       typeof data?.active_avatar_id === 'string' ? data.active_avatar_id : '',
+    default_avatar_id:
+      typeof data?.default_avatar_id === 'string' ? data.default_avatar_id : '',
     avatars: Array.isArray(data?.avatars) ? data.avatars : [],
   };
 }
@@ -541,12 +545,28 @@ export async function exportCompanionAvatar(id: string): Promise<CompanionAvatar
   return { blob: await response.blob(), filename };
 }
 
-/** 删除非活动形象（当前活动 id 会被后端 409 拒绝）。 */
-export async function deleteCompanionAvatar(id: string): Promise<void> {
-  await avatarBinaryRequest(`companion/avatars/${encodeURIComponent(id)}`, {
+/** 删除非活动形象（当前活动 id 会被后端 409 avatar_in_use 拒绝）。 */
+export async function deleteCompanionAvatar(id: string): Promise<{
+  deleted: string;
+  active_avatar_id: string;
+}> {
+  const response = await avatarBinaryRequest(`companion/avatars/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
+  const data = await response.json().catch(() => null)
+  return {
+    deleted: typeof data?.deleted === 'string' ? data.deleted : id,
+    active_avatar_id:
+      typeof data?.active_avatar_id === 'string' ? data.active_avatar_id : '',
+  };
+}
+
+/** 关闭虚拟形象：清空 active_skin（不删目录）；关闭后原形象可删除。 */
+export async function deactivateCompanionAvatar(): Promise<void> {
+  await apiRequest('POST', 'companion/avatars/deactivate');
+  publishCompanionAvatarRevision();
+  disposeCompanion();
 }
 
 /**
