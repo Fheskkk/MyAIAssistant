@@ -22,6 +22,8 @@ import {
   loadProviders,
   modelsOfProvider,
   priceSummary,
+  providerDisplayName,
+  providerId,
   providers,
   providersError,
   providersLoading,
@@ -44,18 +46,41 @@ const editing = ref<LibraryModel | null>(null)
 const editorProvider = ref('')
 
 const editOpen = ref(false)
+/** 内部 ID：创建后不可修改（编辑弹窗只读展示）。 */
 const editName = ref('')
+const editDisplayName = ref('')
 const editBaseUrl = ref('')
 const editApiKey = ref('')
 const editShowKey = ref(false)
 const editBusy = ref(false)
 const editError = ref('')
+/** 编辑前的渠道行：只提交真正改动的字段（只改显示名不碰地址/密钥，避免多余热载）。 */
+const editRow = ref<ModelProviderRow | null>(null)
 
 const deleteTarget = ref('')
+/** 删除确认里同时显示显示名与内部 ID（重名时避免删错）。 */
+const deleteDisplayName = ref('')
 const deleteBusy = ref(false)
 const deleteError = ref('')
 
 const totalModels = computed(() => library.value.length)
+
+/** 重名显示名（允许重名）：标题旁补内部 ID 消歧，避免删错渠道。 */
+const duplicatedNames = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of providers.value) {
+    const name = providerDisplayName(row)
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name))
+})
+
+/** 内部 ID 不做常驻副标题：只在悬浮提示里补充（重名时标题旁另有 ID 后缀）。 */
+function channelTitleHover(row: ModelProviderRow): string {
+  return providerId(row) === providerDisplayName(row)
+    ? providerDisplayName(row)
+    : `${providerDisplayName(row)}（内部 ID：${providerId(row)}）`
+}
 
 function libraryCount(provider: string): number {
   return libraryCountOf(provider)
@@ -119,7 +144,9 @@ function onPullSaved(): void {
 }
 
 function openEdit(row: ModelProviderRow): void {
-  editName.value = row.name
+  editRow.value = row
+  editName.value = providerId(row)
+  editDisplayName.value = providerDisplayName(row)
   editBaseUrl.value = row.base_url
   editApiKey.value = ''
   editShowKey.value = false
@@ -131,18 +158,46 @@ function closeEdit(): void {
   if (!editBusy.value) editOpen.value = false
 }
 
+const DISPLAY_NAME_MAX = 40
+
+/** 显示名归一（与服务端同规则）：可中文，去首尾空白，最长 40 字，拒绝控制字符。 */
+function cleanDisplayName(raw: string): { value?: string; error?: string } {
+  const text = raw.trim()
+  if ([...text].some((char) => /\p{Cc}/u.test(char))) {
+    return { error: '显示名称不能包含换行、制表等控制字符。' }
+  }
+  if ([...text].length > DISPLAY_NAME_MAX) {
+    return { error: `显示名称最多 ${DISPLAY_NAME_MAX} 个字符。` }
+  }
+  return { value: text }
+}
+
 async function saveEdit(): Promise<void> {
   if (editBusy.value) return
   editError.value = ''
+  const display = cleanDisplayName(editDisplayName.value)
+  if (display.error) {
+    editError.value = display.error
+    return
+  }
   const baseUrl = editBaseUrl.value.trim()
   if (!/^https?:\/\//.test(baseUrl)) {
     editError.value = 'Base URL 需要以 http(s):// 开头。'
     return
   }
+  const row = editRow.value
+  const body: Record<string, string> = {}
+  // 只回传真正改动的字段：内部 ID 永不回传；地址/密钥没改就不发，避免多余热载。
+  if (row && display.value !== providerDisplayName(row)) body.display_name = display.value ?? ''
+  if (row && baseUrl !== row.base_url) body.base_url = baseUrl
+  const apiKey = editApiKey.value.trim()
+  if (apiKey) body.api_key = apiKey
+  if (!Object.keys(body).length) {
+    editOpen.value = false
+    return
+  }
   editBusy.value = true
   try {
-    const body: Record<string, string> = { base_url: baseUrl }
-    if (editApiKey.value.trim()) body.api_key = editApiKey.value.trim()
     await apiRequest('PUT', `config/providers/${encodeURIComponent(editName.value)}`, body)
     editOpen.value = false
     await loadProviders()
@@ -153,13 +208,17 @@ async function saveEdit(): Promise<void> {
   }
 }
 
-function askDelete(name: string): void {
-  deleteTarget.value = name
+function askDelete(row: ModelProviderRow): void {
+  deleteTarget.value = providerId(row)
+  deleteDisplayName.value = providerDisplayName(row)
   deleteError.value = ''
 }
 
 function cancelDelete(): void {
-  if (!deleteBusy.value) deleteTarget.value = ''
+  if (!deleteBusy.value) {
+    deleteTarget.value = ''
+    deleteDisplayName.value = ''
+  }
   deleteError.value = ''
 }
 
@@ -170,6 +229,7 @@ async function confirmDelete(): Promise<void> {
   try {
     await apiRequest('DELETE', `config/providers/${encodeURIComponent(deleteTarget.value)}`)
     deleteTarget.value = ''
+    deleteDisplayName.value = ''
     await refresh()
   } catch (error) {
     deleteError.value = error instanceof Error ? error.message : String(error)
@@ -190,9 +250,9 @@ async function copyUrl(row: ModelProviderRow): Promise<void> {
     document.execCommand('copy')
     input.remove()
   }
-  copied.value = row.name
+  copied.value = providerId(row)
   setTimeout(() => {
-    if (copied.value === row.name) copied.value = ''
+    if (copied.value === providerId(row)) copied.value = ''
   }, 1200)
 }
 
@@ -305,12 +365,23 @@ async function confirmDeleteModel(): Promise<void> {
         <span>{{ providers.length }} 个渠道 · {{ totalModels }} 个模型</span>
         <span class="mm-hint">拉取只得到候选，勾选后才加入渠道</span>
       </div>
-      <article v-for="row in providers" :key="row.name" class="mm-ch-row" data-testid="model-channel-row">
+      <article
+        v-for="row in providers"
+        :key="providerId(row)"
+        class="mm-ch-row"
+        data-testid="model-channel-row"
+        :data-provider-id="providerId(row)"
+      >
         <div class="mm-ch-name">
-          <span class="mm-ch-avatar">{{ row.name.slice(0, 1).toUpperCase() }}</span>
+          <span class="mm-ch-avatar">{{ providerDisplayName(row).slice(0, 1).toUpperCase() }}</span>
           <div class="mm-ch-name-main">
             <div class="mm-ch-name-line">
-              <span class="mm-ch-title">{{ row.name }}</span>
+              <span class="mm-ch-title" :title="channelTitleHover(row)">{{ providerDisplayName(row) }}</span>
+              <span
+                v-if="duplicatedNames.has(providerDisplayName(row))"
+                class="mm-ch-id"
+                :title="`内部 ID：${providerId(row)}`"
+              >· {{ providerId(row) }}</span>
               <span class="mm-tag" :class="row.source === 'tracked' ? 'is-text' : 'is-other'">
                 {{ row.source === 'tracked' ? '出厂预置' : '本机自建' }}
               </span>
@@ -323,13 +394,13 @@ async function confirmDeleteModel(): Promise<void> {
           <button
             type="button"
             class="mm-link"
-            :aria-expanded="expanded[row.name] ? 'true' : 'false'"
-            :data-testid="`channel-models-toggle-${row.name}`"
-            @click="toggleExpand(row.name)"
+            :aria-expanded="expanded[providerId(row)] ? 'true' : 'false'"
+            :data-testid="`channel-models-toggle-${providerId(row)}`"
+            @click="toggleExpand(providerId(row))"
           >
-            {{ libraryCount(row.name) }} 个模型 {{ expanded[row.name] ? '▴' : '▾' }}
+            {{ libraryCount(providerId(row)) }} 个模型 {{ expanded[providerId(row)] ? '▴' : '▾' }}
           </button>
-          <span class="mm-dim">{{ expanded[row.name] ? '收起详情' : '展开详情' }}</span>
+          <span class="mm-dim">{{ expanded[providerId(row)] ? '收起详情' : '展开详情' }}</span>
         </div>
 
         <div class="mm-ch-status">
@@ -337,8 +408,8 @@ async function confirmDeleteModel(): Promise<void> {
             <i class="mm-dot" :class="row.api_key_set ? 'is-ok' : 'is-warn'"></i>
             {{ row.api_key_set ? '密钥已设' : '密钥未设' }}
           </span>
-          <span class="mm-ch-balance" :class="{ 'mm-dim': !balances[row.name] }">
-            {{ balanceText(row.name) }}
+          <span class="mm-ch-balance" :class="{ 'mm-dim': !balances[providerId(row)] }">
+            {{ balanceText(providerId(row)) }}
           </span>
           <span v-if="channelErrors(row).length" class="mm-status is-danger">
             <i class="mm-dot is-bad"></i>渠道异常
@@ -352,14 +423,14 @@ async function confirmDeleteModel(): Promise<void> {
             class="mm-icon-btn"
             title="查询余额"
             aria-label="查询余额"
-            :disabled="balanceBusy === row.name"
-            @click="fetchBalance(row.name)"
-          >{{ balanceBusy === row.name ? '…' : '¥' }}</button>
+            :disabled="balanceBusy === providerId(row)"
+            @click="fetchBalance(providerId(row))"
+          >{{ balanceBusy === providerId(row) ? '…' : '¥' }}</button>
           <button type="button" class="mm-icon-btn" title="复制地址" aria-label="复制地址" @click="copyUrl(row)">
-            {{ copied === row.name ? '✓' : '⧉' }}
+            {{ copied === providerId(row) ? '✓' : '⧉' }}
           </button>
           <button type="button" class="mm-icon-btn" title="编辑" aria-label="编辑" @click="openEdit(row)">✎</button>
-          <button type="button" class="mm-icon-btn is-danger" title="删除" aria-label="删除" @click="askDelete(row.name)">🗑</button>
+          <button type="button" class="mm-icon-btn is-danger" title="删除" aria-label="删除" @click="askDelete(row)">🗑</button>
         </div>
 
         <div v-if="channelErrors(row).length" class="mm-ch-health">
@@ -372,22 +443,22 @@ async function confirmDeleteModel(): Promise<void> {
 
         <!-- 渠道详情：该渠道的模型（模型名 + 用途标签）；独立模型库页已并入这里 -->
         <section
-          v-if="expanded[row.name]"
+          v-if="expanded[providerId(row)]"
           class="mm-ch-models-list"
-          :data-testid="`channel-models-${row.name}`"
+          :data-testid="`channel-models-${providerId(row)}`"
         >
           <div class="mm-ch-models-head">
             <span class="mm-ch-models-title">该渠道的模型</span>
-            <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="openAddModel(row.name)">
+            <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="openAddModel(providerId(row))">
               ＋ 添加模型
             </button>
           </div>
-          <div v-if="!modelsOfProvider(row.name).length" class="mm-ch-models-empty">
+          <div v-if="!modelsOfProvider(providerId(row)).length" class="mm-ch-models-empty">
             这个渠道还没有模型。可以「拉取模型」勾选，也可以手动添加。
           </div>
           <div v-else class="mm-ch-model-list">
             <div
-              v-for="model in modelsOfProvider(row.name)"
+              v-for="model in modelsOfProvider(providerId(row))"
               :key="model.ref"
               class="mm-ch-model"
               :data-model-ref="model.ref"
@@ -444,12 +515,29 @@ async function confirmDeleteModel(): Promise<void> {
       <div class="mm-modal mm-modal--sm" role="dialog" aria-modal="true" aria-label="编辑渠道">
         <div class="mm-modal-head">
           <span class="mm-modal-glyph" aria-hidden="true">✎</span>
-          <span class="mm-modal-title">编辑渠道 · {{ editName }}</span>
+          <span class="mm-modal-title">编辑渠道 · {{ editDisplayName.trim() || editName }}</span>
           <button type="button" class="mm-icon-btn mm-modal-x" aria-label="关闭" @click="closeEdit">✕</button>
         </div>
         <div class="mm-field">
+          <label class="mm-label">显示名称</label>
+          <input
+            v-model="editDisplayName"
+            class="mm-input"
+            data-testid="channel-edit-display-name"
+            maxlength="40"
+            placeholder="如 Kimi 主力"
+            autocomplete="off"
+          />
+        </div>
+        <div class="mm-field">
           <label class="mm-label">Base URL<em>*</em></label>
-          <input v-model="editBaseUrl" class="mm-input mm-input--mono" autocomplete="off" spellcheck="false" />
+          <input
+            v-model="editBaseUrl"
+            class="mm-input mm-input--mono"
+            data-testid="channel-edit-base-url"
+            autocomplete="off"
+            spellcheck="false"
+          />
         </div>
         <div class="mm-field">
           <label class="mm-label">API Key</label>
@@ -465,7 +553,6 @@ async function confirmDeleteModel(): Promise<void> {
               {{ editShowKey ? '隐藏' : '显示' }}
             </button>
           </div>
-          <div class="mm-hint">渠道名创建后锁定；密钥不回显，留空表示不修改。</div>
         </div>
         <div v-if="editError" class="mm-banner mm-banner--err" role="alert">{{ editError }}</div>
         <div class="mm-modal-foot">
@@ -487,7 +574,7 @@ async function confirmDeleteModel(): Promise<void> {
           <button type="button" class="mm-icon-btn mm-modal-x" aria-label="关闭" @click="cancelDelete">✕</button>
         </div>
         <p class="mm-modal-text">
-          确定删除渠道 <span class="mm-mono">{{ deleteTarget }}</span>？该渠道下的 {{ libraryCount(deleteTarget) }} 个模型条目会一并移除。
+          确定删除渠道 <b>{{ deleteDisplayName }}</b>（内部 ID <span class="mm-mono">{{ deleteTarget }}</span>）？该渠道下的 {{ libraryCount(deleteTarget) }} 个模型条目会一并移除。
         </p>
         <div class="mm-hint">仍被用途配置引用的渠道会被后端拒绝删除——请先改绑引用角色。</div>
         <div v-if="deleteError" class="mm-banner mm-banner--err" role="alert">{{ deleteError }}</div>

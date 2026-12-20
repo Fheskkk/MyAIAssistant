@@ -66,7 +66,11 @@ def test_knowledge_embeddings_match_deprecated_memory_embedding_paths(tmp_path, 
         old_response = client.get(old)
         new_response = client.get(new)
         assert old_response.status_code == new_response.status_code == 503
-        assert old_response.json() == new_response.json()
+        # 请求编号每次不同：只比较契约字段（error/detail）
+        assert ({k: v for k, v in old_response.json().items()
+                 if k != "request_id"}
+                == {k: v for k, v in new_response.json().items()
+                    if k != "request_id"})
 
     adapter.embedding_spaces_source = lambda: {"spaces": [{"space_id": "sp_1"}]}
     adapter.embedding_build_source = lambda payload: {"job_id": "job_1", "payload": payload}

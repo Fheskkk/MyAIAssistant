@@ -35,7 +35,12 @@ export interface ProviderHealth {
 }
 
 export interface ModelProviderRow {
+  /** 内部 ID（= name）：密钥键、模型 ref、健康键与向量空间身份都用它，创建后不可改。 */
   name: string
+  /** 服务端加法字段：与 name 同值；旧服务端缺席时回落 name。 */
+  id?: string
+  /** 展示名：可中文、可改、可重名；旧服务端/旧配置缺席时回落 name。 */
+  display_name: string
   base_url: string
   api_key_set: boolean
   api_key_masked?: string
@@ -48,6 +53,39 @@ export interface RegistryVendor {
   display: string
   base_url_shape?: string | null
   notes_measured?: string
+}
+
+/**
+ * 渠道预设（GET /config/channel-presets；数据源 configs/channel_presets.yaml）。
+ * 服务端平铺一个 `presets` 数组：按量 API 与 Claude/Code 套餐都是普通预设，
+ * 顺序即展示顺序；只含事实字段，没有说明/推荐/套餐分区。
+ */
+export type ChannelModelStrategy = 'api' | 'manual' | 'none'
+
+export interface ChannelPresetModelList {
+  strategy: ChannelModelStrategy
+  endpoint?: string
+  confirmed: boolean
+  models: string[]
+}
+
+export interface ChannelPreset {
+  id: string
+  label: string
+  vendor: string
+  base_url: string
+  auth: string
+  model_list: ChannelPresetModelList
+}
+
+/** 渠道内部 ID（旧服务端没有 id 字段时回落 name）。 */
+export function providerId(row: ModelProviderRow): string {
+  return row.id || row.name
+}
+
+/** 渠道展示名（旧服务端/旧配置没有 display_name 时回落内部 ID）。 */
+export function providerDisplayName(row: ModelProviderRow): string {
+  return (row.display_name || '').trim() || row.name
 }
 
 export const MODEL_CATEGORIES = ['文本', '视觉', '语音', '向量', '重排', '其他'] as const
@@ -113,6 +151,9 @@ export interface BalanceInfo {
 
 export const providers = ref<ModelProviderRow[]>([])
 export const registryVendors = ref<RegistryVendor[]>([])
+/** 渠道预设（自定义卡由界面固定排第一，不在接口里）。 */
+export const channelPresets = ref<ChannelPreset[]>([])
+export const channelPresetsReady = ref(false)
 export const library = ref<LibraryModel[]>([])
 export const roles = ref<Record<string, string>>({})
 /** GET /config/roles 的 availability 段（目前含 rerank）：状态卡的后备来源，
@@ -301,8 +342,14 @@ export async function loadProviders(): Promise<void> {
         if (!raw || typeof raw !== 'object') continue
         const item = raw as Record<string, unknown>
         if (typeof item.name !== 'string' || !item.name) continue
+        const id = typeof item.id === 'string' && item.id ? item.id : item.name
+        const displayName = typeof item.display_name === 'string' && item.display_name.trim()
+          ? item.display_name.trim()
+          : item.name
         rows.push({
           name: item.name,
+          id,
+          display_name: displayName,
           base_url: typeof item.base_url === 'string' ? item.base_url : '',
           api_key_set: item.api_key_set === true,
           api_key_masked: typeof item.api_key_masked === 'string' ? item.api_key_masked : undefined,
@@ -335,6 +382,55 @@ export async function loadProviders(): Promise<void> {
     providersError.value = errText(error)
   } finally {
     providersLoading.value = false
+  }
+}
+
+function normalizeModelList(raw: unknown): ChannelPresetModelList {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  // 未知策略按 none 处理：宁可让用户手填模型名，也不对未核实的接口盲试拉取。
+  const strategy: ChannelModelStrategy = rec.strategy === 'api'
+    ? 'api'
+    : rec.strategy === 'manual' ? 'manual' : 'none'
+  const endpoint = typeof rec.endpoint === 'string' && rec.endpoint ? rec.endpoint : undefined
+  return {
+    strategy,
+    endpoint,
+    confirmed: rec.confirmed === true,
+    models: asStringArray(rec.models),
+  }
+}
+
+/**
+ * 渠道预设（GET /config/channel-presets）：读不到就保持空表，界面退回服务商
+ * 注册表——填表引导缺席不是错误，不打断添加渠道。
+ */
+export async function loadChannelPresets(): Promise<void> {
+  try {
+    const data = await apiRequest<unknown>('GET', 'config/channel-presets')
+    const presets: ChannelPreset[] = []
+    const rawPresets = (data as { presets?: unknown } | null)?.presets
+    if (Array.isArray(rawPresets)) {
+      for (const raw of rawPresets) {
+        if (!raw || typeof raw !== 'object') continue
+        const item = raw as Record<string, unknown>
+        if (typeof item.id !== 'string' || !item.id) continue
+        if (typeof item.base_url !== 'string' || !item.base_url) continue
+        presets.push({
+          id: item.id,
+          label: typeof item.label === 'string' && item.label ? item.label : item.id,
+          vendor: typeof item.vendor === 'string' ? item.vendor : '',
+          base_url: item.base_url,
+          auth: typeof item.auth === 'string' ? item.auth : 'bearer',
+          model_list: normalizeModelList(item.model_list),
+        })
+      }
+    }
+    channelPresets.value = presets
+  } catch {
+    // 旧服务端没有该端点（404/503）或网络失败：空表，界面退回注册表厂商。
+    channelPresets.value = []
+  } finally {
+    channelPresetsReady.value = true
   }
 }
 

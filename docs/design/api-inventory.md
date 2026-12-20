@@ -200,6 +200,7 @@
 | DELETE | `/config/providers/{name}` | `providers_delete` |
 | GET | `/config/providers/{name}/models` | `providers_models` |
 | GET | `/config/providers/{name}/balance` | `providers_balance` |
+| GET | `/config/channel-presets` | `channel_presets` |
 | GET | `/config/models` | `models_list` |
 | PUT | `/config/models` | `models_upsert` |
 | DELETE | `/config/models` | `models_delete` |

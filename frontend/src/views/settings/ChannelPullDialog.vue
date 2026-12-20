@@ -19,18 +19,23 @@ import {
   MODEL_CATEGORIES,
   OUTPUT_MODALITIES,
   PRICE_FIELDS,
+  channelPresets,
+  channelPresetsReady,
   defaultModalities,
   emptyPrice,
   guessCategory,
   library,
+  loadChannelPresets,
   loadProviders,
-  providersLoading,
+  providerDisplayName,
+  providerId,
+  providers,
   registryVendors,
   saveLibraryModels,
+  type ChannelPresetModelList,
   type ModelPrice,
   type ModelProviderRow,
   type PriceKey,
-  type RegistryVendor,
 } from '../../stores/modelAdmin'
 
 const props = defineProps<{ provider?: ModelProviderRow | null }>()
@@ -40,24 +45,109 @@ const cache: ChannelModelsCache = useChannelModelsCache()
 const existing = props.provider ?? null
 const isNew = !existing
 const step = ref<1 | 2 | 3>(isNew ? 1 : 2)
-const activeName = ref(existing?.name ?? '')
+const activeName = ref(existing ? providerId(existing) : '')
 
-// 常用服务商快捷按钮：只取后端注册表里带 Base URL 的厂商，注册表取不到时没有预设。
-const vendorPresets = computed(() => registryVendors.value.filter((vendor) => vendor.base_url_shape))
+interface PresetCard {
+  key: string
+  display: string
+  baseUrl: string
+  /** null = 来源不明（自定义/旧服务端注册表），按老行为试拉一次。 */
+  modelList: ChannelPresetModelList | null
+  kind: 'custom' | 'preset' | 'vendor'
+}
+
+const CUSTOM_CARD: PresetCard = {
+  key: 'custom',
+  display: '自定义',
+  baseUrl: '',
+  modelList: null,
+  kind: 'custom',
+}
+
+/**
+ * 预设卡：自定义固定第一，随后按服务端返回顺序平铺
+ * （Kimi API、Kimi Code、DeepSeek API、Qwen API、Qwen Coding、GLM API、GLM Coding）。
+ * 套餐与按量 API 是并列的普通预设，不做等级/推荐区分。
+ * 旧服务端没有预设接口时退回服务商注册表；两者都取不到时只剩自定义卡。
+ */
+const presetCards = computed<PresetCard[]>(() => {
+  const cards: PresetCard[] = [{ ...CUSTOM_CARD }]
+  if (channelPresets.value.length) {
+    for (const preset of channelPresets.value) {
+      cards.push({
+        key: preset.id,
+        display: preset.label,
+        baseUrl: preset.base_url,
+        modelList: preset.model_list,
+        kind: 'preset',
+      })
+    }
+    return cards
+  }
+  // 预设接口还没落定时不先渲染注册表卡片，避免加载完又整体换一版。
+  if (!channelPresetsReady.value) return cards
+  for (const vendor of registryVendors.value) {
+    if (!vendor.base_url_shape) continue
+    cards.push({
+      key: vendor.id,
+      display: vendor.display || vendor.id,
+      baseUrl: vendor.base_url_shape,
+      modelList: null,
+      kind: 'vendor',
+    })
+  }
+  return cards
+})
+
+const selectedKey = ref('custom')
+/** 建完渠道后的模型选择方式：strategy=api 才自动拉取，manual/none 只给候选 + 手填。 */
+const modelSource = ref<ChannelPresetModelList | null>(null)
 
 // ── 步骤 1：连接 ──
 const formName = ref('')
+const formDisplayName = ref('')
 const formBaseUrl = ref('')
 const formApiKey = ref('')
 const showKey = ref(false)
 const formBusy = ref(false)
 const formError = ref('')
 
-function applyVendor(vendor: RegistryVendor): void {
-  if (!vendor.base_url_shape) return
-  formName.value = vendor.id
-  formBaseUrl.value = vendor.base_url_shape
+/** 内部 ID 已被占用时自动加序号（kimi → kimi_2），不用用户自己想名字。 */
+function uniqueName(base: string): string {
+  const used = new Set(providers.value.map((row) => providerId(row)))
+  if (!used.has(base)) return base
+  let index = 2
+  while (used.has(`${base}_${index}`)) index += 1
+  return `${base}_${index}`
+}
+
+function chooseCard(card: PresetCard): void {
+  selectedKey.value = card.key
+  modelSource.value = card.kind === 'custom' ? null : card.modelList
   formError.value = ''
+  if (card.kind === 'custom') {
+    formName.value = ''
+    formDisplayName.value = ''
+    formBaseUrl.value = ''
+    return
+  }
+  formName.value = uniqueName(card.key)
+  formDisplayName.value = card.display
+  formBaseUrl.value = card.baseUrl
+}
+
+const DISPLAY_NAME_MAX = 40
+
+/** 显示名归一（与服务端同规则）：可中文，去首尾空白，最长 40 字，拒绝控制字符。 */
+function cleanDisplayName(raw: string): { value?: string; error?: string } {
+  const text = raw.trim()
+  if ([...text].some((char) => /\p{Cc}/u.test(char))) {
+    return { error: '显示名称不能包含换行、制表等控制字符。' }
+  }
+  if ([...text].length > DISPLAY_NAME_MAX) {
+    return { error: `显示名称最多 ${DISPLAY_NAME_MAX} 个字符。` }
+  }
+  return { value: text }
 }
 
 function errText(error: unknown): string {
@@ -68,7 +158,12 @@ function validateNewChannel(): boolean {
   formError.value = ''
   const name = formName.value.trim()
   if (!/^[a-z0-9_]+$/.test(name)) {
-    formError.value = '渠道名仅支持小写字母、数字与下划线（^[a-z0-9_]+$）。'
+    formError.value = '内部 ID 仅支持小写字母、数字与下划线（^[a-z0-9_]+$）。'
+    return false
+  }
+  const display = cleanDisplayName(formDisplayName.value)
+  if (display.error) {
+    formError.value = display.error
     return false
   }
   if (!/^https?:\/\//.test(formBaseUrl.value.trim())) {
@@ -87,11 +182,15 @@ async function createChannel(): Promise<boolean> {
   formBusy.value = true
   try {
     const name = formName.value.trim()
-    await apiRequest('POST', 'config/providers', {
+    const displayName = cleanDisplayName(formDisplayName.value).value ?? ''
+    const body: Record<string, string> = {
       name,
       base_url: formBaseUrl.value.trim(),
       api_key: formApiKey.value.trim(),
-    })
+    }
+    // 显示名是纯展示字段：留空就不传，服务端回落内部 ID。
+    if (displayName) body.display_name = displayName
+    await apiRequest('POST', 'config/providers', body)
     activeName.value = name
     await loadProviders()
     return true
@@ -106,7 +205,15 @@ async function createChannel(): Promise<boolean> {
 async function saveAndPull(): Promise<void> {
   if (formBusy.value) return
   if (!(await createChannel())) return
+  const source = modelSource.value
+  presetCandidates.value = source?.models ?? []
+  pulled.value = [...presetCandidates.value]
   step.value = 2
+  if (source && source.strategy !== 'api') {
+    // manual/none（例如 endpoint=null）：不猜接口、不盲试拉取，直接给候选 + 手填。
+    fetchState.value = 'manual'
+    return
+  }
   await pull()
 }
 
@@ -116,9 +223,11 @@ async function saveOnly(): Promise<void> {
 }
 
 // ── 步骤 2：选择模型 ──
-const fetchState = ref<'idle' | 'loading' | 'ok' | 'error'>('idle')
+const fetchState = ref<'idle' | 'loading' | 'ok' | 'error' | 'manual'>('idle')
 const fetchError = ref('')
 const pulled = ref<string[]>([])
+/** 预设候选：manual/none 直接展示，拉取失败时兜底。 */
+const presetCandidates = ref<string[]>([])
 const customModels = ref<string[]>([])
 const selected = ref<Set<string>>(new Set())
 const pullQuery = ref('')
@@ -161,7 +270,8 @@ async function pull(): Promise<void> {
   if (error) {
     fetchState.value = 'error'
     fetchError.value = error
-    pulled.value = []
+    // 拉取失败用预设候选兜底，仍保留手填入口。
+    pulled.value = [...presetCandidates.value]
     return
   }
   pulled.value = [...(cache.models[activeName.value] ?? [])]
@@ -309,7 +419,8 @@ function onKeydown(event: KeyboardEvent): void {
 }
 onMounted(() => {
   document.addEventListener('keydown', onKeydown)
-  if (!isNew) void pull()
+  if (isNew) void loadChannelPresets()
+  else void pull()
 })
 onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 </script>
@@ -320,7 +431,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
     <div class="mm-modal mm-modal--wide" role="dialog" aria-modal="true" aria-label="拉取模型">
       <div class="mm-modal-head">
         <span class="mm-modal-glyph" aria-hidden="true">⛁</span>
-        <span class="mm-modal-title">{{ isNew ? '添加渠道' : `拉取模型 · ${existing?.name}` }}</span>
+        <span class="mm-modal-title">{{ isNew ? '添加渠道' : `拉取模型 · ${existing ? providerDisplayName(existing) : ''}` }}</span>
         <button type="button" class="mm-icon-btn mm-modal-x" aria-label="关闭" @click="close">✕</button>
       </div>
 
@@ -340,25 +451,57 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
       <!-- 步骤 1 · 连接 -->
       <div v-if="step === 1">
+        <div class="mm-preset-grid" data-testid="channel-preset-grid">
+          <button
+            v-for="card in presetCards"
+            :key="card.key"
+            type="button"
+            class="mm-preset-card"
+            :class="{ 'is-active': selectedKey === card.key }"
+            :data-testid="`channel-preset-${card.key}`"
+            @click="chooseCard(card)"
+          >
+            <span class="mm-preset-name">{{ card.display }}</span>
+            <span v-if="card.baseUrl" class="mm-preset-url" :title="card.baseUrl">{{ card.baseUrl }}</span>
+          </button>
+          <span
+            v-if="presetCards.length <= 1 && channelPresetsReady"
+            class="mm-hint"
+            data-testid="vendor-presets-empty"
+          >预设清单暂不可用</span>
+        </div>
+
         <div class="mm-field">
-          <label class="mm-label">渠道名称</label>
-          <input v-model="formName" class="mm-input" placeholder="如 siliconflow（留空不可，渠道名创建后锁定）" autocomplete="off" />
-          <div class="mm-hint">^[a-z0-9_]+$ · 小写字母 / 数字 / 下划线</div>
+          <label class="mm-label">内部 ID<em>*</em></label>
+          <input
+            v-model="formName"
+            class="mm-input mm-input--mono"
+            placeholder="如 siliconflow"
+            autocomplete="off"
+            data-testid="channel-form-id"
+          />
+        </div>
+        <div class="mm-field">
+          <label class="mm-label">显示名称</label>
+          <input
+            v-model="formDisplayName"
+            class="mm-input"
+            maxlength="40"
+            placeholder="如 Kimi 主力"
+            autocomplete="off"
+            data-testid="channel-form-display-name"
+          />
         </div>
         <div class="mm-field">
           <label class="mm-label">Base URL<em>*</em></label>
-          <input v-model="formBaseUrl" class="mm-input mm-input--mono" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false" />
-          <div class="mm-vendor-row">
-            <span class="mm-hint">常用服务商：</span>
-            <button
-              v-for="vendor in vendorPresets"
-              :key="vendor.id"
-              type="button"
-              class="mm-chip mm-chip--tiny"
-              @click="applyVendor(vendor)"
-            >{{ vendor.display }}</button>
-            <span v-if="!vendorPresets.length && !providersLoading" class="mm-hint" data-testid="vendor-presets-empty">厂商清单暂时取不到，请检查后端配置；也可以直接手动填写 Base URL。</span>
-          </div>
+          <input
+            v-model="formBaseUrl"
+            class="mm-input mm-input--mono"
+            placeholder="https://api.example.com/v1"
+            autocomplete="off"
+            spellcheck="false"
+            data-testid="channel-form-base-url"
+          />
         </div>
         <div class="mm-field">
           <label class="mm-label">API Key<em>*</em></label>
@@ -370,13 +513,14 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               placeholder="sk-…"
               autocomplete="new-password"
               spellcheck="false"
+              data-testid="channel-form-api-key"
             />
             <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="showKey = !showKey">
               {{ showKey ? '隐藏' : '显示' }}
             </button>
           </div>
-          <div class="mm-hint">密钥仅存本机环境配置，界面不回显完整值。</div>
         </div>
+
         <div v-if="formError" class="mm-banner mm-banner--err" role="alert">{{ formError }}</div>
         <div class="mm-modal-foot">
           <button type="button" class="mm-btn mm-btn--ghost" :disabled="formBusy" @click="saveOnly">仅保存渠道</button>
@@ -396,12 +540,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             <div>拉取失败：{{ fetchError }}</div>
             <div class="mm-banner-actions">
               <button type="button" class="mm-btn mm-btn--danger mm-btn--sm" @click="pull">重试</button>
-              <span class="mm-hint">渠道已保存；也可以直接手动添加模型。</span>
             </div>
           </div>
-        </div>
-        <div v-else-if="fetchState === 'ok'" class="mm-banner mm-banner--ok">
-          连接成功，拉取到 {{ pulled.length }} 个模型。请勾选要加入该渠道的模型。
         </div>
 
         <div class="mm-pick-head">
@@ -432,7 +572,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         <div class="mm-pick-list">
           <div v-if="fetchState === 'loading'" class="mm-empty mm-empty--compact">拉取中…</div>
           <div v-else-if="!visibleModels.length" class="mm-empty mm-empty--compact">
-            {{ allModels.length ? '没有匹配的模型。' : '没有拉取到模型——可重试，或在上方手动补一个。' }}
+            {{ allModels.length ? '没有匹配的模型。' : '暂无模型' }}
           </div>
           <label
             v-for="name in visibleModels"
@@ -453,9 +593,6 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           </label>
         </div>
 
-        <div class="mm-hint" style="margin-top: 8px">
-          仅勾选的模型会加入该渠道；未勾选的保持离线，下次可再次拉取。
-        </div>
         <div class="mm-modal-foot">
           <button type="button" class="mm-btn mm-btn--ghost" @click="close">取消</button>
           <button type="button" class="mm-btn mm-btn--primary" :disabled="!selectedCount" @click="gotoStep3">

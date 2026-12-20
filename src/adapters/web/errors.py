@@ -9,9 +9,12 @@
 各 router 调本模块翻译；本模块不 import knowledge/llm/speech，避免适配器
 反向依赖域单元。
 
-设计约束（docs/design/api-contract-audit.md P1-1 / P1-5）：
+设计约束（docs/design/api-contract-audit.md P1-1 / P1-5 / P1-6）：
 - ``error`` 永远是稳定码（ASCII，可枚举，见 ``ERROR_SPECS``），中文只进
   ``detail``；``detail`` 恒非空（注册表给默认值），客户端可直接展示。
+- 每个错误体带 ``request_id``，与响应头 ``X-Request-ID`` 同值；编号由
+  ``request_id.py`` 生成/校验，日志用同一编号（P1-5）。
+- 401 统一带 ``WWW-Authenticate: Bearer``（RFC 6750，P1-6）。
 - 旧端点历史上把中文自由文本放在 ``error`` 里；本次统一后旧客户端读
   ``detail``（桌面）或需在下一轮改读 ``detail``（安卓），见变更说明。
 - FastAPI 默认的 ``{"detail": [...]}``（422）、``{"detail": "Not Found"}``
@@ -28,6 +31,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from loguru import logger
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from src.adapters.web.request_id import (
+    REQUEST_ID_BODY_KEY,
+    REQUEST_ID_HEADER,
+    current_request_id,
+    request_id_from,
+)
 
 
 @dataclass(frozen=True)
@@ -227,23 +237,36 @@ def error_response(
     status: int | None = None,
     extra: dict | None = None,
     headers: dict[str, str] | None = None,
+    request_id: str | None = None,
 ) -> JSONResponse:
-    """构造统一错误信封（router/中间件唯一出口）。
+    """构造统一错误信封（router/中间件/异常 handler 唯一出口）。
 
     ``error`` = 稳定码；``detail`` = 中文提示（缺省取注册表）；``extra`` 允许
     追加字段（如 ``field`` / ``reason`` / ``current_revision`` / ``roles``），
     客户端可从 ``ApiError.body`` 读取；``status`` 缺省取注册表声明。
+    请求编号取 ``request_id`` 参数，缺省读当前请求上下文；有编号时同时写入
+    响应头 ``X-Request-ID`` 与 body 的 ``request_id``（两者恒一致）。401 统一
+    补 ``WWW-Authenticate: Bearer``。
     """
     spec = spec_for(code)
+    status_code = int(status or spec.status)
     body: dict = {"error": code, "detail": (detail or "").strip() or spec.detail}
     if extra:
         for key, value in extra.items():
             if key not in ("error", "detail"):
                 body[key] = value
+    resolved_headers = dict(headers or {})
+    trace_id = request_id or current_request_id()
+    if trace_id:
+        # 追踪字段放最后，避免被业务附加字段同名覆盖（头与体必须同值）。
+        body[REQUEST_ID_BODY_KEY] = trace_id
+        resolved_headers[REQUEST_ID_HEADER] = trace_id
+    if status_code == 401:
+        resolved_headers.setdefault("WWW-Authenticate", "Bearer")
     return JSONResponse(
         body,
-        status_code=int(status or spec.status),
-        headers=headers,
+        status_code=status_code,
+        headers=resolved_headers or None,
     )
 
 
@@ -332,7 +355,9 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request, exc: RequestValidationError):
-        return error_response("validation_error", validation_detail(exc.errors()))
+        return error_response(
+            "validation_error", validation_detail(exc.errors()),
+            request_id=request_id_from(request))
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request, exc: StarletteHTTPException):
@@ -345,17 +370,22 @@ def install_error_handlers(app: FastAPI) -> None:
         if text is None and code == "http_error":
             text = f"请求无法完成（HTTP {status}）"
         return error_response(
-            code, text, status=status, headers=getattr(exc, "headers", None))
+            code, text, status=status, headers=getattr(exc, "headers", None),
+            request_id=request_id_from(request))
 
     @app.exception_handler(Exception)
     async def _unhandled_error(request, exc: Exception):
-        logger.opt(exception=exc).error(
+        # 未捕获异常由 Starlette 最外层 ServerErrorMiddleware 兜底，不在本请求
+        # 中间件的上下文里——编号从 request.scope 取，日志显式绑定同一编号。
+        trace_id = request_id_from(request)
+        log = logger.bind(request_id=trace_id) if trace_id else logger
+        log.opt(exception=exc).error(
             "未捕获异常（{} {}）：{!r}",
             getattr(request, "method", ""),
             getattr(getattr(request, "url", None), "path", ""),
             exc,
         )
-        return error_response("internal_error")
+        return error_response("internal_error", request_id=trace_id)
 
 
 __all__ = [

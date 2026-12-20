@@ -24,8 +24,23 @@
 | --- | --- | --- | --- |
 | P1-1 统一错误契约 | **已完成** | `src/adapters/web/errors.py`（`ERROR_SPECS` 121 个稳定码 + `error_response` + 全局 handler）；全部 router/中间件/管理面已迁移；`tests/unit/test_web_error_contract.py` | 旧码 `code`、结构化失败 `error_kind` 保留一个周期作兼容别名 |
 | P1-2 OpenAPI + 静态说明书 | **已完成（本轮范围）** | `src/adapters/web/openapi_contract.py`（标题/版本/说明/中文域标签/`bearerAuth`/统一 `ErrorResponse`）；`scripts/generate_openapi.py` 生成 `docs/api/openapi.json`、`docs/api/server-api.md`；CI backend job 跑 `--check` | 请求体 Pydantic 模型（§1.2 #7）与真实成功码声明（P2-8）不在本轮 |
-| P1-5 全局异常/校验 handler | **部分完成（本轮范围）** | 422/404/405/500 已统一 JSON 信封，不再输出 FastAPI 列表体或 text/plain；`tests/unit/test_web_error_contract.py` | `X-Request-ID` 按本轮范围未做 |
-| P1-6 401 `WWW-Authenticate` | **本轮不做** | 401 体已统一为 `{"error":"unauthorized","detail":…}` | 响应头待下一批 |
+| P1-5 全局异常/校验 handler | **已完成** | 422/404/405/500 统一 JSON 信封；每个响应带 `X-Request-ID`，错误体带同值 `request_id`，日志同一编号；`tests/unit/test_web_error_contract.py`、`tests/unit/test_web_request_id.py` | 无（请求编号见 §0.2） |
+| P1-6 401 `WWW-Authenticate` | **已完成** | 401 统一带 `WWW-Authenticate: Bearer`，体仍为 `{"error":"unauthorized","detail":…,"request_id":…}`；`tests/unit/test_web_request_id.py` | 无 |
+
+### 0.2 第二批落地状态（2026-12-20，基线 `b7ae773`）
+
+| 条目 | 状态 | 证据 | 未做/边界 |
+| --- | --- | --- | --- |
+| P1-5 请求编号 | **已完成** | 新增 `src/adapters/web/request_id.py`；`routers/middleware.py` 的 `_request_id_guard` 挂在认证外层；成功/错误/静态/未捕获异常响应均带 `X-Request-ID`，错误体带同值 `request_id` | 只覆盖 HTTP；WS 帧不新增字段 |
+| P1-6 401 头 | **已完成** | `errors.error_response` 对 401 统一补 `WWW-Authenticate: Bearer` | WS 4401 已正确，未改动 |
+| CORS 可见性 | **已完成** | `allow_headers` 增加 `X-Request-ID`，`expose_headers` 暴露该头，浏览器/WebView 可读写 | 预检响应本身不带编号（CORS 中间件短路，无业务日志） |
+| 契约与文档 | **已完成** | `openapi_contract.py` 的 `ErrorResponse` 增加 `request_id`；`docs/api/openapi.json`、`docs/api/server-api.md` 重新生成 | 未给每个 response 单独声明 header 组件（避免 165 个 operation 重复） |
+
+请求编号规则：客户端可传 `X-Request-ID`（8–64 字符，仅 `[A-Za-z0-9._-]`），合法则沿用，否则服务端生成 `req_<32 位十六进制>`；非法值不写日志（防换行/控制字符/超长注入）。编号只存 scope state 与 ContextVar，并发请求各持一份。排障命令：
+
+```bash
+grep '"request_id": "<编号>"' logs/app.jsonl
+```
 
 **残留扫描（本轮验收，应全部为空或仅命中说明文字）：**
 
@@ -36,7 +51,7 @@ grep -rn "JSONResponse({'error'" src --include=*.py
 # 2) FastAPI 默认 404 体（应只在 errors.py 的说明文字里）
 grep -rn '"detail": "Not Found"' src --include=*.py
 # 3) 错误码登记与旧形状扫描（测试守护，0 failed）
-python -m pytest tests/unit/test_web_error_contract.py -q
+python -m pytest tests/unit/test_web_error_contract.py tests/unit/test_web_request_id.py -q
 ```
 
 > 说明：`scripts/web_proxy.py` 的上游不可达 502 也补了 `detail`，与统一信封同形；
@@ -145,7 +160,7 @@ python -m pytest tests/unit/test_web_error_contract.py -q
 | 201 | `POST /session`、库/账本/上传创建 | 合理，但**没有 `Location` 头** | P2：给库、任务、资料创建补 `Location`；账本可不必 |
 | 202 | `/chat`、`/tasks`、索引重建 | 语义正确（异步接受） | 保留；OpenAPI 补声明 |
 | 400 | `limit` 非法、参数格式错、部分校验 | 与 422 混用 | 统一规则：**语法/类型错 = 422，语义/业务规则错 = 400** |
-| 401 | 令牌缺失/错误 | 正确；但**缺 `WWW-Authenticate: Bearer`**（RFC 6750 要求） | P1：补一行响应头 |
+| 401 | 令牌缺失/错误 | 正确；**已补 `WWW-Authenticate: Bearer`**（§0.2） | 完成 |
 | 403 | 只读库、内置库保护 | 语义可接受；本项目无用户角色，不存在“权限不足”场景 | 保留；不要为它造 RBAC |
 | 404 | 资源不存在、未知路由 | 正常；`/assets` 存储未装配时也回 404（`media.py:53`） | 后者应改 **503**（P2-6） |
 | 409 | 冲突、任务已结束、无活动运行、版本冲突 | 基本正确 | 保留 |
@@ -154,7 +169,7 @@ python -m pytest tests/unit/test_web_error_contract.py -q
 | 415 | 音视频/非图片 | 正确；但 JSON 端点收到 `text/plain` 时回 422 而非 415 | P2：JSON 端点显式 415 或 400 `invalid_content_type` |
 | 422 | FastAPI 校验 + 域语义（`empty_text`/`parse_failed`） | **两种体形状**：`{detail:[...]}` vs 域结果体 | P1：统一 |
 | 429 | 全仓无 | 单用户自部署**不需要** | 不加 |
-| 500 | 部分端点显式 500（`mcp.py:95`、`knowledge.py:215`），未捕获异常是 text/plain | 不一致 | P1：全局 handler 统一 JSON 500；显式 500 改 502/503 |
+| 500 | 未捕获异常由全局 handler 统一 JSON 500（带请求编号） | 已统一（§0.2）；部分端点仍显式 500（`mcp.py`、`knowledge.py`） | 后续把显式 500 改 502/503 |
 | 503 | 组件未装配、存储不可用 | **声明式降级，做得好** | 保留；OpenAPI 补声明 |
 
 ### 2.3 分页与游标
@@ -236,11 +251,9 @@ python -m pytest tests/unit/test_web_error_contract.py -q
 
 ### 2.9 请求 ID、限流、5xx
 
-- **无 `X-Request-ID` / correlation id**；日志用 `session_id`/`event_id` 关联，但 HTTP 错误响应无法与日志对上。
+- **请求编号已补齐**（§0.2）：每个 HTTP 响应带 `X-Request-ID`，错误体带同值 `request_id`，日志按同一编号关联；客户端可传合法编号，非法值由服务端替换。
 - **无限流/429**；单用户自部署应由反代/VPN 负责，**不建议应用层实现**。
-- **无全局异常处理器**：未捕获异常 → text/plain 500；422/404 是 FastAPI 默认体。这是 P1-5。
-  （2026-12-20 第一批已补 `RequestValidationError` / `StarletteHTTPException` / `Exception`
-  三个 handler，统一 JSON 信封；`X-Request-ID` 按范围仍未做，见 §0.1。）
+- **全局异常处理器已补齐**：未捕获异常 → JSON 500 `internal_error`（带请求编号与堆栈日志），422/404/405 同信封。
 
 ---
 
@@ -341,8 +354,8 @@ python -m pytest tests/unit/test_web_error_contract.py -q
 | P1-2 | OpenAPI 不是可用契约；无静态产物；无 schema/security/tags；状态码不实 | `__init__.py:1290-1296`；`chat.py:44`；`app.openapi()` 统计（165 ops，0 schema，0 security，0 tags） | 新人/脚本无法据此开发；契约漂移无人发现 | **补齐**：CI 生成 `docs/openapi.json`（运行时仍关闭）；加 `HTTPBearer`、tags、关键 Pydantic 模型；快照测试比对 |
 | P1-3 | `/knowledge/files` 全量、新分页端点无人用 | `KnowledgeFilesTable.vue:174-175`；`mobile/src/views/MemoryView.vue:136`；`knowledge_libraries.py:208,234,301`；`frontend/src/api/knowledge.ts:262` | 库大时两端慢；新 API 成为死代码 | **合并**：两端改用按库分页；`/knowledge/files` 降级兼容；删死 helper |
 | P1-4 | WS 帧无契约；`tool_call` 死解析；`confirm_result` 无客户端处理 | `__init__.py:534-574`；`frontend/src/ws/stream.ts:307`；`ChatView.vue:528`；`__init__.py:572-574,2911`；`mobile/src/ws/stream.ts:166-240` | 帧改动无人知；确认终态 UI 可能不更新 | **服务端已补齐（2026-12-20）**：`ws-protocol.md` + `ws_contract.py` + 确认回执双通道；`tool_call` 明确下线（客户端删分支待办）；两端 `confirm_result` 解析见契约 §9 |
-| P1-5 | 无全局异常/校验 handler；500 是 text/plain；422 体形状不同；无请求 ID | 全仓无 `add_exception_handler`；实测 422/500；`__init__.py:1388` | 客户端错误处理分叉；线上 500 无法关联日志 | **补齐**：`RequestValidationError`/`Exception` handler；统一 422/500 JSON；回显 `X-Request-ID` |
-| P1-6 | 401 缺 `WWW-Authenticate: Bearer` | `__init__.py:1382-1388` | 不符合 RFC 6750；通用 HTTP 客户端/网关行为不一致 | **补齐**：401 响应加头；WS 4401 已正确，不动 |
+| P1-5 | 无全局异常/校验 handler；500 是 text/plain；422 体形状不同；无请求 ID | 全仓无 `add_exception_handler`；实测 422/500；`__init__.py:1388` | 客户端错误处理分叉；线上 500 无法关联日志 | **已完成**：统一 422/500 JSON；`X-Request-ID` + 错误体 `request_id` + 日志绑定（§0.1/§0.2） |
+| P1-6 | 401 缺 `WWW-Authenticate: Bearer` | `__init__.py:1382-1388` | 不符合 RFC 6750；通用 HTTP 客户端/网关行为不一致 | **已完成**：401 加头；WS 4401 已正确，不动（§0.2） |
 
 ### P2（14 项，按收益排序）
 

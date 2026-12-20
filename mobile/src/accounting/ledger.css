@@ -51,9 +51,15 @@
 .ledger-root ::-webkit-scrollbar { width: 0; height: 0; }
 
 .l-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 二级页（分类管理 / 日明细）是 .ledger-root 之上的绝对定位层：绝对定位的包含块
+   是 .ledger-root 的 padding box，会盖住祖先的 padding-top: var(--safe-top)，
+   安全区必须在本地补一次，否则顶栏和返回按钮压在通知栏/状态栏下。二者不在同一
+   层叠加，不是重复 padding（与 .record-page 的处理一致）。 */
 .l-secondary-page {
   position: absolute; inset: 0; z-index: 10;
-  background: var(--l-bg); padding-bottom: var(--safe-bottom);
+  background: var(--l-bg);
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
 }
 .l-scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .l-title-row {

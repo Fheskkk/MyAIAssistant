@@ -27,10 +27,19 @@ from src.adapters.web import (
     _sanitize_client_header,
 )
 from src.adapters.web.errors import error_response
+from src.adapters.web.request_id import (
+    REQUEST_ID_HEADER,
+    bind_request_id,
+    new_request_id,
+    normalize_request_id,
+    remember_request_id,
+    request_id_from,
+    reset_request_id,
+)
 
 
 def register_middleware(app: FastAPI, web: "WebAdapter") -> None:
-    """注册认证 / 客户端标识统一挂面（单点，全部 HTTP 路由共用）。"""
+    """注册认证 / 客户端标识 / 请求编号统一挂面（单点，全部 HTTP 路由共用）。"""
     @app.middleware("http")
     async def _auth_guard(request, call_next):
         """认证统一挂面（一个注入点覆盖全部 API 路由、不逐路由
@@ -71,6 +80,31 @@ def register_middleware(app: FastAPI, web: "WebAdapter") -> None:
                                   client_platform=platform):
             return await call_next(request)
 
+    @app.middleware("http")
+    async def _request_id_guard(request, call_next):
+        """请求编号统一挂面（最后声明 = 最外层用户中间件）：
+
+        客户端传合法 ``X-Request-ID``（8–64 字符，``[A-Za-z0-9._-]``）就沿用，
+        否则服务端生成 ``req_<32 位小写十六进制>``；编号写入 scope state（供
+        异常 handler 与 SPA 重写读取）、contextvar（供 ``error_response`` 使用）
+        与 loguru 上下文（该请求后续日志自动携带 ``request_id``），并在响应头
+        回写。非法值不记录、不写任何日志——防止换行/控制字符/超长注入。
+
+        编号只存在于本次请求的 scope/上下文，并发请求互不共享可变状态。
+        """
+        request_id = (
+            normalize_request_id(request.headers.get(REQUEST_ID_HEADER))
+            or new_request_id())
+        remember_request_id(request, request_id)
+        token = bind_request_id(request_id)
+        try:
+            with logger.contextualize(request_id=request_id):
+                response = await call_next(request)
+        finally:
+            reset_request_id(token)
+        response.headers[REQUEST_ID_HEADER] = request_id
+        return response
+
 
 def register_spa_fallback(app: FastAPI, web: "WebAdapter") -> None:
     """注册SPA 404 重写中间件（最后安装 = 最外层，路由顺序契约不变）。"""
@@ -88,10 +122,15 @@ def register_spa_fallback(app: FastAPI, web: "WebAdapter") -> None:
                 or (web._static_dir is None and web._brand_store is None)
                 or _is_api_like_path(str(request.scope.get("path", "")))):
             return response
+        trace_id = request_id_from(request)
         replacement = web._serve_static(
             str(request.scope.get("path", "")),
             request.headers.get("accept", ""),
+            request_id=trace_id,
         )
+        # SPA 重写替换了整个响应（含头），请求编号从 scope 重新补上。
+        if trace_id:
+            replacement.headers.setdefault(REQUEST_ID_HEADER, trace_id)
         async for _ in response.body_iterator:   # 丢弃原 404 体，防发送任务挂起
             pass
         return replacement

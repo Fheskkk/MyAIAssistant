@@ -255,7 +255,7 @@
       },
       "ErrorResponse": {
         "additionalProperties": true,
-        "description": "统一错误信封：error 是稳定码，detail 是给用户看的中文提示。",
+        "description": "统一错误信封：error 是稳定码，detail 是给用户看的中文提示，request_id 与响应头 X-Request-ID 同值。",
         "properties": {
           "detail": {
             "description": "一句给用户看的中文提示",
@@ -387,6 +387,10 @@
               "vision_unavailable"
             ],
             "type": "string"
+          },
+          "request_id": {
+            "description": "请求编号，与响应头 X-Request-ID 同值，用于关联服务端日志",
+            "type": "string"
           }
         },
         "required": [
@@ -405,7 +409,7 @@
     }
   },
   "info": {
-    "description": "自部署个人 AI 助手的服务端 HTTP 接口契约。\n\n## 鉴权\n除 `GET /healthz`（仅回环可达）外，所有接口都需要 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。\n未配置令牌时，非回环请求返回 503 `token_not_configured`；令牌缺失或错误返回 401 `unauthorized`。\n\n## 错误信封\n所有错误（参数校验、鉴权失败、业务错误、未捕获异常）统一为同一 JSON 结构：\n\n```json\n{\"error\": \"<稳定错误码>\", \"detail\": \"<给用户看的中文提示>\"}\n```\n\n`error` 恒为稳定码（ASCII，`ErrorResponse.error` 的 enum 即全部取值），\n`detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、\n`current_revision`），客户端可从错误体直接读取。\n\n## 分组\n接口按域标签分组；`/files` 族为已标记 `deprecated` 的兼容面，\n`/knowledge/*` 是知识域权威面。状态码约定：语法/类型错误 422，语义/业务\n规则错误 400，业务冲突 409，组件未装配 503。\n",
+    "description": "自部署个人 AI 助手的服务端 HTTP 接口契约。\n\n## 鉴权\n除 `GET /healthz`（仅回环可达）外，所有接口都需要 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。\n未配置令牌时，非回环请求返回 503 `token_not_configured`；令牌缺失或错误返回 401 `unauthorized`。\n\n## 错误信封\n所有错误（参数校验、鉴权失败、业务错误、未捕获异常）统一为同一 JSON 结构：\n\n```json\n{\"error\": \"<稳定错误码>\", \"detail\": \"<给用户看的中文提示>\"}\n```\n\n`error` 恒为稳定码（ASCII，`ErrorResponse.error` 的 enum 即全部取值），\n`detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、\n`current_revision`），客户端可从错误体直接读取。\n\n## 请求编号\n\n每个接口响应都带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）；\n错误体同时带同值的 `request_id`，服务端日志也用同一编号。客户端可传合法\n`X-Request-ID`（8–64 字符，仅字母、数字、`.`、`_`、`-`）便于跨系统关联；\n非法值由服务端替换为 `req_<32 位十六进制>`。401 响应带\n`WWW-Authenticate: Bearer`。\n\n## 分组\n接口按域标签分组；`/files` 族为已标记 `deprecated` 的兼容面，\n`/knowledge/*` 是知识域权威面。状态码约定：语法/类型错误 422，语义/业务\n规则错误 400，业务冲突 409，组件未装配 503。\n",
     "title": "MyAIAssistant 服务端 API",
     "version": "0.11.0"
   },
@@ -3155,6 +3159,51 @@
         ]
       }
     },
+    "/config/channel-presets": {
+      "get": {
+        "description": "GET /config/channel-presets（端点族）：渠道预设清单（数据源\nconfigs/channel_presets.yaml，零密钥）——{schema_version, presets}。\n预设平铺（按量 API 与 Coding Plan 套餐同数组，数组顺序即展示顺序：\nKimi API、Kimi Code、DeepSeek API、Qwen API、Qwen Coding、GLM API、\nGLM Coding；自定义卡由前端固定排第一，不在本接口）。每项只含事实字段\nid/label/vendor/base_url/auth/model_list{strategy, endpoint, models,\nconfirmed}（label 自带 API/Code 区分，UI 只显示 label 与 base_url）；\n无说明/推荐字段，套餐也不默认选中。未核实的模型列表接口 endpoint 为\nnull。预设文件缺失/坏档 → 200 空表（填表引导缺席不是错误）。桥缺席 = 503。",
+        "operationId": "channel_presets_config_channel_presets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Channel Presets",
+        "tags": [
+          "配置与模型"
+        ]
+      }
+    },
     "/config/models": {
       "delete": {
         "description": "DELETE /config/models?ref=provider/model（端点族）：仅摘模型库\n元数据（不触碰角色绑定）。404 不存在；桥缺席 503。",
@@ -3338,7 +3387,7 @@
     },
     "/config/providers": {
       "get": {
-        "description": "GET /config/providers（端点族）：合并视图台账（local >\ntracked，影删吞同名）——行形态 {name, base_url, api_key_set, env_var,\nsource}，零密钥值（api_key_set 是布尔不是值）。顶层另附只读\n`registry_vendors`（服务商注册表厂商行 {id, display, protocol,\nbase_url_shape, dialect, notes_measured}，加法字段）。桥缺席 = 503\n声明式缺席（与 /mcp 同型）。",
+        "description": "GET /config/providers（端点族）：合并视图台账（local >\ntracked，影删吞同名）——行形态 {name, id, display_name, base_url,\napi_key_set, env_var, source}，零密钥值（api_key_set 是布尔不是值）。\n`name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、\n健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。\n顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,\nprotocol, base_url_shape, dialect, notes_measured}，加法字段）。桥缺席 =\n503 声明式缺席（与 /mcp 同型）。",
         "operationId": "providers_list_config_providers_get",
         "responses": {
           "200": {
@@ -3381,7 +3430,7 @@
         ]
       },
       "post": {
-        "description": "POST /config/providers（端点族）：添加 OpenAI 协议渠道\n{name, base_url, api_key}——校验/落盘（secrets.local.yaml + overlay\nruntime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、\n400/409 拒绝、500 重载失败）。响应体零密钥值。载荷可选形参：桥缺席\n的 503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。",
+        "description": "POST /config/providers（端点族）：添加 OpenAI 协议渠道\n{name, base_url, api_key, display_name?}——校验/落盘（secrets.local.yaml +\noverlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、\n400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）。\n响应体零密钥值。载荷可选形参：桥缺席的 503 声明式缺席先于报体校验可达\n（FastAPI 缺报体 422 会遮蔽 503）。",
         "operationId": "providers_add_config_providers_post",
         "requestBody": {
           "content": {
@@ -3528,7 +3577,7 @@
         ]
       },
       "put": {
-        "description": "PUT /config/providers/{name}（端点族）：改配\n{base_url?, api_key?}（缺席 = 保留旧值）——tracked 声明以 local 同名\n覆盖条目表达（tracked 逐字不动）。状态码/报文桥直译。",
+        "description": "PUT /config/providers/{name}（端点族）：改配\n{base_url?, api_key?, display_name?}（缺席 = 保留旧值）——tracked 声明以\nlocal 同名覆盖条目表达（tracked 逐字不动）。`display_name` 只改展示名：\n不触发热载、不清健康状态、不动模型绑定与向量空间；报体若带 `name`/`id`\n且与路径不一致 → 400（渠道 ID 不可修改）。状态码/报文桥直译。",
         "operationId": "providers_update_config_providers__name__put",
         "parameters": [
           {

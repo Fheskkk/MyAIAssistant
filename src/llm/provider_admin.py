@@ -61,6 +61,7 @@ import contextvars
 import functools
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 import yaml
@@ -68,17 +69,31 @@ from loguru import logger
 
 from src.common import config_io as _config_io
 from src.common import config_version as _config_version
+from src.common import paths as _paths
 from src.common import runtime_secrets as _runtime_secrets
 from src.llm import dialects as _dialects
 from src.llm import health as _health
 from src.llm import registry as _registry
 
-# provider 名规则（小写字母/数字/下划线）
+# provider 名规则（小写字母/数字/下划线）——**内部 ID**：创建后不可改，继续充当
+# 配置键、密钥键、模型 ref 前缀、角色绑定、健康键、向量空间身份与 URL 路径。
 _NAME_RE = re.compile(r"^[a-z0-9_]+$")
+# 显示名（display_name）规则：可中文/空格/括号，去首尾空白后最长 40 字符，
+# 拒绝控制字符；只进视图与 UI，绝不进任何键（改名不动 id、密钥、模型绑定、
+# 健康与向量空间身份），重名允许（前端用 id 消歧）。
+_DISPLAY_NAME_MAX = 40
 # 环境变量引用形态（整值引用面——与 llm/providers._ENV_REF_PATTERN 同形约定）
 _ENV_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 # base_url 协议白名单（OpenAI 协议唯一形态：http(s) URL）
 _URL_SCHEMES = ("http", "https")
+
+# 渠道预设（数据层，零密钥）：首次接入的填表引导。与 provider_registry.yaml 的
+# 「能力/方言知识」生命周期不同（后者 schema 冻结、随版本走），故独立成文件
+# （configs/channel_presets.yaml）。自定义卡由前端固定排第一，不进本表；
+# 按量 API 与 Coding Plan 套餐平铺同一数组（按文件顺序展示，不设推荐式字段）。
+_PRESETS_NAME = "channel_presets.yaml"
+_PRESETS_SCHEMA_VERSION = 1
+_PRESET_MODEL_STRATEGIES = ("api", "manual", "none")
 
 # 单次写操作的当前落盘阶段与“前一步已成功”标记（ContextVar 避免并发请求串状态）。
 _WRITE_STAGE = contextvars.ContextVar("provider_write_stage", default="配置文件")
@@ -202,6 +217,118 @@ def _parse_balance_body(body: object) -> dict | None:
     return None
 
 
+# ----------------------------------------------------------------- 渠道预设校验
+
+_PRESET_KEYS = frozenset({
+    "id", "label", "vendor", "base_url", "auth", "model_list",
+})
+_PRESET_MODEL_LIST_KEYS = frozenset({
+    "strategy", "endpoint", "models", "confirmed",
+})
+_VENDOR_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+def _preset_text(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{where} 须为非空字符串")
+    return value.strip()
+
+
+def _preset_https(value: object, where: str) -> str:
+    """预设地址只收 https（避免明文降级；预设不是本机配置，不出现 http 端点）。"""
+    text = _preset_text(value, where)
+    if not text.startswith("https://"):
+        raise ValueError(f"{where} 须为 https 地址：{text}")
+    return text
+
+
+def _preset_object(value: object, where: str, allowed: frozenset) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{where} 须为映射，实得 {type(value).__name__}")
+    extra = sorted(str(key) for key in value if key not in allowed)
+    if extra:
+        raise ValueError(f"{where} 含 schema 外键 {extra}（键集冻结）")
+    return value
+
+
+def _parse_preset_model_list(value: object, where: str) -> dict:
+    """模型清单事实声明：api = 官方已核实可直接拉取；manual = 需手填；
+    none = 不提供。未核实（confirmed=false）的接口必须留空——预设不猜接口。"""
+    body = _preset_object(value, where, _PRESET_MODEL_LIST_KEYS)
+    strategy = _preset_text(body.get("strategy"), f"{where}.strategy")
+    if strategy not in _PRESET_MODEL_STRATEGIES:
+        raise ValueError(
+            f"{where}.strategy 值域外：{strategy}（{'/'.join(_PRESET_MODEL_STRATEGIES)}）")
+    endpoint = body.get("endpoint")
+    if endpoint is not None:
+        endpoint = _preset_text(endpoint, f"{where}.endpoint")
+        if not endpoint.startswith("/"):
+            raise ValueError(f"{where}.endpoint 须以 / 开头：{endpoint}")
+    confirmed = body.get("confirmed")
+    if not isinstance(confirmed, bool):
+        raise ValueError(f"{where}.confirmed 须为布尔（模型列表接口是否已核实）")
+    if endpoint is not None and not confirmed:
+        raise ValueError(
+            f"{where}：未核实的模型列表接口必须写 endpoint: null（预设不猜接口）")
+    if strategy == "api" and endpoint is None:
+        raise ValueError(f"{where}：strategy=api 时必须给出已核实的 endpoint")
+    if strategy != "api" and endpoint is not None:
+        raise ValueError(f"{where}：strategy={strategy} 时 endpoint 必须为 null")
+    models = body.get("models") or []
+    if not isinstance(models, list) or any(
+            not isinstance(item, str) or not item.strip() for item in models):
+        raise ValueError(f"{where}.models 须为字符串列表")
+    return {
+        "strategy": strategy,
+        "endpoint": endpoint,
+        "models": [item.strip() for item in models],
+        "confirmed": confirmed,
+    }
+
+
+def _parse_channel_presets(doc: object) -> dict:
+    """configs/channel_presets.yaml → {schema_version, presets}。
+
+    预设平铺：按量 API 与 Coding Plan/套餐端点同数组、按文件顺序展示（套餐不置顶、
+    不默认选中，只靠 `id`/`label` 陈述事实）。任何结构/值域违例 →
+    ValueError（调用侧降级空表 + error 日志）。"""
+    body = _preset_object(doc, "渠道预设顶层", frozenset({"schema_version", "presets"}))
+    if body.get("schema_version") != _PRESETS_SCHEMA_VERSION:
+        raise ValueError(
+            f"渠道预设 schema_version 须为 {_PRESETS_SCHEMA_VERSION}，"
+            f"实得 {body.get('schema_version')!r}")
+    raw_presets = body.get("presets")
+    if not isinstance(raw_presets, list) or not raw_presets:
+        raise ValueError("渠道预设 presets 须为非空列表")
+    presets: list[dict] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw_presets):
+        where = f"presets[{index}]"
+        entry = _preset_object(item, where, _PRESET_KEYS)
+        preset_id = _preset_text(entry.get("id"), f"{where}.id")
+        if not _NAME_RE.fullmatch(str(preset_id)):
+            raise ValueError(f"{where}.id 非法（须匹配 ^[a-z0-9_]+$）：{preset_id}")
+        if preset_id in seen:
+            raise ValueError(f"{where}.id 重复：{preset_id}")
+        seen.add(preset_id)
+        vendor = _preset_text(entry.get("vendor"), f"{where}.vendor")
+        if not _VENDOR_RE.fullmatch(str(vendor)):
+            raise ValueError(f"{where}.vendor 非法（须匹配 ^[a-z0-9_]+$）：{vendor}")
+        auth = _preset_text(entry.get("auth"), f"{where}.auth")
+        if auth != "bearer":
+            raise ValueError(f"{where}.auth 目前只支持 bearer，实得 {auth}")
+        presets.append({
+            "id": preset_id,
+            "label": _preset_text(entry.get("label"), f"{where}.label"),
+            "vendor": vendor,
+            "base_url": _preset_https(entry.get("base_url"), f"{where}.base_url"),
+            "auth": auth,
+            "model_list": _parse_preset_model_list(
+                entry.get("model_list"), f"{where}.model_list"),
+        })
+    return {"schema_version": _PRESETS_SCHEMA_VERSION, "presets": presets}
+
+
 # ----------------------------------------------------------------- 桥本体
 
 
@@ -218,7 +345,8 @@ class ProviderAdminBridge:
 
     def __init__(self, overlay_path, *, http_get=None,
                  reload_hook=None, client_factory=None, environ=None,
-                 known_roles=None, tracked_path=None, secrets_path=None) -> None:
+                 known_roles=None, tracked_path=None, secrets_path=None,
+                 presets_path=None) -> None:
         self._overlay_path = Path(overlay_path)
         secrets_file = (Path(secrets_path) if secrets_path is not None
                         else self._overlay_path.parent / "secrets.local.yaml")
@@ -227,6 +355,9 @@ class ProviderAdminBridge:
         # （ASSISTANT_LOCAL_CONFIG_DIR）时装配根显式注入代码目录下的 tracked 文件
         self._tracked_path = (Path(tracked_path) if tracked_path is not None
                               else self._overlay_path.parent / _TRACKED_NAME)
+        # 渠道预设：数据层文件，永远取代码目录 configs/（不进覆盖层族）
+        self._presets_path = (Path(presets_path) if presets_path is not None
+                              else _paths.TRACKED_CONFIG_DIR / _PRESETS_NAME)
         self._http_get = http_get
         self._reload_hook = reload_hook
         self._client_factory = client_factory
@@ -371,7 +502,9 @@ class ProviderAdminBridge:
     # ------------------------------------------------------------- 视图面
 
     def view_providers(self) -> list[dict]:
-        """合并视图（零密钥值）：[{name, base_url, api_key_set, env_var, source}]。
+        """合并视图（零密钥值）：[{name, id, display_name, base_url,
+        api_key_set, env_var, source}]。`name` 保留为兼容别名、`id` 是同一值
+        （内部标识创建后不可改）；`display_name` 缺席/空 = 回落 id（旧配置零迁移）。
         overlay 坏档 → 降级空表 + warning（查询面不炸——错误与边界）。"""
         overlay, overlay_ok = self._overlay_doc()
         if not overlay_ok:
@@ -385,6 +518,10 @@ class ProviderAdminBridge:
             match = _ENV_REF_RE.fullmatch(raw.strip())
             row = {
                 "name": name,
+                # 内部 ID（= name）：密钥键/模型 ref/健康键/向量空间身份仍用它。
+                "id": name,
+                # 展示名：可中文、可改、可重名；空 = 回落到 id。
+                "display_name": str(entry.get("display_name") or "").strip() or name,
                 "base_url": str(entry.get("base_url") or ""),
                 "api_key_set": self._api_key_set(entry, source),
                 "env_var": match.group(1) if match else None,
@@ -395,6 +532,30 @@ class ProviderAdminBridge:
             }
             rows.append(row)
         return rows
+
+    def view_channel_presets(self) -> dict:
+        """渠道预设清单（GET /config/channel-presets 数据源，零密钥）。
+
+        数据源 = 代码目录 configs/channel_presets.yaml（tracked 数据层，不进覆盖层
+        族、不参与装载）。返回 {schema_version, presets}：预设平铺（按量 API 与
+        Coding Plan 套餐同数组，顺序即文件顺序；自定义卡由前端固定排第一，不在
+        本表）。每项只含事实字段 id/label/vendor/base_url/auth/model_list（
+        label 自带「API / Code」区分）；不设说明/推荐字段，套餐也不默认选中。
+        文件缺失/坏档 → 空表 + error 日志（查询面不炸：预设只是填表引导）。"""
+        try:
+            doc = yaml.safe_load(self._presets_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            logger.error("渠道预设数据缺失（tracked 出厂数据，缺失 = 安装损坏）：{}",
+                         self._presets_path)
+            return {"schema_version": _PRESETS_SCHEMA_VERSION, "presets": []}
+        except Exception as exc:  # noqa: BLE001 — 坏档降级空表（查询面不炸）
+            logger.error("渠道预设数据不可读，视图降级空表：{!r}", exc)
+            return {"schema_version": _PRESETS_SCHEMA_VERSION, "presets": []}
+        try:
+            return _parse_channel_presets(doc)
+        except ValueError as exc:
+            logger.error("渠道预设数据非法，视图降级空表：{}", exc)
+            return {"schema_version": _PRESETS_SCHEMA_VERSION, "presets": []}
 
     def view_registry_vendors(self) -> list[dict]:
         """服务商注册表只读厂商清单（GET /config/providers 顶层加法字段
@@ -518,6 +679,22 @@ class ProviderAdminBridge:
             return None
         return raw
 
+    @staticmethod
+    def _clean_display_name(raw: object) -> tuple[str | None, tuple[int, dict] | None]:
+        """display_name 归一：去首尾空白；空 = 回落 id（返回 ""）；拒绝控制字符
+        （换行/制表等）与超长。允许中文/空格/括号；不查重（重名由前端用 id 消歧）。"""
+        if raw is None:
+            return "", None
+        if not isinstance(raw, str):
+            return None, (400, {"error": "display_name 须为字符串"})
+        text = raw.strip()
+        if any(unicodedata.category(char) == "Cc" for char in text):
+            return None, (400, {"error": "display_name 不能包含控制字符（换行/制表等）"})
+        if len(text) > _DISPLAY_NAME_MAX:
+            return None, (400, {
+                "error": f"display_name 过长（最多 {_DISPLAY_NAME_MAX} 个字符）"})
+        return text, None
+
     # ------------------------------------------------------------- 热载缝
 
     def _fire_callbacks(self, affected: list[dict]) -> tuple[int, dict] | None:
@@ -568,6 +745,9 @@ class ProviderAdminBridge:
                 return self._reject(
                     "api_key 含换行符（运行时密钥按单行字符串保存）")
             return self._reject("缺必填字段：api_key（非空字符串）")
+        display_name, error = self._clean_display_name(payload.get("display_name"))
+        if error is not None:
+            return error
 
         overlay, healthy = self._overlay_doc()
         if not healthy:
@@ -587,6 +767,9 @@ class ProviderAdminBridge:
         _WRITE_STAGE.set("models.local.yaml")
         _WRITE_PARTIAL.set(True)
         entry = {"base_url": base_url, "api_key_ref": runtime_ref}
+        if display_name:
+            # 显示名是纯附加键（装载器只读 base_url/api_key*），不影响任何键。
+            entry["display_name"] = display_name
         self._write_overlay_providers(name, entry, overlay)
         logger.bind(provider=name).info(
             "provider 已添加（写覆盖层 models.local.yaml，密钥落运行时文件）")
@@ -600,9 +783,13 @@ class ProviderAdminBridge:
 
     @_guard_writes
     def update_provider(self, name: str, payload: dict) -> tuple[int, dict]:
-        """PUT：base_url/api_key 皆可缺省（缺席 = 保留旧值）。改 key = 写运行时
-        密钥文件并把条目改为 runtime 引用（摘除 api_key 字段）。对 tracked 声明
-        的改配以 local 同名覆盖条目表达（tracked 逐字不动）。"""
+        """PUT：base_url/api_key/display_name 皆可缺省（缺席 = 保留旧值）。改 key =
+        写运行时密钥文件并把条目改为 runtime 引用（摘除 api_key 字段）。对 tracked
+        声明的改配以 local 同名覆盖条目表达（tracked 逐字不动）。
+
+        改名纪律：`name`/`id` 创建后不可修改（它们同时是配置键、密钥键、模型 ref
+        前缀、健康键与向量空间身份），带变更意图 → 400 指路 display_name。只改
+        display_name 时不触发热载、不清健康状态、不动绑定与向量空间。"""
         name = str(name or "").strip()
         payload = payload or {}
         overlay, healthy = self._overlay_doc()
@@ -614,6 +801,12 @@ class ProviderAdminBridge:
         merged = self._merged_providers(overlay, tracked)
         if name not in merged:
             return self._reject(f"未知 provider：{name}", status=404)
+        for field in ("name", "id"):
+            if field in payload and payload.get(field) is not None:
+                if str(payload.get(field)).strip() != name:
+                    return self._reject(
+                        "渠道 ID 不可修改（它决定配置键、密钥键、模型引用、健康键与"
+                        "向量空间身份）；要改用户看到的名字请改 display_name")
 
         entry, source = merged[name]
         # URL-only 更新不得保留双引用（api_key 与 api_key_ref 并存）；
@@ -631,6 +824,15 @@ class ProviderAdminBridge:
                 return self._reject(
                     f"base_url 非法（须为 http(s) URL）：{base_url}")
             new_entry["base_url"] = base_url
+        if "display_name" in payload:
+            display_name, error = self._clean_display_name(payload.get("display_name"))
+            if error is not None:
+                return error
+            if display_name:
+                new_entry["display_name"] = display_name
+            else:
+                # 空 = 回落 id（摘键，视图层默认取 id）
+                new_entry.pop("display_name", None)
         if payload.get("api_key") is not None:
             api_key = self._validate_api_key(payload["api_key"])
             if api_key is None:
@@ -652,6 +854,11 @@ class ProviderAdminBridge:
         self._write_overlay_providers(name, new_entry, overlay)
         logger.bind(provider=name).info(
             "provider 已改配（写覆盖层 models.local.yaml；key_changed={}）", key_changed)
+        if "display_name" in payload and payload.get("base_url") is None and not key_changed:
+            # 只改显示名：id 未变 ⇒ 密钥键/模型 ref/健康键/向量空间身份全不变，
+            # 因此不触发热载、不清健康状态（装饰性字段不制造运行期抖动）。
+            logger.bind(provider=name).info("provider 显示名已更新（不触发热载）")
+            return 200, {"name": name, "status": "ok"}
         failure = self._fire_callbacks([
             {"role": role, "provider": name, "model": ref.partition("/")[2]}
             for role, ref in affected_roles

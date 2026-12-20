@@ -26,11 +26,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.get("/config/providers")
     async def providers_list() -> JSONResponse:
         """GET /config/providers（端点族）：合并视图台账（local >
-        tracked，影删吞同名）——行形态 {name, base_url, api_key_set, env_var,
-        source}，零密钥值（api_key_set 是布尔不是值）。顶层另附只读
-        `registry_vendors`（服务商注册表厂商行 {id, display, protocol,
-        base_url_shape, dialect, notes_measured}，加法字段）。桥缺席 = 503
-        声明式缺席（与 /mcp 同型）。"""
+        tracked，影删吞同名）——行形态 {name, id, display_name, base_url,
+        api_key_set, env_var, source}，零密钥值（api_key_set 是布尔不是值）。
+        `name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、
+        健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。
+        顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,
+        protocol, base_url_shape, dialect, notes_measured}，加法字段）。桥缺席 =
+        503 声明式缺席（与 /mcp 同型）。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -43,10 +45,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.post("/config/providers")
     async def providers_add(payload: dict | None = None) -> JSONResponse:
         """POST /config/providers（端点族）：添加 OpenAI 协议渠道
-        {name, base_url, api_key}——校验/落盘（secrets.local.yaml + overlay
-        runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、
-        400/409 拒绝、500 重载失败）。响应体零密钥值。载荷可选形参：桥缺席
-        的 503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。"""
+        {name, base_url, api_key, display_name?}——校验/落盘（secrets.local.yaml +
+        overlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、
+        400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）。
+        响应体零密钥值。载荷可选形参：桥缺席的 503 声明式缺席先于报体校验可达
+        （FastAPI 缺报体 422 会遮蔽 503）。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -56,8 +59,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.put("/config/providers/{name}")
     async def providers_update(name: str, payload: dict | None = None) -> JSONResponse:
         """PUT /config/providers/{name}（端点族）：改配
-        {base_url?, api_key?}（缺席 = 保留旧值）——tracked 声明以 local 同名
-        覆盖条目表达（tracked 逐字不动）。状态码/报文桥直译。"""
+        {base_url?, api_key?, display_name?}（缺席 = 保留旧值）——tracked 声明以
+        local 同名覆盖条目表达（tracked 逐字不动）。`display_name` 只改展示名：
+        不触发热载、不清健康状态、不动模型绑定与向量空间；报体若带 `name`/`id`
+        且与路径不一致 → 400（渠道 ID 不可修改）。状态码/报文桥直译。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -98,6 +103,22 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return error_response("provider_admin_disabled")
         status, body = await pa.fetch_balance(name)
         return bridge_response(status, body)
+
+    @app.get("/config/channel-presets")
+    async def channel_presets() -> JSONResponse:
+        """GET /config/channel-presets（端点族）：渠道预设清单（数据源
+        configs/channel_presets.yaml，零密钥）——{schema_version, presets}。
+        预设平铺（按量 API 与 Coding Plan 套餐同数组，数组顺序即展示顺序：
+        Kimi API、Kimi Code、DeepSeek API、Qwen API、Qwen Coding、GLM API、
+        GLM Coding；自定义卡由前端固定排第一，不在本接口）。每项只含事实字段
+        id/label/vendor/base_url/auth/model_list{strategy, endpoint, models,
+        confirmed}（label 自带 API/Code 区分，UI 只显示 label 与 base_url）；
+        无说明/推荐字段，套餐也不默认选中。未核实的模型列表接口 endpoint 为
+        null。预设文件缺失/坏档 → 200 空表（填表引导缺席不是错误）。桥缺席 = 503。"""
+        pa = web._provider_admin
+        if pa is None:
+            return error_response("provider_admin_disabled")
+        return JSONResponse(pa.view_channel_presets())
 
     # ------------------------------------- /config/models 模型库（标签/价格）
 

@@ -1,0 +1,121 @@
+# configs/channel_presets.yaml ——渠道预设（tracked 出厂默认**数据层**，零密钥）。
+#
+# 「首次添加渠道时的填表引导」单一事实源。预设**平铺**在同一数组：按量 API 与
+# Coding Plan/套餐端点都是普通预设，顺序即展示顺序（kimi → kimi_code → deepseek →
+# qwen → qwen_coding → glm → glm_coding）。自定义卡由前端固定排第一，不在本表。
+# 本表归 GET /config/channel-presets 只读消费（src/llm/provider_admin.py 校验并降级），
+# 不进 models.yaml 的覆盖层族、不经管理写面、不参与装载；与 provider_registry.yaml
+# 分工：注册表 = 能力/方言知识（schema 冻结、随版本走），本表 = 接入引导。
+#
+# 纪律：
+# - 零密钥：只登记地址、鉴权方式与候选模型名；Key 一律由用户输入后落 secrets.local.yaml。
+# - 只写事实，不写说明：无 note/docs_url/warning/terms_url 等字段；是否套餐只凭 `label`
+#   区分（「… API」= 按量 API，「… Code / Coding」= 套餐）。套餐与 API 同等平铺，
+#   前端只展示 label 与 base_url，且不默认选中任何卡。
+# - 不猜：模型列表接口只在官方文档明确时登记（model_list.confirmed: true + endpoint）；
+#   仅社区验证/未确认的一律 endpoint: null + strategy: manual。
+# - 同一厂商可以有多条预设（如 kimi 与 kimi_code）：渠道内部 ID 唯一性天然支持。
+#
+# 核对日期：2026-12-20（以当时官方文档为准）。厂商域名与模型 ID 变动频繁，候选模型
+# 只作兜底；拉取失败时保留手填模型名入口。
+#
+# schema 冻结（src/llm/provider_admin.py::_parse_channel_presets）：
+#   schema_version: 1
+#   presets[]: id（渠道建议 ID，^[a-z0-9_]+$）/ label / vendor / base_url（https）/
+#              auth（bearer）/
+#              model_list: strategy（api|manual|none）/ endpoint? / models[] / confirmed
+
+schema_version: 1
+
+presets:
+  # ---- Kimi 开放平台（按量 API）。国内外是两个平台，Key 不可混用。
+  - id: kimi
+    label: Kimi API
+    vendor: moonshot
+    base_url: https://api.moonshot.cn/v1
+    auth: bearer
+    model_list:
+      strategy: api
+      endpoint: /v1/models
+      models:
+        - kimi-k3.1-pro
+      confirmed: true
+
+  # ---- Kimi Code（Coding Plan 专用地址）。
+  - id: kimi_code
+    label: Kimi Code
+    vendor: moonshot
+    base_url: https://api.kimi.com/coding/v1
+    auth: bearer
+    model_list:
+      strategy: manual
+      endpoint: null
+      models: []
+      confirmed: false
+
+  # ---- DeepSeek（按量 API）。官方只给单一域名（不带 /v1）。
+  - id: deepseek
+    label: DeepSeek API
+    vendor: deepseek
+    base_url: https://api.deepseek.com
+    auth: bearer
+    model_list:
+      strategy: api
+      endpoint: /models
+      models:
+        - deepseek-flash
+        - deepseek-v4-pro
+      confirmed: true
+
+  # ---- Qwen / 阿里云百炼（按量 API）。Key 按地域绑定。
+  - id: qwen
+    label: Qwen API
+    vendor: alibaba
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    auth: bearer
+    model_list:
+      strategy: manual
+      endpoint: null
+      models:
+        - qwen3.7-plus
+        - qwen3.6-plus
+        - qwen3-vl-plus
+      confirmed: false
+
+  # ---- Qwen Coding（百炼 Coding Plan 专用地址）。
+  - id: qwen_coding
+    label: Qwen Coding
+    vendor: alibaba
+    base_url: https://coding.dashscope.aliyuncs.com/v1
+    auth: bearer
+    model_list:
+      strategy: manual
+      endpoint: null
+      models: []
+      confirmed: false
+
+  # ---- GLM / 智谱（按量 API）。三类 Key 互不通用。
+  - id: glm
+    label: GLM API
+    vendor: zhipu
+    base_url: https://open.bigmodel.cn/api/paas/v4
+    auth: bearer
+    model_list:
+      strategy: manual
+      endpoint: null
+      models:
+        - glm-5.4
+        - glm-5.3-flash
+      confirmed: false
+
+  # ---- GLM Coding（智谱 Coding Plan 专用地址）。
+  - id: glm_coding
+    label: GLM Coding
+    vendor: zhipu
+    base_url: https://open.bigmodel.cn/api/coding/paas/v4
+    auth: bearer
+    model_list:
+      strategy: manual
+      endpoint: null
+      models: []
+      confirmed: false
