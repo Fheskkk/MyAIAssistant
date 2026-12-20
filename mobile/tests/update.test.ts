@@ -53,21 +53,18 @@ beforeEach(() => {
 })
 
 describe('downloadAndInstall', () => {
-  it('安卓端经原生 HTTP 下载、清理 base64 换行并交给安装器', async () => {
+  it('安卓端经原生 HTTP 匿名下载、清理 base64 换行并交给安装器', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     try {
-      await downloadAndInstall(release, '  ghp_token  ')
+      await downloadAndInstall(release)
 
       expect(mocks.request).toHaveBeenCalledWith(
         expect.objectContaining({
           url: release.apkUrl,
           method: 'GET',
           responseType: 'arraybuffer',
-          headers: expect.objectContaining({
-            Authorization: 'Bearer ghp_token',
-            Accept: 'application/octet-stream',
-          }),
+          headers: { Accept: 'application/octet-stream' },
         }),
       )
       expect(mocks.writeFile).toHaveBeenCalledWith({
@@ -86,7 +83,7 @@ describe('downloadAndInstall', () => {
   it('GitHub 返回错误状态时提示 HTTP 状态且不写文件', async () => {
     mocks.request.mockResolvedValue({ status: 403, data: '', headers: {}, url: '' })
 
-    await expect(downloadAndInstall(release, 'token')).rejects.toThrow(
+    await expect(downloadAndInstall(release)).rejects.toThrow(
       '下载失败（HTTP 403）',
     )
     expect(mocks.writeFile).not.toHaveBeenCalled()
@@ -96,7 +93,7 @@ describe('downloadAndInstall', () => {
   it('原生请求异常时保留网络错误信息', async () => {
     mocks.request.mockRejectedValue(new Error('Software caused connection abort'))
 
-    await expect(downloadAndInstall(release, 'token')).rejects.toThrow(
+    await expect(downloadAndInstall(release)).rejects.toThrow(
       '下载失败：Software caused connection abort',
     )
     expect(mocks.writeFile).not.toHaveBeenCalled()
@@ -105,7 +102,7 @@ describe('downloadAndInstall', () => {
   it('响应数据为空时拒绝写入空安装包', async () => {
     mocks.request.mockResolvedValue({ status: 200, data: '  ', headers: {}, url: '' })
 
-    await expect(downloadAndInstall(release, 'token')).rejects.toThrow(
+    await expect(downloadAndInstall(release)).rejects.toThrow(
       '安装包数据为空',
     )
     expect(mocks.writeFile).not.toHaveBeenCalled()
@@ -130,7 +127,7 @@ describe('checkLatestRelease', () => {
     }))
     vi.stubGlobal('fetch', fetchMock)
     try {
-      const result = await checkLatestRelease('ghp_check')
+      const result = await checkLatestRelease()
       expect(result.ok).toBe(true)
       if (result.ok) {
         expect(result.hasUpdate).toBe(true)
@@ -142,16 +139,17 @@ describe('checkLatestRelease', () => {
         expect.objectContaining({
           headers: expect.objectContaining({
             Accept: 'application/vnd.github.raw+json',
-            Authorization: 'Bearer ghp_check',
           }),
         }),
       )
+      const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>
+      expect(headers.Authorization).toBeUndefined()
     } finally {
       vi.unstubAllGlobals()
     }
   })
 
-  it('公开仓库未填写令牌时不发送 Authorization 头', async () => {
+  it('匿名检查更新：不发送 Authorization 头，403 时提示限流', async () => {
     const fetchMock = vi.fn(async (_input: string, _init?: RequestInit) => ({
       ok: true,
       status: 200,
@@ -168,12 +166,17 @@ describe('checkLatestRelease', () => {
     }))
     vi.stubGlobal('fetch', fetchMock)
     try {
-      const result = await checkLatestRelease('')
+      const result = await checkLatestRelease()
       expect(result.ok).toBe(true)
       const init = fetchMock.mock.calls[0]?.[1]
       const headers = init?.headers as Record<string, string>
       expect(headers.Authorization).toBeUndefined()
       expect(headers.Accept).toBe('application/vnd.github.raw+json')
+
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 403 })))
+      const denied = await checkLatestRelease()
+      expect(denied.ok).toBe(false)
+      if (!denied.ok) expect(denied.error).toContain('可能触发限流')
     } finally {
       vi.unstubAllGlobals()
     }

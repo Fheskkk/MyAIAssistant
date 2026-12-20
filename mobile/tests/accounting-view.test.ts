@@ -58,7 +58,6 @@ vi.mock('../src/update', () => ({
   })),
   downloadAndInstall: vi.fn(),
 }))
-vi.mock('../src/stores/settings', () => ({ settings: { githubToken: '' } }))
 
 import AccountingView from '../src/views/AccountingView.vue'
 import { resetAccountingView } from '../src/stores/accounting'

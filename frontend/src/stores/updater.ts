@@ -11,12 +11,10 @@
  */
 import { computed, reactive } from 'vue'
 import {
-  clearUpdaterToken as clearUpdaterTokenBridge,
   readUpdaterInfo,
   readUpdaterStatus,
   requestUpdateCheck,
   requestUpdateInstall,
-  saveUpdaterToken as saveUpdaterTokenBridge,
   subscribeUpdaterStatus,
   type UpdaterInfoPayload,
   type UpdaterPhase,
@@ -34,8 +32,6 @@ export interface UpdaterViewState {
   total: number
   dismissedVersion: string
   currentVersion: string
-  tokenConfigured: boolean
-  tokenPath: string
 }
 
 export const updater = reactive<UpdaterViewState>({
@@ -49,40 +45,15 @@ export const updater = reactive<UpdaterViewState>({
   total: 0,
   dismissedVersion: '',
   currentVersion: '',
-  tokenConfigured: false,
-  tokenPath: '',
 })
 
 function applyInfo(info: UpdaterInfoPayload): void {
   updater.currentVersion = info.currentVersion
-  updater.tokenConfigured = info.tokenConfigured
-  updater.tokenPath = info.tokenPath
 }
 
 export async function loadUpdaterInfo(): Promise<void> {
   const info = await readUpdaterInfo()
   if (info) applyInfo(info)
-}
-
-/** 保存可选的 GitHub 只读令牌（用于提高 API 限额）；成功后立即重新检查一次。 */
-export async function saveUpdaterToken(token: string): Promise<string> {
-  try {
-    const info = await saveUpdaterTokenBridge(token)
-    if (info) applyInfo(info)
-    return ''
-  } catch (e) {
-    return e instanceof Error ? e.message : '保存更新令牌失败'
-  }
-}
-
-export async function clearUpdaterToken(): Promise<string> {
-  try {
-    const info = await clearUpdaterTokenBridge()
-    if (info) applyInfo(info)
-    return ''
-  } catch (e) {
-    return e instanceof Error ? e.message : '清除更新令牌失败'
-  }
 }
 
 let listening = false

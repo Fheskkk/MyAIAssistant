@@ -11,7 +11,6 @@ import { shareAccountingFile } from '../files'
 import { readLockEnabled, setLockEnabled } from '../lock'
 import { checkLatestRelease, downloadAndInstall, getAppVersion } from '../../update'
 import type { ReleaseInfo } from '../../update'
-import { settings } from '../../stores/settings'
 
 const emit = defineEmits<{ categories: []; imported: [] }>()
 const busy = ref(false)
@@ -113,7 +112,7 @@ async function exportCsv(): Promise<void> {
 
 async function checkUpdate(): Promise<ReleaseInfo | null> {
   updateState.value = '正在检查…'
-  const result = await checkLatestRelease(settings.githubToken)
+  const result = await checkLatestRelease()
   if (!result.ok) {
     updateState.value = result.error
     return null
@@ -150,7 +149,7 @@ async function installUpdate(): Promise<void> {
   installing.value = true
   try {
     updateState.value = '正在下载安装包…'
-    await downloadAndInstall(availableRelease.value, settings.githubToken)
+    await downloadAndInstall(availableRelease.value)
     updateState.value = '下载完成，请在系统界面确认安装'
   } catch (e) {
     updateState.value = e instanceof Error ? e.message : String(e)

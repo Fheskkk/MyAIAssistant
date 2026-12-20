@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   settings: {
     serverBase: 'http://127.0.0.1:8800',
     apiToken: 'token',
-    githubToken: '',
     lastSessionId: 's1',
   },
   updateSettings: vi.fn(async () => {}),

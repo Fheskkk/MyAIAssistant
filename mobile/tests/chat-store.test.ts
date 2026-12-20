@@ -24,7 +24,6 @@ const mocks = vi.hoisted(() => ({
   settings: {
     serverBase: 'http://127.0.0.1:8800',
     apiToken: 'token',
-    githubToken: '',
     lastSessionId: '',
   },
   updateSettings: vi.fn(),
@@ -197,7 +196,6 @@ beforeEach(() => {
   Object.assign(mocks.settings, {
     serverBase: 'http://127.0.0.1:8800',
     apiToken: 'token',
-    githubToken: '',
     lastSessionId: '',
   })
   mocks.updateSettings.mockImplementation(async (patch: Partial<AppSettings>) => {
