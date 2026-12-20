@@ -268,8 +268,27 @@ def test_delete_active_avatar_returns_409(tmp_path):
 
     assert response.status_code == 409
     assert response.json()["error"] == "avatar_in_use"
+    assert "请先切换到其他形象或关闭虚拟形象" in response.json()["detail"]
     assert (root / "alpha" / "avatar.json").is_file()
     assert client.get("/companion/config").json()["id"] == "alpha"
+
+
+def test_deactivate_then_delete_active_avatar_succeeds(tmp_path):
+    adapter, root, _configs = _build(tmp_path)
+    client = TestClient(adapter.app)
+    assert _import(client, _avatar_zip_bytes("alpha")).status_code == 201
+    assert client.post("/companion/avatars/alpha/activate").status_code == 200
+
+    deactivated = client.post("/companion/avatars/deactivate")
+    assert deactivated.status_code == 200
+    assert deactivated.json()["active_avatar_id"] == ""
+    assert client.get("/companion/config").status_code == 503
+
+    deleted = client.delete("/companion/avatars/alpha")
+    assert deleted.status_code == 200
+    assert deleted.json()["active_avatar_id"] == ""
+    assert not (root / "alpha").exists()
+    assert client.get("/companion/avatars").json()["avatars"] == []
 
 
 def test_delete_inactive_avatar_succeeds_and_unknown_404(tmp_path):

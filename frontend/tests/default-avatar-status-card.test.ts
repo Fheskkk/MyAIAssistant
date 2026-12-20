@@ -55,6 +55,7 @@ function makeStatus(overrides: Partial<DefaultAvatarStatus> = {}): DefaultAvatar
     reason: '',
     skipped: false,
     auto_activated: false,
+    removed_by_user: false,
     ...overrides,
   }
 }
@@ -265,5 +266,27 @@ describe('内置形象下载状态卡', () => {
     await vi.advanceTimersByTimeAsync(8000)
     await flush()
     expect(pollCount).toBe(1)
+  })
+
+  it('用户删除内置形象后显示恢复入口，而不是普通重新下载', async () => {
+    mockedRequest.mockImplementation(async (method: string, path: string) => {
+      if (method !== 'GET' || path !== 'companion/default-avatar/status') {
+        throw new Error(`unexpected ${method} ${path}`)
+      }
+      return makeStatus({
+        state: 'skipped',
+        reason: 'deleted_by_user',
+        skipped: true,
+        removed_by_user: true,
+      })
+    })
+
+    const host = mount()
+    await flush()
+    expect(text(host, 'default-avatar-title')).toContain('已删除')
+    expect(text(host, 'default-avatar-subtitle')).toContain('不会自动下载')
+    const restore = host.querySelector('[data-testid="default-avatar-restore"]')
+    expect(restore?.textContent).toContain('恢复默认形象')
+    expect(host.querySelector('[data-testid="default-avatar-redownload"]')).toBeNull()
   })
 })

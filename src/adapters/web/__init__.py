@@ -1197,6 +1197,7 @@ class WebAdapter:
         # 目录型 Live2D 形象注册表（avatars/<id>/avatar.json 唯一权威）。
         # 根缺省 = assets_root/"avatars"（装配根 main 传 data/）；测试经
         # avatars_root/companion_configs_dir 注入 tmp 隔离根，不读真实 data/。
+        self._companion_configs_dir = companion_configs_dir
         self._avatar_store = None
         try:
             from src.companion.avatar_store import AvatarStore # adapters→companion
@@ -1214,6 +1215,10 @@ class WebAdapter:
         # 目录注册表在场时按同一数据根自建（状态落 <data_root>/state/，下载
         # 动作只在 ensure 被调用时启动）。缺席 = 端点族 503 声明式缺席。
         self.default_avatar_service = default_avatar_service
+        if self.default_avatar_service is not None:
+            setter = getattr(self.default_avatar_service, "set_on_active_changed", None)
+            if callable(setter):
+                setter(self._reload_companion_config)
         if self.default_avatar_service is None and self._avatar_store is not None:
             try:
                 from src.companion.default_avatar import DefaultAvatarService
@@ -1223,6 +1228,7 @@ class WebAdapter:
                     avatar_store=self._avatar_store,
                     data_root=data_root,
                     configs_dir=companion_configs_dir,
+                    on_active_changed=self._reload_companion_config,
                 )
             except Exception as exc:  # noqa: BLE001 — 下载面缺席不拦启动
                 logger.warning(
@@ -1637,17 +1643,21 @@ class WebAdapter:
         cfg = self._companion_cfg
         return bool(isinstance(cfg, dict) and cfg.get("enabled"))
 
-    @staticmethod
-    def _load_companion_config() -> dict | None:
+    def _load_companion_config(self) -> dict | None:
         """companion 配置自装载（缺省回退面——装配根未注入时同根同源自取）。
         装载失败 = None 降级缺席（配置坏不炸构造，照常启动——语音降级哲学）。"""
         try:
             from src.companion import load_companion # adapters→companion
 
-            return load_companion()
+            return load_companion(self._companion_configs_dir)
         except Exception as exc:  # noqa: BLE001 — 配置坏/缺席 = 形象面降级缺席
             logger.warning("companion 配置自装载失败（形象面降级缺席，照常启动）：{!r}", exc)
             return None
+
+    def _reload_companion_config(self) -> None:
+        """默认形象自动激活后重载配置：active_skin/enabled 写入本机覆盖层后
+        descriptor 缓存必须同步，否则 /companion/config 会继续 503。"""
+        self._apply_companion(self._load_companion_config())
 
     def _apply_companion(self, cfg: dict | None) -> None:
         """companion 配置生效（注入/自装配共用）：enabled 才接线（落流钩子 +

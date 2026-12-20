@@ -52,6 +52,8 @@ export interface DefaultAvatarStatus {
   skipped: boolean;
   /** 服务端自行激活的事实（只展示，前端不触发）。 */
   auto_activated: boolean;
+  /** 用户主动删除内置形象后的持久标记；只有「恢复默认形象」清除。 */
+  removed_by_user: boolean;
 }
 
 const BASE = 'companion/default-avatar';
@@ -170,6 +172,7 @@ export function normalizeDefaultAvatarStatus(raw: unknown): DefaultAvatarStatus 
     reason: asString(source.reason),
     skipped,
     auto_activated: source.auto_activated === true,
+    removed_by_user: source.removed_by_user === true,
   };
 }
 

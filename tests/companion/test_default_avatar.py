@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -187,6 +188,48 @@ def test_connection_refused_is_network_error(tmp_path):
     assert final["error"]["code"] == "network_error"
 
 
+def test_deleted_default_is_tombstoned_and_restore_does_not_auto_switch(tmp_path):
+    payload = avatar_zip()
+    with FakeHTTPServer(payload) as server:
+        configs = write_companion_configs(
+            tmp_path, server_url=server.url, payload=payload
+        )
+        service = _service(tmp_path, configs)
+
+        async def first_run():
+            await service.ensure()
+            await service.wait_idle(10)
+            service.store.clear_active()
+            shutil.rmtree(tmp_path / "avatars" / "hiyori")
+            return await service.mark_deleted("hiyori")
+
+        deleted = asyncio.run(first_run())
+        assert deleted["status"] == "skipped"
+        assert deleted["removed_by_user"] is True
+        assert deleted["reason"] == "deleted_by_user"
+        assert server.hits == 1
+
+        restarted = _service(tmp_path, configs)
+        assert restarted.snapshot()["status"] == "skipped"
+        assert restarted.snapshot()["removed_by_user"] is True
+
+        async def after_restart():
+            await restarted.ensure()
+            assert restarted.snapshot()["status"] == "skipped"
+            assert server.hits == 1  # 重启/ensure 不自动重下
+            await restarted.retry()
+            return await restarted.wait_idle(10)
+
+        restored = asyncio.run(after_restart())
+
+    assert restored["status"] == "ready"
+    assert restored["reason"] == "downloaded_not_activated_manual_restore"
+    assert restored["removed_by_user"] is False
+    assert restored["auto_activated"] is False
+    assert restarted.store.active_id() == ""
+    assert server.hits == 2
+
+
 def test_skip_persists_across_restart_and_blocks_ensure(tmp_path):
     payload = avatar_zip()
     with FakeHTTPServer(payload) as server:
@@ -247,7 +290,7 @@ def test_existing_same_id_is_ready_and_never_overwritten(tmp_path):
     assert server.hits == 0
 
 
-def test_other_avatar_present_skips_with_reason(tmp_path):
+def test_other_avatar_present_still_downloads_without_auto_switch(tmp_path):
     root = tmp_path / "avatars"
     root.mkdir()
     write_avatar(root, "other")
@@ -260,16 +303,20 @@ def test_other_avatar_present_skips_with_reason(tmp_path):
 
         async def scenario():
             await service.ensure()
-            return service.snapshot()
+            return await service.wait_idle(10)
 
         final = asyncio.run(scenario())
 
-    assert final["status"] == "skipped"
-    assert final["reason"] == "avatars_present"
-    assert server.hits == 0
+    assert final["status"] == "ready"
+    assert final["reason"] == "downloaded_other_avatar_present"
+    assert final["auto_activated"] is False
+    assert service.store.active_id() == ""
+    assert (root / "hiyori" / "avatar.json").is_file()
+    assert (root / "other" / "avatar.json").is_file()
+    assert server.hits == 1
 
 
-def test_active_skin_set_skips_with_reason(tmp_path):
+def test_active_skin_set_still_downloads_without_auto_switch(tmp_path):
     payload = avatar_zip()
     with FakeHTTPServer(payload) as server:
         configs = write_companion_configs(
@@ -280,13 +327,16 @@ def test_active_skin_set_skips_with_reason(tmp_path):
 
         async def scenario():
             await service.ensure()
-            return service.snapshot()
+            return await service.wait_idle(10)
 
         final = asyncio.run(scenario())
 
-    assert final["status"] == "skipped"
-    assert final["reason"] == "active_skin_set"
-    assert server.hits == 0
+    assert final["status"] == "ready"
+    assert final["reason"] == "downloaded_active_exists"
+    assert final["auto_activated"] is False
+    assert service.store.active_id() == "other"
+    assert (tmp_path / "avatars" / "hiyori" / "avatar.json").is_file()
+    assert server.hits == 1
 
 
 def test_switching_avatar_during_download_never_auto_activates(tmp_path):

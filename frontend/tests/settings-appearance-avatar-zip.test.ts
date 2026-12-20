@@ -27,9 +27,16 @@ vi.mock('../src/companion/runtime', () => ({
   },
 }))
 
+vi.mock('../src/companion/resourceCache', () => ({
+  detectServerId: vi.fn(async () => 'server-test'),
+  clearResourceCache: vi.fn(async () => true),
+  syncResourceCache: vi.fn(async () => ({ ok: true })),
+}))
+
 import { apiRequest } from '../src/api/client'
 import SettingsAppearancePage from '../src/views/settings/SettingsAppearancePage.vue'
 import { disposeCompanion } from '../src/stores/companion'
+import { clearResourceCache, detectServerId } from '../src/companion/resourceCache'
 
 const mockedRequest = vi.mocked(apiRequest)
 
@@ -49,6 +56,12 @@ const gammaSummary = {
   id: 'gamma',
   display_name: '伽马',
   model_entry: 'gamma.model3.json',
+  active: false,
+}
+const hiyoriSummary = {
+  id: 'hiyori',
+  display_name: '日和',
+  model_entry: 'runtime/hiyori_free_t08.model3.json',
   active: false,
 }
 
@@ -71,6 +84,7 @@ const descriptors: Record<string, ReturnType<typeof descriptor>> = {
   alpha: descriptor('alpha', '阿尔法', 'index.model3.json'),
   beta: descriptor('beta', '贝塔', 'beta.model3.json'),
   gamma: descriptor('gamma', '伽马', 'gamma.model3.json'),
+  hiyori: descriptor('hiyori', '日和', 'runtime/hiyori_free_t08.model3.json'),
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -99,6 +113,8 @@ function selectFile(host: HTMLElement, file: File): void {
 
 beforeEach(() => {
   mockedRequest.mockReset()
+  vi.mocked(detectServerId).mockClear()
+  vi.mocked(clearResourceCache).mockClear()
   ;(URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn(() => 'blob:mock')
   ;(URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = vi.fn()
 })
@@ -109,7 +125,9 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function mockList(getList: () => { active_avatar_id: string; avatars: unknown[] }) {
+function mockList(
+  getList: () => { active_avatar_id: string; default_avatar_id?: string; avatars: unknown[] },
+) {
   mockedRequest.mockImplementation(async (method: string, path: string) => {
     if (method === 'GET' && path === 'companion/avatars') return getList()
     const match = /^companion\/avatars\/([a-z]+)$/.exec(path)
@@ -306,5 +324,111 @@ describe('SettingsAppearancePage 形象 ZIP 导入/导出/删除', () => {
       'avatar_in_use',
     )
     expect(host.querySelector('[data-avatar-id="beta"]')).not.toBeNull()
+  })
+
+  it('关闭虚拟形象后活动形象删除按钮恢复可用并可删除', async () => {
+    let activeId = 'alpha'
+    mockedRequest.mockImplementation(async (method: string, path: string) => {
+      if (method === 'GET' && path === 'companion/avatars') {
+        return {
+          active_avatar_id: activeId,
+          default_avatar_id: 'hiyori',
+          avatars: [
+            { ...alphaSummary, active: activeId === 'alpha' },
+            { ...betaSummary, active: false },
+          ],
+        }
+      }
+      if (method === 'POST' && path === 'companion/avatars/deactivate') {
+        activeId = ''
+        return { active_avatar_id: '' }
+      }
+      if (method === 'GET' && path === 'companion/avatars/alpha') return descriptors.alpha
+      if (method === 'GET' && path === 'companion/avatars/beta') return descriptors.beta
+      if (method === 'GET' && path === 'companion/default-avatar/status') {
+        return { status: 'idle' }
+      }
+      throw new Error(`unexpected ${method} ${path}`)
+    })
+    const fetchMock = vi.fn(async () => jsonResponse({ deleted: 'alpha', active_avatar_id: '' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const host = mountPage()
+    await flush()
+    const deleteButton = host.querySelector(
+      '[data-testid="avatar-delete"]',
+    ) as HTMLButtonElement
+    expect(deleteButton.disabled).toBe(true)
+    expect(host.querySelector('[data-testid="avatar-delete-protected"]')).not.toBeNull()
+
+    const closeButton = host.querySelector(
+      '[data-testid="avatar-deactivate"]',
+    ) as HTMLButtonElement
+    expect(closeButton).not.toBeNull()
+    closeButton.dispatchEvent(new Event('click'))
+    await flush()
+
+    expect(mockedRequest).toHaveBeenCalledWith('POST', 'companion/avatars/deactivate')
+    const enabledDelete = host.querySelector(
+      '[data-testid="avatar-delete"]',
+    ) as HTMLButtonElement
+    expect(enabledDelete.disabled).toBe(false)
+    expect(host.querySelector('[data-testid="avatar-delete-protected"]')).toBeNull()
+
+    enabledDelete.dispatchEvent(new Event('click'))
+    await flush()
+    enabledDelete.dispatchEvent(new Event('click'))
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('删除内置形象成功后清资源缓存并刷新列表/状态卡', async () => {
+    let listing = {
+      active_avatar_id: 'alpha',
+      default_avatar_id: 'hiyori',
+      avatars: [alphaSummary, hiyoriSummary],
+    }
+    mockedRequest.mockImplementation(async (method: string, path: string) => {
+      if (method === 'GET' && path === 'companion/avatars') return listing
+      if (method === 'GET' && path === 'companion/avatars/alpha') return descriptors.alpha
+      if (method === 'GET' && path === 'companion/avatars/hiyori') return descriptors.hiyori
+      if (method === 'GET' && path === 'companion/default-avatar/status') {
+        return { status: 'skipped', removed_by_user: true, reason: 'deleted_by_user' }
+      }
+      throw new Error(`unexpected ${method} ${path}`)
+    })
+    const fetchMock = vi.fn(async () => {
+      listing = {
+        active_avatar_id: 'alpha',
+        default_avatar_id: 'hiyori',
+        avatars: [alphaSummary],
+      }
+      return jsonResponse({
+        deleted: 'hiyori',
+        active_avatar_id: 'alpha',
+        removed_by_user: true,
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const host = mountPage()
+    await flush()
+    ;(host.querySelector('[data-avatar-id="hiyori"]') as HTMLElement).dispatchEvent(
+      new Event('click'),
+    )
+    await flush()
+    const deleteButton = host.querySelector(
+      '[data-testid="avatar-delete"]',
+    ) as HTMLButtonElement
+    deleteButton.dispatchEvent(new Event('click'))
+    await flush()
+    deleteButton.dispatchEvent(new Event('click'))
+    await flush()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(detectServerId).toHaveBeenCalled()
+    expect(clearResourceCache).toHaveBeenCalledWith('server-test')
+    expect(host.querySelector('[data-avatar-id="hiyori"]')).toBeNull()
+    expect(host.querySelector('[data-testid="default-avatar-restore"]')).not.toBeNull()
   })
 })

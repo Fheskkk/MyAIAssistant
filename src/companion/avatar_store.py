@@ -370,3 +370,28 @@ class AvatarStore:
         except Exception as exc:  # noqa: BLE001 — 切换失败统一具名异常
             raise AvatarSwitchError(f"形象切换写盘失败：{exc}") from exc
         return entry
+
+    def clear_active(self) -> None:
+        """关闭当前形象：把 active_skin 原子清空（目录与其它配置保持不动）。
+
+        与 set_active 同一覆盖层写面；失败抛出 AvatarSwitchError，旧文件不变。
+        """
+        _base, local = self._config_paths()
+        try:
+            doc: dict = {}
+            if local.is_file():
+                raw = yaml.safe_load(local.read_text(encoding="utf-8"))
+                if raw is None:
+                    doc = {}
+                elif isinstance(raw, dict):
+                    doc = dict(raw)
+                else:
+                    raise AvatarSwitchError(
+                        f"覆盖层不是映射：{local}（拒绝覆盖写）"
+                    )
+            doc["active_skin"] = ""
+            _config_io.write_yaml_doc(local, doc)
+        except AvatarError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — 关闭失败统一具名异常
+            raise AvatarSwitchError(f"关闭形象写盘失败：{exc}") from exc

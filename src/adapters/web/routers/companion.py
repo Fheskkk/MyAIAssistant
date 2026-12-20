@@ -199,7 +199,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             )
         if isinstance(exc, AvatarInUseError):
             return JSONResponse(
-                {"error": "avatar_in_use"}, status_code=409
+                {"error": "avatar_in_use", "detail": str(exc)},
+                status_code=409,
             )
         if isinstance(exc, AvatarArchiveError):
             return JSONResponse(
@@ -264,9 +265,14 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return JSONResponse(
                 {"error": "avatar_unavailable"}, status_code=503
             )
+        service = _default_avatar_service()
+        default_id = ""
+        if service is not None and service.config is not None:
+            default_id = service.config.avatar_id
         return JSONResponse(
             {
                 "active_avatar_id": active_id,
+                "default_avatar_id": default_id,
                 "avatars": [_avatar_summary(entry, active_id) for entry in entries],
             }
         )
@@ -385,8 +391,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def companion_avatar_delete(avatar_id: str) -> JSONResponse:
         """DELETE /companion/avatars/{id}：删除非活动形象目录。
 
-        当前活动形象 → 409（旧形象与配置保持）；未知 → 404；删除先原子
-        改名到隐藏暂存名再清理，扫描面上不会出现半删除目录。
+        当前活动形象 → 409 avatar_in_use（不自动切换、不改状态、不删文件）；
+        未知 → 404；删除先原子改名到隐藏暂存名再清理。
+        内置默认形象删除成功后写 removed_by_user tombstone，重启不自动重下。
         """
         store = web._avatar_store
         if store is None:
@@ -395,12 +402,51 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             )
         from src.companion import avatar_import as _avatar_import
 
+        service = _default_avatar_service()
+        default_id = (
+            service.config.avatar_id
+            if service is not None and service.config is not None
+            else ""
+        )
+        is_default = bool(default_id) and avatar_id == default_id
         try:
             await asyncio.to_thread(_avatar_import.delete_avatar, store, avatar_id)
             active_id = await asyncio.to_thread(store.active_id)
         except Exception as exc:  # noqa: BLE001 — 具名映射见 _avatar_error
             return _avatar_error(exc)
-        return JSONResponse({"deleted": avatar_id, "active_avatar_id": active_id})
+        if is_default and service is not None:
+            try:
+                await service.mark_deleted(avatar_id)
+            except Exception as exc:  # noqa: BLE001 — 删除已成功，墓碑失败只记日志
+                logger.warning("默认形象删除墓碑写入失败：{!r}", exc)
+        return JSONResponse(
+            {
+                "deleted": avatar_id,
+                "active_avatar_id": active_id,
+                "removed_by_user": is_default,
+            }
+        )
+
+    @app.post("/companion/avatars/deactivate")
+    async def companion_avatar_deactivate() -> JSONResponse:
+        """POST /companion/avatars/deactivate：关闭虚拟形象（清空 active_skin）。
+
+        只改 active_skin，不删目录；聊天/语音不受影响。关闭后原活动形象可删除。
+        """
+        store = web._avatar_store
+        if store is None:
+            return JSONResponse(
+                {"error": "companion_avatars_disabled"}, status_code=503
+            )
+        try:
+            await asyncio.to_thread(store.clear_active)
+        except Exception as exc:  # noqa: BLE001 — 具名映射见 _avatar_error
+            return _avatar_error(exc)
+        if isinstance(web._companion_cfg, dict):
+            web._companion_cfg["active_skin"] = ""
+        else:
+            web._apply_companion(web._load_companion_config())
+        return JSONResponse({"active_avatar_id": ""})
 
     @app.get("/companion/avatars/{avatar_id}/files/{file_path:path}")
     async def companion_avatar_file(avatar_id: str, file_path: str) -> Response:
