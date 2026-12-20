@@ -13,7 +13,7 @@
 // 形象窗口默认互动态（可拖动/右键菜单）；托盘「形象互动模式」取消勾选才切回
 // 闲置穿透。右键菜单动作经壳侧命令 overlay_open_main / overlay_hide / overlay_quit。
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -36,9 +36,8 @@ static PARTS_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 const UPDATER_EVENT: &str = "updater-status";
 /// 形象窗口可见性变更事件（主窗设置页订阅——与托盘 check 同一状态源）。
 const OVERLAY_VISIBILITY_EVENT: &str = "overlay-visibility-changed";
-/// GitHub 更新访问令牌（可选，用于提高 API 限额）：写在应用配置目录，避免进入源码/仓库；环境变量优先。
-const UPDATER_TOKEN_FILE: &str = "updater-token";
-const UPDATER_TOKEN_ENV: &str = "MYAI_UPDATER_TOKEN";
+/// 旧版曾把可选的 GitHub 更新令牌存在应用配置目录；功能已下线，启动时清理残留，不读取。
+const LEGACY_UPDATER_TOKEN_FILE: &str = "updater-token";
 
 /// 穿透切换命令：on = 互动态（可拖动/右键），
 /// off = 闲置穿透（点击落到桌面）——Tauri 语义 = set_ignore_cursor_events 取反。
@@ -254,54 +253,21 @@ fn fail(app: &AppHandle, message: String) -> String {
     message
 }
 
-fn updater_token_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .map(|dir| dir.join(UPDATER_TOKEN_FILE))
-        .map_err(|e| format!("无法定位更新令牌目录：{e}"))
-}
-
-/// 令牌来源：环境变量 MYAI_UPDATER_TOKEN > 应用配置目录 updater-token 文件。
-fn load_updater_token(app: &AppHandle) -> Option<String> {
-    if let Ok(value) = std::env::var(UPDATER_TOKEN_ENV) {
-        let value = value.trim().to_string();
-        if !value.is_empty() {
-            return Some(value);
-        }
-    }
-    let path = updater_token_path(app).ok()?;
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-/// 公开仓库无需鉴权即可检查与下载更新；已配置令牌时附带，用于提高 GitHub API 限额。
+/// 公开仓库 Release 匿名检查/下载：不携带任何 GitHub 鉴权头。
 fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
-    let builder = if let Some(token) = load_updater_token(app) {
-        app.updater_builder()
-            .header("authorization", format!("Bearer {token}"))
-            .map_err(|e| format!("更新令牌无效：{e}"))?
-    } else {
-        app.updater_builder()
-    };
-    builder.build().map_err(|e| e.to_string())
+    app.updater_builder()
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
 struct UpdaterInfo {
     current_version: String,
-    token_configured: bool,
-    token_path: String,
 }
 
 fn updater_info_snapshot(app: &AppHandle) -> UpdaterInfo {
     UpdaterInfo {
         current_version: app.package_info().version.to_string(),
-        token_configured: load_updater_token(app).is_some(),
-        token_path: updater_token_path(app)
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
     }
 }
 
@@ -310,30 +276,12 @@ fn updater_info(app: AppHandle) -> UpdaterInfo {
     updater_info_snapshot(&app)
 }
 
-#[tauri::command]
-fn updater_set_token(app: AppHandle, token: String) -> Result<UpdaterInfo, String> {
-    let token = token.trim();
-    if token.is_empty() {
-        return Err("更新令牌不能为空".into());
+/// 删除旧版遗留的更新令牌文件：不读取、不报错，仅清理历史残留。
+fn remove_legacy_updater_token(dir: &Path) {
+    let path = dir.join(LEGACY_UPDATER_TOKEN_FILE);
+    if path.is_file() {
+        let _ = std::fs::remove_file(path);
     }
-    if token.chars().any(char::is_whitespace) {
-        return Err("更新令牌不能包含空白字符".into());
-    }
-    let path = updater_token_path(&app)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
-    }
-    std::fs::write(&path, token).map_err(|e| format!("写入更新令牌失败：{e}"))?;
-    Ok(updater_info_snapshot(&app))
-}
-
-#[tauri::command]
-fn updater_clear_token(app: AppHandle) -> Result<UpdaterInfo, String> {
-    let path = updater_token_path(&app)?;
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(|e| format!("删除更新令牌失败：{e}"))?;
-    }
-    Ok(updater_info_snapshot(&app))
 }
 
 /// 检查更新：manual=false 为启动静默检查；并发时直接回当前状态。
@@ -481,8 +429,6 @@ fn main() {
             updater_check,
             updater_install,
             updater_info,
-            updater_set_token,
-            updater_clear_token,
             app_icon::app_icon_set_from_avatar,
             app_icon::app_icon_sync_from_avatar,
             capture::shell_capture_screen,
@@ -570,6 +516,10 @@ fn main() {
             if let Some(w) = app.get_webview_window("overlay") {
                 let _ = set_overlay_interactive(w, true);
             }
+            // 旧版更新令牌已下线：启动时清理遗留文件（不读取、不报错）。
+            if let Ok(dir) = app.path().app_config_dir() {
+                remove_legacy_updater_token(&dir);
+            }
             // 启动静默检查（延迟 4s，让主窗口先完成装载与事件订阅；
             // 失败/无更新零 UI 打扰，仅状态面留痕）。
             let startup_handle = app.handle().clone();
@@ -633,4 +583,37 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_legacy_updater_token;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "myai-updater-token-{}-{label}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn removes_legacy_updater_token_file() {
+        let dir = temp_dir("removes");
+        let legacy = dir.join("updater-token");
+        std::fs::write(&legacy, "ghp_legacy").unwrap();
+        remove_legacy_updater_token(&dir);
+        assert!(!legacy.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_legacy_updater_token_is_ignored() {
+        let dir = temp_dir("missing");
+        remove_legacy_updater_token(&dir);
+        assert!(!dir.join("updater-token").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

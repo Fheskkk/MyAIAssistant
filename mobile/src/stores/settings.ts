@@ -16,7 +16,6 @@ import { serverPartitionId } from '../core/outbox'
 export interface AppSettings {
   serverBase: string
   apiToken: string
-  githubToken: string
   lastSessionId: string
   /** 冷启动首页；只在 App 冷启动且没有账本 Alias/小部件意图时生效。 */
   launchTab: LaunchTab
@@ -32,7 +31,7 @@ export const LAUNCH_TABS: { key: LaunchTab; label: string }[] = [
 ]
 
 const KEY_PREFIX = 'mobile.'
-const GITHUB_TOKEN_KEY = KEY_PREFIX + 'githubToken'
+const LEGACY_GITHUB_TOKEN_KEY = KEY_PREFIX + 'githubToken'
 const LEGACY_SESSION_KEY = KEY_PREFIX + 'lastSessionId'
 const LAUNCH_TAB_KEY = KEY_PREFIX + 'launchTab'
 
@@ -43,7 +42,6 @@ function normalizeLaunchTab(value: string): LaunchTab {
 export const settings = reactive<AppSettings>({
   serverBase: '',
   apiToken: '',
-  githubToken: '',
   lastSessionId: '',
   launchTab: 'chat',
 })
@@ -98,16 +96,24 @@ async function migrateLegacySession(): Promise<string> {
   return legacy
 }
 
+/** 旧版曾保存可选的 GitHub 更新令牌；能力已下线，启动时删除该键（不读取）。 */
+async function removeLegacyGithubToken(): Promise<void> {
+  try {
+    await Preferences.remove({ key: LEGACY_GITHUB_TOKEN_KEY })
+  } catch {
+    /* 存储不可用或键不存在：无需处理 */
+  }
+}
+
 export async function loadSettings(): Promise<void> {
-  const [serverBase, apiToken, githubToken, launchTab] = await Promise.all([
+  await removeLegacyGithubToken()
+  const [serverBase, apiToken, launchTab] = await Promise.all([
     readPreference(KEY_PREFIX + 'serverBase'),
     readPreference(KEY_PREFIX + 'apiToken'),
-    readPreference(GITHUB_TOKEN_KEY),
     readPreference(LAUNCH_TAB_KEY),
   ])
   settings.serverBase = normalizeBase(serverBase)
   settings.apiToken = apiToken
-  settings.githubToken = githubToken
   settings.launchTab = normalizeLaunchTab(launchTab)
   settings.lastSessionId = await migrateLegacySession()
 }
@@ -122,7 +128,6 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
 
   if (patch.serverBase !== undefined) settings.serverBase = normalizeBase(patch.serverBase)
   if (patch.apiToken !== undefined) settings.apiToken = patch.apiToken
-  if (patch.githubToken !== undefined) settings.githubToken = patch.githubToken
   if (patch.lastSessionId !== undefined) settings.lastSessionId = patch.lastSessionId
   if (patch.launchTab !== undefined) settings.launchTab = normalizeLaunchTab(patch.launchTab)
 
@@ -132,9 +137,6 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
   }
   if (patch.apiToken !== undefined) {
     writes.push(writePreference(KEY_PREFIX + 'apiToken', settings.apiToken))
-  }
-  if (patch.githubToken !== undefined) {
-    writes.push(writePreference(GITHUB_TOKEN_KEY, settings.githubToken))
   }
   if (patch.launchTab !== undefined) {
     writes.push(writePreference(LAUNCH_TAB_KEY, settings.launchTab))

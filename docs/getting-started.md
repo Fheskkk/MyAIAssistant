@@ -150,7 +150,7 @@ ASSISTANT_WEB_CORS_ORIGINS=http://tauri.localhost,http://localhost
 
 手机与电脑处于同一局域网时，在安卓端设置页填写 `http://<电脑 IP>:8800` 和上面的 `ASSISTANT_API_TOKEN`。局域网明文 HTTP 仅建议在可信网络使用；公网访问请走带 TLS 的反向代理或 VPN。
 
-安卓端首次打开填写连接信息后即可对话；「应用更新」区块从公开仓库读取安卓更新清单并拉起系统安装器，无需填写 GitHub 令牌；如需提高 GitHub API 限额，可填写只读令牌（Contents: Read），该令牌与桌面端更新令牌分别保存，不共享。
+安卓端首次打开填写连接信息后即可对话；「应用更新」区块匿名读取公开仓库的安卓更新清单并拉起系统安装器，不需要填写任何 GitHub 令牌（检查与下载均不发送 GitHub 鉴权头），私有 fork 的 Release 不再支持。
 
 ## 开箱即用与模板
 

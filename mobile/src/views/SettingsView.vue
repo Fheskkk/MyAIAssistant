@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * SettingsView ——移动端设置（极简）：服务器连接、外观图标、可选 GitHub 令牌与检查更新。
- * 令牌存放于应用私有 Preferences（v1 取舍，见 stores/settings 注释）。
+ * SettingsView ——移动端设置（极简）：服务器连接、外观图标、应用更新。
+ * 访问令牌存放于应用私有 Preferences（v1 取舍，见 stores/settings 注释）。
  */
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 
@@ -29,11 +29,9 @@ const aboutSection = ref<HTMLElement | null>(null)
 const form = reactive({
   serverBase: settings.serverBase,
   apiToken: settings.apiToken,
-  githubToken: settings.githubToken,
 })
 
 const showApiToken = ref(false)
-const showGithubToken = ref(false)
 
 const probeState = ref<'idle' | 'busy' | 'ok' | 'fail'>('idle')
 const probeMessage = ref('')
@@ -206,46 +204,26 @@ async function onSave(): Promise<void> {
   await updateSettings({
     serverBase: base,
     apiToken: token,
-    githubToken: form.githubToken.trim(),
   })
   await reloadAll()
   savedNotice.value = '已保存'
   if (!props.forced) emit('close')
 }
 
-/**
- * 更新令牌不经过“保存”按钮：用户通常只在应用更新卡片内检查/安装。
- * 失焦或检查更新前自动持久化，避免每次进入设置重新粘贴。
- * 存储写入失败不阻断后续检查（内存态仍生效）；返回是否成功落盘。
- */
-async function persistGithubToken(): Promise<boolean> {
-  const token = form.githubToken.trim()
-  if (token === settings.githubToken) return true
-  try {
-    await updateSettings({ githubToken: token })
-    return true
-  } catch {
-    return false
-  }
-}
-
+/** 公开 Release 匿名检查更新：不读也不发送任何 GitHub 令牌。 */
 async function onCheckUpdate(): Promise<void> {
   if (updateBusy.value) return
   updateBusy.value = true
   updateMessage.value = '正在检查更新…'
   updateResult.value = null
   try {
-    if (!(await persistGithubToken())) {
-      updateMessage.value = '检查失败，请稍后再试'
-      return
-    }
-    const result = await checkLatestRelease(form.githubToken.trim())
+    const result = await checkLatestRelease()
     updateResult.value = result
     if (!result.ok) updateMessage.value = result.error
     else if (result.hasUpdate) updateMessage.value = `发现新版本 v${result.release.version}`
     else updateMessage.value = '当前已是最新版本'
   } catch {
-    // 存储写入或版本查询抛错：必须落到失败提示，不能卡在“正在检查更新…”
+    // 版本查询抛错：必须落到失败提示，不能卡在“正在检查更新…”
     updateMessage.value = '检查失败，请稍后再试'
   } finally {
     updateBusy.value = false
@@ -260,7 +238,7 @@ async function onDownloadInstall(): Promise<void> {
   installing.value = true
   updateMessage.value = '正在下载安装包…'
   try {
-    await downloadAndInstall(release, form.githubToken.trim())
+    await downloadAndInstall(release)
     updateMessage.value = '已拉起系统安装器，请按系统提示完成安装'
   } catch (error) {
     updateMessage.value = `安装失败：${error instanceof Error ? error.message : String(error)}`
@@ -379,21 +357,6 @@ onMounted(async () => {
 
       <section class="card">
         <h2>应用更新</h2>
-        <label class="field">
-          <span>GitHub 只读令牌（可选，公开仓库无需填写）</span>
-          <div class="token-row">
-            <input
-              v-model="form.githubToken"
-              :type="showGithubToken ? 'text' : 'password'"
-              autocomplete="off"
-              placeholder="粘贴 GitHub 只读令牌"
-              @change="persistGithubToken"
-            />
-            <button class="ghost-btn" @click="showGithubToken = !showGithubToken">
-              {{ showGithubToken ? '隐藏' : '显示' }}
-            </button>
-          </div>
-        </label>
         <div class="actions">
           <button class="ghost-btn" :disabled="updateBusy" @click="onCheckUpdate">检查更新</button>
           <button
@@ -409,7 +372,7 @@ onMounted(async () => {
         <p v-if="updateResult && updateResult.ok && updateResult.hasUpdate" class="release-notes">
           {{ updateResult.release.notes.slice(0, 300) }}{{ updateResult.release.notes.length > 300 ? '…' : '' }}
         </p>
-        <p class="hint">当前版本 v{{ appVersion }} · 更新从 GitHub 仓库获取（更新清单与安装包），公开仓库无需令牌；填写只读令牌（Contents: Read）可提高 API 限额，令牌会自动保存在本机，无需重复输入。</p>
+        <p class="hint">当前版本 v{{ appVersion }} · 更新从公开仓库的 Release 获取（更新清单与安装包），匿名检查与下载，无需填写任何 GitHub 令牌。</p>
       </section>
 
       <section ref="aboutSection" class="card about" data-testid="settings-about">

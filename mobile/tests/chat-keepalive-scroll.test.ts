@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../src/stores/settings', async () => {
   const { reactive } = await import('vue')
   return {
-    settings: reactive({ serverBase: '', apiToken: '', githubToken: '', lastSessionId: '' }),
+    settings: reactive({ serverBase: '', apiToken: '', lastSessionId: '' }),
     updateSettings: vi.fn(async () => {}),
   }
 })

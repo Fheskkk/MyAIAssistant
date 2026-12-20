@@ -30,7 +30,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
 vi.mock('../src/stores/settings', async () => {
   const { reactive } = await import('vue')
   return {
-    settings: reactive({ serverBase: 'http://assistant.test', apiToken: 't', githubToken: '', lastSessionId: '' }),
+    settings: reactive({ serverBase: 'http://assistant.test', apiToken: 't', lastSessionId: '' }),
     updateSettings: vi.fn(async () => {}),
   }
 })

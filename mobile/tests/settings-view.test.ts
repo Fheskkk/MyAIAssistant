@@ -4,9 +4,8 @@ import { createApp, nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * 回归：GitHub 更新令牌曾只随“服务器连接”卡片的“保存”按钮落盘，
- * 只在“应用更新”里检查更新的用法每次重开设置都要重新粘贴。
- * 另外守护：测试连接显示的模型与服务器标识、检查更新后的结果提示与安装按钮。
+ * 回归：设置页连接测试、匿名检查更新与安装按钮。
+ * GitHub 更新令牌已下线：页面不再出现令牌输入，检查更新不带任何令牌参数。
  */
 
 const mocks = vi.hoisted(() => ({
@@ -14,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   settings: {
     serverBase: 'http://assistant.test:8800',
     apiToken: 'api-token',
-    githubToken: '',
     lastSessionId: '',
     launchTab: 'chat',
   },
@@ -71,25 +69,11 @@ function mount(): HTMLElement {
   return host
 }
 
-function githubTokenInput(host: HTMLElement): HTMLInputElement {
-  const input = host.querySelector<HTMLInputElement>('input[placeholder="粘贴 GitHub 只读令牌"]')
-  if (!input) throw new Error('github token input not found')
-  return input
-}
-
 function button(host: HTMLElement, text: string): HTMLButtonElement {
   const found = Array.from(host.querySelectorAll('button'))
     .find((item) => item.textContent?.includes(text))
   if (!found) throw new Error(`button not found: ${text}`)
   return found
-}
-
-async function typeToken(host: HTMLElement, value: string): Promise<HTMLInputElement> {
-  const input = githubTokenInput(host)
-  input.value = value
-  input.dispatchEvent(new Event('input'))
-  await nextTick()
-  return input
 }
 
 const RELEASE = {
@@ -105,7 +89,6 @@ const RELEASE = {
 beforeEach(() => {
   vi.clearAllMocks()
   document.body.innerHTML = ''
-  mocks.settings.githubToken = ''
   mocks.checkLatestRelease.mockResolvedValue({
     ok: true,
     release: { ...RELEASE, version: '0.10.0', apkName: 'Assistant-Android-0.10.0.apk' },
@@ -122,36 +105,26 @@ beforeEach(() => {
   mocks.probeIdentity.mockResolvedValue({ server_id: '3f2b8c1e-5d4a-4e6f-9a7b-0c1d2e3f4a5b' })
 })
 
-describe('SettingsView GitHub 更新令牌持久化', () => {
-  it('打开设置页时回填已保存的令牌', async () => {
-    mocks.settings.githubToken = 'ghp_saved'
+describe('SettingsView 应用更新（匿名）', () => {
+  it('不再渲染 GitHub 令牌输入', async () => {
     const host = mount()
     await flush()
 
-    expect(githubTokenInput(host).value).toBe('ghp_saved')
+    expect(host.querySelector('input[placeholder="粘贴 GitHub 只读令牌"]')).toBeNull()
+    expect(host.textContent).not.toContain('GitHub 只读令牌')
   })
 
-  it('令牌失焦后自动保存，不依赖服务器连接卡的保存按钮', async () => {
+  it('检查更新不带令牌参数', async () => {
     const host = mount()
     await flush()
 
-    const input = await typeToken(host, '  ghp_new_token  ')
-    input.dispatchEvent(new Event('change'))
-    await flush()
-
-    expect(mocks.updateSettings).toHaveBeenCalledWith({ githubToken: 'ghp_new_token' })
-  })
-
-  it('点击检查更新前先持久化令牌再请求 GitHub', async () => {
-    const host = mount()
-    await flush()
-
-    await typeToken(host, 'ghp_check')
     button(host, '检查更新').click()
     await flush()
 
-    expect(mocks.updateSettings).toHaveBeenCalledWith({ githubToken: 'ghp_check' })
-    expect(mocks.checkLatestRelease).toHaveBeenCalledWith('ghp_check')
+    expect(mocks.checkLatestRelease).toHaveBeenCalledWith()
+    expect(mocks.updateSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ githubToken: expect.anything() }),
+    )
   })
 })
 

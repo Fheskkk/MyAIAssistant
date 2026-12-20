@@ -24,8 +24,6 @@ export interface UpdaterStatusPayload {
 
 export interface UpdaterInfoPayload {
   currentVersion: string
-  tokenConfigured: boolean
-  tokenPath: string
 }
 
 interface TauriGlobal {
@@ -75,8 +73,6 @@ function normalizeInfo(value: unknown): UpdaterInfoPayload | null {
   const raw = value as Record<string, unknown>
   return {
     currentVersion: typeof raw.current_version === 'string' ? raw.current_version : '',
-    tokenConfigured: raw.token_configured === true,
-    tokenPath: typeof raw.token_path === 'string' ? raw.token_path : '',
   }
 }
 
@@ -88,18 +84,6 @@ export async function readUpdaterInfo(): Promise<UpdaterInfoPayload | null> {
   } catch {
     return null
   }
-}
-
-export async function saveUpdaterToken(token: string): Promise<UpdaterInfoPayload | null> {
-  const invoke = globalBridge()?.core?.invoke
-  if (typeof invoke !== 'function') throw new Error('更新能力不可用')
-  return normalizeInfo(await invoke('updater_set_token', { token }))
-}
-
-export async function clearUpdaterToken(): Promise<UpdaterInfoPayload | null> {
-  const invoke = globalBridge()?.core?.invoke
-  if (typeof invoke !== 'function') throw new Error('更新能力不可用')
-  return normalizeInfo(await invoke('updater_clear_token'))
 }
 
 export async function readUpdaterStatus(): Promise<UpdaterStatusPayload | null> {
