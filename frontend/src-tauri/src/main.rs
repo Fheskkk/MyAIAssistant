@@ -255,9 +255,7 @@ fn fail(app: &AppHandle, message: String) -> String {
 
 /// 公开仓库 Release 匿名检查/下载：不携带任何 GitHub 鉴权头。
 fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
-    app.updater_builder()
-        .build()
-        .map_err(|e| e.to_string())
+    app.updater_builder().build().map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -590,10 +588,8 @@ mod tests {
     use super::remove_legacy_updater_token;
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "myai-updater-token-{}-{label}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("myai-updater-token-{}-{label}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
