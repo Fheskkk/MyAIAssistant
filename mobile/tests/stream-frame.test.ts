@@ -22,19 +22,87 @@ describe('parseStreamFrame', () => {
     expect(parseStreamFrame(JSON.stringify({ type: 'run_state', state: '' }))).toEqual({})
   })
 
-  it('confirm_request 结构化成确认帧', () => {
+  it('confirm_request 结构化成确认帧（proposal_id 原样带回，缺省回退 id）', () => {
     expect(
       parseStreamFrame(
         JSON.stringify({
           type: 'confirm_request',
           id: 'c1',
+          proposal_id: 'prop_1',
+          scene: 'promote_to_permanent',
           question: '确认执行？',
           options: ['是', '否', 3],
         }),
       ),
     ).toEqual({
-      confirmRequest: { id: 'c1', question: '确认执行？', options: ['是', '否'] },
+      confirmRequest: {
+        id: 'c1',
+        proposalId: 'prop_1',
+        scene: 'promote_to_permanent',
+        question: '确认执行？',
+        options: ['是', '否'],
+      },
     })
+    // 旧服务端只给 id：proposal_id 回退 id，scene 缺省空串
+    expect(
+      parseStreamFrame(JSON.stringify({ type: 'confirm_request', id: 'c2', question: '确认？' })),
+    ).toEqual({
+      confirmRequest: { id: 'c2', proposalId: 'c2', scene: '', question: '确认？', options: [] },
+    })
+    // 既无 id 也无 proposal_id：无法回传，整帧忽略
+    expect(
+      parseStreamFrame(JSON.stringify({ type: 'confirm_request', question: '确认？' })),
+    ).toEqual({})
+    expect(
+      parseStreamFrame(JSON.stringify({ type: 'confirm_request', id: 'c3' })),
+    ).toEqual({})
+  })
+
+  it('confirm_result 只认契约终态', () => {
+    expect(
+      parseStreamFrame(
+        JSON.stringify({
+          type: 'confirm_result',
+          id: 'prop_1',
+          proposal_id: 'prop_1',
+          status: 'executed',
+          message: '已确认并执行。',
+        }),
+      ),
+    ).toEqual({
+      confirmResult: {
+        id: 'prop_1',
+        proposalId: 'prop_1',
+        status: 'executed',
+        message: '已确认并执行。',
+      },
+    })
+
+    for (const status of ['rejected', 'expired', 'failed', 'unknown']) {
+      expect(
+        parseStreamFrame(JSON.stringify({ type: 'confirm_result', proposal_id: 'prop_1', status })),
+      ).toEqual({
+        confirmResult: { id: 'prop_1', proposalId: 'prop_1', status, message: '' },
+      })
+    }
+
+    // 未知 status / 非字符串 / 缺 proposal_id：忽略整帧，不产生任何产物
+    expect(
+      parseStreamFrame(JSON.stringify({ type: 'confirm_result', proposal_id: 'prop_1', status: 'applied' })),
+    ).toEqual({})
+    expect(
+      parseStreamFrame(JSON.stringify({ type: 'confirm_result', proposal_id: 'prop_1', status: 1 })),
+    ).toEqual({})
+    expect(
+      parseStreamFrame(JSON.stringify({ type: 'confirm_result', status: 'executed' })),
+    ).toEqual({})
+  })
+
+  it('emotion 帧留存标签；空标签忽略', () => {
+    expect(parseStreamFrame(JSON.stringify({ type: 'emotion', session_id: 's', label: 'happy' })))
+      .toEqual({ emotion: { label: 'happy' } })
+    expect(parseStreamFrame(JSON.stringify({ type: 'emotion', label: '  ' }))).toEqual({})
+    expect(parseStreamFrame(JSON.stringify({ type: 'emotion' }))).toEqual({})
   })
 
   it('user_message 缺 event_id 或 content 时忽略整帧', () => {
@@ -91,8 +159,9 @@ describe('parseStreamFrame', () => {
   })
 
   it('未知 type / 非 JSON / 非对象一律零产物（不误当收尾）', () => {
-    expect(parseStreamFrame(JSON.stringify({ type: 'emotion', label: 'joy' }))).toEqual({})
+    expect(parseStreamFrame(JSON.stringify({ type: 'tool_call', name: 'x' }))).toEqual({})
     expect(parseStreamFrame(JSON.stringify({ type: 'citations', citations: [] }))).toEqual({})
+    expect(parseStreamFrame(JSON.stringify({ type: 'future_frame', value: 1 }))).toEqual({})
     expect(parseStreamFrame('plain text')).toEqual({})
     expect(parseStreamFrame('{"broken"')).toEqual({})
     expect(parseStreamFrame('[1,2,3]')).toEqual({})

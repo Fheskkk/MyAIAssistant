@@ -8,17 +8,47 @@
  * - 连接看门狗：10s 未 OPEN 强制关闭走重连（半开连接不悬挂）。
  *
  * 帧解析覆盖文字对话与前台通话所需事件：chunk（文本增量）、done、run_state、
- * confirm_request、user_message，以及 ASR、流式/整段音频和打断确认。
- * 其余帧（emotion/citations/tool_*）忽略——未知 type 不当作收尾
- * （真实后端每轮必发 done）。
+ * confirm_request/confirm_result、user_message、emotion，以及 ASR、流式/整段音频
+ * 和打断确认。其余帧（citations、tool_、capture_ 系列）忽略——未知 type、未知字段、
+ * 畸形帧一律丢弃且不断流（docs/design/ws-protocol.md §8）。
  */
 
 export type StreamStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
 
+/** 确认终态（契约 §2.5）：先到先得无意义，后到覆盖先到。 */
+export type ConfirmStatus = 'executed' | 'rejected' | 'expired' | 'failed' | 'unknown'
+
+const CONFIRM_STATUSES: readonly ConfirmStatus[] = [
+  'executed',
+  'rejected',
+  'expired',
+  'failed',
+  'unknown',
+]
+
+export function isConfirmStatus(value: unknown): value is ConfirmStatus {
+  return typeof value === 'string' && (CONFIRM_STATUSES as readonly string[]).includes(value)
+}
+
 export interface ConfirmRequestEvent {
   id: string
+  /** 提交确认时必须原样带回（契约 §3.1）；服务端未给时回退 id。 */
+  proposalId: string
+  scene: string
   question: string
   options: string[]
+}
+
+export interface ConfirmResultEvent {
+  id: string
+  proposalId: string
+  status: ConfirmStatus
+  message: string
+}
+
+/** 本轮末位内容帧（形象表情）；本轮不做渲染，只交上层留存。 */
+export interface EmotionEvent {
+  label: string
 }
 
 export interface RunStateEvent {
@@ -72,8 +102,10 @@ export interface ParsedFrame {
   done?: boolean
   runState?: RunStateEvent
   confirmRequest?: ConfirmRequestEvent
+  confirmResult?: ConfirmResultEvent
   userMessage?: UserMessageEvent
   command?: CommandFrameEvent
+  emotion?: EmotionEvent
   audio?: AudioFrameEvent
   audioChunk?: AudioChunkHeader
   audioDone?: AudioDoneEvent
@@ -87,8 +119,10 @@ export interface StreamHandlers {
   onDone?: () => void
   onRunState?: (event: RunStateEvent) => void
   onConfirmRequest?: (event: ConfirmRequestEvent) => void
+  onConfirmResult?: (event: ConfirmResultEvent) => void
   onUserMessage?: (event: UserMessageEvent) => void
   onCommand?: (event: CommandFrameEvent) => void
+  onEmotion?: (event: EmotionEvent) => void
   onAudio?: (event: AudioFrameEvent) => void
   onAudioChunk?: (header: AudioChunkHeader) => void
   onAudioBinary?: (header: AudioChunkHeader, bytes: ArrayBuffer) => void
@@ -98,6 +132,14 @@ export interface StreamHandlers {
   onUserActivity?: (event: UserActivityEvent) => void
   onStatus?: (status: StreamStatus) => void
   onAuthFailed?: () => void
+  /** 契约关闭码（§6）：给用户可读原因；willRetry=false 表示不再自动重连。 */
+  onClosed?: (info: StreamCloseInfo) => void
+}
+
+export interface StreamCloseInfo {
+  code: number
+  message: string
+  willRetry: boolean
 }
 
 type TimerHandle = ReturnType<typeof setTimeout>
@@ -153,6 +195,42 @@ function optionalSpeechFields(frame: Record<string, unknown>): {
   return fields
 }
 
+/** 提案 id：以 proposal_id 为准，缺失才回退 id（契约 §2.5 要求两者相等）。 */
+function proposalIdOf(frame: Record<string, unknown>): string {
+  if (typeof frame.proposal_id === 'string' && frame.proposal_id) return frame.proposal_id
+  return typeof frame.id === 'string' ? frame.id : ''
+}
+
+function parseConfirmRequest(frame: Record<string, unknown>): ConfirmRequestEvent | null {
+  const proposalId = proposalIdOf(frame)
+  const question = typeof frame.question === 'string' ? frame.question : ''
+  const options = Array.isArray(frame.options)
+    ? frame.options.filter((item): item is string => typeof item === 'string' && !!item)
+    : []
+  // 没有提案 id 就无法回传确认；没有问题也没有选项视为畸形帧。
+  if (!proposalId || (!question && !options.length)) return null
+  return {
+    id: typeof frame.id === 'string' && frame.id ? frame.id : proposalId,
+    proposalId,
+    scene: typeof frame.scene === 'string' ? frame.scene : '',
+    question,
+    options,
+  }
+}
+
+function parseConfirmResult(frame: Record<string, unknown>): ConfirmResultEvent | null {
+  const proposalId = proposalIdOf(frame)
+  if (!proposalId) return null
+  // 未知 status 整帧忽略：不得据半懂状态改卡片，更不能当收尾。
+  if (!isConfirmStatus(frame.status)) return null
+  return {
+    id: typeof frame.id === 'string' && frame.id ? frame.id : proposalId,
+    proposalId,
+    status: frame.status,
+    message: typeof frame.message === 'string' ? frame.message : '',
+  }
+}
+
 export function parseStreamFrame(text: string): ParsedFrame {
   const trimmed = text.trim()
   if (!trimmed || !trimmed.startsWith('{')) return {}
@@ -180,18 +258,16 @@ export function parseStreamFrame(text: string): ParsedFrame {
       }
     }
     case 'confirm_request': {
-      const question = typeof frame.question === 'string' ? frame.question : ''
-      const options = Array.isArray(frame.options)
-        ? frame.options.filter((item): item is string => typeof item === 'string' && !!item)
-        : []
-      if (!question && !options.length) return {}
-      return {
-        confirmRequest: {
-          id: typeof frame.id === 'string' ? frame.id : '',
-          question,
-          options,
-        },
-      }
+      const parsed = parseConfirmRequest(frame)
+      return parsed ? { confirmRequest: parsed } : {}
+    }
+    case 'confirm_result': {
+      const parsed = parseConfirmResult(frame)
+      return parsed ? { confirmResult: parsed } : {}
+    }
+    case 'emotion': {
+      const label = typeof frame.label === 'string' ? frame.label.trim() : ''
+      return label ? { emotion: { label } } : {}
     }
     case 'user_message': {
       const eventId = typeof frame.event_id === 'string' ? frame.event_id : ''
@@ -247,6 +323,18 @@ export function parseStreamFrame(text: string): ParsedFrame {
       }
     default:
       return {}
+  }
+}
+
+export function describeCloseCode(code: number): string {
+  switch (code) {
+    case 1000: return '连接已正常关闭'
+    case 1003: return '服务端拒绝了连接：帧协议不支持（1003）'
+    case 1008: return '服务端拒绝了连接：策略限制（1008）'
+    case 1009: return '服务端拒绝了连接：单帧过大（1009）'
+    case 1013: return '服务暂时不可用（1013），正在重连'
+    case 4401: return '访问令牌被服务端拒绝（4401），请在设置中更新令牌'
+    default: return `连接已断开（关闭码 ${code}）`
   }
 }
 
@@ -326,6 +414,8 @@ export class StreamConnection {
       if (frame.delta) this.handlers.onDelta?.(frame.delta)
       if (frame.runState) this.handlers.onRunState?.(frame.runState)
       if (frame.confirmRequest) this.handlers.onConfirmRequest?.(frame.confirmRequest)
+      if (frame.confirmResult) this.handlers.onConfirmResult?.(frame.confirmResult)
+      if (frame.emotion) this.handlers.onEmotion?.(frame.emotion)
       if (frame.userMessage) this.handlers.onUserMessage?.(frame.userMessage)
       if (frame.command) this.handlers.onCommand?.(frame.command)
       if (frame.audio) this.handlers.onAudio?.(frame.audio)
@@ -343,10 +433,21 @@ export class StreamConnection {
       if (this.socket !== socket) return
       this.socket = null
       this.clearWatchdog()
-      if (event?.code === 4401) {
+      const code = typeof event?.code === 'number' ? event.code : 1006
+      if (code === 4401) {
         this.setStatus('closed')
         this.handlers.onAuthFailed?.()
         return
+      }
+      // 契约 §6：协议/策略类拒绝重连也没用（1003 不支持、1008 策略、1009 过大）；
+      // 1013 是暂不可用，照常退避重连。1000/1001/1006 静默重连，不打扰用户。
+      if (code === 1003 || code === 1008 || code === 1009) {
+        this.setStatus('closed')
+        this.handlers.onClosed?.({ code, message: describeCloseCode(code), willRetry: false })
+        return
+      }
+      if (code === 1013) {
+        this.handlers.onClosed?.({ code, message: describeCloseCode(code), willRetry: true })
       }
       this.scheduleReconnect()
     })

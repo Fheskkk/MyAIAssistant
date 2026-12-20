@@ -20,8 +20,10 @@ import {
 import {
   backToLatest,
   chat,
+  confirmStatusLabel,
   dismissBanner,
   dismissCommandNotice,
+  dismissConfirmCard,
   discardFailed,
   jumpToAnchor,
   loadOlderTimeline,
@@ -596,26 +598,41 @@ onMounted(() => {
         <div class="command-text">{{ notice.summary || '命令已受理' }}</div>
       </div>
 
-      <div v-if="chat.confirmCard" class="confirm-card">
+      <div v-if="chat.confirmCard" class="confirm-card" :data-status="chat.confirmCard.status || 'pending'">
         <div class="confirm-q">{{ chat.confirmCard.question || '需要你确认的高危操作' }}</div>
-        <div class="confirm-options">
-          <button
-            class="opt-btn reject"
-            type="button"
-            :disabled="chat.confirmBusy"
-            @click="respondConfirm(false)"
-          >
-            拒绝
-          </button>
-          <button
-            class="opt-btn accept"
-            type="button"
-            :disabled="chat.confirmBusy"
-            @click="respondConfirm(true)"
-          >
-            确认
-          </button>
-        </div>
+
+        <template v-if="chat.confirmCard.status">
+          <div class="confirm-settled">
+            <span class="confirm-status" :class="`is-${chat.confirmCard.status}`">
+              {{ confirmStatusLabel(chat.confirmCard.status) }}
+            </span>
+            <button class="confirm-close" type="button" @click="dismissConfirmCard">关闭</button>
+          </div>
+          <p class="confirm-result" role="status">{{ chat.confirmCard.message }}</p>
+        </template>
+
+        <template v-else>
+          <div class="confirm-options">
+            <button
+              class="opt-btn reject"
+              type="button"
+              :disabled="chat.confirmBusy"
+              @click="respondConfirm(false)"
+            >
+              {{ chat.confirmBusy ? '处理中…' : '拒绝' }}
+            </button>
+            <button
+              class="opt-btn accept"
+              type="button"
+              :disabled="chat.confirmBusy"
+              @click="respondConfirm(true)"
+            >
+              {{ chat.confirmBusy ? '处理中…' : '确认' }}
+            </button>
+          </div>
+          <p v-if="chat.confirmCard.pending" class="confirm-pending" role="status">已提交，等待服务端回执…</p>
+        </template>
+
         <p v-if="chat.confirmError" class="confirm-error">{{ chat.confirmError }}</p>
       </div>
     </main>

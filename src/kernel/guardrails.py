@@ -14,9 +14,12 @@
     动作的失败方向）；
   ② 事件缝 handle_event(interactive_action 事件)——按钮 value 携带
     proposal_id（确认）或 "reject:{proposal_id}"（拒绝），kernel._dispatch
-    在 interactive_action 分派前探缝；
+    在 interactive_action 分派前探缝；结构化变体 resolve_event 额外回
+    `confirmation{proposal_id,status,transition}`（适配层据此给用户终态回执，
+    含 unknown=提案不存在/服务已重启）；
 - 配对语义：确认按 proposal_id 配对——不匹配的 id 无效、重复确认幂等无效
   （status 已离 pending 即拒绝再执行）、超时（窗口耗尽）= 放弃不执行；
+  显式提交但配对不上的 id 视为已消费（不再折进对话环），由适配层回 unknown；
 - 配对确认 → 执行落账：场景注册表查执行器（同步/异步皆容忍），执行结果即
   落账面（如 promote_to_permanent = KB scope 迁移 permanent 的持久效果）。
   本模块零 T0 事件写入（规格无新事件类型，注册表零新增行——reports -9）；
@@ -276,32 +279,77 @@ class ConfirmFlow:
 
     # ------------------------------------------------------------- 事件缝
 
-    async def handle_event(self, event) -> bool:
-        """interactive_action 消费（事件缝）：按钮 value 携 proposal_id → 配对
-        确认（reject: 前缀 = 拒绝）。返回 True = 本事件是本流确认（已被消费，
-        调用方不再按普通交互进对话环）；False = 非确认事件（照旧走既有语义）。
-        非 confirmation 形态 / 未知 proposal_id → False（按钮归对话环）。
+    async def resolve_event(self, event) -> dict:
+        """interactive_action 消费的结构化结果（事件缝；展示面反馈用）。
 
-        value 定位容忍三种信封（同一语义的不同承载形态）：
-        {"payload": {"value": …}}（飞书卡片原始形态）、{"value": …}
-        （POST /chat interactive_action 归一后形态）、平铺
-        {"proposal_id": …, "accepted": …}（结构化载荷直给）。"""
+        返回 `{"consumed": bool, "confirmation": dict | None, "error": BaseException | None}`。
+        `confirmation` 只在本事件是「确认提交」时出现：
+        `{"proposal_id", "accepted", "status", "transition"}`；`status` ∈
+        executed/rejected/expired/failed/unknown，`transition=True` 表示本次调用
+        真实推进了状态机（观察缝已推终态帧），False = 无跃迁（重复确认/
+        未知提案——调用方若要回执须自行补发）。
+
+        「未知提案」判定只认显式 payload（dict 携 proposal_id）：显式提交但
+        id 配对不上 = consumed=True + status=unknown（不再折进对话环，避免把
+        失效确认误当用户发言）；普通字符串按钮/非确认形态仍返回 consumed=False。
+        执行失败不抛出（status=failed 已回填），异常对象放在 `error` 键。"""
         payload = getattr(event, "payload", None)
         if not isinstance(payload, dict):
-            return False
+            return {"consumed": False, "confirmation": None, "error": None}
         nested = payload.get("payload")
         button = nested if isinstance(nested, dict) else payload
         value = button.get("value")
         parsed = parse_confirmation_value(value)
+        explicit = isinstance(value, dict) and (
+            "proposal_id" in value or "proposal" in value
+        )
         if parsed is None and ("proposal_id" in payload or "proposal" in payload):
             parsed = parse_confirmation_value(payload)
+            explicit = True
         if parsed is None:
-            return False
+            return {"consumed": False, "confirmation": None, "error": None}
         pid, accepted = parsed
-        if pid not in self.proposals:
-            return False  # 非本流提案（普通按钮）——不拦截
-        await self.confirm(pid, accepted)
-        return True  # 本流确认（含幂等无效/超时/拒绝形态）——已消费，不进对话环
+        record = self.proposals.get(pid)
+        if record is None:
+            if not explicit:
+                return {"consumed": False, "confirmation": None, "error": None}
+            return {
+                "consumed": True,
+                "confirmation": {
+                    "proposal_id": pid,
+                    "accepted": accepted,
+                    "status": "unknown",
+                    "transition": False,
+                },
+                "error": None,
+            }
+        before = str(record.get("status") or "")
+        error = None
+        try:
+            await self.confirm(pid, accepted)
+        except Exception as exc:  # noqa: BLE001 — 失败终态已回填；取消类异常照常上抛
+            error = exc
+        status = str(record.get("status") or "")
+        return {
+            "consumed": True,
+            "confirmation": {
+                "proposal_id": pid,
+                "accepted": accepted,
+                "status": status,
+                "transition": status != before,
+            },
+            "error": error,
+        }
+
+    async def handle_event(self, event) -> bool:
+        """interactive_action 消费（布尔事件缝，保持既有调用面）。
+
+        内部走 `resolve_event`；执行失败仍原样上抛（「人要看见」语义不变）。"""
+        outcome = await self.resolve_event(event)
+        error = outcome.get("error")
+        if error is not None:
+            raise error
+        return bool(outcome.get("consumed"))
 
     # ------------------------------------------------------------- 观察缝
 

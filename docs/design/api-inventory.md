@@ -39,6 +39,11 @@
 | WS | `/stream/{session_id}` | `stream` |
 | WS | `/stream/{session_id}/audio` | `stream_audio` |
 
+两条 WS 的帧类型、必填字段、顺序、重连、错误与关闭码见
+`docs/design/ws-protocol.md`（代码常量唯一源 `src/adapters/web/ws_contract.py`）。
+下行不含 `tool_call`；确认终态经 `confirm_result` 帧 + `POST /chat` 响应体的
+`confirm` 键双通道回执。
+
 ## `routers/history.py` —— 历史时间线
 
 依赖注入面：`storage`（事件流读面）、`spool_append`（降级保全）。

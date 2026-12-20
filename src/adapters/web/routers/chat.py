@@ -20,6 +20,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from src.adapters.web import _CLIENT_MESSAGE_ID_RE, _uplink, new_session_id
+from src.adapters.web import ws_contract
 from src.adapters.web.errors import error_response
 
 
@@ -80,18 +81,21 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             # 消息前声明，之后同 id 不再重复
             await web._declare_session_started(str(session_id))
         if isinstance(action, dict) and action:
-            _, consumed = await web._ingest_interactive_action(
+            _, consumed, confirm = await web._ingest_interactive_action(
                 str(session_id), action)
-            return JSONResponse(
-                {
-                    "session_id": str(session_id),
-                    "status": "accepted",
-                    # 是否命中已知提案（False = 未配对的普通交互，已按既有
-                    # 语义入信箱；True = 确认流已消费，不进对话环）
-                    "consumed": consumed,
-                },
-                status_code=202,
-            )
+            body: dict = {
+                "session_id": str(session_id),
+                "status": "accepted",
+                # 是否命中已知提案（False = 未配对的普通交互，已按既有
+                # 语义入信箱；True = 确认流已消费，不进对话环）
+                "consumed": consumed,
+            }
+            if confirm is not None:
+                # 确认终态回执（与 WS confirm_result 帧同源）：
+                # executed/rejected/expired/failed/unknown。客户端以本键兜底
+                # 更新确认卡，不依赖 WS 是否恰好在线的时序。
+                body["confirm"] = confirm
+            return JSONResponse(body, status_code=202)
         if text.startswith("/") and await web._run_slash_command(
                 str(session_id), text):
             return JSONResponse(
@@ -250,7 +254,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def stream(ws: WebSocket, session_id: str) -> None:
         """WS /stream/{sid}：accept 即注册（连接注册不推迟到首客户端帧），
         逐 delta 帧推送；断连即注销（曾连接后不缓冲不重放）。：注册与首连前
-        缓冲回放在帧锁内一步完成（回放帧严格先于此后的实时帧）。"""
+        缓冲回放在帧锁内一步完成（回放帧严格先于此后的实时帧）。
+
+        上行帧契约（docs/design/ws-protocol.md）：只认 JSON 文本帧
+        interrupt / capture_result / capture_error；未知 type、非 JSON 文本
+        一律忽略且保持连接（前向兼容）；二进制帧不接受 → 1003 关闭。"""
         if not await web._check_ws_token(ws):
             return   #  认证拒绝：4401 已发（deny-before-accept），零注册零 accept
         await ws.accept()
@@ -260,7 +268,17 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         logger.bind(session_id=session_id).info("web WS 连接建立")
         try:
             while True:
-                text = await ws.receive_text()
+                message = await ws.receive()
+                if message.get("type") == "websocket.disconnect":
+                    break
+                text = message.get("text")
+                if text is None:
+                    # 下行只承载 JSON 文本帧：二进制/畸形消息 = 协议违规
+                    logger.bind(session_id=session_id).warning(
+                        "web WS 下行收到非文本帧，按 1003 关闭")
+                    await ws.close(code=ws_contract.WS_CLOSE_UNSUPPORTED,
+                                   reason="下行只接受 JSON 文本帧")
+                    break
                 # 下行 interrupt（UI 打断入口）与上行同语义；其余客户端帧
                 # 仍只承载 capture_result/capture_error 回帧
                 if not await web._handle_downlink_text(session_id, text):

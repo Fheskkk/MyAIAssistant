@@ -47,8 +47,22 @@ import { newClientMessageId } from '../core/ids'
 import { settings, updateSettings } from './settings'
 import { chatSendBlocked, noteChatModelMissing, refreshSetupStatus, resetSetup } from './setup'
 import { loadBrand } from './brand'
-import { StreamConnection } from '../ws/stream'
-import type { StreamStatus } from '../ws/stream'
+import { StreamConnection, isConfirmStatus } from '../ws/stream'
+import type { ConfirmStatus, StreamCloseInfo, StreamStatus } from '../ws/stream'
+
+export interface ConfirmCardState {
+  id: string
+  /** 提交确认时原样带回（契约 §3.1）。 */
+  proposalId: string
+  scene: string
+  question: string
+  options: string[]
+  /** 终态；null = 仍待用户操作或等待服务端回执。 */
+  status: ConfirmStatus | null
+  message: string
+  /** POST 已发出、还没拿到回执（同一时刻只允许一次提交）。 */
+  pending: boolean
+}
 
 export interface ChatState {
   booted: boolean
@@ -72,9 +86,11 @@ export interface ChatState {
   banner: string
   running: boolean
   runTurnRef: string
-  confirmCard: { id: string; question: string; options: string[] } | null
+  confirmCard: ConfirmCardState | null
   confirmBusy: boolean
   confirmError: string
+  /** 本轮 emotion 帧（末位内容帧）；本轮只留存，形象渲染后续接入。 */
+  lastEmotion: string
   /** 斜杠命令结果（服务端 command 帧，命令本身不落 message）。 */
   commandNotices: CommandNotice[]
   outbox: OutboxEntry[]
@@ -113,6 +129,7 @@ export const chat = reactive<ChatState>({
   confirmCard: null,
   confirmBusy: false,
   confirmError: '',
+  lastEmotion: '',
   commandNotices: [],
   outbox: [],
   compatBlock: null,
@@ -150,6 +167,8 @@ function outboxStorageKey(): string {
 
 let connection: StreamConnection | null = null
 let lastStreamStatus: StreamStatus = 'closed'
+/** 最近一条关闭码提示；连上后只清自己写的那条，不误清其他横幅。 */
+let closeNotice = ''
 const refreshInFlightBySession = new Map<string, Promise<void>>()
 let lastRefreshAt = 0
 let flushInFlight = false
@@ -222,6 +241,8 @@ export async function reloadAll(): Promise<void> {
   chat.confirmCard = null
   chat.confirmBusy = false
   chat.confirmError = ''
+  chat.lastEmotion = ''
+  closeNotice = ''
   chat.commandNotices = []
   chat.compatBlock = null
   chat.imageUploading = false
@@ -807,6 +828,10 @@ function connectStream(): void {
       lastStreamStatus = status
       chat.status = status
       if (status === 'open') {
+        if (closeNotice && chat.banner === closeNotice) {
+          chat.banner = ''
+          closeNotice = ''
+        }
         void flushOutbox()
         // 重连后补拉模型配置状态：服务端在断线期间配置好也能立即收起提示
         void refreshSetupStatus()
@@ -837,7 +862,23 @@ function connectStream(): void {
     onConfirmRequest: (event) => {
       chat.confirmError = ''
       chat.confirmBusy = false
-      chat.confirmCard = { id: event.id, question: event.question, options: event.options }
+      chat.confirmCard = {
+        id: event.id,
+        proposalId: event.proposalId,
+        scene: event.scene,
+        question: event.question,
+        options: event.options,
+        status: null,
+        message: '',
+        pending: false,
+      }
+    },
+    onConfirmResult: (event) => {
+      applyConfirmResult(event.proposalId, event.status, event.message)
+    },
+    onEmotion: (event) => {
+      // 本轮不做形象渲染：只留存标签，收尾后供形象页/后续版本使用。
+      chat.lastEmotion = event.label
     },
     onCommand: (event) => {
       commandNoticeSeq += 1
@@ -863,6 +904,13 @@ function connectStream(): void {
       chat.authError = true
       chat.banner = '访问令牌被服务端拒绝（4401），请在设置中更新令牌'
       chat.status = 'closed'
+    },
+    onClosed: (info: StreamCloseInfo) => {
+      closeNotice = info.message
+      chat.banner = info.willRetry
+        ? info.message
+        : `${info.message}；请稍后重试，或检查服务端版本与配置`
+      if (!info.willRetry) chat.status = 'closed'
     },
   })
   connection.connect()
@@ -915,27 +963,88 @@ export function dismissConfirmCard(): void {
   chat.confirmError = ''
 }
 
+/** 终态文案（服务端 message 缺失时的兜底；正常以服务端中文为准）。 */
+export function confirmStatusMessage(status: ConfirmStatus): string {
+  switch (status) {
+    case 'executed': return '已确认并执行。'
+    case 'rejected': return '已拒绝，未执行任何改动。'
+    case 'expired': return '确认已超时，未执行任何改动。'
+    case 'failed': return '已确认，但执行失败。'
+    case 'unknown': return '这条确认已失效或无法配对，未执行任何改动。'
+  }
+}
+
+export function confirmStatusLabel(status: ConfirmStatus): string {
+  switch (status) {
+    case 'executed': return '已完成'
+    case 'rejected': return '已拒绝'
+    case 'expired': return '已失效'
+    case 'failed': return '执行失败'
+    case 'unknown': return '无法确认'
+  }
+}
+
+/**
+ * 把终态写到匹配的确认卡（按 proposal_id，回退 id）。
+ * 幂等：同一状态重复到达只更新一次；后到的不同终态覆盖先到（契约 §7）。
+ * 匹配不上（旧卡已关闭/换了一条提案）静默忽略，不弹提示。
+ */
+function applyConfirmResult(proposalId: string, status: ConfirmStatus, message: string): void {
+  const card = chat.confirmCard
+  if (!card) return
+  if (card.proposalId !== proposalId && card.id !== proposalId) return
+  const text = message || confirmStatusMessage(status)
+  if (card.status === status && card.message === text) return
+  chat.confirmCard = { ...card, status, message: text, pending: false }
+  chat.confirmBusy = false
+  chat.confirmError = ''
+}
+
 /**
  * 高危操作确认：经 POST /chat 的 interactive_action 回传（与文字消息同一端点）。
- * 失败保留确认卡并在卡内提示，用户可重试。
+ * 契约要求以服务端回执为准，不因 POST 成功就收起卡片：
+ * - 响应体带 `confirm`（WS 断线兜底）→ 按终态显示结果；
+ * - 响应体没有 `confirm`（旧服务端/非确认形态）→ 卡片保持待回执，等 WS
+ *   confirm_result；用户可再次提交（服务端幂等，返回原终态）。
+ * 请求失败保留卡片与卡内提示，用户可重试。
  */
 export async function respondConfirm(accepted: boolean): Promise<void> {
   const card = chat.confirmCard
   if (!card || chat.confirmBusy) return
+  // 已有终态：按钮已隐藏，这里再兜一层，避免重复提交。
+  if (card.status) return
   if (!chat.currentSid) {
     chat.confirmError = '会话尚未建立，暂时无法发送确认'
     return
   }
   chat.confirmBusy = true
   chat.confirmError = ''
+  chat.confirmCard = { ...card, pending: true, message: '' }
   try {
-    await postInteractiveAction(chat.currentSid, card.id, accepted)
-    chat.confirmCard = null
+    const result = await postInteractiveAction(chat.currentSid, card.proposalId || card.id, accepted)
+    const receipt = result?.confirm
+    const status = receipt && isConfirmStatus(receipt.status) ? receipt.status : null
+    if (status) {
+      const proposalId = typeof receipt?.proposal_id === 'string' && receipt.proposal_id
+        ? receipt.proposal_id
+        : card.proposalId
+      applyConfirmResult(proposalId, status, typeof receipt?.message === 'string' ? receipt.message : '')
+      scheduleRefresh(250)
+      return
+    }
+    // 没有可识别回执：保持待确认态，等 WS；给用户明确说明而不是假装成功。
+    const current = chat.confirmCard
+    if (current && !current.status) {
+      chat.confirmCard = { ...current, pending: false }
+      chat.confirmError = '已提交，等待服务端回执；若长时间没有结果，可再次提交（服务端幂等）'
+    }
     scheduleRefresh(250)
   } catch (error) {
     chat.confirmError = error instanceof Error
       ? `确认发送失败：${error.message}`
       : '确认发送失败，请稍后再试'
+    const current = chat.confirmCard
+    if (current && !current.status) chat.confirmCard = { ...current, pending: false }
     handleApiError(error)
   } finally {
     chat.confirmBusy = false

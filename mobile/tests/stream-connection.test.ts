@@ -166,6 +166,99 @@ describe('StreamConnection', () => {
     expect(ctx.statuses[ctx.statuses.length - 1]).toBe('open')
   })
 
+  it('confirm_result 只派发一次，畸形与未知帧不断流', () => {
+    const sockets: FakeSocket[] = []
+    const results: unknown[] = []
+    const deltas: string[] = []
+    let dones = 0
+    const connection = new StreamConnection('ws://example.test/stream/s1', {
+      onConfirmResult: (event) => results.push(event),
+      onDelta: (delta) => deltas.push(delta),
+      onDone: () => {
+        dones += 1
+      },
+    }, {
+      wsFactory: () => {
+        const socket = new FakeSocket()
+        sockets.push(socket)
+        return socket as unknown as WebSocket
+      },
+    })
+    connection.connect()
+    sockets[0].open()
+
+    sockets[0].message(JSON.stringify({
+      type: 'confirm_result', proposal_id: 'prop_1', status: 'executed', message: '已确认并执行。',
+    }))
+    // 未知 status / 未知 type / 非 JSON：忽略该帧，连接与后续帧照常
+    sockets[0].message(JSON.stringify({ type: 'confirm_result', proposal_id: 'prop_1', status: 'applied' }))
+    sockets[0].message(JSON.stringify({ type: 'future_frame', foo: 1 }))
+    sockets[0].message('{"broken"')
+    sockets[0].message(JSON.stringify({ type: 'chunk', session_id: 'ses_1', delta: '你' }))
+    sockets[0].message(JSON.stringify({ type: 'done' }))
+
+    expect(results).toEqual([
+      { id: 'prop_1', proposalId: 'prop_1', status: 'executed', message: '已确认并执行。' },
+    ])
+    expect(deltas).toEqual(['你'])
+    expect(dones).toBe(1)
+    expect(connection.status).toBe('open')
+  })
+
+  it('1003/1008/1009 关闭：给出中文原因且不再自动重连', () => {
+    for (const code of [1003, 1008, 1009]) {
+      const ctx = setup()
+      const closed: Array<{ code: number; message: string; willRetry: boolean }> = []
+      const connection = new StreamConnection('ws://example.test/stream/s1', {
+        onClosed: (info) => closed.push(info),
+      }, {
+        wsFactory: () => {
+          const socket = new FakeSocket()
+          ctx.sockets.push(socket)
+          return socket as unknown as WebSocket
+        },
+        setTimer: ctx.timers.setTimer,
+        clearTimer: ctx.timers.clearTimer,
+        random: () => 0,
+      })
+      connection.connect()
+      ctx.sockets[0].open()
+      ctx.sockets[0].close(code)
+
+      expect(closed).toHaveLength(1)
+      expect(closed[0]).toMatchObject({ code, willRetry: false })
+      expect(closed[0].message).toContain(String(code))
+      expect(ctx.timers.size()).toBe(0)
+      expect(connection.status).toBe('closed')
+    }
+  })
+
+  it('1013 暂不可用：提示原因但照常退避重连', () => {
+    const ctx = setup()
+    const closed: Array<{ message: string; willRetry: boolean }> = []
+    const connection = new StreamConnection('ws://example.test/stream/s1', {
+      onClosed: (info) => closed.push(info),
+    }, {
+      wsFactory: () => {
+        const socket = new FakeSocket()
+        ctx.sockets.push(socket)
+        return socket as unknown as WebSocket
+      },
+      setTimer: ctx.timers.setTimer,
+      clearTimer: ctx.timers.clearTimer,
+      random: () => 0,
+    })
+    connection.connect()
+    ctx.sockets[0].open()
+    ctx.sockets[0].close(1013)
+
+    expect(closed).toEqual([
+      { code: 1013, message: expect.stringContaining('1013'), willRetry: true },
+    ])
+    expect(ctx.timers.size()).toBe(1)
+    expect(connection.status).toBe('reconnecting')
+  })
+
   it('4401 认证失败不重连并回调 onAuthFailed', () => {
     const ctx = setup()
     ctx.connection.connect()

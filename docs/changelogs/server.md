@@ -2,6 +2,16 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（WS 实时消息契约统一）：新增 `docs/design/ws-protocol.md` 作为两条 WS（`/stream/{sid}`、`/stream/{sid}/audio`）的唯一帧契约——16 个下行数据帧 + 壳控制帧 `capture_request`、上行控制帧、字段/必填/示例、发射顺序（`chunk* → audio* → [tool_result] → [citations] → [emotion] → done → run_state`）、去重键、断线重连（首连前有界缓冲、曾连过不重放）、错误与关闭码、未知帧处理。新增 `src/adapters/web/ws_contract.py`：帧类型/必填字段/确认终态/关闭码常量与 `frame_spec_errors` 出站帧校验，适配器与 `_asr_uplink` 全部改为从它引用。
+  * 确认回执修完整：`confirm_result` 增加 `status=unknown`（提案不存在/服务重启后提交）与「无跃迁提交补发回执」（重复确认返回原终态）；`POST /chat` 的 `interactive_action` 响应体新增 `confirm: {proposal_id,status,message}`（与 WS 帧同源），WS 恰好断线时点确认也能看到结果；执行器抛错不再返回 500，改回 202 + `confirm.status=failed`。
+  * 失效确认不再折进对话环：显式 `proposal_id` 配对不上时按「已消费、未执行」处理（此前 `consumed=false` 会入信箱让模型当作普通交互回答）；普通按钮 value 不受影响。
+  * `tool_call` 明确不是契约帧（服务端从不发）；下行收到二进制帧由「未捕获异常断连」改为 `close(1003)`；未知/畸形下行文本帧继续忽略且保持连接。
+  * 测试：`tests/unit/test_ws_contract_frames.py`（黄金帧列表/必填字段/非法状态/`tool_call` 判违规）与 `tests/integration/test_ws_frame_protocol.py`（流式、工具资产、引用+表情顺序、确认成功/拒绝/超时/失败/重复/未知、首连回放与重连不回放、未知与畸形帧、上行 1003）。
+* 契约文档：`docs/design/ws-protocol.md`（新增，含两端改造清单）、`docs/design/api-inventory.md`（WS 行指向契约）、`docs/design/api-contract-audit.md`（P1-4 落地状态）。
+* 是否不兼容：**客户端可感知但无需迁移**。① `POST /chat` 的 `interactive_action` 响应新增 `confirm` 键（增量）；② 失效提案提交从「入对话环」改为「消费并回 unknown」，依赖旧行为（期望 AI 对失效确认作答）的客户端会看到行为变化；③ `confirm_result.status` 新增取值 `unknown`，客户端未知帧规则须忽略而非收尾；④ 下行二进制帧由异常断连改为 1003。数据库零迁移，事件流与既有成功响应不变。
+* 用户操作：无需操作。三端同版本升级即可：桌面端与安卓端已按 `ws-protocol.md` §9 完成改造（删 `tool_call` 死解析、接 `confirm_result` 五终态、确认卡按 HTTP 响应 `confirm` 收口），确认结果由服务端回执决定，不再乐观置「已确认」。
+* 未验证项：`cargo`、Gradle（`assembleDebug`）、真机与真实 PG 未跑；`tests/unit/test_tools_registry_access_gate.py::test_a_symlink_loop…` 在基线与本轮均因本机文件系统 symlink-loop 行为失败（与本变更无关）。
+
 * 变更内容（统一 HTTP 错误契约，第一批）：新增 `src/adapters/web/errors.py` 作为服务端错误码与错误响应的唯一装配点。全部 HTTP 错误（参数校验、鉴权失败、业务错误、未捕获异常、SPA/健康探针 404）统一为 `{"error": "<稳定错误码>", "detail": "<给用户看的中文提示>"}`：`error` 恒为可枚举 ASCII 码（`ERROR_SPECS`，当前 121 个），`detail` 恒为一句中文；个别端点保留附加键（`field`/`reason`/`current_revision`/`roles`/`error_kind` 等）。旧端点原先放在 `error` 里的中文自由文本全部迁到 `detail`，`error` 改为稳定码；客户端已认识的码（`unauthorized`/`token_not_configured`/`model_not_configured`/`provider_admin_disabled`/`speech_admin_disabled` 等）原样保留。FastAPI 默认体不再外泄：422 变为 `validation_error` + 中文字段提示，404/405 变为 `not_found`/`method_not_allowed`，未捕获异常由全局 handler 记堆栈后回 500 `internal_error`（不再 text/plain）；`scripts/web_proxy.py` 的上游不可达 502 也补 `detail`。`POST /chat` 的 `model_not_configured` 保留 `code` 兼容别名与 `reason`/`setup_status`；结构化入库失败保留 `error_kind` 一个周期。
 * 变更内容（静态接口说明书）：新增 `src/adapters/web/openapi_contract.py` 补全 OpenAPI 元信息——标题、版本、说明、中文域标签、`bearerAuth`（HTTP Bearer）安全方案，并给每个 operation 声明 401/500（有请求体补 422、有路径参数补 404）统一 `ErrorResponse` 引用；`ErrorResponse.error` 的 enum 即错误码注册表。新增 `scripts/generate_openapi.py` 生成受版本控制的 `docs/api/openapi.json` 与中文 `docs/api/server-api.md`（按域接口表 + 错误码表），`--check` 做「代码 ↔ 文档」一致性闸；CI backend job 已加入该步。运行时 `/docs`、`/redoc`、`/openapi.json` 仍出厂关闭（`ASSISTANT_WEB_DOCS=1` 才打开）。
 * 契约文档：`docs/design/api-contract-audit.md`（P1-1/P1-2 落地状态、证据与未做项）、`docs/api/openapi.json`、`docs/api/server-api.md`。

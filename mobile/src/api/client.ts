@@ -330,12 +330,22 @@ export async function getHistoryRaw(sessionId: string): Promise<unknown> {
   return { messages: messages.slice().reverse() }
 }
 
+export interface ChatConfirmReceipt {
+  /** 与 WS confirm_result 的 proposal_id 同源；缺失时不改卡片。 */
+  proposal_id?: string
+  /** executed/rejected/expired/failed/unknown；未知取值按「无回执」处理。 */
+  status?: string
+  message?: string
+}
+
 export interface ChatSubmitResult {
   session_id?: string
   status?: string
   turn_ref?: string
   duplicate?: boolean
   degraded?: boolean
+  /** 仅 interactive_action 确认提交携带：WS 断线时的终态兜底（契约 §2.5）。 */
+  confirm?: ChatConfirmReceipt
 }
 
 /** 发送消息：POST /chat（先落盘后 202；client_message_id 幂等键）。 */

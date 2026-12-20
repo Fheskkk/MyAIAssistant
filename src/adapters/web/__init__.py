@@ -318,6 +318,7 @@ from yaml import safe_load as _yaml_safe_load
 from src.adapters.web import _asr_uplink as _uplink
 from src.adapters.web import _capture
 from src.adapters.web import monitor as _monitor
+from src.adapters.web import ws_contract
 from src.adapters.web._speech_queue import SpeechTurnQueue
 from src.common import paths as _common_paths
 from src.common.library import DEFAULT_LIBRARY_ID, valid_library_id
@@ -352,7 +353,7 @@ def _local_models_overlay() -> Path:
 # ⑤token 脱敏——值不进任何日志/响应体/错误详情，比对用常量时间比较。
 # 4401 = 应用自定义拒绝码（4000–4999 段，与既有 1008/1013 运行时关闭码不撞）。
 _API_TOKEN_ENV_VAR = "ASSISTANT_API_TOKEN"
-_WS_CLOSE_UNAUTHORIZED = 4401
+_WS_CLOSE_UNAUTHORIZED = ws_contract.WS_CLOSE_UNAUTHORIZED
 # loopback 字面量白名单（：IPv6 形态 "::1"；判定只在 token 未配置时参与——
 # 已配置态不看 host、只看 token）
 _LOOPBACK_HOSTS = ("127.0.0.1", "::1")
@@ -531,49 +532,28 @@ def _is_api_like_path(path: str) -> bool:
             return True
     return False
 
-# WS 断连帧（不缓冲不重放语义：连接注销即丢，无重放队列）
-_FRAME_KIND_CHUNK = "chunk"
-_FRAME_KIND_AUDIO = "audio"
-# emotion 帧：{"type":"emotion","session_id","label"}
-# ——末位内容帧（chunk* → [audio] → emotion → done → close；done 是收尾标记，
-# emotion 是末位内容帧）。
-_FRAME_KIND_EMOTION = "emotion"
-# done 帧：{"type":"done"}——投递收尾标记，每条 assistant
-# 回复收尾恰一帧（emotion 之后、close 之前）；emotion 缺席仍发。前端据此
-# 复位 streaming（光标收起）。
-_FRAME_KIND_DONE = "done"
-# 指令结果帧：{"type":"command","session_id","name","result_summary","args"}
-# ——`/ingest-status` 的用户可读回显 + 结构化 status 快照；
-# 命令本身不落 message。
-_FRAME_KIND_COMMAND = "command"
-# 引用帧：{"type":"citations","session_id","citations":[CitationDTO...]}
-# ——本轮知识引用的展示面载体，帧与回答正文分离；
-# 空引用（零知识命中）不发帧（前端零引用条）；前端 ws/stream 显式认帧。
-_FRAME_KIND_CITATIONS = "citations"
-# 流式音频帧：audio_chunk header + 紧随二进制帧配对；
-# audio_done = 该句权威结束；user_activity =  打断确认（上行 interrupt 命中时发）
-_FRAME_KIND_AUDIO_CHUNK = "audio_chunk"
-_FRAME_KIND_AUDIO_DONE = "audio_done"
-_FRAME_KIND_USER_ACTIVITY = "user_activity"
-# 上行识别中间结果帧：{"type":"asr_partial","session_id","text"}
-# ——只经下行 WS 推送，非收尾元数据帧；final 不发帧（落事件后走既有 chunk 流）
-_FRAME_KIND_ASR_PARTIAL = "asr_partial"
-# 上行 final 用户消息投影：{"type":"user_message","session_id","event_id","ts",
-# "content","assets","channel"}——实时语音落账后推给该会话下行（主窗与 overlay
-# 共 sid 时的上屏面）；不落事件、不参与投递检查点。整段 /audio 路径不发本帧。
-_FRAME_KIND_USER_MESSAGE = "user_message"
-# 上行回合丢弃通知：{"type":"asr_discarded","session_id"}——自动收尾（VAD/60s）
-# 且转写为空时发送，UI 据此立即重新收音；不写日志、不产消息。
-_FRAME_KIND_ASR_DISCARDED = "asr_discarded"
-# 确认请求帧：{"type":"confirm_request","session_id","id","question","options",
-# "proposal_id","scene"}——高危动作提案登记时推给发起会话（桌面端确认卡
-# 既有解析面：id/question/options 三键；proposal_id 与 scene 是增量键）。
-_FRAME_KIND_CONFIRM_REQUEST = "confirm_request"
-# 确认终态帧：{"type":"confirm_result","session_id","id","proposal_id","status",
-# "message"}——status ∈ executed/rejected/expired/failed（增量帧，未知帧的客户端忽略）。
-_FRAME_KIND_CONFIRM_RESULT = "confirm_result"
+# WS 实时消息契约（唯一事实源 = ws_contract.py；字段/顺序/重连/错误语义见
+# docs/design/ws-protocol.md）。本文件只留短别名，禁止另写帧类型字面量。
+# 不缓冲不重放：连接注销即丢，无重放队列。
+_FRAME_KIND_CHUNK = ws_contract.FRAME_CHUNK
+_FRAME_KIND_AUDIO = ws_contract.FRAME_AUDIO
+# 发射序：chunk* → [audio] → citations → emotion → done → close（emotion 是末位内容帧）
+_FRAME_KIND_EMOTION = ws_contract.FRAME_EMOTION
+_FRAME_KIND_DONE = ws_contract.FRAME_DONE
+_FRAME_KIND_COMMAND = ws_contract.FRAME_COMMAND
+_FRAME_KIND_CITATIONS = ws_contract.FRAME_CITATIONS
+_FRAME_KIND_AUDIO_CHUNK = ws_contract.FRAME_AUDIO_CHUNK
+_FRAME_KIND_AUDIO_DONE = ws_contract.FRAME_AUDIO_DONE
+_FRAME_KIND_USER_ACTIVITY = ws_contract.FRAME_USER_ACTIVITY
+_FRAME_KIND_ASR_PARTIAL = ws_contract.FRAME_ASR_PARTIAL
+_FRAME_KIND_USER_MESSAGE = ws_contract.FRAME_USER_MESSAGE
+_FRAME_KIND_ASR_DISCARDED = ws_contract.FRAME_ASR_DISCARDED
+_FRAME_KIND_CONFIRM_REQUEST = ws_contract.FRAME_CONFIRM_REQUEST
+_FRAME_KIND_CONFIRM_RESULT = ws_contract.FRAME_CONFIRM_RESULT
+_FRAME_KIND_TOOL_RESULT = ws_contract.FRAME_TOOL_RESULT
+_FRAME_KIND_RUN_STATE = ws_contract.FRAME_RUN_STATE
 # 确认卡选项字面（桌面端确认卡按「确认」主按钮高亮；取消缺省自动补）
-_CONFIRM_OPTIONS = ("确认", "取消")
+_CONFIRM_OPTIONS = ws_contract.CONFIRM_REQUEST_OPTIONS
 _AUDIO_CHUNK_ENCODING = "pcm16"
 _AUDIO_CHUNK_CHANNELS = 1
 _AUDIO_FRAME_MAX_BYTES = 256 * 1024      # 单帧二进制上限（超限分片，seq 不变）
@@ -658,12 +638,6 @@ _AUDIO_CONTENT_TYPES = {
 }
 # 图片五键与原生 content-part data URI 同源（storage/assets 单一事实源）
 _IMAGE_CONTENT_TYPES = image_media_types()
-# tool_result 资产帧：{"type":"tool_result","session_id","call_id",
-# "tool_name","assets"}——轮末投递工具生成的资产引用（前端 tool-call 卡渲染图片）
-_FRAME_KIND_TOOL_RESULT = "tool_result"
-# 运行终态帧：{"type":"run_state","session_id","turn_ref","state"}——
-# 仅在 turn_execution 终态持久化后发送（取消被接受 ≠ 已停止；前端以此为准）。
-_FRAME_KIND_RUN_STATE = "run_state"
 
 
 def asset_content_type(data: bytes, ext: str) -> str:
@@ -2083,17 +2057,21 @@ class WebAdapter:
             inner = {**inner, "value": normalized}
         return inner
 
-    async def _ingest_interactive_action(self, session_id: str,
-                                         action: dict) -> tuple[object, bool]:
+    async def _ingest_interactive_action(
+            self, session_id: str, action: dict) -> tuple[object, bool, dict | None]:
         """落 interactive_action 事件并进入真实 ConfirmFlow（配对确认）。
 
         - T0 审计行必落（action_id 非空；payload 原样 + value.accepted 归一）；
-        - 确认流（注入）在场 → `handle_event` 按
-          proposal_id 配对消费（拒绝/超时/未知 id 零执行；重复确认幂等；
-          终态经确认流观察缝推 confirm_result 帧）；
+        - 确认流（注入）在场 → 结构化事件缝 `resolve_event` 按 proposal_id
+          配对消费（拒绝/超时/未知 id 零执行；重复确认幂等）；真实跃迁的终态
+          经观察缝推 confirm_result 帧；无跃迁的提交（未知提案/重复确认）由
+          本方法补发回执帧，并把终态写进 HTTP 响应体；
         - 未被确认流消费 → 照既有语义入信箱（kernel 普通交互路径）。
 
-        返回 (事件, 是否被确认流消费)。客户端回传形态：
+        返回 (事件, 是否被确认流消费, 确认回执|None)。回执形态
+        `{"proposal_id", "status", "message"}`，status ∈
+        executed/rejected/expired/failed/unknown（见 ws_contract）。
+        客户端回传形态：
         {"interactive_action": {"action_id"?: str,
          "payload": {"value": {"proposal_id": "prop_…", "accepted": bool}}}}
         ——value 亦容忍 "prop_…"（确认）/ "reject:prop_…"（拒绝）字符串。"""
@@ -2107,15 +2085,37 @@ class WebAdapter:
         await self._append_fact(event)
         flow = self._confirm_flow
         consumed = False
+        confirmation = None
+        resolve = getattr(flow, "resolve_event", None)
         handle = getattr(flow, "handle_event", None)
-        if callable(handle):
+        if callable(resolve):
+            outcome = resolve(event)
+            if inspect.isawaitable(outcome) and not isinstance(outcome, str):
+                outcome = await outcome
+            if isinstance(outcome, dict):
+                consumed = bool(outcome.get("consumed"))
+                raw = outcome.get("confirmation")
+                if consumed and isinstance(raw, dict):
+                    confirmation = raw
+        elif callable(handle):
+            # 旧确认流（无结构化事件缝）：只拿布尔消费结果，零终态回显。
             result = handle(event)
             if inspect.isawaitable(result) and not isinstance(result, str):
                 result = await result
             consumed = bool(result)
         if not consumed:
             self._queue.put_nowait(event)
-        return event, consumed
+        if confirmation is not None:
+            status = str(confirmation.get("status") or "")
+            proposal_id = str(confirmation.get("proposal_id") or "")
+            if not confirmation.get("transition") and proposal_id:
+                await self._emit_confirm_result(session_id, proposal_id, status)
+            confirmation = {
+                "proposal_id": proposal_id,
+                "status": status,
+                "message": ws_contract.confirm_result_message(status),
+            }
+        return event, consumed, confirmation
 
     def _status_snapshot(self):
         """`IngestScheduler.status()` 只读快照（None = 指令面缺席/不可读）。"""
@@ -2944,14 +2944,40 @@ class WebAdapter:
                 return f"取消目标「{title}」属于高危操作{suffix}，确认后才会生效。"
         return "这个操作需要你确认后才会执行，确认前不会有任何改动。"
 
+    @staticmethod
+    def _confirm_request_frame(sid: str, proposal_id: str, scene: str,
+                               question: str) -> str:
+        """confirm_request 帧（字段以 ws_contract 为准）。"""
+        return json.dumps(
+            {"type": _FRAME_KIND_CONFIRM_REQUEST, "session_id": sid,
+             "id": proposal_id, "proposal_id": proposal_id, "scene": scene,
+             "question": question,
+             "options": list(_CONFIRM_OPTIONS)},
+            ensure_ascii=False,
+        )
+
+    @staticmethod
+    def _confirm_result_frame(sid: str, proposal_id: str, status: str) -> str:
+        """confirm_result 帧（终态回执；message 与 HTTP 回执同源）。"""
+        return json.dumps(
+            {"type": _FRAME_KIND_CONFIRM_RESULT, "session_id": sid,
+             "id": proposal_id, "proposal_id": proposal_id,
+             "status": status,
+             "message": ws_contract.confirm_result_message(status)},
+            ensure_ascii=False,
+        )
+
     async def notify_confirm_flow(self, event: dict) -> None:
         """确认流观察回调（装配缝 set_observer 注入）：把提案登记/终态转成 WS 帧。
 
-        proposed → confirm_request（桌面端确认卡数据源：id/question/options），
-        resolved → confirm_result（终态回执，增量帧）。只推给提案携带的会话；
+        proposed → confirm_request（确认卡数据源：id/question/options），
+        resolved → confirm_result（终态回执）。只推给提案携带的会话；
         无会话锚点（如 MCP 闸占位提案）= 零帧零日志噪声。推帧走文本帧同一把
         帧锁（不插队）：从未注册过的会话沿用首连前有界缓冲（超窗即丢），
-        其余零连接即丢（与 asr_partial 同口径，不落档）；发送失败只注销连接。"""
+        其余零连接即丢（与 asr_partial 同口径，不落档）；发送失败只注销连接。
+
+        终态帧尽力投递：WS 不在线时由 POST /chat 的响应体 `confirm` 兜底
+        （客户端点确认的同一个请求一定拿得到终态）。"""
         data = event if isinstance(event, dict) else {}
         sid = data.get("session_id")
         sid = str(sid) if isinstance(sid, str) and sid.strip() else None
@@ -2962,25 +2988,11 @@ class WebAdapter:
         resolved = str(data.get("event") or "") == "resolved"
         if resolved:
             status = str(data.get("status") or "")
-            message = {
-                "executed": "已确认并执行。",
-                "rejected": "已拒绝，未执行任何改动。",
-                "expired": "确认已超时，未执行任何改动。",
-                "failed": "已确认但执行失败。",
-            }.get(status, "确认已结束。")
-            frame = json.dumps(
-                {"type": _FRAME_KIND_CONFIRM_RESULT, "session_id": sid,
-                 "id": proposal_id, "proposal_id": proposal_id,
-                 "status": status, "message": message},
-                ensure_ascii=False,
-            )
+            frame = self._confirm_result_frame(sid, proposal_id, status)
         else:
-            frame = json.dumps(
-                {"type": _FRAME_KIND_CONFIRM_REQUEST, "session_id": sid,
-                 "id": proposal_id, "proposal_id": proposal_id, "scene": scene,
-                 "question": self._confirm_question(scene, data.get("proposal")),
-                 "options": list(_CONFIRM_OPTIONS)},
-                ensure_ascii=False,
+            frame = self._confirm_request_frame(
+                sid, proposal_id, scene,
+                self._confirm_question(scene, data.get("proposal")),
             )
         async with self._frame_lock():
             conns = self.hub.conns_for(sid)
@@ -2994,6 +3006,25 @@ class WebAdapter:
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
                     logger.bind(session_id=sid).debug(
                         "web 确认帧推送失败，注销连接：{}", exc)
+                    self.hub.unregister(sid, ws)
+
+    async def _emit_confirm_result(self, sid: str, proposal_id: str,
+                                   status: str) -> None:
+        """补发 confirm_result（无状态跃迁的提交：未知提案/重复确认）。
+
+        确认流的观察缝只在真实跃迁时发终态帧；客户端重复提交或提交已失效提案
+        时也必须拿到回执（否则点确认「没反应」）。该会话全部下行连接都收；
+        零连接即丢（同一请求的 HTTP 响应体仍带 `confirm`）。"""
+        if status not in ws_contract.CONFIRM_STATUSES:
+            return
+        frame = self._confirm_result_frame(sid, proposal_id, status)
+        async with self._frame_lock():
+            for ws in self.hub.conns_for(sid):
+                try:
+                    await ws.send_text(frame)
+                except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
+                    logger.bind(session_id=sid).debug(
+                        "web 确认回执补发失败，注销连接：{}", exc)
                     self.hub.unregister(sid, ws)
 
     async def render(self, chunk, session_id: str | None = None,
