@@ -203,7 +203,8 @@ def test_post_chat_interactive_action_rejects_without_execution(tmp_path):
     assert executed == []
 
 
-def test_post_chat_interactive_action_without_matching_proposal_falls_back(tmp_path):
+def test_post_chat_interactive_action_with_unknown_proposal_reports_expired(tmp_path):
+    """配对不上的显式提案 id：已被确认流消费（不进对话环），回执 status=unknown。"""
     executed: list = []
     adapter = _adapter(tmp_path, confirm_flow=_confirm_flow(executed))
     client = TestClient(adapter.app)
@@ -215,9 +216,13 @@ def test_post_chat_interactive_action_without_matching_proposal_falls_back(tmp_p
     })
 
     assert response.status_code == 202, response.text
-    assert response.json()["consumed"] is False
+    body = response.json()
+    assert body["consumed"] is True
+    assert body["confirm"]["proposal_id"] == "prop_nope"
+    assert body["confirm"]["status"] == "unknown"
+    assert "未执行" in body["confirm"]["message"]
     assert executed == []
-    assert adapter._queue.qsize() == 1   # 未配对：照既有语义入信箱
+    assert adapter._queue.qsize() == 0   # 失效确认不折成用户发言进对话环
 
 
 # ------------------------------------------------------------ /assets 认证

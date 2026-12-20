@@ -219,6 +219,13 @@ python -m pytest tests/unit/test_web_error_contract.py -q
 
 **建议（P1-4）：** 在 `docs/design/api-inventory.md` 增加“WS 帧契约”小节（或独立 `ws-protocol.md`），至少写：帧类型、方向、必填字段、收尾语义、畸形帧处理、close code；再用一个“黄金帧列表”测试同时约束后端常量和两端解析器。**删除或实现 `tool_call`；给 `confirm_result` 补客户端处理或明确“仅内部回执”。**
 
+> **2026-12-20 落地状态：** 新增 `docs/design/ws-protocol.md`（帧表/顺序/去重/重连/错误/关闭码/未知帧）与
+> `src/adapters/web/ws_contract.py`（常量唯一源 + 出站帧校验）。服务端明确不发 `tool_call`；
+> `confirm_result` 增加 `unknown` 状态与「无跃迁提交补发回执」，`POST /chat` 响应体新增
+> `confirm` 键（WS 断线兜底）；下行二进制帧改 1003 关闭。黄金帧测试见
+> `tests/unit/test_ws_contract_frames.py`。**两端解析器尚未改造**（本轮只改服务端），
+> `tool_call` 死分支与 `confirm_result` UI 处理按 `ws-protocol.md` §9 清单执行。
+
 ### 2.8 鉴权失败、权限不足、404 泄露
 
 - 401：令牌缺失/错误同形同码（`__init__.py:1382-1388`），防 oracle；WS 用 4401 deny-before-accept（`__init__.py:1403-1421`）。**好。**
@@ -333,7 +340,7 @@ python -m pytest tests/unit/test_web_error_contract.py -q
 | P1-1 | 错误契约两代并存；文档承诺的稳定码未实现 | `docs/design/knowledge-api.md:180`；`knowledge.py:322-325,406-411`；`documents.py:340-358`；`chat.py:101`；`history.py:103`；`accounting.py:38` | 客户端无法可靠按码分支；文档误导 | **补齐**：`errors.py` 注册表 + 旧域迁移；`error` 恒为码，中文进 `detail`；保留 `error_kind` 一周期 |
 | P1-2 | OpenAPI 不是可用契约；无静态产物；无 schema/security/tags；状态码不实 | `__init__.py:1290-1296`；`chat.py:44`；`app.openapi()` 统计（165 ops，0 schema，0 security，0 tags） | 新人/脚本无法据此开发；契约漂移无人发现 | **补齐**：CI 生成 `docs/openapi.json`（运行时仍关闭）；加 `HTTPBearer`、tags、关键 Pydantic 模型；快照测试比对 |
 | P1-3 | `/knowledge/files` 全量、新分页端点无人用 | `KnowledgeFilesTable.vue:174-175`；`mobile/src/views/MemoryView.vue:136`；`knowledge_libraries.py:208,234,301`；`frontend/src/api/knowledge.ts:262` | 库大时两端慢；新 API 成为死代码 | **合并**：两端改用按库分页；`/knowledge/files` 降级兼容；删死 helper |
-| P1-4 | WS 帧无契约；`tool_call` 死解析；`confirm_result` 无客户端处理 | `__init__.py:534-574`；`frontend/src/ws/stream.ts:307`；`ChatView.vue:528`；`__init__.py:572-574,2911`；`mobile/src/ws/stream.ts:166-240` | 帧改动无人知；确认终态 UI 可能不更新 | **补齐+下线**：写帧契约；删 `tool_call` 或实现；补 `confirm_result` 或声明内部回执 |
+| P1-4 | WS 帧无契约；`tool_call` 死解析；`confirm_result` 无客户端处理 | `__init__.py:534-574`；`frontend/src/ws/stream.ts:307`；`ChatView.vue:528`；`__init__.py:572-574,2911`；`mobile/src/ws/stream.ts:166-240` | 帧改动无人知；确认终态 UI 可能不更新 | **服务端已补齐（2026-12-20）**：`ws-protocol.md` + `ws_contract.py` + 确认回执双通道；`tool_call` 明确下线（客户端删分支待办）；两端 `confirm_result` 解析见契约 §9 |
 | P1-5 | 无全局异常/校验 handler；500 是 text/plain；422 体形状不同；无请求 ID | 全仓无 `add_exception_handler`；实测 422/500；`__init__.py:1388` | 客户端错误处理分叉；线上 500 无法关联日志 | **补齐**：`RequestValidationError`/`Exception` handler；统一 422/500 JSON；回显 `X-Request-ID` |
 | P1-6 | 401 缺 `WWW-Authenticate: Bearer` | `__init__.py:1382-1388` | 不符合 RFC 6750；通用 HTTP 客户端/网关行为不一致 | **补齐**：401 响应加头；WS 4401 已正确，不动 |
 

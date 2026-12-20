@@ -90,7 +90,8 @@ def test_reject_never_executes_and_marks_rejected():
     assert [e["status"] for e in observed if e["event"] == "resolved"] == ["rejected"]
 
 
-def test_unknown_proposal_is_not_consumed_and_not_notified():
+def test_unknown_proposal_is_consumed_as_unknown_without_execution():
+    """显式提交配对不上的提案 id：不回对话环，回执 status=unknown，零执行零观察。"""
     executed: list = []
     observed: list = []
     flow = _flow(executed, observed)
@@ -98,13 +99,97 @@ def test_unknown_proposal_is_not_consumed_and_not_notified():
     async def scenario():
         event = SimpleNamespace(payload={"value": {"proposal_id": "prop_missing",
                                                    "accepted": True}})
-        return await flow.handle_event(event)
+        outcome = await flow.resolve_event(event)
+        boolean = await flow.handle_event(event)
+        return outcome, boolean
 
-    consumed = _run(scenario())
+    outcome, boolean = _run(scenario())
 
-    assert consumed is False
+    assert outcome["consumed"] is True
+    assert outcome["confirmation"]["status"] == "unknown"
+    assert outcome["confirmation"]["transition"] is False
+    assert outcome["error"] is None
+    assert boolean is True
     assert executed == []
     assert observed == []
+
+
+def test_non_confirmation_values_are_not_consumed():
+    """普通按钮 value（非显式提案载荷）配对不上时仍归对话环。"""
+    executed: list = []
+    observed: list = []
+    flow = _flow(executed, observed)
+
+    async def scenario():
+        event = SimpleNamespace(payload={"value": "普通按钮"})
+        return await flow.resolve_event(event)
+
+    outcome = _run(scenario())
+
+    assert outcome["consumed"] is False
+    assert outcome["confirmation"] is None
+
+
+def test_duplicate_resolution_reports_no_transition():
+    """重复确认：consumed（已消费）但 transition=False（状态机不跃迁）。"""
+    executed: list = []
+    observed: list = []
+    flow = _flow(executed, observed)
+
+    async def scenario():
+        pid = await flow.propose("dangerous_op", {"session_id": "ses_dup"})
+        first = await flow.resolve_event(SimpleNamespace(
+            payload={"value": {"proposal_id": pid, "accepted": True}}))
+        again = await flow.resolve_event(SimpleNamespace(
+            payload={"value": {"proposal_id": pid, "accepted": True}}))
+        return first, again
+
+    first, again = _run(scenario())
+
+    assert first["confirmation"]["status"] == "executed"
+    assert first["confirmation"]["transition"] is True
+    assert again["confirmation"]["status"] == "executed"
+    assert again["confirmation"]["transition"] is False
+    assert len(executed) == 1
+
+
+def test_failed_execution_reports_failed_status_without_raising_resolve():
+    """执行失败：resolve_event 回 status=failed + error，句柄缝仍原样上抛。"""
+    def failing(_proposal):
+        raise RuntimeError("boom")
+
+    def build(observed: list) -> ConfirmFlow:
+        return ConfirmFlow(executors={"dangerous_op": failing},
+                           observer=lambda event: observed.append(event))
+
+    async def resolve_scenario(observed: list):
+        flow = build(observed)
+        pid = await flow.propose("dangerous_op", {"session_id": "ses_fail"})
+        event = SimpleNamespace(
+            payload={"value": {"proposal_id": pid, "accepted": True}})
+        return await flow.resolve_event(event)
+
+    async def handle_scenario(observed: list):
+        flow = build(observed)
+        pid = await flow.propose("dangerous_op", {"session_id": "ses_fail"})
+        event = SimpleNamespace(
+            payload={"value": {"proposal_id": pid, "accepted": True}})
+        try:
+            await flow.handle_event(event)
+        except RuntimeError as exc:
+            return exc
+        return None
+
+    observed_a: list = []
+    observed_b: list = []
+    outcome = _run(resolve_scenario(observed_a))
+    raised = _run(handle_scenario(observed_b))
+
+    assert outcome["consumed"] is True
+    assert outcome["confirmation"]["status"] == "failed"
+    assert isinstance(outcome["error"], RuntimeError)
+    assert isinstance(raised, RuntimeError)
+    assert [e["status"] for e in observed_a if e["event"] == "resolved"] == ["failed"]
 
 
 def test_handle_event_accepts_all_supported_envelopes():
