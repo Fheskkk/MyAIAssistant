@@ -165,7 +165,7 @@ describe('模型配置状态：缺项与提示', () => {
     }
   })
 
-  it('optional:true 的缺项用次级提示，不阻塞聊天', async () => {
+  it('optional:true 的缺项收成一条摘要，不阻塞聊天', async () => {
     mocks.getSetupStatus.mockResolvedValue(payload({
       required_missing: [],
       missing: [
@@ -179,7 +179,35 @@ describe('模型配置状态：缺项与提示', () => {
     expect(store.chatSendBlocked.value).toBe(false)
     const notice = store.setupNotice.value
     expect(notice?.tone).not.toBe('block')
-    expect(notice?.optional.join('')).toContain('语音模型未配置（可选，不影响使用）')
+    expect(notice?.title).toBe('另有 1 项可选能力未配置（语音模型）')
+    expect(notice?.lines).toEqual([])
+    store.resetSetup()
+  })
+
+  it('必需项 + 两个可选项：可选收成紧凑摘要，正文仍只讲必需项', async () => {
+    mocks.getSetupStatus.mockResolvedValue(payload({
+      required_missing: ['chat', 'embedding'],
+      missing: [
+        missingItem('chat'),
+        missingItem('embedding'),
+        missingItem('rerank', { required: false, optional: true, label: '重排' }),
+        missingItem('vision', { required: false, optional: true, label: '识图' }),
+      ],
+    }))
+    const store = await loadStore()
+
+    await store.refreshSetupStatus()
+
+    const notice = store.setupNotice.value
+    expect(notice?.tone).toBe('block')
+    expect(notice?.title).toBe('服务端还缺对话模型和向量模型，请在电脑端配置')
+    // 正文只有一句结论；可选项不逐行铺开
+    expect(notice?.lines).toHaveLength(1)
+    expect(notice?.lines[0]).toContain('暂时无法发送消息')
+    expect(notice?.optionalSummary).toBe('另有 2 项可选能力未配置（重排、识图）')
+    expect(notice?.optionalLabels).toEqual(['重排', '识图'])
+    expect(notice?.lines.join('')).not.toContain('重排')
+    expect(notice?.lines.join('')).not.toContain('识图')
     store.resetSetup()
   })
 
@@ -223,20 +251,19 @@ describe('模型配置状态：缺项与提示', () => {
     store.resetSetup()
   })
 
-  it('ready=null（未知）：不阻塞、不禁用，只给弱提示', async () => {
+  it('ready=null（未知）：不阻塞、不禁用，也不提示（与电脑端一致静默）', async () => {
     mocks.getSetupStatus.mockResolvedValue(payload({ ready: null }))
     const store = await loadStore()
 
     await store.refreshSetupStatus()
 
+    expect(store.setup.status).toBe('unavailable')
     expect(store.chatSendBlocked.value).toBe(false)
-    const notice = store.setupNotice.value
-    expect(notice?.tone).toBe('muted')
-    expect(notice?.title).toBe('模型配置状态不可用')
+    expect(store.setupNotice.value).toBeNull()
     store.resetSetup()
   })
 
-  it('旧服务端没有该端点（404）：按兼容处理，不阻塞聊天', async () => {
+  it('旧服务端没有该端点（404）：静默兼容，不阻塞聊天', async () => {
     mocks.getSetupStatus.mockRejectedValue(new Error('请求失败（HTTP 404）'))
     const store = await loadStore()
 
@@ -244,7 +271,7 @@ describe('模型配置状态：缺项与提示', () => {
 
     expect(store.setup.status).toBe('unavailable')
     expect(store.chatSendBlocked.value).toBe(false)
-    expect(store.setupNotice.value?.tone).toBe('muted')
+    expect(store.setupNotice.value).toBeNull()
     store.resetSetup()
   })
 

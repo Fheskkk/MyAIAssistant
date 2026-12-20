@@ -57,6 +57,11 @@ const canStop = computed(() => chat.running || chat.streaming)
 /** 服务端缺对话模型：只读提示已说明原因，这里禁用发送与回车。 */
 const sendBlocked = chatSendBlocked
 const setupBanner = setupNotice
+/** 可选缺项默认折叠成一条摘要；提示内容变化时复位 */
+const optionalOpen = ref(false)
+watch(setupBanner, () => {
+  optionalOpen.value = false
+})
 const callActive = computed(() => call.state.value !== 'idle')
 const composerPlaceholder = computed(() => {
   if (callActive.value) return '通话中，可直接语音交流'
@@ -456,9 +461,23 @@ onMounted(() => {
         <strong class="setup-title">{{ setupBanner.title }}</strong>
       </div>
       <p v-for="line in setupBanner.lines" :key="line" class="setup-line">{{ line }}</p>
-      <ul v-if="setupBanner.optional.length" class="setup-optional" data-testid="setup-optional">
-        <li v-for="hint in setupBanner.optional" :key="hint">{{ hint }}</li>
-      </ul>
+      <template v-if="setupBanner.optionalLabels.length">
+        <button
+          type="button"
+          class="setup-optional-toggle"
+          :aria-expanded="optionalOpen"
+          data-testid="setup-optional-toggle"
+          @click="optionalOpen = !optionalOpen"
+        >
+          <span class="setup-optional-text">{{ setupBanner.optionalSummary }}</span>
+          <span class="setup-optional-action">{{ optionalOpen ? '收起' : '展开' }}</span>
+        </button>
+        <ul v-if="optionalOpen" class="setup-optional" data-testid="setup-optional">
+          <li v-for="label in setupBanner.optionalLabels" :key="label">
+            {{ label }}未配置（可选，不影响使用）
+          </li>
+        </ul>
+      </template>
     </section>
 
     <div v-if="chat.compatBlock" class="compat-block" role="alertdialog" aria-label="需要升级客户端">
