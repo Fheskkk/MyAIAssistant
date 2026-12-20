@@ -174,17 +174,12 @@ export const setupNotice = computed<SetupNotice | null>(() => {
 
   if (blocked) {
     const parts = labels.length ? labels : ['对话模型']
-    const lines = ['暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。']
-    if (requiredRoles.value.has('embedding')) {
-      lines.push('聊天仍可正常使用；记忆/知识库暂不可用。')
-    }
-    for (const item of requiredOthers()) {
-      lines.push(`${item.label}相关功能暂不可用。`)
-    }
+    // 只给一个结论：缺对话模型 = 无法发送。不再叠加“聊天仍可正常使用”这类相反口径，
+    // 即使同时缺向量模型也一样（向量缺项只体现在标题的缺项列表里）。
     return {
       tone: 'block',
       title: `服务端还缺${joinChinese(parts)}，请在电脑端配置`,
-      lines,
+      lines: ['暂时无法发送消息；在电脑端配好对话模型后会自动恢复，不需要重启 App。'],
       optional,
     }
   }
