@@ -5,7 +5,8 @@
  * 独立「模型库」页在 A10b 退场。两分区共享 stores/modelAdmin 的渠道台账、
  * 模型与角色绑定（进页拉取一次，分区切换零重复请求）。
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import ModelChannelsPanel from './ModelChannelsPanel.vue'
 import ModelPurposesPanel from './ModelPurposesPanel.vue'
 import { loadLibrary, loadProviders, loadRoles } from '../../stores/modelAdmin'
@@ -17,7 +18,13 @@ const PANELS: Array<{ key: PanelKey; label: string; icon: string; hint: string }
   { key: 'purposes', label: '用途配置', icon: '✦', hint: '用途 · 语音' },
 ]
 
-const panel = ref<PanelKey>('channels')
+const route = useRoute()
+// 对话页「模型未配置」提示条的深链接：?panel=purposes&role=chat
+// 直接落在用途配置分区，并把对应用途卡滚动到可见处高亮。
+const panel = ref<PanelKey>(route.query.panel === 'purposes' ? 'purposes' : 'channels')
+const focusRole = computed(() => (
+  typeof route.query.role === 'string' ? route.query.role : ''
+))
 
 function selectPanel(next: PanelKey): void {
   panel.value = next
@@ -60,7 +67,7 @@ onMounted(() => {
 
       <div class="mm-main">
         <ModelChannelsPanel v-if="panel === 'channels'" @open-purposes="openPurposes" />
-        <ModelPurposesPanel v-else @open-channels="selectPanel('channels')" />
+        <ModelPurposesPanel v-else :focus-role="focusRole" @open-channels="selectPanel('channels')" />
       </div>
     </div>
   </div>

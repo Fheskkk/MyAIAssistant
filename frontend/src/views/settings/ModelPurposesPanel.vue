@@ -5,7 +5,7 @@
  *
  * A10b：八项用途统一为「先渠道、再模型」的两级下拉；不再有独立模型库页。
  */
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import RoleModelSelect from '../../components/RoleModelSelect.vue'
 import EmbeddingSpacesCard from './EmbeddingSpacesCard.vue'
 import RerankStatusCard from './RerankStatusCard.vue'
@@ -27,6 +27,22 @@ import {
 } from '../../stores/modelAdmin'
 
 const emit = defineEmits<{ 'open-channels': [] }>()
+const props = defineProps<{ focusRole?: string }>()
+
+/** 对话页提示条深链接带过来的用途角色（只认契约里的角色 token，防选择器注入）。 */
+const focusRole = computed(() => (
+  /^[a-z_]{1,32}$/.test(props.focusRole ?? '') ? props.focusRole ?? '' : ''
+))
+const rootEl = ref<HTMLElement | null>(null)
+
+onMounted(async () => {
+  if (!focusRole.value) return
+  await nextTick()
+  const card = rootEl.value?.querySelector<HTMLElement>(`[data-role="${focusRole.value}"]`)
+  if (card && typeof card.scrollIntoView === 'function') {
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
+})
 
 interface PurposeDef {
   token: string
@@ -175,7 +191,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mm-panel" data-testid="model-purposes-panel">
+  <div ref="rootEl" class="mm-panel" data-testid="model-purposes-panel">
     <div class="mm-head">
       <div>
         <h2 class="mm-title">用途配置</h2>
@@ -202,7 +218,7 @@ onUnmounted(() => {
       <template v-for="row in purposeRows" :key="row.token">
         <article
           class="mm-card mm-purpose"
-          :class="{ 'is-hero': row.token === 'chat' }"
+          :class="{ 'is-hero': row.token === 'chat', 'is-focus': focusRole === row.token }"
           :data-role="row.token"
         >
           <div class="mm-purpose-top">
