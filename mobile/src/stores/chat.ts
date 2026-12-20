@@ -45,6 +45,7 @@ import { deliveredClientIds, parseOutbox, retryDelayMs, serverPartitionId } from
 import type { OutboxEntry } from '../core/outbox'
 import { newClientMessageId } from '../core/ids'
 import { settings, updateSettings } from './settings'
+import { chatSendBlocked, noteChatModelMissing, refreshSetupStatus, resetSetup } from './setup'
 import { loadBrand } from './brand'
 import { StreamConnection } from '../ws/stream'
 import type { StreamStatus } from '../ws/stream'
@@ -237,9 +238,12 @@ export async function reloadAll(): Promise<void> {
   chat.currentSid = ''
   // 待发队列属于某个服务器分区：只恢复当前分区的，旧分区的原样留在旧分区
   chat.outbox = await readOutbox()
+  resetSetup()
   if (!settings.serverBase) return
   void loadBrand()
   void checkServerCompatibility()
+  // 启动/切换连接后拉一次模型配置状态（缺失只在对话页做只读提示）
+  void refreshSetupStatus()
   // 单窗口径：不枚举会话，恢复最后一次会话；没有则首条消息时自动建会话
   const restored = settings.lastSessionId || newestPendingSessionId()
   if (restored) {
@@ -576,6 +580,8 @@ async function ensureSession(): Promise<string> {
 export async function sendMessage(text: string): Promise<void> {
   const trimmed = text.trim()
   if (!trimmed) return
+  // 缺对话模型：界面已禁用发送，这里兜底不再入队（原因由顶部只读提示说明）
+  if (chatSendBlocked.value) return
   if (chat.compatBlock) {
     chat.banner = UPGRADE_HINT
     return
@@ -690,6 +696,13 @@ export async function flushOutbox(): Promise<void> {
           handleApiError(error)
           break
         }
+        // 503 model_not_configured：服务端没受理，不按网络错误重试；本条标 failed 等用户
+        // 手动重试（同一幂等键，重发也不会产生第二条用户消息）
+        if (error instanceof ApiError && error.kind === 'model-config') {
+          markState(entry.clientMessageId, 'failed')
+          handleApiError(error)
+          break
+        }
         // 网络类失败：记一次尝试，按阶梯退避重试（下次先对账）
         markState(entry.clientMessageId, 'pending')
         bumpAttempt(entry.clientMessageId)
@@ -795,6 +808,8 @@ function connectStream(): void {
       chat.status = status
       if (status === 'open') {
         void flushOutbox()
+        // 重连后补拉模型配置状态：服务端在断线期间配置好也能立即收起提示
+        void refreshSetupStatus()
         if (previous === 'reconnecting') {
           // 断线窗口用快照补齐（WS 不重放）
           void refreshHistory()
@@ -975,6 +990,8 @@ export async function onAppActive(): Promise<void> {
   if (!chat.booted) return
   void loadBrand()
   void checkServerCompatibility()
+  // 切回前台重新拉模型配置状态（电脑端配好后提示立即收起）
+  void refreshSetupStatus()
   if (!chat.compatBlock && (!connection || chat.status === 'closed')) connectStream()
   await flushOutbox()
   await Promise.all([
@@ -1022,6 +1039,11 @@ function clearFinalizeTimer(): void {
 
 function handleApiError(error: unknown): void {
   const apiError = error instanceof ApiError ? error : null
+  // 503 model_not_configured 不是网络错误：展示同一条「缺模型」只读提示，不进通用横幅
+  if (apiError && apiError.kind === 'model-config') {
+    noteChatModelMissing()
+    return
+  }
   const message = error instanceof Error ? error.message : String(error)
   chat.banner = message
   if (apiError && (apiError.kind === 'auth' || apiError.kind === 'server-config')) {
