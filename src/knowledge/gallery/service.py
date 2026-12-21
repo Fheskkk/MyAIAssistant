@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from loguru import logger
 
@@ -22,7 +23,17 @@ from src.common.cursor import decode_cursor, encode_cursor
 from src.common.library import DIARY_LIBRARY_ID
 from src.knowledge.chunking import chunk_doc
 from src.knowledge.documents import document_id
-from src.knowledge.gallery.store import GalleryStore, new_id, normalize_names
+from src.knowledge.gallery.store import (
+    MATCH_RANK_BY_FIELD,
+    GalleryStore,
+    new_id,
+    normalize_names,
+)
+from src.knowledge.gallery.thumbnails import (
+    THUMBNAIL_MAX_EDGE,
+    ThumbnailCache,
+    ThumbnailRenderer,
+)
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
 from src.storage.file_parser import ParsedDoc
 
@@ -62,7 +73,9 @@ class GalleryService:
 
     def __init__(self, store: GalleryStore, library_service, *, writes=None,
                  asset_store=None, reindex=None, asset_referenced=None,
-                 retention_days: int = TRASH_RETENTION_DAYS) -> None:
+                 retention_days: int = TRASH_RETENTION_DAYS,
+                 thumbnail_cache: ThumbnailCache | None = None,
+                 thumbnail_max_edge: int = THUMBNAIL_MAX_EDGE) -> None:
         self._store = store
         self._libraries = library_service
         self._writes = writes if writes is not None else KnowledgeWrites(
@@ -71,6 +84,13 @@ class GalleryService:
         self._reindex = reindex
         self._asset_referenced = asset_referenced
         self._retention_days = int(retention_days)
+        if thumbnail_cache is None and asset_store is not None:
+            data_root = getattr(asset_store, "root", None)
+            if data_root is not None:
+                thumbnail_cache = ThumbnailCache(
+                    Path(data_root) / "thumbnails", max_edge=thumbnail_max_edge)
+        self._thumbnails = ThumbnailRenderer(
+            thumbnail_cache, max_edge=thumbnail_max_edge)
 
     # ------------------------------------------------------------- 库判定
 
@@ -219,14 +239,16 @@ class GalleryService:
     # ------------------------------------------------------------- 读面
 
     def list_items(self, library_id: str, *, album_id: str | None = None,
-                   tag: str | None = None, query: str | None = None,
-                   limit: int = 50, cursor: str | None = None) -> dict:
+                   unfiled: bool = False, tag: str | None = None,
+                   query: str | None = None, limit: int = 50,
+                   cursor: str | None = None) -> dict:
         row = self._row(library_id)
         key = str(row["library_id"])
+        album = _album_filter(album_id, unfiled)
         size = max(1, min(int(limit or 50), 200))
         items = self._store.list_items(
-            key, album_id=album_id, tag=tag, query=query, limit=size + 1,
-            before=decode_cursor(cursor),
+            key, album_id=album, unfiled=bool(unfiled), tag=tag, query=query,
+            limit=size + 1, before=decode_cursor(cursor),
         )
         page = items[:size]
         next_cursor = None
@@ -241,26 +263,49 @@ class GalleryService:
             raise GalleryError("item_not_found", 404, f"图库条目不存在：{doc_id}")
         return item
 
-    def thumbnail(self, library_id: str, doc_id: str) -> str:
-        """预览图地址的资产 ID（A9a 不做缩放，见 knowledge-gallery.md §4.3）。"""
-        return str(self.get_item(library_id, doc_id).get("asset_id") or "")
+    def thumbnail_image(self, library_id: str, doc_id: str) -> tuple[bytes, str]:
+        """条目缩略图字节 ``(图片字节, media_type)``；损坏/不支持格式回退原图字节。"""
+        item = self.get_item(library_id, doc_id)
+        asset_id = str(item.get("asset_id") or "")
+        if not asset_id:
+            raise GalleryError("item_not_found", 404, f"条目没有关联原件：{doc_id}")
+        if self._asset_store is None:
+            raise GalleryError("asset_store_missing", 503, "资产存储未装配")
+        loaded = self._asset_store.load(asset_id)
+        if loaded is None:
+            raise GalleryError("asset_not_found", 404, f"资产不存在：{asset_id}")
+        data, ext = loaded
+        return self._thumbnails.render(data, ext)
 
     def search(self, library_id: str, query: str, *, limit: int = 20,
-               album_id: str | None = None, tag: str | None = None) -> dict:
-        """文本检索：备注 / 标题 / 文件名 / 标签 / 画面描述（大小写不敏感子串）。"""
+               cursor: str | None = None, album_id: str | None = None,
+               tag: str | None = None, unfiled: bool = False) -> dict:
+        """文本检索（按相关度排序、游标分页）：备注 / 标题 / 文件名 / 标签 / 画面描述。"""
         text = str(query or "").strip()
         if not text:
             raise GalleryError("invalid_query", 400, "搜索关键词不能为空")
         row = self._row(library_id)
         key = str(row["library_id"])
-        items = self._store.list_items(
-            key, album_id=album_id, tag=tag, query=text,
-            limit=max(1, min(int(limit or 20), 100)),
+        album = _album_filter(album_id, unfiled)
+        size = max(1, min(int(limit or 20), 100))
+        items, total = self._store.search_items(
+            key, text, album_id=album, unfiled=bool(unfiled), tag=tag,
+            limit=size + 1, before=_decode_search_cursor(cursor),
         )
-        needle = text.casefold()
-        for item in items:
-            item["match"] = _match_field(item, needle)
-        return {"query": text, "items": items, "count": len(items)}
+        page = items[:size]
+        next_cursor = None
+        if len(items) > size and page:
+            last = page[-1]
+            rank = MATCH_RANK_BY_FIELD.get(str(last.get("match") or ""), 5)
+            next_cursor = _encode_search_cursor(
+                rank, last.get("created_at"), str(last.get("doc_id") or ""))
+        return {
+            "query": text,
+            "items": page,
+            "count": len(page),
+            "total": total,
+            "next_cursor": next_cursor,
+        }
 
     def storage(self, library_id: str) -> dict:
         row = self._row(library_id)
@@ -578,19 +623,31 @@ def _expires_at(deleted_at, days: int) -> str | None:
     return (parsed + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _match_field(item: dict, needle: str) -> str:
-    """命中面（备注 > 标签 > 画面描述 > 标题/文件名），用于客户端高亮。"""
-    if needle in str(item.get("note") or "").casefold():
-        return "note"
-    for tag in item.get("tags") or []:
-        if needle in str(tag.get("name") or "").casefold():
-            return "tag"
-    if needle in str(item.get("caption_preview") or "").casefold():
-        return "caption"
-    if needle in str(item.get("title") or "").casefold() or needle in str(
-            item.get("filename") or "").casefold():
-        return "title"
-    return "file"
+def _album_filter(album_id: str | None, unfiled: bool) -> str | None:
+    """相册过滤归一：``unfiled`` 与具体相册互斥（未整理 = 不属于任何相册）。"""
+    album = str(album_id).strip() if album_id not in (None, "") else None
+    if unfiled and album:
+        raise GalleryError(
+            "invalid_filter", 400,
+            "album_id 与 unfiled 不能同时使用（未整理指不属于任何相册）")
+    return album
+
+
+def _encode_search_cursor(rank: int, created_at, doc_id: str) -> str | None:
+    """搜索游标 = 排序键 ``(相关度, created_at, doc_id)``（不透明串）。"""
+    return encode_cursor(created_at, f"{int(rank)}:{doc_id}")
+
+
+def _decode_search_cursor(cursor) -> tuple[int, str, str] | None:
+    """非法游标返回 ``None``（与列表口径一致：按第一页处理，不抛 5xx）。"""
+    decoded = decode_cursor(cursor)
+    if decoded is None:
+        return None
+    ts, right = decoded
+    rank_text, sep, doc_id = right.partition(":")
+    if not sep or not rank_text.isdigit() or not doc_id.strip():
+        return None
+    return int(rank_text), ts, doc_id.strip()
 
 
 __all__ = ["GalleryError", "GalleryService", "TRASH_RETENTION_DAYS"]

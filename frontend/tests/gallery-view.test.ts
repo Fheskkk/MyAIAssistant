@@ -26,6 +26,7 @@ vi.mock('../src/api/knowledge', async () => {
     listTags: vi.fn(),
     galleryStorage: vi.fn(),
     listGalleryItems: vi.fn(),
+    searchGallery: vi.fn(),
     listTrash: vi.fn(),
     restoreTrashItem: vi.fn(),
     purgeTrash: vi.fn(),
@@ -137,6 +138,13 @@ function seed(overrides: Partial<{
     next_cursor: overrides.nextCursor ?? null,
     count: (overrides.items ?? [ITEM, SECOND_ITEM]).length,
   })
+  api.searchGallery.mockResolvedValue({
+    query: '海面',
+    items: overrides.items ?? [ITEM, SECOND_ITEM],
+    next_cursor: overrides.nextCursor ?? null,
+    count: (overrides.items ?? [ITEM, SECOND_ITEM]).length,
+    total: (overrides.items ?? [ITEM, SECOND_ITEM]).length,
+  })
   api.listTrash.mockResolvedValue({
     items: overrides.trashItems ?? [{
       ...ITEM,
@@ -165,7 +173,7 @@ describe('图库主界面', () => {
     await flush()
 
     expect(api.listGalleryItems).toHaveBeenCalledWith('gallery', expect.objectContaining({
-      album_id: undefined, tag: undefined, q: undefined,
+      album_id: undefined, unfiled: undefined, tag: undefined, cursor: null,
     }))
     expect(host.querySelector('[data-testid="gallery-grid"]')).not.toBeNull()
     expect(host.textContent).toContain('海边')
@@ -205,15 +213,47 @@ describe('图库主界面', () => {
     expect(tags.value).toBe('风景、夏天')
   })
 
-  it('缩略图走 A9a 的 thumbnail 端点', async () => {
+  it('缩略图走 thumbnail 端点（由 AuthedImage 带认证头取图片字节）', async () => {
     const { host } = mount()
     await flush()
 
     const thumbs = host.querySelectorAll('.gallery-thumb')
     expect(thumbs.length).toBe(2)
     // 组件把所有图片交给 AuthedImage 取 Blob，DOM 里不直接出现后端地址；
-    // 这里用数据面确认请求路径由 thumbnail 端点派生（见 thumbUrl 的 URL 形态）。
+    // 这里用数据面确认列表来自图库，且不再依赖 302 跳转。
     expect(String(api.listGalleryItems.mock.calls[0]?.[0])).toBe('gallery')
+    expect(api.listGalleryItems.mock.calls[0]?.[1]).toMatchObject({ unfiled: undefined })
+  })
+
+  it('「未整理」把 unfiled 交给服务端（不带 album_id），并回到第一页', async () => {
+    seed({ nextCursor: 'cursor_next' })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="gallery-unfiled-filter"]') as HTMLButtonElement).click()
+    await flush()
+
+    const lastCall = api.listGalleryItems.mock.calls.at(-1)
+    expect(lastCall?.[1]).toMatchObject({
+      album_id: undefined,
+      unfiled: true,
+      cursor: null,
+    })
+    expect(host.querySelector('[data-testid="gallery-unfiled-filter"]')?.className)
+      .toContain('active')
+    expect(host.querySelector('.gallery-filter-hint')?.textContent).toContain('未整理')
+  })
+
+  it('未整理没有照片时显示筛选空态而不是空图库文案', async () => {
+    const { host } = mount()
+    await flush()
+    api.listGalleryItems.mockResolvedValue({ items: [], next_cursor: null, count: 0 })
+
+    ;(host.querySelector('[data-testid="gallery-unfiled-filter"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(host.querySelector('[data-testid="gallery-empty"]')?.textContent)
+      .toContain('没有符合条件的照片')
   })
 
   it('AI 访问默认关闭时明确提示模型检索不到图库', async () => {
@@ -246,7 +286,7 @@ describe('图库主界面', () => {
     expect(lastCall?.[1]).toMatchObject({ album_id: 'alb_one' })
   })
 
-  it('搜索把关键词交给服务端（覆盖备注/标签/画面文字）', async () => {
+  it('搜索走 search 端点（相关度排序），并展示命中总数', async () => {
     const { host } = mount()
     await flush()
 
@@ -258,7 +298,57 @@ describe('图库主界面', () => {
     submit.click()
     await flush()
 
-    expect(api.listGalleryItems.mock.calls.at(-1)?.[1]).toMatchObject({ q: '海面' })
+    const call = api.searchGallery.mock.calls.at(-1)
+    expect(call?.[0]).toBe('gallery')
+    expect(call?.[1]).toBe('海面')
+    expect(call?.[2]).toMatchObject({ cursor: null, limit: 60 })
+    expect(api.listGalleryItems).toHaveBeenCalledTimes(1) // 只有首屏列表，搜索不重复拉列表
+    expect(host.querySelector('[data-testid="gallery-search-total"]')?.textContent)
+      .toContain('找到 2 张')
+  })
+
+  it('搜索结果分页：加载更多带上一页游标追加，不重复不丢项', async () => {
+    api.searchGallery
+      .mockResolvedValueOnce({
+        query: '海', items: [ITEM], next_cursor: 'cur_page_2', count: 1, total: 2,
+      })
+      .mockResolvedValueOnce({
+        query: '海', items: [SECOND_ITEM], next_cursor: null, count: 1, total: 2,
+      })
+    const { host } = mount()
+    await flush()
+
+    const search = host.querySelector('[data-testid="gallery-search"]') as HTMLInputElement
+    search.value = '海'
+    search.dispatchEvent(new Event('input'))
+    ;(Array.from(host.querySelectorAll('.gallery-toolbar .btn-sm'))
+      .find((node) => node.textContent?.includes('搜索')) as HTMLButtonElement).click()
+    await flush()
+
+    const more = host.querySelector('.gallery-more .btn-sm') as HTMLButtonElement
+    expect(more?.textContent).toContain('加载更多')
+    more.click()
+    await flush()
+
+    expect(api.searchGallery.mock.calls.at(-1)?.[2]).toMatchObject({ cursor: 'cur_page_2' })
+    expect(host.querySelectorAll('.gallery-card')).toHaveLength(2)
+    expect(host.querySelector('.gallery-more')).toBeNull()
+  })
+
+  it('搜索失败显示错误提示并结束加载状态', async () => {
+    api.searchGallery.mockRejectedValueOnce(new Error('检索服务暂时不可用'))
+    const { host } = mount()
+    await flush()
+
+    const search = host.querySelector('[data-testid="gallery-search"]') as HTMLInputElement
+    search.value = '海'
+    search.dispatchEvent(new Event('input'))
+    ;(Array.from(host.querySelectorAll('.gallery-toolbar .btn-sm'))
+      .find((node) => node.textContent?.includes('搜索')) as HTMLButtonElement).click()
+    await flush()
+
+    expect(host.textContent).toContain('检索服务暂时不可用')
+    expect(host.querySelector('[data-testid="gallery-loading"]')).toBeNull()
   })
 
   it('批量删除逐条报告失败并显示部分失败原因', async () => {

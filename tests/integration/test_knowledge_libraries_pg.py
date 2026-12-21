@@ -259,6 +259,63 @@ def test_album_delete_only_unfiles_items(env):
     assert gallery.get_item("gallery", item["doc_id"])["album_id"] is None
 
 
+def test_gallery_unfiled_and_ranked_paginated_search(env):
+    gallery = env["gallery"]
+    album = gallery.create_album("gallery", {"name": "旅行"})["album"]
+    base = PNG + b"search-"
+
+    def add(name, marker, *, title, note="", tags="", caption="默认画面",
+            album_id=None):
+        return gallery.ingest_image(
+            "gallery", name, base + marker, "png", caption,
+            title=title, note=note, tags=tags, album_id=album_id)
+
+    add("t.png", b"t", title="海")
+    add("tag.png", b"tag", title="无题标签", tags="海")
+    add("note.png", b"note", title="无题备注", note="海")
+    add("cap.png", b"cap", title="无题描述", caption="画面里有海")
+    add("海上.png", b"file", title="无题文件")
+    add("none.png", b"none", title="无关", note="无关", caption="无关")
+    filed = add("filed.png", b"filed", title="海", album_id=album["album_id"])
+
+    first = gallery.search("gallery", "海", limit=2)
+    assert first["total"] == 6
+    assert [item["match"] for item in first["items"]] == ["title", "title"]
+    second = gallery.search(
+        "gallery", "海", limit=2, cursor=first["next_cursor"])
+    assert [item["match"] for item in second["items"]] == ["tag", "note"]
+    third = gallery.search(
+        "gallery", "海", limit=2, cursor=second["next_cursor"])
+    assert [item["match"] for item in third["items"]] == ["caption", "file"]
+    assert third["next_cursor"] is None
+    seen = [item["doc_id"] for item in first["items"] + second["items"] + third["items"]]
+    assert len(seen) == len(set(seen)) == 6
+    assert filed["doc_id"] in seen
+
+    unfiled_page = gallery.list_items("gallery", unfiled=True, limit=2)
+    unfiled_ids = [item["doc_id"] for item in unfiled_page["items"]]
+    cursor = unfiled_page["next_cursor"]
+    while cursor:
+        page = gallery.list_items("gallery", unfiled=True, limit=2, cursor=cursor)
+        unfiled_ids.extend(item["doc_id"] for item in page["items"])
+        cursor = page["next_cursor"]
+    assert len(unfiled_ids) == len(set(unfiled_ids)) == 6
+    assert filed["doc_id"] not in unfiled_ids
+
+    unfiled_hits = gallery.search("gallery", "海", unfiled=True, limit=10)
+    assert unfiled_hits["total"] == 5
+    assert filed["doc_id"] not in {item["doc_id"] for item in unfiled_hits["items"]}
+
+    with pytest.raises(Exception) as conflict:
+        gallery.search("gallery", "海", album_id=album["album_id"], unfiled=True)
+    assert getattr(conflict.value, "code", "") == "invalid_filter"
+
+    # 非法游标按第一页降级
+    degraded = gallery.search("gallery", "海", limit=2, cursor="bad-cursor")
+    assert [item["doc_id"] for item in degraded["items"]] == [
+        item["doc_id"] for item in first["items"]]
+
+
 def test_rebuild_only_touches_its_own_library(env):
     service = env["libraries"]
     store = env["store"]

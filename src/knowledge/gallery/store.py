@@ -42,25 +42,72 @@ def normalize_names(values) -> list[str]:
             out.append(text)
     return out
 
-_ITEM_SELECT = """
-    SELECT i.doc_id, i.library_id, i.asset_id, i.album_id, a.name AS album_name,
-           i.title, i.note, i.width, i.height, i.source, i.deleted_at,
-           i.created_at, i.updated_at,
-           d.filename, d.size, d.sha256, d.status,
-           COALESCE((
-               SELECT v.text FROM knowledge_document_versions v
-               WHERE v.doc_id = i.doc_id ORDER BY v.version DESC LIMIT 1
-           ), '') AS caption
-    FROM knowledge_gallery_items i
+_CAPTION_TEXT = (
+    "COALESCE((SELECT v.text FROM knowledge_document_versions v "
+    "WHERE v.doc_id = i.doc_id ORDER BY v.version DESC LIMIT 1), '')"
+)
+
+_ITEM_COLUMNS = f"""
+    i.doc_id, i.library_id, i.asset_id, i.album_id, a.name AS album_name,
+    i.title, i.note, i.width, i.height, i.source, i.deleted_at,
+    i.created_at, i.updated_at,
+    d.filename, d.size, d.sha256, d.status,
+    {_CAPTION_TEXT} AS caption
+"""
+
+_ITEM_FROM = """
+    knowledge_gallery_items i
     JOIN knowledge_documents d ON d.doc_id = i.doc_id
     LEFT JOIN knowledge_gallery_albums a ON a.album_id = i.album_id
 """
+
+_ITEM_SELECT = f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM}"
+
+# 搜索相关度：命中字段优先级 标题 > 标签 > 备注 > 画面描述 > 文件名（数字越小越靠前）。
+# 与 match_rank() 保持同一顺序；改优先级时两处一起改。
+MATCH_FIELD_BY_RANK = {
+    1: "title", 2: "tag", 3: "note", 4: "caption", 5: "file", 6: "file",
+}
+MATCH_RANK_BY_FIELD = {
+    "title": 1, "tag": 2, "note": 3, "caption": 4, "file": 5,
+}
+
+_SEARCH_RANK_SQL = f"""CASE
+        WHEN i.title ILIKE %(like)s THEN 1
+        WHEN EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it
+                     JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id
+                     WHERE it.doc_id = i.doc_id AND t.name ILIKE %(like)s) THEN 2
+        WHEN i.note ILIKE %(like)s THEN 3
+        WHEN {_CAPTION_TEXT} ILIKE %(like)s THEN 4
+        WHEN d.filename ILIKE %(like)s THEN 5
+        ELSE 6
+    END"""
 
 _ITEM_KEYS = (
     "doc_id", "library_id", "asset_id", "album_id", "album_name", "title", "note",
     "width", "height", "source", "deleted_at", "created_at", "updated_at",
     "filename", "size", "sha256", "status", "caption",
 )
+
+
+def match_rank(item: dict, needle: str) -> int | None:
+    """命中字段优先级（1..5）；无命中返回 ``None``。与 SQL ``_SEARCH_RANK_SQL`` 同序。"""
+    text = str(needle or "").casefold()
+    if not text:
+        return None
+    if text in str(item.get("title") or "").casefold():
+        return 1
+    for tag in item.get("tags") or []:
+        name = tag.get("name") if isinstance(tag, dict) else tag
+        if text in str(name or "").casefold():
+            return 2
+    if text in str(item.get("note") or "").casefold():
+        return 3
+    if text in str(item.get("caption_preview") or "").casefold():
+        return 4
+    if text in str(item.get("filename") or "").casefold():
+        return 5
+    return None
 
 
 def _iso(value):
@@ -331,16 +378,19 @@ class GalleryStore:
             ).fetchone()
         return _item(row) if row is not None else None
 
-    def list_items(self, library_id: str, *, album_id: str | None = None,
-                   tag: str | None = None, query: str | None = None,
-                   limit: int = 50, before=None, deleted: bool = False
-                   ) -> list[dict]:
-        """条目列表（``deleted=True`` = 最近删除；否则只在架上的图）。"""
+    @staticmethod
+    def _filters(library_id: str, *, album_id: str | None = None,
+                 unfiled: bool = False, tag: str | None = None,
+                 query: str | None = None, deleted: bool = False
+                 ) -> tuple[list[str], dict]:
+        """列表/搜索共用的 WHERE 子句与参数（``unfiled`` = 不属于任何相册）。"""
         clauses = ["i.library_id = %(lib)s"]
         params: dict = {"lib": str(library_id)}
         clauses.append(
             "i.deleted_at IS NOT NULL" if deleted else "i.deleted_at IS NULL")
-        if album_id:
+        if unfiled:
+            clauses.append("i.album_id IS NULL")
+        elif album_id:
             clauses.append("i.album_id = %(album)s")
             params["album"] = str(album_id)
         if tag:
@@ -357,10 +407,18 @@ class GalleryStore:
                 "OR EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it "
                 "           JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id "
                 "           WHERE it.doc_id = i.doc_id AND t.name ILIKE %(like)s) "
-                "OR COALESCE((SELECT v.text FROM knowledge_document_versions v "
-                "             WHERE v.doc_id = i.doc_id "
-                "             ORDER BY v.version DESC LIMIT 1), '') ILIKE %(like)s)")
+                f"OR {_CAPTION_TEXT} ILIKE %(like)s)")
             params["like"] = f"%{text}%"
+        return clauses, params
+
+    def list_items(self, library_id: str, *, album_id: str | None = None,
+                   unfiled: bool = False, tag: str | None = None,
+                   query: str | None = None, limit: int = 50, before=None,
+                   deleted: bool = False) -> list[dict]:
+        """条目列表（``deleted=True`` = 最近删除；否则只在架上的图）。"""
+        clauses, params = self._filters(
+            library_id, album_id=album_id, unfiled=unfiled, tag=tag,
+            query=query, deleted=deleted)
         if before:
             clauses.append("(i.created_at, i.doc_id) < (%(bts)s, %(bid)s)")
             params["bts"], params["bid"] = before
@@ -377,6 +435,51 @@ class GalleryStore:
             ).fetchall()
             tag_map = self._tags_for(conn, [str(row[0]) for row in rows])
         return [_item(row, tag_map.get(str(row[0]), [])) for row in rows]
+
+    def search_items(self, library_id: str, query: str, *, album_id: str | None = None,
+                     unfiled: bool = False, tag: str | None = None,
+                     limit: int = 50, before=None) -> tuple[list[dict], int]:
+        """按相关度排序的搜索页：``(当前页条目, 命中总数)``。
+
+        相关度 = 命中字段优先级（1 标题 / 2 标签 / 3 备注 / 4 画面描述 / 5 文件名），
+        同分按 ``created_at DESC, doc_id DESC``；``before=(rank, ts, doc_id)`` 是上一页
+        末尾的完整排序键，翻页不重不漏。每条结果带 ``match`` 字段（实际命中字段）。
+        """
+        text = str(query or "").strip()
+        if not text:
+            return [], 0
+        clauses, base_params = self._filters(
+            library_id, album_id=album_id, unfiled=unfiled, tag=tag, query=text)
+        base = f"FROM {_ITEM_FROM} WHERE " + " AND ".join(clauses)
+        page_clauses: list[str] = []
+        page_params = dict(base_params)
+        if before is not None:
+            rank, ts, doc_id = before
+            page_clauses.append(
+                "(match_rank > %(rank)s OR (match_rank = %(rank)s "
+                "AND (created_at, doc_id) < (%(bts)s, %(bid)s)))")
+            page_params["rank"] = int(rank)
+            page_params["bts"], page_params["bid"] = ts, doc_id
+        page_where = (" WHERE " + " AND ".join(page_clauses)) if page_clauses else ""
+        page_params["limit"] = max(1, min(int(limit), 200))
+        sql = (
+            f"WITH matched AS (SELECT {_ITEM_COLUMNS}, {_SEARCH_RANK_SQL} AS match_rank "
+            f"{base}) "
+            f"SELECT * FROM matched{page_where} "
+            "ORDER BY match_rank ASC, created_at DESC, doc_id DESC LIMIT %(limit)s"
+        )
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT count(*) {base}", base_params).fetchone()
+            rows = conn.execute(sql, page_params).fetchall()
+            tag_map = self._tags_for(conn, [str(row[0]) for row in rows])
+        total = int(total_row[0] or 0) if total_row is not None else 0
+        items = []
+        for row in rows:
+            item = _item(row, tag_map.get(str(row[0]), []))
+            rank = int(row[len(_ITEM_KEYS)]) if len(row) > len(_ITEM_KEYS) else 6
+            item["match"] = MATCH_FIELD_BY_RANK.get(rank, "file")
+            items.append(item)
+        return items, total
 
     def _tags_for(self, conn, doc_ids: list[str]) -> dict[str, list[dict]]:
         if not doc_ids:

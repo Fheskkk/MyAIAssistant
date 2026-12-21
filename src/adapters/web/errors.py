@@ -104,6 +104,7 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "invalid_album": ErrorSpec(400, "相册不存在或不合法"),
     "invalid_note": ErrorSpec(400, "备注不合法"),
     "invalid_query": ErrorSpec(400, "搜索关键词不合法"),
+    "invalid_filter": ErrorSpec(400, "筛选条件不合法或互相冲突"),
     "invalid_asset": ErrorSpec(400, "资产标识不合法"),
     "invalid_action": ErrorSpec(400, "批量操作不合法"),
     "document_not_found": ErrorSpec(404, "资料不存在"),
