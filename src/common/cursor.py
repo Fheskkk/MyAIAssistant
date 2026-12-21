@@ -15,13 +15,21 @@ from datetime import datetime
 _SEP = "|"
 
 
-def _is_timestamp(value: str) -> bool:
-    """游标左侧必须是可解析的 ISO-8601 时间（否则 SQL 比较会报 503）。"""
+def _parse_timestamp(value: str) -> str | None:
+    """游标左侧 → 归一化的 ISO-8601 时间串；非法返回 ``None``。
+
+    Python ``fromisoformat`` 接受的扩展格式（如 ``2026-W01-1``、``20261221T000000``、
+    逗号小数秒）PostgreSQL ``timestamptz`` 不认，这里统一转成 ``datetime.isoformat()``
+    的规范形态再交给 SQL，避免手改游标触发 503。
+    """
+    text = str(value or "").strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
     try:
-        datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text)
     except ValueError:
-        return False
-    return True
+        return None
+    return parsed.isoformat()
 
 
 def encode_cursor(ts, identity) -> str | None:
@@ -47,8 +55,8 @@ def decode_cursor(cursor) -> tuple[str, str] | None:
     left, sep, right = raw.partition(_SEP)
     if not sep or not left.strip() or not right.strip():
         return None
-    ts = left.strip()
-    if not _is_timestamp(ts):
+    ts = _parse_timestamp(left)
+    if ts is None:
         return None
     return ts, right.strip()
 

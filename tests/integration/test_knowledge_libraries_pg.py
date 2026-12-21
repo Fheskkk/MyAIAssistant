@@ -372,8 +372,9 @@ def test_gallery_same_rank_cursor_order_and_match_field(env):
 
     bad_time = encode_cursor("not-a-timestamp", "1:kdoc_x")
     bad_rank = encode_cursor("2026-12-12T00:00:00+00:00", "7:kdoc_x")
+    bad_rank_six = encode_cursor("2026-12-12T00:00:00+00:00", "6:kdoc_x")
     first_page = gallery.search("gallery", "共同", limit=1)
-    for cursor_value in (bad_time, bad_rank, "bad-cursor"):
+    for cursor_value in (bad_time, bad_rank, bad_rank_six, "bad-cursor"):
         degraded = gallery.search("gallery", "共同", limit=1, cursor=cursor_value)
         assert [item["doc_id"] for item in degraded["items"]] == [
             item["doc_id"] for item in first_page["items"]]
@@ -475,6 +476,15 @@ def test_gallery_max_limit_pagination_and_bad_timestamp_cursor(env):
     degraded_search = gallery.search("gallery", "海", limit=2, cursor=bad_time)
     assert [i["doc_id"] for i in degraded_search["items"]] == [
         i["doc_id"] for i in first_search["items"]]
+
+    # Python 接受、PostgreSQL timestamptz 原本不认的格式先归一化再进 SQL，不触发 503
+    for raw_ts in ("2026-W01-1", "20261221T000000", "2026-12-21T00:00:00,5"):
+        list_cursor = encode_cursor(raw_ts, "kdoc_x")
+        search_cursor = encode_cursor(raw_ts, "1:kdoc_x")
+        assert isinstance(
+            gallery.list_items("gallery", limit=2, cursor=list_cursor)["items"], list)
+        assert isinstance(
+            gallery.search("gallery", "海", limit=2, cursor=search_cursor)["items"], list)
 
 
 def test_rebuild_only_touches_its_own_library(env):

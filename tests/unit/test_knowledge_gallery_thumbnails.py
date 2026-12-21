@@ -227,6 +227,23 @@ def test_missing_pillow_falls_back_to_original(monkeypatch, tmp_path):
     assert data == original and media == "image/png"
 
 
+def test_rendering_does_not_mutate_global_warning_filters(tmp_path):
+    import warnings
+
+    renderer = ThumbnailRenderer(ThumbnailCache(tmp_path / "thumbnails"))
+    # 首次渲染（或运行框架重置 filters 后）补装一次永久过滤器
+    renderer.render(_image_bytes((600, 300)), "png")
+    assert any(entry[0] == "error" and entry[2] is Image.DecompressionBombWarning
+               for entry in warnings.filters)
+
+    before = list(warnings.filters)
+    renderer.render(_image_bytes((600, 300)), "png")
+    renderer.render(b"broken-image", "png")
+    renderer.render(_image_bytes((40, 30), fmt="JPEG"), "jpg")
+
+    assert list(warnings.filters) == before
+
+
 def test_thumbnail_generation_concurrency_is_bounded(monkeypatch):
     active = 0
     max_active = 0

@@ -652,7 +652,7 @@ def _decode_search_cursor(cursor) -> tuple[int, str, str] | None:
     if not rank_text.isdigit() or len(rank_text) > 2:
         return None
     rank = int(rank_text)
-    if not 1 <= rank <= 6:
+    if not 1 <= rank <= 5:  # 合法编码只产出 1..5（rank 6 是不可达哨兵，不接受）
         return None
     return rank, ts, doc_id.strip()
 

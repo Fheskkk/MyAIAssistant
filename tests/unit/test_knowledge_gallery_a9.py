@@ -30,6 +30,21 @@ def _rank_name(rank):
     return MATCH_FIELD_BY_RANK.get(rank, "file")
 
 
+def _ts_key(value) -> float:
+    """测试替身里的 ISO 时间 → 可比较时间戳（游标解码后会归一化为 +00:00）。"""
+    from datetime import datetime
+
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return 0.0
+
+
 # ---------------------------------------------------------------- 替身
 
 
@@ -239,10 +254,11 @@ class _GalleryStore:
                 continue
             rows.append(view)
         rows.sort(key=lambda view: view["doc_id"], reverse=True)
-        rows.sort(key=lambda view: view["created_at"] or "", reverse=True)
+        rows.sort(key=lambda view: _ts_key(view["created_at"]), reverse=True)
         if before:
+            before_key = (_ts_key(before[0]), str(before[1]))
             rows = [view for view in rows
-                    if (view["created_at"], view["doc_id"]) < before]
+                    if (_ts_key(view["created_at"]), view["doc_id"]) < before_key]
         return rows[:max(1, min(int(limit), 201))]
 
     def search_items(self, library_id, query, *, album_id=None, unfiled=False,
@@ -268,16 +284,17 @@ class _GalleryStore:
             rows.append((rank, view))
         # 升序 rank，同分按 created_at DESC、doc_id DESC（稳定排序分步做）
         rows.sort(key=lambda pair: pair[1]["doc_id"], reverse=True)
-        rows.sort(key=lambda pair: pair[1]["created_at"] or "", reverse=True)
+        rows.sort(key=lambda pair: _ts_key(pair[1]["created_at"]), reverse=True)
         rows.sort(key=lambda pair: pair[0])
         total = len(rows)
         if before:
             rank_before, ts_before, doc_before = before
+            before_key = (_ts_key(ts_before), str(doc_before))
             rows = [
                 pair for pair in rows
                 if pair[0] > rank_before
                 or (pair[0] == rank_before
-                    and (pair[1]["created_at"], pair[1]["doc_id"]) < (ts_before, doc_before))
+                    and (_ts_key(pair[1]["created_at"]), pair[1]["doc_id"]) < before_key)
             ]
         page = []
         for rank, view in rows[:max(1, min(int(limit), 201))]:
@@ -871,8 +888,8 @@ def test_search_and_list_degrade_decodable_cursor_with_bad_timestamp_or_rank():
     assert [item["doc_id"] for item in degraded["items"]] == first_ids
 
     valid_ts = "2026-12-11T00:00:00Z"
-    for bad_right in ("0:kdoc_x", "7:kdoc_x", "abc:kdoc_x", "1" + "0" * 5000 + ":kdoc_x",
-                      "1:", ":kdoc_x"):
+    for bad_right in ("0:kdoc_x", "6:kdoc_x", "7:kdoc_x", "abc:kdoc_x",
+                      "1" + "0" * 5000 + ":kdoc_x", "1:", ":kdoc_x"):
         cursor = encode_cursor(valid_ts, bad_right)
         assert cursor
         page = service.search(LIB, "猫", limit=2, cursor=cursor)
@@ -883,6 +900,29 @@ def test_search_and_list_degrade_decodable_cursor_with_bad_timestamp_or_rank():
     list_page = service.list_items(LIB, limit=2, cursor=bad_timestamp)
     assert [item["doc_id"] for item in list_page["items"]] == [
         item["doc_id"] for item in list_first["items"]]
+
+
+def test_cursor_normalizes_python_iso_extensions_before_reaching_store():
+    from src.common.cursor import decode_cursor, encode_cursor
+
+    cases = {
+        "2026-W01-1": "2025-12-29T00:00:00",
+        "20261221T000000": "2026-12-21T00:00:00",
+        "2026-12-21T00:00:00,5": "2026-12-21T00:00:00.500000",
+        "2026-12-21T00:00:00Z": "2026-12-21T00:00:00+00:00",
+    }
+    service, store = _service()
+    item = service.ingest_image(
+        LIB, "norm.png", _image(b"norm"), "png", "猫", title="猫")
+    store.items[item["doc_id"]]["created_at"] = "2026-12-18T00:00:00Z"
+
+    for raw, expected in cases.items():
+        assert decode_cursor(encode_cursor(raw, "kdoc_x")) == (expected, "kdoc_x")
+        search_cursor = encode_cursor(raw, f"1:{item['doc_id']}")
+        search_page = service.search(LIB, "猫", limit=2, cursor=search_cursor)
+        assert isinstance(search_page["items"], list)
+        list_page = service.list_items(LIB, limit=2, cursor=encode_cursor(raw, "kdoc_x"))
+        assert isinstance(list_page["items"], list)
 
 
 def test_like_pattern_escapes_wildcards_and_backslash():

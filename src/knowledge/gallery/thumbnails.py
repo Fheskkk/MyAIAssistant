@@ -11,10 +11,11 @@
 - 超出上限（默认 256 MiB）或超过保留期（默认 30 天未使用）的旧条目在**写入时**
   惰性清理（命中不触发扫描），残留临时文件超过 1 小时一并清理；缓存目录不进备份，
   也不随资产删除联动；
-- 单张图超过 4000 万像素、Pillow 解压炸弹警告/错误、未安装 Pillow、图片损坏、
+- 单张图超过 5000 万像素、Pillow 解压炸弹警告/错误、未安装 Pillow、图片损坏、
   格式不支持（含 SVG）时回退原图字节，不向上抛 5xx；SVG 回退与 /assets 同口径
   （application/octet-stream，不内联为 image/svg+xml）；
 - 切图并发上限默认 2（进程级信号量），避免并发大图解码把内存打满。
+  Pillow 解压炸弹警告在模块加载时一次性配置为异常（不逐次改全局 warnings 过滤器）。
 """
 
 from __future__ import annotations
@@ -32,16 +33,43 @@ from loguru import logger
 
 from src.storage.assets import image_media_type, sniff_image_ext
 
+try:  # Pillow 缺席时导入期仍可用：切图时回退原图
+    from PIL import Image as _PILImage
+except Exception:  # noqa: BLE001 — Pillow 未安装或加载失败
+    _PILImage = None
+
 THUMBNAIL_MAX_EDGE = 480
 THUMBNAIL_MAX_BYTES = 256 * 1024 * 1024
 THUMBNAIL_MAX_AGE_SECONDS = 30 * 24 * 3600
-THUMBNAIL_MAX_PIXELS = 40_000_000
+THUMBNAIL_MAX_PIXELS = 50_000_000
 THUMBNAIL_MAX_CONCURRENCY = 2
 _STALE_TEMP_SECONDS = 3600
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _CACHE_NAME_RE = re.compile(r"^[0-9a-f]{64}-[0-9]+\.(?:jpg|png)$")
 _SUFFIX_MEDIA = {"jpg": "image/jpeg", "png": "image/png"}
 _RENDER_LIMIT = threading.BoundedSemaphore(THUMBNAIL_MAX_CONCURRENCY)
+_BOMB_FILTER_LOCK = threading.Lock()
+
+
+def _ensure_bomb_filter(Image) -> None:
+    """把 Pillow 的 DecompressionBombWarning 设为 error（永久过滤项，只追加不撤销）。
+
+    模块加载时调用一次；运行期仅在过滤器被运行框架重置时于锁内补装，
+    不使用 ``catch_warnings`` 临时增删全局 warnings.filters（多线程不安全）。
+    """
+    category = Image.DecompressionBombWarning
+    for entry in warnings.filters:
+        if entry[0] == "error" and entry[2] is category:
+            return
+    with _BOMB_FILTER_LOCK:
+        for entry in warnings.filters:
+            if entry[0] == "error" and entry[2] is category:
+                return
+        warnings.filterwarnings("error", category=category)
+
+
+if _PILImage is not None:
+    _ensure_bomb_filter(_PILImage)
 
 
 def _looks_like_svg(data: bytes, ext: str) -> bool:
@@ -79,43 +107,42 @@ def _make_thumbnail(data: bytes, max_edge: int, *,
 
     from PIL import Image, ImageOps
 
+    _ensure_bomb_filter(Image)
     pixel_limit = THUMBNAIL_MAX_PIXELS if max_pixels is None else int(max_pixels)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", Image.DecompressionBombWarning)
-        with Image.open(BytesIO(data)) as raw:
-            raw.seek(0)  # 动图（GIF/WebP）只取首帧
-            width, height = raw.size
-            if width <= 0 or height <= 0:
-                raise ValueError("图片尺寸为空")
-            if width * height > pixel_limit:
-                raise ValueError("图片像素超过缩略图上限")
-            if getattr(raw, "format", "") == "JPEG":
-                raw.draft("RGB", (max_edge, max_edge))
-            raw.load()  # 提前触发截断/损坏解码错误
-            ImageOps.exif_transpose(raw, in_place=True)
-            image = raw
-            try:
-                width, height = image.size
-                longest = max(width, height)
-                if longest > max_edge:
-                    scale = max_edge / float(longest)
-                    target = (
-                        max(1, int(round(width * scale))),
-                        max(1, int(round(height * scale))),
-                    )
-                    resampling = getattr(Image, "Resampling", Image)
-                    image = image.resize(target, resampling.LANCZOS)
-                buffer = BytesIO()
-                if _has_alpha(image):
-                    image.convert("RGBA").save(buffer, format="PNG", optimize=True)
-                    return buffer.getvalue(), "png"
-                image.convert("RGB").save(buffer, format="JPEG", quality=82, optimize=True)
-                return buffer.getvalue(), "jpg"
-            finally:
-                if image is not raw:
-                    close = getattr(image, "close", None)
-                    if close is not None:
-                        close()
+    with Image.open(BytesIO(data)) as raw:
+        raw.seek(0)  # 动图（GIF/WebP）只取首帧
+        width, height = raw.size
+        if width <= 0 or height <= 0:
+            raise ValueError("图片尺寸为空")
+        if width * height > pixel_limit:
+            raise ValueError("图片像素超过缩略图上限")
+        if getattr(raw, "format", "") == "JPEG":
+            raw.draft("RGB", (max_edge, max_edge))
+        raw.load()  # 提前触发截断/损坏解码错误
+        ImageOps.exif_transpose(raw, in_place=True)
+        image = raw
+        try:
+            width, height = image.size
+            longest = max(width, height)
+            if longest > max_edge:
+                scale = max_edge / float(longest)
+                target = (
+                    max(1, int(round(width * scale))),
+                    max(1, int(round(height * scale))),
+                )
+                resampling = getattr(Image, "Resampling", Image)
+                image = image.resize(target, resampling.LANCZOS)
+            buffer = BytesIO()
+            if _has_alpha(image):
+                image.convert("RGBA").save(buffer, format="PNG", optimize=True)
+                return buffer.getvalue(), "png"
+            image.convert("RGB").save(buffer, format="JPEG", quality=82, optimize=True)
+            return buffer.getvalue(), "jpg"
+        finally:
+            if image is not raw:
+                close = getattr(image, "close", None)
+                if close is not None:
+                    close()
 
 
 def _unlink(path: Path) -> bool:
