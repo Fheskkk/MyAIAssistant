@@ -671,6 +671,8 @@ def _knowledge_problems(doc: dict) -> list[str]:
     for key, value in section.items():
         if key == "ingest":
             out.extend(_knowledge_ingest_problems(value))
+        elif key == "trash":
+            out.extend(_knowledge_trash_problems(value))
         elif key == "libraries":
             out.extend(_knowledge_libraries_problems(value))
         elif key == "retrieval":
@@ -828,6 +830,22 @@ def _knowledge_ingest_problems(value) -> list[str]:
         isinstance(prewarm, bool) or not isinstance(prewarm, int) or prewarm < 0
     ):
         out.append("knowledge.ingest.prewarm_months 必须是非负整数")
+    return out
+
+
+def _knowledge_trash_problems(value) -> list[str]:
+    """knowledge.trash 子段体检（与 knowledge/config.load_trash_config 同口径：
+    映射；只认 retention_days 正整数）。"""
+    if not isinstance(value, dict):
+        return ["knowledge.trash 必须是映射"]
+    out: list[str] = []
+    unknown = sorted(set(value) - {"retention_days"})
+    out.extend(f"knowledge.trash 含未知键 {key}" for key in unknown)
+    days = value.get("retention_days")
+    if days is not None and (
+        isinstance(days, bool) or not isinstance(days, int) or days <= 0
+    ):
+        out.append("knowledge.trash.retention_days 必须是正整数")
     return out
 
 

@@ -233,6 +233,31 @@ describe('图库主界面', () => {
     expect(tags.value).toBe('风景、夏天')
   })
 
+  it('缩略图走 thumbnail 端点；最近删除条目改走回收目录预览端点', async () => {
+    const { host } = mount()
+    await flush()
+    await flush()
+
+    const thumbs = host.querySelectorAll('.gallery-thumb')
+    expect(thumbs.length).toBe(2)
+    const liveUrls = fetchMock.mock.calls.map((call) => String(call[0]))
+    expect(liveUrls).toContain(
+      'http://assistant.test/knowledge/libraries/gallery/items/kdoc_a/thumbnail')
+    expect(liveUrls.some((url) => url.includes('/assets/ast_'))).toBe(false)
+    expect(String(api.listGalleryItems.mock.calls[0]?.[0])).toBe('gallery')
+
+    clearAssetCache()
+    fetchMock.mockClear()
+    ;(host.querySelector('[data-testid="gallery-trash-tab"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+
+    const trashUrls = fetchMock.mock.calls.map((call) => String(call[0]))
+    expect(trashUrls).toContain(
+      'http://assistant.test/knowledge/libraries/gallery/trash/kdoc_a/thumbnail')
+    expect(trashUrls.some((url) => url.includes('/assets/ast_'))).toBe(false)
+  })
+
   it('缩略图走 thumbnail 端点（网格/列表），详情大图取 /assets/<asset_id>', async () => {
     const { host } = mount()
     await flush()
@@ -501,8 +526,11 @@ describe('图库主界面', () => {
     expect(api.restoreTrashItem).toHaveBeenCalledWith('gallery', 'kdoc_a')
   })
 
-  it('清空最近删除需要二次确认', async () => {
-    api.purgeTrash.mockResolvedValue({ purged: 1, documents_removed: 1, assets_trashed: 1 })
+  it('清空最近删除需要二次确认，并提示永久删除与释放空间', async () => {
+    api.purgeTrash.mockResolvedValue({
+      purged: 1, documents_removed: 1, libraries_removed: 0,
+      assets_purged: 1, files_removed: 1, bytes_freed: 2048,
+    })
     const { host } = mount()
     await flush()
 
@@ -518,6 +546,10 @@ describe('图库主界面', () => {
     purge.click()
     await flush()
     expect(api.purgeTrash).toHaveBeenCalledWith('gallery')
+    const notice = host.querySelector('[data-testid="gallery-notice"]')?.textContent || ''
+    expect(notice).toContain('永久删除')
+    expect(notice).toContain('释放')
+    expect(host.textContent).toContain('永久删除')
   })
 
   it('详情抽屉保存备注、相册与标签', async () => {

@@ -140,12 +140,33 @@ def test_unknown_event_type_is_rejected():
     ("knowledge_document_removed", "asset_disposition", None),
     ("knowledge_library_updated", "changed_keys", []),
     ("knowledge_document_added", "restored", "yes"),
+    ("knowledge_library_created", "restored", "yes"),
+    ("knowledge_library_deleted", "mode", "purged"),
 ])
 def test_bad_lifecycle_payload_shapes_are_rejected(event_type, key, value):
     payload = dict(VALID[event_type])
     payload[key] = value
     with pytest.raises(ValueError):
         validate_payload(event_type, payload)
+
+
+def test_unified_trash_lifecycle_contract_values_validate():
+    """统一最近删除语义：回收/恢复/永久清除的 reason、mode 与 restored 标记。"""
+    for reason in ("document_trashed", "gallery_trashed", "library_trashed",
+                   "trash_purged"):
+        validate_payload("knowledge_document_removed", {
+            "library_id": "default", "doc_id": "kdoc_1", "reason": reason})
+    validate_payload("knowledge_library_deleted", {
+        "library_id": "lib_a", "mode": "trash", "documents_removed": 2})
+    validate_payload("knowledge_library_deleted", {
+        "library_id": "lib_a", "mode": "hard", "documents_removed": 2})
+    validate_payload("knowledge_library_created", {
+        "library_id": "lib_a", "name": "笔记", "type": "text",
+        "builtin": None, "description": "", "embedding_space_id": None,
+        "restored": True})
+    validate_payload("knowledge_document_added", {
+        "library_id": "default", "doc_id": "kdoc_1", "sha256": "abc",
+        "modality": "text", "source": "upload", "restored": True})
 
 
 # ---------------------------------------------------------------- 发射器

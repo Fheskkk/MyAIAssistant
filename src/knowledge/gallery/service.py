@@ -1,14 +1,16 @@
 """knowledge/gallery/service.py ——图库条目的业务面（A9a）。
 
 我是：图片进图库（caption 作为正文 → 切块 → 文档 + 侧表）、备注/相册/标签编辑、
-文本检索、最近删除（30 天）、存储占用、相册与标签 CRUD。
+文本检索、存储占用、相册与标签 CRUD；最近删除（删除/列表/恢复/清空）委托给
+统一回收站 ``knowledge.trash.TrashService``（与普通资料、自建库共用一套机制）。
 我不是：caption 生成（vision 在 adapters）、库类型与删除保护（`catalog.service`）、
 检索器（`knowledge.retrieve_pg`）。
 
-两条产品默认：
+产品默认：
 - 一张图**只属于一个相册**，标签多对多；删相册只把图放回「未整理」；
-- 删除照片先进「最近删除」（30 天，可恢复），到期或清空才真正删文档与向量；
-  原件按引用计数移交资产 trash，**不物理删除**。
+- 删除照片进统一「最近删除」，原件挪进 ``data/knowledge_trash/gallery/``，
+  保留期由 ``knowledge.trash.retention_days`` 配置；到期或清空才真正删文档、
+  向量与原件并释放空间。
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from loguru import logger
 from src.common.cursor import decode_cursor, encode_cursor
 from src.common.library import DIARY_LIBRARY_ID
 from src.knowledge.chunking import chunk_doc
+from src.knowledge.config import TRASH_RETENTION_DAYS
 from src.knowledge.documents import document_id
 from src.knowledge.gallery.store import (
     MATCH_RANK_BY_FIELD,
@@ -38,11 +41,10 @@ from src.knowledge.lifecycle_events import (
     EVENT_DOCUMENT_ADDED,
     EVENT_DOCUMENT_REMOVED,
 )
+from src.knowledge.trash import TrashError
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
 from src.storage.file_parser import ParsedDoc
 
-# 最近删除保留期（产品默认 30 天；按自然日计，到期由清空接口/惰性清理移除）。
-TRASH_RETENTION_DAYS = 30
 _IMAGE_LIBRARY_TYPES = ("image", "mixed")
 
 
@@ -57,10 +59,6 @@ class GalleryError(Exception):
         self.extra = extra
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def _parse_iso(value) -> datetime | None:
     text = str(value or "").strip()
     if not text:
@@ -73,10 +71,11 @@ def _parse_iso(value) -> datetime | None:
 
 
 class GalleryService:
-    """图库业务面（鸭子面注入：库服务、文档写面、资产存储、重建钩子）。"""
+    """图库业务面（鸭子面注入：库服务、文档写面、资产存储、重建钩子、回收站）。"""
 
     def __init__(self, store: GalleryStore, library_service, *, writes=None,
-                 asset_store=None, reindex=None, asset_referenced=None,
+                 asset_store=None, reindex=None, trash_service=None,
+                 asset_referenced=None,
                  retention_days: int = TRASH_RETENTION_DAYS, events=None,
                  thumbnail_cache: ThumbnailCache | None = None,
                  thumbnail_max_edge: int = THUMBNAIL_MAX_EDGE) -> None:
@@ -86,6 +85,7 @@ class GalleryService:
             store.dsn, schema=store.schema)
         self._asset_store = asset_store
         self._reindex = reindex
+        self._trash = trash_service
         self._asset_referenced = asset_referenced
         self._retention_days = int(retention_days)
         self._events = events
@@ -396,29 +396,43 @@ class GalleryService:
                 "pg_failed", 503, f"图库条目更新失败：{exc.__class__.__name__}") from exc
         return self.get_item(key, doc_id)
 
+    def _require_trash(self):
+        if self._trash is None:
+            raise GalleryError("unavailable", 503, "知识回收站未装配")
+        return self._trash
+
+    def _trash_emits_events(self) -> bool:
+        """回收站服务是否已在内部落账生命周期事件（是则本层不重复发）。"""
+        return bool(getattr(self._trash, "emits_lifecycle_events", False))
+
+    @staticmethod
+    def _translate(exc: TrashError) -> GalleryError:
+        code = "item_not_found" if exc.code == "document_not_found" else exc.code
+        status = 404 if code == "item_not_found" else exc.status
+        return GalleryError(code, status, exc.detail or code, **exc.extra)
+
     def delete_item(self, library_id: str, doc_id: str) -> dict:
-        """进最近删除：条目打 deleted_at、文档标 deleted、向量即时摘除。"""
+        """进统一最近删除（原件挪进 data/knowledge_trash/<库>/，写墓碑、摘向量）。"""
         row = self._row(library_id)
         key = str(row["library_id"])
-        with self._store._connect() as conn:  # noqa: SLF001
-            with conn.transaction():
-                ok = self._store.soft_delete(conn, key, doc_id)
-                if not ok:
-                    raise GalleryError("item_not_found", 404, f"图库条目不存在：{doc_id}")
-                self._writes.delete_vectors(conn, doc_id)
-        self._emit(
-            EVENT_DOCUMENT_REMOVED,
-            library_id=key, doc_id=doc_id, reason="gallery_trashed",
-            asset_disposition="kept",
-        )
-        expires = _now() + timedelta(days=self._retention_days)
-        return {
-            "deleted": True,
-            "trash": True,
-            "doc_id": doc_id,
-            "retention_days": self._retention_days,
-            "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
+        trash = self._require_trash()
+        try:
+            result = trash.trash_document(
+                doc_id, expected_library_id=key, expected_item_type="gallery")
+        except TrashError as exc:
+            raise self._translate(exc) from exc
+        if not self._trash_emits_events() and self._events is not None:
+            item: dict = {}
+            try:
+                item = self._store.get_item(key, doc_id, include_deleted=True) or {}
+            except Exception:  # noqa: BLE001 — 事件字段读取失败按无原件处理
+                item = {}
+            self._emit(
+                EVENT_DOCUMENT_REMOVED,
+                library_id=key, doc_id=doc_id, reason="gallery_trashed",
+                asset_disposition="trashed" if item.get("asset_id") else "none",
+            )
+        return result
 
     def batch(self, library_id: str, payload: dict) -> dict:
         """批量操作：删除/恢复/加标签/去标签/改相册（部分失败逐条报告）。"""
@@ -474,128 +488,121 @@ class GalleryService:
             "failed": failed,
         }
 
-    # ------------------------------------------------------------- 最近删除
+    # ------------------------------------------------------------- 最近删除（统一回收站）
 
     def trash(self, library_id: str, *, limit: int = 50,
               cursor: str | None = None) -> dict:
-        """最近删除列表（进入时惰性清理到期条目）。"""
+        """图库最近删除列表（统一回收站，进入时惰性清理到期条目）。"""
         row = self._row(library_id)
         key = str(row["library_id"])
-        purged = self._purge_expired(key)
-        size = max(1, min(int(limit or 50), 200))
-        items = self._store.list_items(
-            key, limit=size + 1, before=decode_cursor(cursor), deleted=True)
-        page = items[:size]
-        for item in page:
-            item["expires_at"] = _expires_at(item.get("deleted_at"), self._retention_days)
-        next_cursor = None
-        if len(items) > size and page:
-            next_cursor = encode_cursor(page[-1]["deleted_at"], page[-1]["doc_id"])
+        trash = self._require_trash()
+        page = trash.list_items(
+            library_id=key, limit=limit, cursor=cursor, item_types=("gallery",))
+        items: list[dict] = []
+        for entry in page.get("items") or []:
+            doc_id = entry.get("doc_id")
+            base = (
+                self._store.get_item(key, doc_id, include_deleted=True)
+                if doc_id else None)
+            if base is None:
+                asset_id = entry.get("asset_id")
+                base = {
+                    "doc_id": doc_id, "library_id": key, "asset_id": asset_id,
+                    "filename": entry.get("filename"), "size": entry.get("size"),
+                    "modality": "image", "status": "deleted", "tags": [],
+                    "url": f"/assets/{asset_id}" if asset_id else None,
+                }
+            item = dict(base)
+            item["deleted_at"] = entry.get("deleted_at")
+            item["expires_at"] = entry.get("expires_at")
+            item["days_remaining"] = entry.get("days_remaining")
+            item["retention_days"] = entry.get("retention_days")
+            item["trash"] = True
+            items.append(item)
         return {
-            "items": page,
-            "next_cursor": next_cursor,
-            "count": len(page),
-            "retention_days": self._retention_days,
-            "purged_expired": purged,
+            "items": items,
+            "next_cursor": page.get("next_cursor"),
+            "count": len(items),
+            "retention_days": page.get("retention_days", TRASH_RETENTION_DAYS),
+            "purged_expired": int(page.get("purged_expired") or 0),
         }
 
     def restore(self, library_id: str, doc_id: str) -> dict:
         row = self._row(library_id)
         key = str(row["library_id"])
-        with self._store._connect() as conn:  # noqa: SLF001
-            with conn.transaction():
-                ok = self._store.restore_item(conn, key, doc_id)
-                if not ok:
-                    raise GalleryError(
-                        "item_not_found", 404, f"最近删除里没有该条目：{doc_id}")
+        trash = self._require_trash()
+        try:
+            trash.restore_document(
+                doc_id, expected_library_id=key, expected_item_type="gallery")
+        except TrashError as exc:
+            raise self._translate(exc) from exc
         item = self.get_item(key, doc_id)
-        # 恢复让条目重新进入可检索面：补发 added（reason 侧的 removed 不是终态）
-        filename = str(item.get("filename") or item.get("title") or doc_id)
-        self._emit(
-            EVENT_DOCUMENT_ADDED,
-            library_id=key, doc_id=doc_id,
-            sha256=str(item.get("sha256") or doc_id),
-            modality="image", source="gallery",
-            filename=PurePosixPath(filename.replace("\\", "/")).name or filename,
-            asset_id=item.get("asset_id"), restored=True,
-        )
-        self._trigger_reindex(key)
+        if not self._trash_emits_events() and self._events is not None:
+            info = item or {}
+            filename = str(info.get("filename") or info.get("title") or doc_id)
+            self._emit(
+                EVENT_DOCUMENT_ADDED,
+                library_id=key, doc_id=doc_id,
+                sha256=str(info.get("sha256") or doc_id),
+                modality="image", source="gallery",
+                filename=PurePosixPath(filename.replace("\\", "/")).name or filename,
+                asset_id=info.get("asset_id"), restored=True,
+            )
         return {"restored": True, "item": item}
 
     def purge_trash(self, library_id: str, *, confirm=None) -> dict:
-        """清空最近删除：真删文档/切片/向量，原件按引用计数移交资产 trash。"""
+        """清空图库最近删除：永久删除文档/切片/向量与回收目录原件，释放空间。"""
         row = self._row(library_id)
         key = str(row["library_id"])
-        if str(confirm or "").strip() not in ("1", "true", "yes", key):
-            raise GalleryError("confirm_required", 400, "清空最近删除需要 ?confirm=1")
-        rows = self._store.trash_rows(key)
-        removed, trashed = self._purge_rows(key, rows, reason="gallery_purged")
+        trash = self._require_trash()
+        pending: list[dict] = []
+        if not self._trash_emits_events() and self._events is not None:
+            try:
+                page = trash.list_items(
+                    library_id=key, limit=200, cursor=None, item_types=("gallery",))
+                pending = list(page.get("items") or [])
+            except Exception:  # noqa: BLE001 — 事件字段读取失败不反转清空
+                pending = []
+        try:
+            stats = trash.purge_trash(
+                confirm=confirm, library_id=key, item_types=("gallery",))
+        except TrashError as exc:
+            raise self._translate(exc) from exc
+        if pending and not self._trash_emits_events() and self._events is not None:
+            batch: list[tuple[str, dict]] = []
+            for entry in pending:
+                doc_id = entry.get("doc_id")
+                if not doc_id:
+                    continue
+                batch.append((EVENT_DOCUMENT_REMOVED, {
+                    "library_id": key, "doc_id": str(doc_id),
+                    "reason": "trash_purged",
+                    "asset_disposition": "purged" if entry.get("asset_id") else "none",
+                }))
+            self._emit_batch(batch)
         return {
-            "purged": len(removed),
-            "documents_removed": len(removed),
-            "assets_trashed": trashed,
+            "purged": int(stats.get("purged") or 0),
+            "documents_removed": int(stats.get("documents_removed") or 0),
+            "libraries_removed": int(stats.get("libraries_removed") or 0),
+            "assets_purged": int(stats.get("assets_purged") or 0),
+            "files_removed": int(stats.get("files_removed") or 0),
+            "bytes_freed": int(stats.get("bytes_freed") or 0),
+            "cleanup_failed": int(stats.get("cleanup_failed") or 0),
         }
 
-    def _purge_expired(self, library_id: str) -> int:
-        cutoff = _now() - timedelta(days=self._retention_days)
-        expired = []
-        for row in self._store.trash_rows(library_id):
-            deleted_at = _parse_iso(row.get("deleted_at"))
-            if deleted_at is not None and deleted_at <= cutoff:
-                expired.append(row)
-        if not expired:
-            return 0
-        removed, _trashed = self._purge_rows(
-            library_id, expired, reason="gallery_purged")
-        logger.info("最近删除到期清理：库 {} 清掉 {} 个条目", library_id, len(removed))
-        return len(removed)
-
-    def _purge_rows(self, library_id: str, rows: list[dict], *,
-                    reason: str = "gallery_purged") -> tuple[list[str], int]:
-        doc_ids = [row["doc_id"] for row in rows]
-        if not doc_ids:
-            return [], 0
-        with self._store._connect() as conn:  # noqa: SLF001
-            with conn.transaction():
-                self._writes.delete_documents(conn, doc_ids)
-        trashed = 0
-        dispositions: dict[str, str] = {}
-        if self._asset_store is not None:
-            for asset_id in dict.fromkeys(
-                    str(row.get("asset_id") or "") for row in rows):
-                if not asset_id:
-                    continue
-                try:
-                    if self._asset_referenced is not None and self._asset_referenced(asset_id):
-                        dispositions[asset_id] = "kept"
-                        continue
-                    if self._asset_store.delete(asset_id):
-                        trashed += 1
-                        dispositions[asset_id] = "trashed"
-                    else:
-                        finder = getattr(self._asset_store, "find", None)
-                        exists = True
-                        if callable(finder):
-                            try:
-                                exists = finder(asset_id) is not None
-                            except Exception:  # noqa: BLE001 — 查询失败按仍在处理
-                                exists = True
-                        dispositions[asset_id] = "failed" if exists else "none"
-                except Exception as exc:  # noqa: BLE001 — 原件清理失败留日志
-                    dispositions[asset_id] = "failed"
-                    logger.warning("图库原件回收失败（{}）：{!r}", asset_id, exc)
-        batch: list[tuple[str, dict]] = []
-        for row in rows:
-            asset_id = str(row.get("asset_id") or "")
-            disposition = dispositions.get(asset_id) if asset_id else "none"
-            if disposition is None:
-                disposition = "none" if self._asset_store is None else "kept"
-            batch.append((EVENT_DOCUMENT_REMOVED, {
-                "library_id": library_id, "doc_id": str(row["doc_id"]),
-                "reason": reason, "asset_disposition": disposition,
-            }))
-        self._emit_batch(batch)
-        return doc_ids, trashed
+    def trash_thumbnail(self, library_id: str, doc_id: str) -> tuple[bytes, str]:
+        """最近删除条目预览：从回收目录（或旧数据仍留在资产目录的原件）读字节。"""
+        row = self._row(library_id)
+        key = str(row["library_id"])
+        trash = self._require_trash()
+        try:
+            result = trash.read_trash_file(
+                doc_id, expected_library_id=key, item_types=("gallery",))
+        except TrashError as exc:
+            raise self._translate(exc) from exc
+        if result is None:
+            raise GalleryError("item_not_found", 404, f"最近删除里没有该条目：{doc_id}")
+        return result
 
     # ------------------------------------------------------------- 相册/标签
 

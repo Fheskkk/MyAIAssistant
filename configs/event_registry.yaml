@@ -349,15 +349,16 @@ events:
     idempotency_key: content_hash
 
   # 知识库/图库生命周期事件族六行（只追加行；不改任何既有行/列）。
-  # 写者 = knowledge（LibraryService / GalleryService / PGKnowledgeStore /
-  # DiaryIndexer 经 knowledge.lifecycle_events.LifecycleEvents 落账）。
+  # 写者 = knowledge（LibraryService / TrashService / GalleryService /
+  # PGKnowledgeStore / DiaryIndexer 经 knowledge.lifecycle_events.LifecycleEvents
+  # 落账；统一回收站路径以 TrashService 为准，装配层包装器不重复发）。
   # payload 只含库/文档标识与安全元数据（不含密钥、正文或绝对路径）；事件写入
   # 失败只记日志，不反转已提交的业务操作。
   knowledge_library_created:
     payload:
       required: [library_id, name, type]   # type ∈ {text,image,mixed}
-      optional: [builtin, description, embedding_space_id]   # builtin ∈ {default,diary,gallery} 或 null
-    producer: knowledge # 唯一写者：LibraryService.create_library（提交成功后）
+      optional: [builtin, description, embedding_space_id, restored]   # builtin ∈ {default,diary,gallery} 或 null；restored=true 表示从最近删除恢复整库
+    producer: knowledge # 唯一写者：LibraryService.create_library / TrashService.restore_library（提交成功后）
     side_effects: [none] # 审计事实；库表是权威，事件不参与派生写
     idempotency_key: content_hash
 
@@ -371,25 +372,25 @@ events:
 
   knowledge_library_deleted:
     payload:
-      required: [library_id, mode]   # mode 当前恒 hard（硬删除，不可恢复）
-      optional: [documents_removed]
-    producer: knowledge # 唯一写者：LibraryService.delete_library（硬删除提交后；逐文档移除另发 knowledge_document_removed）
+      required: [library_id, mode]   # mode ∈ {trash,hard}：trash=整体移入最近删除（可恢复）；hard=清空/到期永久清除（终态）
+      optional: [documents_removed]   # 本次涉及的文档数（trash 为被移出的在用文档数；hard 为永久清除文档数）
+    producer: knowledge # 唯一写者：TrashService.trash_library / TrashService.purge_trash（提交后；逐文档事实另发 knowledge_document_removed）
     side_effects: [none]
     idempotency_key: content_hash
 
   knowledge_document_added:
     payload:
       required: [library_id, doc_id, sha256, modality, source]   # modality ∈ {text,image}；source ∈ upload/gallery/diary/...
-      optional: [filename, chunk_count, asset_id, restored]   # restored=true：从图库最近删除恢复的条目
-    producer: knowledge # 唯一写者：PGKnowledgeStore.ingest / GalleryService / DiaryIndexer（新文档或新条目提交后）
+      optional: [filename, chunk_count, asset_id, restored]   # restored=true：从最近删除恢复的资料或图库条目（含整库恢复）
+    producer: knowledge # 唯一写者：PGKnowledgeStore.ingest / GalleryService / DiaryIndexer / TrashService.restore_document / TrashService.restore_library（新文档或恢复提交后）
     side_effects: [none]
     idempotency_key: content_hash
 
   knowledge_document_removed:
     payload:
-      required: [library_id, doc_id, reason]   # reason ∈ document_deleted/gallery_trashed/gallery_purged/library_deleted/content_empty
-      optional: [asset_disposition]   # purged/kept/trashed/none/failed
-    producer: knowledge # 唯一写者：PGKnowledgeStore.delete / GalleryService / LibraryService / DiaryIndexer
+      required: [library_id, doc_id, reason]   # reason ∈ document_trashed/gallery_trashed/library_trashed/trash_purged/document_deleted/gallery_purged/library_deleted/content_empty
+      optional: [asset_disposition]   # trashed=原件进入最近删除（或共享原件保留副本）；purged=永久清理；kept=仍被引用保留；none=无原件；failed=清理失败
+    producer: knowledge # 唯一写者：TrashService（移入/清空/到期与整库回收/清除）/ PGKnowledgeStore.delete / DiaryIndexer
     side_effects: [none]
     idempotency_key: content_hash
 

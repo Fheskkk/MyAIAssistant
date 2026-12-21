@@ -274,8 +274,10 @@ def is_valid_recurrence(value: object) -> bool:
 
 # 知识库/图库生命周期事件的闭合枚举（与 configs/event_registry.yaml 注释一致）。
 KNOWLEDGE_REMOVED_REASONS: frozenset[str] = frozenset({
-    "document_deleted", "gallery_trashed", "gallery_purged",
-    "library_deleted", "content_empty",
+    # 统一最近删除（TrashService）：移入回收站与永久清除分开记录，避免混淆。
+    "document_trashed", "gallery_trashed", "library_trashed", "trash_purged",
+    # 保留的旧/底层硬删除与内容清空语义（PGKnowledgeStore.delete 等原语）。
+    "document_deleted", "gallery_purged", "library_deleted", "content_empty",
 })
 KNOWLEDGE_ASSET_DISPOSITIONS: frozenset[str] = frozenset({
     "purged", "kept", "trashed", "none", "failed",
@@ -673,6 +675,9 @@ def _validate_knowledge_lifecycle(type: str, payload: dict) -> None:
                     not isinstance(space, str) or not space.strip()):
                 raise ValueError(
                     f"knowledge_library_created embedding_space_id 非法: {space!r}")
+        if "restored" in payload and not isinstance(payload["restored"], bool):
+            raise ValueError(
+                f"knowledge_library_created restored 必须是布尔: {payload['restored']!r}")
     elif type == "knowledge_library_updated":
         changed = payload.get("changed_keys")
         if not isinstance(changed, list) or not changed or any(
@@ -686,7 +691,7 @@ def _validate_knowledge_lifecycle(type: str, payload: dict) -> None:
                     f"knowledge_library_updated {key} 必须是映射或 null: "
                     f"{payload[key]!r}")
     elif type == "knowledge_library_deleted":
-        if payload.get("mode") not in ("hard",):
+        if payload.get("mode") not in ("trash", "hard"):
             raise ValueError(
                 f"knowledge_library_deleted mode 非法: {payload.get('mode')!r}")
         _optional_count("documents_removed")

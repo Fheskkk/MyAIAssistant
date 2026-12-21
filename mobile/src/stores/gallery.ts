@@ -19,6 +19,7 @@ import {
   deleteGalleryAlbum,
   deleteGalleryTag,
   getGalleryLibrary,
+  getGalleryRetentionDays,
   getGalleryStorage,
   listGalleryAlbums,
   listGalleryItems,
@@ -36,6 +37,7 @@ import {
   MAX_IMAGE_TEXT,
   UNSUPPORTED_MEDIA_TEXT,
   formatBatchOutcome,
+  formatBytes,
   itemLabel,
   validateImportFile,
 } from '../gallery/format'
@@ -152,6 +154,13 @@ export function describeError(error: unknown): string {
 
 // ── 列表与元信息 ──
 
+/** 读取服务端真实保留天数（进入图库/元信息刷新时）；失败保留当前值。 */
+export async function refreshRetentionDays(): Promise<number> {
+  const days = await getGalleryRetentionDays().catch(() => null)
+  if (days) gallery.retentionDays = days
+  return Number(gallery.retentionDays || 30)
+}
+
 /** 当前过滤条件下的一页：有关键词走搜索（相关度排序），否则走列表（时间倒序）。 */
 async function fetchPage(cursor: string | null): Promise<GalleryPage & { total?: number }> {
   const options = {
@@ -172,13 +181,14 @@ export async function refreshAll(): Promise<void> {
   gallery.loading = true
   gallery.error = ''
   try {
-    const [page, albumBody, tagBody, storageBody, meta] = await Promise.all([
+    const [page, albumBody, tagBody, storageBody, meta, retention] = await Promise.all([
       fetchPage(null),
       // 元信息失败不应把已拿到的照片列表一起清空：各自降级
       listGalleryAlbums().catch(() => null),
       listGalleryTags().catch(() => null),
       getGalleryStorage().catch(() => null),
       getGalleryLibrary().catch(() => null),
+      getGalleryRetentionDays().catch(() => null),
     ])
     if (epoch !== loadEpoch) return
     gallery.items = page.items || []
@@ -189,6 +199,7 @@ export async function refreshAll(): Promise<void> {
     if (albumBody) gallery.albums = albumBody.albums || []
     if (tagBody) gallery.tags = tagBody.tags || []
     if (storageBody) gallery.storage = storageBody
+    if (retention) gallery.retentionDays = retention
     if (meta) {
       gallery.aiAccess = Boolean(meta.ai_access)
       gallery.indexState = String(meta.index?.state || '')
@@ -203,15 +214,17 @@ export async function refreshAll(): Promise<void> {
 /** 只刷新相册/标签/占用/库元信息（导入完成、批量后调用，不动当前列表）。 */
 export async function refreshMeta(): Promise<void> {
   try {
-    const [albumBody, tagBody, storageBody, meta] = await Promise.all([
+    const [albumBody, tagBody, storageBody, meta, retention] = await Promise.all([
       listGalleryAlbums(),
       listGalleryTags(),
       getGalleryStorage(),
       getGalleryLibrary().catch(() => null),
+      getGalleryRetentionDays().catch(() => null),
     ])
     gallery.albums = albumBody.albums || []
     gallery.tags = tagBody.tags || []
     gallery.storage = storageBody
+    if (retention) gallery.retentionDays = retention
     if (meta) {
       gallery.aiAccess = Boolean(meta.ai_access)
       gallery.indexState = String(meta.index?.state || '')
@@ -401,7 +414,8 @@ export async function deleteItem(docId: string): Promise<SaveResult> {
   try {
     await trashGalleryItem(docId)
     gallery.items = gallery.items.filter((item) => item.doc_id !== docId)
-    gallery.notice = '已移入最近删除，30 天内可以恢复'
+    const days = await refreshRetentionDays()
+    gallery.notice = `已移入最近删除，${days} 天内可以恢复`
     gallery.failures = []
     void refreshMeta()
     return { ok: true, error: '' }
@@ -509,7 +523,8 @@ export async function purgeTrash(): Promise<SaveResult> {
     const result = await purgeGalleryTrash()
     gallery.trashItems = []
     gallery.trashCursor = null
-    gallery.notice = `最近删除已清空（${Number(result.purged || 0)} 张，无法恢复）`
+    gallery.notice = `最近删除已清空：永久删除 ${Number(result.documents_removed
+      ?? result.purged ?? 0)} 张照片，释放 ${formatBytes(Number(result.bytes_freed || 0))}`
     gallery.failures = []
     await refreshMeta()
     return { ok: true, error: '' }

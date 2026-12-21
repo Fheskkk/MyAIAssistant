@@ -75,6 +75,7 @@ roles:
 ## 知识库与检索
 
 - 全局检索与生成默认值在 `configs/knowledge.yaml` 的 `knowledge.retrieval` / `knowledge.generation`；`knowledge.libraries.<library_id>` 可按知识库覆盖差异键（例如关闭 rerank、限制 top_k、绑定独立生成角色与提示词）。
+- 最近删除保留天数在 `configs/knowledge.yaml` 的 `knowledge.trash.retention_days`（正整数，默认 `30`；非法值回落默认并记告警）；只影响之后新删除的条目，已删除条目按删除时写入的到期时间清理。可写入 `knowledge.local.yaml` 的 `knowledge.trash.retention_days` 做本机覆盖，改完重启后端生效。
 - 桌面端对话输入区的知识库范围默认「不限定（AI 自己找）」，只列出已授权 AI 访问的库；选中某个库时显示该库说明并使用该库的检索与生成方案，未选择时使用全局默认并在全部已授权库内检索。AI 访问授权与库说明在桌面端「记忆」页逐库管理，新建知识库默认不授权（新建时可勾选「让 AI 可以读这个库」）。
 - 上传资料时可指定 `library_id`（缺省 `default`）；对话临时件与长期资料由服务端按 `scope` 区分，清理与转长期在同一事务面完成。
 - embedding 调用不可用时，检索降级为关键词检索；单个向量空间不可用时同样降级为同一 PostgreSQL 文本的关键词检索。

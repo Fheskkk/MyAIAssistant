@@ -17,6 +17,7 @@ from src.common.media import is_media_upload, sniff_media_kind
 from src.knowledge.catalog import LibraryError, LibraryService, LibraryStore
 from src.knowledge.documents import PGKnowledgeStore
 from src.knowledge.gallery import GalleryError
+from src.knowledge.trash import TrashError
 
 AUTH = {"Authorization": "Bearer secret"}
 
@@ -168,6 +169,77 @@ class _Access:
         return {}
 
 
+class _Trash:
+    """统一回收站服务替身：只记录库级删除/恢复调用。"""
+
+    def __init__(self, *, error=None) -> None:
+        self.calls: list = []
+        self.error = error
+
+    def trash_library(self, library_id, *, ai_access=False):
+        self.calls.append(("trash_library", library_id, ai_access))
+        if self.error is not None:
+            raise self.error
+        return {
+            "deleted": True, "trash": True, "mode": "trash",
+            "restorable": True, "item_type": "library",
+            "library_id": library_id, "name": library_id,
+            "document_count": 0, "retention_days": 30,
+            "expires_at": "2027-01-19T12:00:00Z",
+        }
+
+    def restore_library(self, library_id):
+        self.calls.append(("restore_library", library_id))
+        if self.error is not None:
+            raise self.error
+        return {
+            "restored": True, "item_type": "library", "library_id": library_id,
+            "name": library_id, "ai_access": False, "documents_restored": 0,
+        }
+
+
+class _TrashRoutes:
+    """统一最近删除路由替身（/knowledge/trash*）。"""
+
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    def list_items(self, *, library_id=None, limit=50, cursor=None):
+        self.calls.append(("list", library_id, limit, cursor))
+        return {
+            "items": [{
+                "trash_id": "tr_1", "item_type": "document", "doc_id": "kdoc_1",
+                "library_id": library_id or "default", "library_name": "默认知识库",
+                "filename": "a.md", "size": 3, "asset_id": None,
+                "trash_path": "a.md", "deleted_at": "2026-12-20T12:00:00Z",
+                "expires_at": "2027-01-19T12:00:00Z", "retention_days": 30,
+                "days_remaining": 30, "document_count": 1,
+            }],
+            "next_cursor": None, "count": 1, "retention_days": 30,
+            "purged_expired": 0,
+        }
+
+    def restore_document(self, doc_id):
+        self.calls.append(("restore", doc_id))
+        if doc_id == "missing":
+            raise TrashError("document_not_found", 404, "最近删除里没有该资料")
+        return {
+            "restored": True, "item_type": "document", "doc_id": doc_id,
+            "library_id": "default", "title": "a.md",
+        }
+
+    def purge_trash(self, *, confirm=None, library_id=None):
+        self.calls.append(("purge", confirm, library_id))
+        token = str(confirm if confirm is not None else "").strip()
+        if token not in ("1", "true", "yes") and not (
+                library_id and token == str(library_id)):
+            raise TrashError("confirm_required", 400, "清空最近删除需要 ?confirm=1")
+        return {
+            "purged": 1, "documents_removed": 1, "libraries_removed": 0,
+            "assets_purged": 0, "files_removed": 1, "bytes_freed": 3,
+        }
+
+
 def _row(library_id, *, name=None, type_="text", builtin=None, status="active",
          revision=1, source_kind="upload"):
     return {
@@ -182,7 +254,7 @@ def _row(library_id, *, name=None, type_="text", builtin=None, status="active",
 def _service(*, store=None, access=None, plans=None, registry=None, pg_ids=None,
              space="vsp_1", reindex=None, asset_store=None,
              asset_referenced=None, embedding_spaces=None,
-             events=None) -> LibraryService:
+             events=None, trash_service=None) -> LibraryService:
     return LibraryService(
         store or _Store([_row("default", name="默认知识库", builtin="default"),
                          _row("diary", name="日记", builtin="diary"),
@@ -201,6 +273,7 @@ def _service(*, store=None, access=None, plans=None, registry=None, pg_ids=None,
         asset_store=asset_store,
         asset_referenced=asset_referenced,
         events=events,
+        trash_service=trash_service,
     )
 
 
@@ -293,14 +366,17 @@ def test_list_include_index_adds_aggregate():
     assert item["index"]["missing_vectors"] == 0
 
 
-def test_legacy_archived_library_is_hidden_and_not_restorable():
+def test_legacy_archived_library_is_hidden_and_restore_reports_not_archived():
     store = _Store([_row("lib_a", name="旧项目", status="archived", revision=2)])
-    service = _service(store=store)
+    trash = _Trash(error=TrashError("library_not_archived", 409, "不在最近删除里"))
+    service = _service(store=store, trash_service=trash)
 
     assert "lib_a" not in [row["library_id"] for row in service.list_libraries()["libraries"]]
     assert "lib_a" in [
         row["library_id"] for row in service.list_libraries(include_archived=True)["libraries"]]
-    assert not hasattr(service, "restore_library")
+    with pytest.raises(LibraryError) as excinfo:
+        service.restore_library("lib_a")
+    assert excinfo.value.code == "library_not_archived"
 
 
 # ---------------------------------------------------------------- CRUD 与保护位
@@ -400,48 +476,33 @@ def test_delete_requires_confirm_token():
     assert excinfo.value.code == "confirm_required"
 
 
-def test_delete_is_hard_and_purges_unreferenced_originals():
+def test_delete_moves_library_to_trash_and_turns_off_access():
     store = _Store([_row("lib_a", name="项目")])
-    store.docs["lib_a"] = [
-        {"doc_id": "kdoc_1", "asset_id": "ast_1"},
-        {"doc_id": "kdoc_2", "asset_id": "ast_2"},
-    ]
     access = _Access(authorised=("default", "lib_a"))
-
-    class _Assets:
-        def __init__(self):
-            self.purged: list[str] = []
-
-        def purge(self, asset_id):
-            self.purged.append(asset_id)
-            return True
-
-    assets = _Assets()
-    service = _service(
-        store=store, access=access, asset_store=assets,
-        # ast_2 仍被别的库/会话事件引用：保留
-        asset_referenced=lambda asset_id: asset_id == "ast_2",
-    )
+    trash = _Trash()
+    service = _service(store=store, access=access, trash_service=trash)
 
     result = service.delete_library("lib_a", confirm="lib_a")
 
-    assert result == {
-        "deleted": True, "mode": "hard", "library_id": "lib_a",
-        "documents_removed": 2, "assets_removed": 1, "restorable": False,
-    }
-    assert "lib_a" not in store.data
-    assert assets.purged == ["ast_1"]
+    assert result["deleted"] is True and result["trash"] is True
+    assert result["mode"] == "trash" and result["restorable"] is True
+    assert result["item_type"] == "library" and result["library_id"] == "lib_a"
+    assert result["retention_days"] == 30
+    # 不再当场硬删：库行保留（由回收站服务归档），资料/原件由回收站服务处理。
+    assert "lib_a" in store.data
     assert access.calls == [("lib_a", False)]
+    assert trash.calls == [("trash_library", "lib_a", True)]
 
 
 def test_delete_keeps_working_when_access_record_is_unwritable():
     store = _Store([_row("lib_a", name="项目")])
-    service = _service(store=store, access=_Access(fail=True))
+    trash = _Trash()
+    service = _service(store=store, access=_Access(fail=True), trash_service=trash)
 
     result = service.delete_library("lib_a", confirm="lib_a")
 
-    assert result["mode"] == "hard" and result["restorable"] is False
-    assert "lib_a" not in store.data
+    assert result["mode"] == "trash" and result["restorable"] is True
+    assert trash.calls == [("trash_library", "lib_a", False)]
 
 
 def test_delete_rejects_when_index_job_is_running():
@@ -449,12 +510,84 @@ def test_delete_rejects_when_index_job_is_running():
     store.jobs["job_1"] = {
         "job_id": "job_1", "library_id": "lib_a", "state": "running",
     }
-    service = _service(store=store)
+    trash = _Trash()
+    service = _service(store=store, trash_service=trash)
 
     with pytest.raises(LibraryError) as excinfo:
         service.delete_library("lib_a", confirm="lib_a")
 
     assert excinfo.value.code == "index_job_running"
+    assert trash.calls == []
+
+
+def test_delete_rejects_directory_managed_library():
+    store = _Store([_row("lib_a", name="项目")])
+    trash = _Trash()
+    service = _service(
+        store=store, trash_service=trash,
+        registry={"lib_a": {"name": "项目", "path": "lib_a", "retired": False}},
+    )
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.delete_library("lib_a", confirm="lib_a")
+
+    assert excinfo.value.code == "library_directory_managed"
+    assert excinfo.value.status == 409
+    assert trash.calls == []
+
+
+def test_retired_directory_entry_does_not_block_delete():
+    store = _Store([_row("lib_a", name="项目")])
+    trash = _Trash()
+    service = _service(
+        store=store, trash_service=trash,
+        registry={"lib_a": {"name": "项目", "path": "lib_a", "retired": True}},
+    )
+
+    result = service.delete_library("lib_a", confirm="lib_a")
+
+    assert result["mode"] == "trash" and result["restorable"] is True
+    assert trash.calls == [("trash_library", "lib_a", False)]
+
+
+def test_delete_failure_restores_ai_access_when_trash_raises():
+    store = _Store([_row("lib_a", name="项目")])
+    access = _Access(authorised=("default", "lib_a"))
+    trash = _Trash(error=TrashError("pg_failed", 503, "知识库移入最近删除失败"))
+    service = _service(store=store, access=access, trash_service=trash)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.delete_library("lib_a", confirm="lib_a")
+
+    assert excinfo.value.code == "pg_failed" and excinfo.value.status == 503
+    assert access.calls == [("lib_a", False), ("lib_a", True)]
+    assert "lib_a" in access.authorised
+    assert "lib_a" in store.data  # 库仍在原处，未归档
+
+
+def test_restore_library_delegates_to_trash_and_returns_view():
+    store = _Store([_row("lib_a", name="项目")])
+    trash = _Trash()
+    service = _service(store=store, trash_service=trash)
+
+    result = service.restore_library("lib_a")
+
+    assert result["restored"] is True
+    assert result["library_id"] == "lib_a"
+    assert result["library"]["library_id"] == "lib_a"
+    assert trash.calls == [("restore_library", "lib_a")]
+
+
+def test_restore_library_maps_trash_conflict_error():
+    store = _Store([_row("lib_a", name="项目", status="archived")])
+    trash = _Trash(error=TrashError("library_name_conflict", 409, "已有同名知识库"))
+    service = _service(store=store, trash_service=trash)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.restore_library("lib_a")
+
+    assert excinfo.value.code == "library_name_conflict"
+    assert excinfo.value.status == 409
 
 
 def test_archived_library_rejects_new_files():
@@ -706,11 +839,12 @@ class _GalleryRoutes:
 
 
 def _client(tmp_path, *, library_service=None, gallery_service=None,
-            knowledge_store=None) -> TestClient:
+            knowledge_store=None, trash_service=None) -> TestClient:
     adapter = WebAdapter(
         SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
         knowledge_store=knowledge_store or _Knowledge(),
         library_service=library_service, gallery_service=gallery_service,
+        trash_service=trash_service,
     )
     adapter.api_token = "secret"
     return TestClient(adapter.app)
@@ -748,15 +882,93 @@ def test_delete_library_route_maps_builtin_protection(tmp_path):
     assert response.json()["error"] == "library_builtin_protected"
 
 
-def test_restore_library_route_is_removed(tmp_path):
-    client = _client(tmp_path, library_service=_service())
+def test_restore_library_route_uses_trash_restore_and_old_path_is_gone(tmp_path):
+    store = _Store([_row("lib_a", name="项目")])
+    trash = _Trash()
+    client = _client(
+        tmp_path, library_service=_service(store=store, trash_service=trash))
 
-    response = client.post("/knowledge/libraries/lib_a/restore", headers=AUTH)
+    response = client.post("/knowledge/libraries/lib_a/trash/restore", headers=AUTH)
 
-    assert response.status_code == 404
-    assert response.json()["error"] == "not_found"
-    # 「恢复入口不存在」：旧路径已整体删除，不进 OpenAPI（客户端无从发现）。
-    assert "/knowledge/libraries/{library_id}/restore" not in client.app.openapi()["paths"]
+    assert response.status_code == 200
+    assert response.json()["restored"] is True
+    assert trash.calls == [("restore_library", "lib_a")]
+    # 旧的固定 410 恢复入口已移除：「恢复」改走新路径，旧路径 404 且不在 OpenAPI。
+    old = client.post("/knowledge/libraries/lib_a/restore", headers=AUTH)
+    assert old.status_code == 404
+    assert old.json()["error"] == "not_found"
+    paths = client.app.openapi()["paths"]
+    assert "/knowledge/libraries/{library_id}/restore" not in paths
+    assert "/knowledge/libraries/{library_id}/trash/restore" in paths
+
+
+def test_unified_trash_routes_list_restore_purge_and_validation(tmp_path):
+    trash = _TrashRoutes()
+    client = _client(tmp_path, trash_service=trash)
+
+    listed = client.get("/knowledge/trash?library_id=notes&limit=10", headers=AUTH)
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["count"] == 1 and body["retention_days"] == 30
+    entry = body["items"][0]
+    assert entry["library_id"] == "notes" and entry["item_type"] == "document"
+    assert "days_remaining" in entry and "expires_at" in entry
+    assert trash.calls[-1] == ("list", "notes", 10, None)
+
+    bad = client.get("/knowledge/trash?library_id=../bad", headers=AUTH)
+    assert bad.status_code == 400 and bad.json()["error"] == "invalid_library"
+
+    restored = client.post("/knowledge/trash/kdoc_1/restore", headers=AUTH)
+    assert restored.status_code == 200 and restored.json()["restored"] is True
+    missing = client.post("/knowledge/trash/missing/restore", headers=AUTH)
+    assert missing.status_code == 404
+    assert missing.json()["error"] == "document_not_found"
+
+    no_confirm = client.delete("/knowledge/trash", headers=AUTH)
+    assert no_confirm.status_code == 400
+    assert no_confirm.json()["error"] == "confirm_required"
+
+    purged = client.delete("/knowledge/trash?confirm=1&library_id=notes", headers=AUTH)
+    assert purged.status_code == 200
+    assert purged.json()["purged"] == 1
+    assert purged.json()["bytes_freed"] == 3
+    assert trash.calls[-1] == ("purge", "1", "notes")
+
+
+def test_unified_trash_routes_are_absent_without_service(tmp_path):
+    client = _client(tmp_path)
+
+    assert client.get("/knowledge/trash", headers=AUTH).status_code == 503
+    assert client.post("/knowledge/trash/kdoc_1/restore", headers=AUTH).status_code == 503
+    assert client.delete("/knowledge/trash?confirm=1", headers=AUTH).status_code == 503
+
+
+def test_trash_thumbnail_route_serves_recycled_bytes_with_auth(tmp_path):
+    from src.knowledge.gallery import GalleryError
+
+    class _Gallery(_GalleryRoutes):
+        def trash_thumbnail(self, library_id, doc_id):
+            self.calls.append(("trash_thumbnail", library_id, doc_id))
+            if doc_id == "missing":
+                raise GalleryError("item_not_found", 404, "最近删除里没有该条目")
+            return b"\x89PNG\r\n\x1a\nrecycled", "image/png"
+
+    gallery = _Gallery()
+    client = _client(tmp_path, library_service=_service(), gallery_service=gallery)
+    url = "/knowledge/libraries/gallery/trash/kdoc_1/thumbnail"
+
+    response = client.get(url, headers=AUTH)
+    assert response.status_code == 200
+    assert response.content == b"\x89PNG\r\n\x1a\nrecycled"
+    assert response.headers["content-type"].startswith("image/png")
+    assert gallery.calls[-1] == ("trash_thumbnail", "gallery", "kdoc_1")
+
+    missing = client.get("/knowledge/libraries/gallery/trash/missing/thumbnail",
+                         headers=AUTH)
+    assert missing.status_code == 404
+    assert missing.json()["error"] == "item_not_found"
+    # 预览同样受访问令牌保护。
+    assert client.get(url).status_code == 401
 
 
 def test_upload_route_blocks_audio_video_with_explicit_reason(tmp_path):
@@ -964,7 +1176,7 @@ def test_create_update_delete_emit_lifecycle_events():
     store = _Store([_row("default", name="默认知识库", builtin="default"),
                     _row("lib_a", name="项目")])
     store.docs["lib_a"] = [{"doc_id": "kdoc_1", "asset_id": None}]
-    service = _service(store=store, access=access,
+    service = _service(store=store, access=access, trash_service=_Trash(),
                        events=LifecycleEvents(sink=sink))
 
     created = service.create_library({"name": "周报", "description": "每周记录"})
@@ -985,16 +1197,32 @@ def test_create_update_delete_emit_lifecycle_events():
     assert updated.payload["before"]["ai_access"] is False
     assert updated.payload["after"]["ai_access"] is True
 
-    service.delete_library("lib_a", confirm="lib_a")
-    types = sink.types()[-2:]
-    assert types == ["knowledge_document_removed", "knowledge_library_deleted"]
-    removed, deleted = sink.events[-2], sink.events[-1]
-    assert removed.payload == {
-        "library_id": "lib_a", "doc_id": "kdoc_1", "reason": "library_deleted",
-    }
+    deleted_result = service.delete_library("lib_a", confirm="lib_a")
+    assert deleted_result["mode"] == "trash"
+    types = sink.types()[-1:]
+    assert types == ["knowledge_library_deleted"]
+    deleted = sink.events[-1]
     assert deleted.payload == {
-        "library_id": "lib_a", "mode": "hard", "documents_removed": 1,
+        "library_id": "lib_a", "mode": "trash", "documents_removed": 0,
     }
+
+
+def test_restore_library_emits_created_event_marked_restored():
+    sink = EventSink()
+    store = _Store([_row("lib_a", name="项目", type_="mixed")])
+    trash = _Trash()
+    service = _service(store=store, trash_service=trash,
+                       events=LifecycleEvents(sink=sink))
+
+    service.restore_library("lib_a")
+
+    created = sink.of_type("knowledge_library_created")[-1]
+    assert created.payload["library_id"] == "lib_a"
+    assert created.payload["name"] == "项目"
+    assert created.payload["type"] == "mixed"
+    assert created.payload["builtin"] is None
+    assert created.payload["restored"] is True
+    assert sink.of_type("knowledge_document_added") == []
 
 
 def test_update_embedding_binding_validates_and_emits_changed_keys():

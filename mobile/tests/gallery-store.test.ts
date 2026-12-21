@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   listGalleryTags: vi.fn(),
   getGalleryStorage: vi.fn(),
   getGalleryLibrary: vi.fn(),
+  getGalleryRetentionDays: vi.fn(),
   uploadGalleryImage: vi.fn(),
   batchGalleryItems: vi.fn(),
   trashGalleryItem: vi.fn(),
@@ -42,6 +43,7 @@ import {
   describeError,
   enqueueFiles,
   gallery,
+refreshAll,
   loadMore,
   retryImport,
   runBatch,
@@ -92,6 +94,7 @@ function resetGallery(): void {
     trashItems: [],
     trashCursor: null,
     trashLoading: false,
+    retentionDays: 30,
     imports: [],
   })
 }
@@ -112,6 +115,7 @@ beforeEach(() => {
   api.getGalleryLibrary.mockResolvedValue({
     library_id: 'gallery', ai_access: false, index: { state: 'ready' },
   })
+  api.getGalleryRetentionDays.mockResolvedValue(30)
   api.batchGalleryItems.mockResolvedValue({
     action: 'delete', requested: 1, succeeded: 1, failed: [],
   })
@@ -211,6 +215,20 @@ describe('批量与删除', () => {
     expect(result.ok).toBe(true)
     expect(gallery.items).toEqual([])
     expect(gallery.notice).toContain('30 天内可以恢复')
+  })
+
+  it('自定义保留天数：进入图库刷新与首次删除前都读取服务端真实天数', async () => {
+    api.getGalleryRetentionDays.mockResolvedValue(7)
+    api.trashGalleryItem.mockResolvedValue({ action: 'delete', requested: 1, succeeded: 1, failed: [] })
+
+    await refreshAll()
+    expect(gallery.retentionDays).toBe(7)
+
+    gallery.items = [{ doc_id: 'd1', asset_id: 'a1' }]
+    const result = await deleteItem('d1')
+
+    expect(result.ok).toBe(true)
+    expect(gallery.notice).toContain('7 天内可以恢复')
   })
 })
 

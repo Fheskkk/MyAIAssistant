@@ -381,6 +381,62 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
     assert health["assets"]["status"] == "ok"
 
 
+def test_joint_backup_restore_keeps_knowledge_trash_and_restorable(storage_env, tmp_path):
+    """联合备份必须包含 knowledge_trash 原件与回收条目，恢复后仍能恢复该资料。"""
+    from src.knowledge.trash import TrashService, TrashStore
+
+    ctx = _seed(storage_env, tmp_path)
+    dsn = storage_env["ASSISTANT_POSTGRES_DSN"]
+    assets = AssetStore(ctx["data_root"])
+    store = PGKnowledgeStore(dsn, schema=ctx["schema"], asset_store=assets)
+    doc_id = ctx["doc_id"]
+    doc = store.get(doc_id)
+    assert doc is not None
+    trashed_asset = str(doc["asset_id"] or "")
+    trash = TrashService(
+        TrashStore(dsn, schema=ctx["schema"]), asset_store=assets,
+        data_root=ctx["data_root"])
+    trash.trash_document(doc_id)
+    assert (ctx["data_root"] / "knowledge_trash" / "default" / "note.txt").is_file()
+    assert assets.find(trashed_asset) is None
+
+    backup = tmp_path / "trash-backup"
+    manifest = create_backup(
+        data_root=ctx["data_root"], out_dir=backup, dsn=dsn,
+        schema=ctx["schema"], configs_dir=ctx["configs"])
+    assert "knowledge_trash" in manifest["data_dirs"]["dirs"]
+    assert manifest["pg"]["tables"]["knowledge_trash_items"]["rows"] == 1
+    assert manifest["pg"]["tables"]["knowledge_trash_files"]["rows"] == 1
+    assert (backup / "data_dirs" / "knowledge_trash" / "default" / "note.txt").is_file()
+
+    _drop_environment(storage_env, ctx)
+    restored_root = tmp_path / "trash-restored"
+    restored_configs = tmp_path / "trash-restored-configs"
+    report = restore_backup(
+        backup_dir=backup, data_root=restored_root, dsn=dsn,
+        schema=ctx["schema"], configs_dir=restored_configs,
+        marker_path=restored_root / "restore-complete.json",
+        knowledge_check=verify_knowledge)
+    assert report["ok"] is True, report
+    trash_file = restored_root / "knowledge_trash" / "default" / "note.txt"
+    assert trash_file.read_bytes() == KNOWLEDGE_TEXT.encode("utf-8")
+
+    restored_assets = AssetStore(restored_root)
+    restored_store = PGKnowledgeStore(dsn, schema=ctx["schema"],
+                                      asset_store=restored_assets)
+    restored_trash = TrashService(
+        TrashStore(dsn, schema=ctx["schema"]), asset_store=restored_assets,
+        data_root=restored_root)
+    page = restored_trash.list_items()
+    assert page["count"] == 1 and page["items"][0]["doc_id"] == doc_id
+    assert restored_store.get(doc_id) is None
+    restored = restored_trash.restore_document(doc_id)
+    assert restored["restored"] is True
+    assert restored_store.get(doc_id) is not None
+    assert restored_assets.load(trashed_asset) == (
+        KNOWLEDGE_TEXT.encode("utf-8"), "txt")
+
+
 def test_online_backup_snapshot_survives_a_concurrent_index_reset(storage_env, tmp_path, monkeypatch):
     """在线备份期间对话索引被重建（reset）：快照里的 chunk、向量、拒收记录和位点仍是同一时刻的视图。"""
     from src.storage import joint_backup

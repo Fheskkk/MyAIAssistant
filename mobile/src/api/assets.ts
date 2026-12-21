@@ -54,7 +54,7 @@ export function resetAssetCache(): void {
 
 /** 带 Authorization 取任意受保护图片路径 → Blob URL（缓存键与请求路径分离）。 */
 async function loadAuthedBlobUrl(cacheKey: string, path: string): Promise<string | null> {
-  if (!cacheKey) return null
+  if (!cacheKey || !path) return null
   const base = settings.serverBase
   if (!base) return null
   if (base !== activeBase) resetAssetCache()
@@ -92,6 +92,19 @@ export async function loadAssetUrl(assetId: string): Promise<string | null> {
   if (!assetId) return null
   return loadAuthedBlobUrl(
     `asset:${assetId}`, `assets/${encodeURIComponent(assetId)}`)
+}
+
+/** 最近删除图库条目的预览图（后端从回收目录读原件并校验鉴权）；失败返回 null。 */
+export async function loadTrashThumbnailUrl(
+  libraryId: string,
+  docId: string,
+): Promise<string | null> {
+  if (!libraryId || !docId) return null
+  const key = `trash:${libraryId}:${docId}`
+  return loadAuthedBlobUrl(
+    key,
+    `knowledge/libraries/${encodeURIComponent(libraryId)}/trash/${encodeURIComponent(docId)}/thumbnail`,
+  )
 }
 
 /**

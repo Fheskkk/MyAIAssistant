@@ -88,6 +88,8 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "library_type_mismatch": ErrorSpec(400, "知识库类型不匹配"),
     "library_builtin_protected": ErrorSpec(403, "内置库受保护"),
     "library_exists": ErrorSpec(409, "同名知识库已存在"),
+    "library_name_conflict": ErrorSpec(409, "已有同名知识库，无法恢复"),
+    "library_directory_managed": ErrorSpec(409, "目录同步的知识库不支持删除"),
     "library_archived": ErrorSpec(409, "该知识库已删除"),
     "library_already_archived": ErrorSpec(409, "该知识库已是删除状态"),
     "library_not_archived": ErrorSpec(409, "该知识库不在删除状态"),

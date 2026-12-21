@@ -1,12 +1,18 @@
-"""adapters/web/routers/knowledge_libraries.py ——知识库实体与图库路由（A9a）。
+"""adapters/web/routers/knowledge_libraries.py ——知识库实体、图库与统一最近删除路由。
 
 我是：协议转换层——解析请求、调用注入的 `LibraryService` / `GalleryService` /
-知识文档面，把结果映射成 HTTP 形状。我不是：业务实现（保护位、软删除、最近
-删除、索引重建都在知识域服务里；caption 与图片魔数嗅探在适配器的图片支路）。
+统一回收站 `TrashService`，把结果映射成 HTTP 形状。我不是：业务实现（保护位、
+最近删除、回收目录搬运、索引重建都在知识域服务里；caption 与图片魔数嗅探在
+适配器的图片支路）。
 
-契约见 .agent/docs/notes/design/knowledge-gallery.md。资料入口统一为 `/knowledge/files*`，
-不提供旧 `/files` 族或按库资料 `/knowledge/libraries/{id}/files*`。
-本模块只提供库级与图库端点。删库不可恢复（硬删除 + 原件物理清理）。
+契约要点：
+- 资料入口统一为 `/knowledge/files*`，不提供旧 `/files` 族或按库资料
+  `/knowledge/libraries/{id}/files*`；
+- 删自建库 = 整库移入最近删除（可恢复，保留 N 天），恢复走
+  `POST /knowledge/libraries/{library_id}/trash/restore`；
+- 统一最近删除：`GET /knowledge/trash`、`POST /knowledge/trash/{doc_id}/restore`、
+  `DELETE /knowledge/trash?confirm=1`（可按 `library_id` 过滤）；图库旧最近删除端点
+  保留并接入同一套机制，清空 = 永久删除并释放空间。
 
 服务缺席（未注入）= 端点族声明式 503，不注册假实现；路由集合恒定，
 `tests/unit/test_web_route_snapshot.py` 逐条守护。
@@ -21,12 +27,12 @@ from loguru import logger
 from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response
 
-from src.adapters.web import _MAX_IMAGE_BYTES
+from src.adapters.web import _MAX_IMAGE_BYTES, valid_library_id
 from src.adapters.web.errors import error_response
 from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
 from src.knowledge.catalog import LibraryError, LibraryService
-from src.knowledge.documents import ReadOnlyLibraryError
 from src.knowledge.gallery import GalleryError, GalleryService
+from src.knowledge.trash import TrashError
 
 _IMAGE_TYPES = ("image", "mixed")
 
@@ -44,6 +50,10 @@ def _libraries(web) -> LibraryService | None:
 
 def _gallery(web) -> GalleryService | None:
     return getattr(web, "_gallery_service", None)
+
+
+def _trash(web):
+    return getattr(web, "_trash_service", None)
 
 
 def _absent(what: str) -> JSONResponse:
@@ -106,7 +116,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.delete("/knowledge/libraries/{library_id}")
     async def library_delete(library_id: str, confirm: str | None = None) -> JSONResponse:
-        """DELETE：硬删除（文档/切片/向量/原件一起清理，不可恢复；需 confirm）。"""
+        """DELETE：把自建库整体移入最近删除（可恢复，保留 N 天；需 confirm=<id>）。"""
         service = _libraries(web)
         if service is None:
             return _absent("知识库实体面")
@@ -118,6 +128,25 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("库删除失败（{}）：{!r}", library_id, exc)
             return error_response("catalog_unavailable", "库删除失败")
+
+    @app.post("/knowledge/libraries/{library_id}/trash/restore")
+    async def library_trash_restore_library(library_id: str) -> JSONResponse:
+        """POST .../trash/restore：把已删除的自建库从最近删除整库恢复。
+
+        恢复库名、说明、类型、AI 授权、全部资料与原件，并触发逐库补索引；
+        与在用库重名返回 409 `library_name_conflict`（数据留在最近删除里不丢）。
+        """
+        service = _libraries(web)
+        if service is None:
+            return _absent("知识库实体面")
+        try:
+            return JSONResponse(
+                await _call(service.restore_library, library_id))
+        except LibraryError as exc:
+            return _error(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("知识库恢复失败（{}）：{!r}", library_id, exc)
+            return error_response("catalog_unavailable", "知识库恢复失败")
 
     # ---------------------------------------------------------------- 索引
 
@@ -332,7 +361,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.delete("/knowledge/libraries/{library_id}/items/{doc_id}")
     async def library_item_delete(library_id: str, doc_id: str) -> JSONResponse:
-        """DELETE 条目：进「最近删除」（30 天，可恢复）。"""
+        """DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
@@ -519,12 +548,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             logger.warning("标签删除失败（{}）：{!r}", tag_id, exc)
             return error_response("pg_failed", "标签删除失败")
 
-    # ---------------------------------------------------------------- 最近删除
+    # ---------------------------------------------------------------- 最近删除（图库兼容面 + 统一入口）
 
     @app.get("/knowledge/libraries/{library_id}/trash")
     async def library_trash_list(library_id: str, limit: int = 50,
                                  cursor: str | None = None) -> JSONResponse:
-        """GET trash：最近删除（30 天；进入时惰性清理到期条目）。"""
+        """GET trash：图库最近删除（统一回收站；保留 N 天；进入时惰性清理到期条目）。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
@@ -539,6 +568,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.post("/knowledge/libraries/{library_id}/trash/{doc_id}/restore")
     async def library_trash_restore(library_id: str, doc_id: str) -> JSONResponse:
+        """POST trash/{doc_id}/restore：恢复图库最近删除里的条目（补索引）。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
@@ -553,7 +583,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.delete("/knowledge/libraries/{library_id}/trash")
     async def library_trash_purge(library_id: str, confirm: str | None = None
                                   ) -> JSONResponse:
-        """DELETE trash：清空最近删除（真删文档/切片/向量，原件进资产 trash）。"""
+        """DELETE trash：清空图库最近删除（永久删除文档/切片/向量与原件，释放空间）。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
@@ -565,6 +595,85 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("最近删除清空失败（{}）：{!r}", library_id, exc)
             return error_response("pg_failed", "清空失败")
+
+    @app.get("/knowledge/libraries/{library_id}/trash/{doc_id}/thumbnail")
+    async def library_trash_item_thumbnail(library_id: str, doc_id: str):
+        """GET trash/{doc_id}/thumbnail：最近删除条目预览（鉴权后从回收目录取原件字节）。"""
+        gallery = _gallery(web)
+        if gallery is None:
+            return _absent("图库面")
+        try:
+            result = await _call(gallery.trash_thumbnail, library_id, doc_id)
+        except GalleryError as exc:
+            return _error(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("最近删除缩略图读取失败（{}）：{!r}", doc_id, exc)
+            return error_response("pg_failed", "缩略图读取失败")
+        data, media_type = result
+        return Response(content=data, media_type=media_type)
+
+    @app.get("/knowledge/trash")
+    async def knowledge_trash_list(library_id: str | None = None, limit: int = 50,
+                                   cursor: str | None = None) -> JSONResponse:
+        """GET /knowledge/trash：统一最近删除（资料 / 图库 / 自建库）。
+
+        可按 `library_id` 过滤；游标分页（`limit` 缺省 50、上限 200）；进入时惰性
+        清理到期条目。响应含 `items`（所属库、文件名、大小、删除/到期时间、剩余
+        天数、条目类型 `document`/`gallery`/`library`）、`next_cursor`、
+        `retention_days`、`purged_expired`。
+        """
+        trash = _trash(web)
+        if trash is None:
+            return _absent("知识回收站面")
+        if library_id is not None and not valid_library_id(library_id):
+            return error_response("invalid_library", f"知识库标识非法：{library_id}")
+        try:
+            return JSONResponse(await _call(
+                trash.list_items, library_id=library_id or None,
+                limit=limit, cursor=cursor))
+        except TrashError as exc:
+            return _error(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("最近删除读取失败：{!r}", exc)
+            return error_response("pg_failed", "最近删除读取失败")
+
+    @app.post("/knowledge/trash/{doc_id}/restore")
+    async def knowledge_trash_restore(doc_id: str) -> JSONResponse:
+        """POST /knowledge/trash/{doc_id}/restore：恢复最近删除里的资料或图库条目。"""
+        trash = _trash(web)
+        if trash is None:
+            return _absent("知识回收站面")
+        try:
+            return JSONResponse(await _call(trash.restore_document, doc_id))
+        except TrashError as exc:
+            return _error(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("最近删除恢复失败（{}）：{!r}", doc_id, exc)
+            return error_response("pg_failed", "资料恢复失败")
+
+    @app.delete("/knowledge/trash")
+    async def knowledge_trash_purge(confirm: str | None = None,
+                                    library_id: str | None = None
+                                    ) -> JSONResponse:
+        """DELETE /knowledge/trash：清空最近删除（永久删除原件并释放空间）。
+
+        需要 `?confirm=1`（或 confirm=<library_id>）；可带 `library_id` 只清空该库。
+        返回 `{purged, documents_removed, libraries_removed, assets_purged,
+        files_removed, bytes_freed}`。
+        """
+        trash = _trash(web)
+        if trash is None:
+            return _absent("知识回收站面")
+        if library_id is not None and not valid_library_id(library_id):
+            return error_response("invalid_library", f"知识库标识非法：{library_id}")
+        try:
+            return JSONResponse(await _call(
+                trash.purge_trash, confirm=confirm, library_id=library_id or None))
+        except TrashError as exc:
+            return _error(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("最近删除清空失败：{!r}", exc)
+            return error_response("pg_failed", "清空最近删除失败")
 
 
 def _media_response(filename: str, content: bytes) -> JSONResponse | None:

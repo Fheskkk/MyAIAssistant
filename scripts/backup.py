@@ -76,9 +76,12 @@ CONFIG_ENV_VARS = ("ASSISTANT_BACKUP_YAML",)
 # 备份集源清单：数据根下的目录源；数据根下没有 configs/ 时回退仓库 configs/。
 # notes = AI 文档区（AI 的笔记，用户只读）；notes_trash = 笔记回收站（删除记录与
 # 覆盖前快照，与联合备份同口径）；notes_tmp 临时区不备份。
+# knowledge_trash = 知识资料/图库照片/自建库「最近删除」的原件目录：删除时原件已
+# 从 assets 挪出，若不备份它，恢复后数据库里还有待恢复记录但原件缺失（与联合备份
+# 的 _DATA_DIRS 同口径）。
 DIR_SOURCES = (
     "assets", "soul", "soul_versions", "state", "diary", "diary_versions",
-    "notes", "notes_trash",
+    "notes", "notes_trash", "knowledge_trash",
 )
 FALLBACK_DIR_SOURCES = {"configs": REPO_ROOT / "configs"}
 
