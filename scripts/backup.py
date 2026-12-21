@@ -15,6 +15,8 @@
     state/          提炼位点（增量）——位点随备份一起恢复，恢复后无需重新提炼
     diary/          日记正文（AI 可读来源）
     diary_versions/ 日记证据快照（原文库续读依据）
+    notes/          AI 文档区（AI 的笔记，用户只读）
+    notes_trash/    AI 笔记回收站（删除记录与覆盖前快照，保留 30 天）
 
 `--joint`（恢复用，不是每日镜像）：额外导出 PostgreSQL 逻辑 CSV、完整本地资产目录、
 `avatars/`、`server_identity.json` 与非密钥配置，写入独立 `--out`
@@ -22,8 +24,8 @@
 `deploy/backup-restore.md`。
 
 不进备份：logs/、数据根下不在源清单里的内容（形象 avatars/、品牌 brand/、
-记账库 accounting.db 只进 --joint 联合备份）、.env 与一切密钥文件
-（configs/.env 也不备——排除面按文件名，密钥永不落备份集）。
+记账库 accounting.db 只进 --joint 联合备份；AI 笔记临时区 notes_tmp/）、.env 与
+一切密钥文件（configs/.env 也不备——排除面按文件名，密钥永不落备份集）。
 
 目标（YAML 配置文件 backup: 段）：
     backup:
@@ -72,9 +74,12 @@ LOCAL_CONFIG_PATH = REPO_ROOT / "configs" / "backup.local.yaml"
 CONFIG_ENV_VARS = ("ASSISTANT_BACKUP_YAML",)
 
 # 备份集源清单：数据根下的目录源；数据根下没有 configs/ 时回退仓库 configs/。
-# notes = AI 文档区（AI 的笔记，用户只读）；回收站 notes_trash/ 是临时可恢复窗口，
-# 不进日常镜像（与联合备份同口径）。
-DIR_SOURCES = ("assets", "soul", "soul_versions", "state", "diary", "diary_versions", "notes")
+# notes = AI 文档区（AI 的笔记，用户只读）；notes_trash = 笔记回收站（删除记录与
+# 覆盖前快照，与联合备份同口径）；notes_tmp 临时区不备份。
+DIR_SOURCES = (
+    "assets", "soul", "soul_versions", "state", "diary", "diary_versions",
+    "notes", "notes_trash",
+)
 FALLBACK_DIR_SOURCES = {"configs": REPO_ROOT / "configs"}
 
 # 排除面：密钥文件（.env 及 .env.* 前缀、secrets.local.yaml 及其锁/临时文件）。

@@ -1,10 +1,13 @@
 """notes/store.py ——AI 文档区的唯一存储实现（文件系统即唯一权威）。
 
 我是：``data/notes/`` 这棵 Markdown 文档树的全部读写语义——路径校验后的
-``list/read/write/mkdir/move/delete/restore/tree``、配额全量扫描、原子写
-（``notes_tmp`` + fsync + rename + 目录 fsync）、覆盖前快照、回收站
-（``notes_trash``，30 天）与机会式清理。我不是：索引/PG/事件（本域不建第二
+``list/read/write/mkdir/move/delete/restore/tree/search/trash_list/trash_empty``、
+配额全量扫描、原子写（``notes_tmp`` + fsync + rename + 目录 fsync）、覆盖前快照、
+回收站（``notes_trash``，30 天）与机会式清理。我不是：索引/PG/事件（本域不建第二
 权威）、工具 schema（tools/notes_tools.py）、HTTP 协议（adapters/web/routers/notes.py）。
+
+边界：笔记工具只操作合规的 ``.md`` 文件与目录（命名规则见 config/paths）；
+手工放入的非 ``.md``、不合规名字、符号链接与特殊文件一律跳过或拒绝，不替运维删除。
 
 纪律：
 - 目录结构只在首次写入时懒建；``notes/`` 不存在 = 空文档区（读不建目录）。
@@ -21,11 +24,13 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import shutil
 import stat
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -37,6 +42,12 @@ from src.common.timeutil import SHANGHAI
 from src.notes import config, paths
 from src.notes.errors import (
     BUSY_TEXT,
+    DIRTY_DIR_TEXT,
+    NOT_MANAGED_TEXT,
+    PATH_INVALID_TEXT,
+    RESTORE_BROKEN_TEXT,
+    RESTORE_MISMATCH_TEXT,
+    TRASH_UNAVAILABLE_TEXT,
     Conflict,
     InvalidPath,
     NotFound,
@@ -165,6 +176,8 @@ class NotesStore:
                 if not paths.segment_ok(name):
                     continue
                 if stat.S_ISDIR(info.st_mode):
+                    if name.lower().endswith(config.MARKDOWN_SUFFIX):
+                        continue
                     if depth + 1 > config.MAX_DEPTH:
                         continue
                     counts.dirs += 1
@@ -310,6 +323,97 @@ class NotesStore:
             body += f"\n…（还有 {total - end} 行，继续读请用 start_line={end + 1}）"
         return f"{header}\n\n{body}"
 
+    def search_text(self, query: str, path: str = "",
+                    max_results: int = config.SEARCH_MAX_RESULTS_DEFAULT) -> str:
+        """``notes_search`` 的返回文本：纯文件系统扫描，不建索引。
+
+        只扫描合规 ``.md`` 文件与目录（跳过符号链接、隐藏项、非 ``.md`` 与
+        特殊文件）；按文件名与正文做不区分大小写的子串匹配，结果按路径 +
+        行号有序。返回文本限制在 ``SEARCH_MAX_CHARS`` 内（保证 < 8000）。
+        """
+        if not isinstance(query, str):
+            raise InvalidPath("搜索关键词必须是非空字符串")
+        display_query = " ".join(query.strip().split())
+        needle = unicodedata.normalize("NFC", display_query).casefold()
+        if not needle:
+            raise InvalidPath("搜索关键词必须是非空字符串")
+        if len(display_query) > 40:
+            display_query = display_query[:40] + "…"
+        raw_path = "" if path is None else path
+        if not isinstance(raw_path, str):
+            raise InvalidPath(PATH_INVALID_TEXT)
+        prefix_parts: list[str] = []
+        if raw_path.strip():
+            _rel, prefix_parts = paths.normalize_relative(raw_path, kind="dir")
+        try:
+            if isinstance(max_results, bool):
+                raise ValueError
+            limit = int(max_results)
+        except (TypeError, ValueError):
+            limit = config.SEARCH_MAX_RESULTS_DEFAULT
+        limit = min(max(limit, 1), config.SEARCH_MAX_RESULTS_MAX)
+        if not self.notes_root.is_dir():
+            return f"搜索「{display_query}」：共 0 条匹配"
+        files: list[tuple[str, tuple[str, ...]]] = []
+        with paths.open_root(self.notes_root, create=False) as (root_fd, dev):
+            if prefix_parts:
+                start_fd = paths.open_dir_chain(
+                    root_fd, dev, prefix_parts, create=False)
+            else:
+                start_fd = os.dup(root_fd)
+            try:
+                self._collect_search_files(
+                    start_fd, dev, tuple(prefix_parts), len(prefix_parts), files)
+            finally:
+                os.close(start_fd)
+            files.sort(key=lambda item: item[0])
+            total = 0
+            shown: list[str] = []
+            used = 0
+            budget = max(200, config.SEARCH_MAX_CHARS - 200)
+            for rel, parts in files:
+                lines_hit: list[tuple[int, str]] = []
+                if needle in parts[-1].casefold():
+                    lines_hit.append((0, "（文件名匹配）"))
+                try:
+                    parent = paths.open_dir_chain(
+                        root_fd, dev, parts[:-1], create=False)
+                    try:
+                        fd, _info = paths.open_file(parent, parts[-1])
+                        try:
+                            raw = paths.read_all(fd)
+                        finally:
+                            os.close(fd)
+                    finally:
+                        os.close(parent)
+                    text = raw.decode("utf-8")
+                except (NotesError, OSError, UnicodeDecodeError):
+                    text = None
+                if text is not None:
+                    for index, line in enumerate(text.split("\n"), start=1):
+                        if needle in line.casefold():
+                            lines_hit.append((index, _search_snippet(line, needle)))
+                for lineno, snippet in lines_hit:
+                    total += 1
+                    if len(shown) >= limit:
+                        continue
+                    row = f"{rel}:{lineno}: {snippet}"
+                    if used + 1 + len(row) > budget:
+                        continue
+                    shown.append(row)
+                    used += 1 + len(row)
+        if total == 0:
+            return f"搜索「{display_query}」：共 0 条匹配"
+        header = f"搜索「{display_query}」：共 {total} 条匹配"
+        if len(shown) < total:
+            header += f"（显示前 {len(shown)} 条）"
+            footer = (
+                f"（还有 {total - len(shown)} 条未显示，"
+                "可用 path 缩小范围或调大 max_results）"
+            )
+            return "\n".join([header, *shown, footer])
+        return "\n".join([header, *shown])
+
     # ------------------------------------------------------------ 写面（串行）
 
     def write(self, path: str, content: str, mode: str = "replace") -> str:
@@ -426,9 +530,13 @@ class NotesStore:
         return f"已创建目录 {rel}/"
 
     def move(self, from_path: str, to_path: str) -> str:
-        """移动/重命名文件或目录（目标必须不存在，不自动建父级）。"""
+        """移动/重命名文件或目录（目标必须不存在，不自动建父级）。
+
+        只操作合规条目：先用 fd 安全 lstat 源条目判断真实类型，再按类型校验
+        源/目标路径（普通文件必须是合规 ``.md``，目录不能以 ``.md`` 结尾）；
+        符号链接、设备、FIFO 等特殊条目一律拒绝。
+        """
         src_rel, src_parts = paths.normalize_relative(from_path, kind="any")
-        dst_rel, dst_parts = paths.normalize_relative(to_path, kind="any")
         with self._write_guard():
             self._maybe_purge()
             with paths.open_root(self.notes_root, create=False) as (root_fd, dev):
@@ -437,19 +545,48 @@ class NotesStore:
                     info = paths.stat_entry(src_parent, src_parts[-1])
                     if info is None:
                         raise NotFound("笔记不存在")
-                    if dst_parts[:-1]:
-                        dst_parent = paths.open_dir_chain(
-                            root_fd, dev, dst_parts[:-1], create=False)
+                    if stat.S_ISREG(info.st_mode):
+                        if (not src_parts[-1].lower().endswith(config.MARKDOWN_SUFFIX)
+                                or int(info.st_size) > config.MAX_FILE_BYTES):
+                            raise InvalidPath(NOT_MANAGED_TEXT)
+                        dst_rel, dst_parts = paths.normalize_relative(to_path, kind="file")
+                        is_dir = False
+                    elif stat.S_ISDIR(info.st_mode):
+                        if src_parts[-1].lower().endswith(config.MARKDOWN_SUFFIX):
+                            raise InvalidPath(
+                                f"目录名不能以 {config.MARKDOWN_SUFFIX} 结尾")
+                        self._inspect_subtree(
+                            src_parent, src_parts[-1], dev, len(src_parts),
+                            limit=None)
+                        dst_rel, dst_parts = paths.normalize_relative(to_path, kind="dir")
+                        is_dir = True
                     else:
-                        dst_parent = os.dup(root_fd)
+                        raise InvalidPath(NOT_MANAGED_TEXT)
+                    if is_dir and len(dst_parts) > len(src_parts):
+                        folded_src = [_fold(part) for part in src_parts]
+                        folded_dst = [_fold(part) for part in dst_parts[:len(src_parts)]]
+                        if folded_src == folded_dst:
+                            raise InvalidPath("不能把目录移动到它自己的子目录里")
+                    try:
+                        if dst_parts[:-1]:
+                            dst_parent = paths.open_dir_chain(
+                                root_fd, dev, dst_parts[:-1], create=False)
+                        else:
+                            dst_parent = os.dup(root_fd)
+                    except NotFound:
+                        raise NotFound("目标父目录不存在") from None
                     try:
                         if paths.stat_entry(dst_parent, dst_parts[-1]) is not None:
                             raise Conflict(f"目标已存在：{dst_rel}")
                         self._collision_check(dst_parent, dst_parts[-1], allow_same=False)
-                        os.rename(
-                            src_parts[-1], dst_parts[-1],
-                            src_dir_fd=src_parent, dst_dir_fd=dst_parent)
-                        os.fsync(dst_parent)
+                        try:
+                            os.rename(
+                                src_parts[-1], dst_parts[-1],
+                                src_dir_fd=src_parent, dst_dir_fd=dst_parent)
+                            os.fsync(dst_parent)
+                            os.fsync(src_parent)
+                        except OSError as exc:
+                            raise paths.map_os_error(exc) from None
                     finally:
                         os.close(dst_parent)
                 finally:
@@ -458,7 +595,11 @@ class NotesStore:
         return f"已移动 {src_rel} → {dst_rel}"
 
     def delete(self, path: str, recursive: bool = False) -> str:
-        """删除到回收站（目录需 ``recursive``，子树 > 50 项要求分批）。"""
+        """删除到回收站（目录需 ``recursive``，子树 > 50 项要求分批）。
+
+        只接受合规 ``.md`` 文件或只含合规条目的目录；手工放入的非 ``.md``、
+        不合规名字、符号链接与特殊文件一律拒绝，不替运维清理这些文件。
+        """
         rel, parts = paths.normalize_relative(path, kind="any")
         with self._write_guard():
             self._maybe_purge()
@@ -469,18 +610,26 @@ class NotesStore:
                     if info is None:
                         raise NotFound("笔记不存在")
                     if stat.S_ISDIR(info.st_mode):
+                        if parts[-1].lower().endswith(config.MARKDOWN_SUFFIX):
+                            raise InvalidPath(
+                                f"目录名不能以 {config.MARKDOWN_SUFFIX} 结尾")
                         if not _truthy(recursive):
                             raise Conflict(
                                 "目标是非空目录，删除目录需要 recursive=true")
-                        count, size = self._subtree_size(parts)
+                        count, _dirs, _files, size = self._inspect_subtree(
+                            parent, parts[-1], dev, len(parts),
+                            limit=config.DELETE_MAX_ENTRIES)
                         if count > config.DELETE_MAX_ENTRIES:
                             raise Conflict(
                                 f"目录太大（{count} 项），请先分批删除")
                         self._trash_move(rel, parts, parent, count, size)
                     elif stat.S_ISREG(info.st_mode):
+                        if (not parts[-1].lower().endswith(config.MARKDOWN_SUFFIX)
+                                or int(info.st_size) > config.MAX_FILE_BYTES):
+                            raise InvalidPath(NOT_MANAGED_TEXT)
                         self._trash_move(rel, parts, parent, 1, int(info.st_size))
                     else:
-                        raise InvalidPath("目标不是普通文件或目录")
+                        raise InvalidPath(NOT_MANAGED_TEXT)
                 finally:
                     os.close(parent)
         logger.info("笔记删除（进回收站）：path={}", rel)
@@ -490,8 +639,15 @@ class NotesStore:
         )
 
     def restore(self, path: str) -> str:
-        """按路径恢复回收站里最新一份记录（目标已存在则拒绝）。"""
+        """按路径恢复回收站里最新一份记录（目标已存在则拒绝）。
+
+        只接受合规 ``.md`` 文件路径或目录路径；记录的实际条目类型必须与路径
+        期望一致（文件记录不能恢复成目录，反之亦然；``prewrite`` 只针对
+        文件），损坏/不合规记录拒绝并给固定文案。恢复前检查目标不存在、撞名、
+        配额、目录层级与子树合规性。
+        """
         rel, parts = paths.normalize_relative(path, kind="any")
+        expect_file = parts[-1].lower().endswith(config.MARKDOWN_SUFFIX)
         with self._write_guard():
             records = [
                 item for item in self._trash_records()
@@ -500,37 +656,267 @@ class NotesStore:
             ]
             if not records:
                 raise NotFound("回收站里没有这篇笔记")
-            _, meta, record_path = records[-1]
-            payload = record_path / "payload" / Path(*parts)
-            if not payload.exists():
-                raise NotFound("回收站里的备份已损坏")
-            with paths.open_root(self.notes_root, create=True) as (root_fd, dev):
-                missing = paths.count_missing_dirs(root_fd, parts[:-1])
-                usage = self._scan_usage()
-                if usage.dirs + missing > config.MAX_DIRS:
-                    raise QuotaExceeded(
-                        f"目录数量已满（{usage.dirs} / {config.MAX_DIRS} 个目录）"
-                    )
-                parent = paths.open_dir_chain(root_fd, dev, parts[:-1], create=True)
+            record_name, meta, record_path = records[-1]
+            kind = meta.get("kind")
+            if kind == "prewrite" and not expect_file:
+                raise Conflict(RESTORE_MISMATCH_TEXT)
+            if _parse_ts(meta.get("deleted_at")) is None:
+                raise Conflict(RESTORE_BROKEN_TEXT)
+            with self._open_trash(create=False) as (trash_fd, trash_dev):
                 try:
-                    if paths.stat_entry(parent, parts[-1]) is not None:
-                        raise Conflict("目标已存在，先移动或删除它")
-                    self._collision_check(parent, parts[-1], allow_same=False)
-                    src_fd = os.open(
-                        os.fspath(payload.parent), os.O_RDONLY | os.O_DIRECTORY)
+                    rec_fd = paths.open_subdir(
+                        trash_fd, record_name, trash_dev, create=False)
+                except (InvalidPath, NotFound):
+                    raise Conflict(RESTORE_BROKEN_TEXT) from None
+                try:
                     try:
-                        os.rename(
-                            payload.name, parts[-1],
-                            src_dir_fd=src_fd, dst_dir_fd=parent)
-                        os.fsync(parent)
+                        payload_fd = paths.open_subdir(
+                            rec_fd, "payload", trash_dev, create=False)
+                    except (InvalidPath, NotFound):
+                        raise Conflict(RESTORE_BROKEN_TEXT) from None
+                    try:
+                        try:
+                            payload_parent = paths.open_dir_chain(
+                                payload_fd, trash_dev, parts[:-1], create=False)
+                        except (InvalidPath, NotFound):
+                            raise Conflict(RESTORE_BROKEN_TEXT) from None
+                        try:
+                            try:
+                                info = paths.stat_entry(payload_parent, parts[-1])
+                            except InvalidPath:
+                                raise Conflict(RESTORE_BROKEN_TEXT) from None
+                            if info is None:
+                                raise NotFound("回收站里的备份已损坏")
+                            if expect_file:
+                                if stat.S_ISDIR(info.st_mode):
+                                    raise Conflict(RESTORE_MISMATCH_TEXT)
+                                if not stat.S_ISREG(info.st_mode):
+                                    raise Conflict(RESTORE_BROKEN_TEXT)
+                                size = int(info.st_size)
+                                if size > config.MAX_FILE_BYTES:
+                                    raise QuotaExceeded(
+                                        f"单文件超过 {_human_bytes(config.MAX_FILE_BYTES)} 上限"
+                                        f"（当前 {_human_bytes(size)}）")
+                                added_dirs, added_files, added_bytes = 0, 1, size
+                            else:
+                                if stat.S_ISREG(info.st_mode):
+                                    raise Conflict(RESTORE_MISMATCH_TEXT)
+                                if not stat.S_ISDIR(info.st_mode):
+                                    raise Conflict(RESTORE_BROKEN_TEXT)
+                                try:
+                                    dir_fd = paths.open_subdir(
+                                        payload_parent, parts[-1], trash_dev,
+                                        create=False)
+                                except (InvalidPath, NotFound):
+                                    raise Conflict(RESTORE_BROKEN_TEXT) from None
+                                try:
+                                    try:
+                                        _entries, sub_dirs, sub_files, sub_bytes = (
+                                            self._inspect_dir_fd(
+                                                dir_fd, trash_dev, len(parts),
+                                                limit=None))
+                                    except (InvalidPath, QuotaExceeded, NotFound):
+                                        raise Conflict(RESTORE_BROKEN_TEXT) from None
+                                finally:
+                                    os.close(dir_fd)
+                                added_dirs = 1 + sub_dirs
+                                added_files = sub_files
+                                added_bytes = sub_bytes
+                            with paths.open_root(self.notes_root, create=True) as (
+                                    root_fd, dev):
+                                missing = paths.count_missing_dirs(root_fd, parts[:-1])
+                                usage = self._scan_usage()
+                                if usage.dirs + missing + added_dirs > config.MAX_DIRS:
+                                    raise QuotaExceeded(
+                                        f"目录数量已满（{usage.dirs} / {config.MAX_DIRS} 个目录）"
+                                    )
+                                if usage.files + added_files > config.MAX_FILES:
+                                    raise QuotaExceeded(
+                                        f"笔记数量已满（{usage.files} / "
+                                        f"{config.MAX_FILES} 个文件），请先删除一些笔记"
+                                    )
+                                total_after = usage.bytes + added_bytes
+                                if total_after > config.MAX_TOTAL_BYTES:
+                                    raise QuotaExceeded(
+                                        f"笔记总量已满（{_human_bytes(total_after)} / "
+                                        f"{_human_bytes(config.MAX_TOTAL_BYTES)}），"
+                                        "请先删除一些笔记"
+                                    )
+                                parent = paths.open_dir_chain(
+                                    root_fd, dev, parts[:-1], create=True)
+                                try:
+                                    if paths.stat_entry(parent, parts[-1]) is not None:
+                                        raise Conflict("目标已存在，先移动或删除它")
+                                    self._collision_check(
+                                        parent, parts[-1], allow_same=False)
+                                    try:
+                                        os.rename(
+                                            parts[-1], parts[-1],
+                                            src_dir_fd=payload_parent,
+                                            dst_dir_fd=parent)
+                                        os.fsync(parent)
+                                    except OSError as exc:
+                                        raise paths.map_os_error(exc) from None
+                                finally:
+                                    os.close(parent)
+                        finally:
+                            os.close(payload_parent)
                     finally:
-                        os.close(src_fd)
+                        os.close(payload_fd)
                 finally:
-                    os.close(parent)
+                    os.close(rec_fd)
             shutil.rmtree(record_path, ignore_errors=True)
         deleted_at = str(meta.get("deleted_at") or "")
         logger.info("笔记恢复：path={} 回收于={}", rel, deleted_at)
         return f"已恢复 {rel}（回收于 {_fmt_short(_mtime_epoch(deleted_at))}）"
+
+    def trash_list_text(self) -> str:
+        """``notes_trash_list`` 的返回文本（新→旧，条数与字符数均有上限）。"""
+        records = self._trash_records()
+        if not records:
+            return "回收站是空的"
+        now_ts = self._clock().timestamp()
+        rows: list[str] = []
+        invalid = 0
+        for _name, meta, _path in reversed(records):
+            original = meta.get("original_path")
+            kind = meta.get("kind")
+            deleted = _parse_ts(meta.get("deleted_at"))
+            if (not isinstance(original, str)
+                    or kind not in ("delete", "prewrite") or deleted is None):
+                invalid += 1
+                continue
+            try:
+                rel, _parts = paths.normalize_relative(original, kind="any")
+            except NotesError:
+                invalid += 1
+                continue
+            if rel != original:
+                invalid += 1
+                continue
+            expires = deleted + timedelta(days=config.TRASH_RETENTION_DAYS)
+            remaining = max(0, math.ceil((expires.timestamp() - now_ts) / 86400))
+            try:
+                size = max(0, int(meta.get("bytes") or 0))
+            except (TypeError, ValueError):
+                size = 0
+            raw_files = meta.get("files")
+            files = (raw_files if isinstance(raw_files, int)
+                     and not isinstance(raw_files, bool) and raw_files > 0 else 0)
+            detail = _human_bytes(size)
+            if kind == "delete" and files > 1:
+                detail += f"，{files} 项"
+            rows.append(
+                f"[{kind}] {rel}（{detail}）删除于 "
+                f"{_fmt_short(deleted.timestamp())}，剩余 {remaining} 天"
+                f"（到期 {_fmt_short(expires.timestamp())}）"
+            )
+        if not rows:
+            return (
+                f"回收站有 {invalid} 条记录，但均已损坏或格式不合规，无法列出"
+                "（可用 notes_trash_empty 清空回收站）"
+            )
+        total = len(rows)
+        budget = max(200, config.TRASH_LIST_MAX_CHARS - 200)
+        header = (
+            f"回收站共 {total} 条记录（按删除时间从新到旧，保留 "
+            f"{config.TRASH_RETENTION_DAYS} 天）："
+        )
+        lines = [header]
+        used = len(header)
+        shown = 0
+        for row in rows:
+            if shown >= config.TRASH_LIST_MAX_ENTRIES:
+                break
+            if used + 1 + len(row) > budget:
+                break
+            lines.append(row)
+            used += 1 + len(row)
+            shown += 1
+        notes: list[str] = []
+        if total > shown:
+            notes.append(f"（还有 {total - shown} 条未列出，仅显示前 {shown} 条）")
+        if invalid:
+            notes.append(f"（另有 {invalid} 条记录已损坏或格式不合规，未列出）")
+        lines.extend(notes)
+        return "\n".join(lines)
+
+    def trash_empty(self, confirm=False) -> str:
+        """永久清空回收站（需显式 ``confirm=true``；同时清理临时区残留）。"""
+        if not _truthy(confirm):
+            raise Conflict(
+                "清空回收站需要显式确认：请传 confirm=true（本次未删除任何内容）")
+        with self._write_guard():
+            now = self._clock()
+            deleted = 0
+            freed = 0
+            failed = 0
+            root_info = None
+            try:
+                root_info = os.lstat(self.trash_root)
+            except FileNotFoundError:
+                root_info = None
+            except OSError as exc:
+                logger.error("笔记回收站清空失败（无法读取回收站目录）：{!r}", exc)
+                raise Unavailable(TRASH_UNAVAILABLE_TEXT) from None
+            if root_info is not None:
+                if (stat.S_ISLNK(root_info.st_mode)
+                        or not stat.S_ISDIR(root_info.st_mode)):
+                    logger.error("笔记回收站清空被拒绝：回收站路径不是普通目录")
+                    raise Unavailable(TRASH_UNAVAILABLE_TEXT)
+                try:
+                    fd = os.open(
+                        os.fspath(self.trash_root),
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                except OSError as exc:
+                    logger.error("笔记回收站清空失败（无法打开回收站目录）：{!r}", exc)
+                    raise paths.map_os_error(exc) from None
+                try:
+                    try:
+                        names = sorted(os.listdir(fd))
+                    except OSError as exc:
+                        logger.error("笔记回收站清空失败（无法列出回收站目录）：{!r}", exc)
+                        raise paths.map_os_error(exc) from None
+                    for name in names:
+                        try:
+                            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        except OSError as exc:
+                            failed += 1
+                            logger.error("笔记回收站清空：读取条目失败：{!r}", exc)
+                            continue
+                        path = self.trash_root / name
+                        try:
+                            if stat.S_ISLNK(info.st_mode):
+                                os.unlink(name, dir_fd=fd)  # 只删链接本身，不跟随
+                                deleted += 1
+                            elif stat.S_ISDIR(info.st_mode):
+                                freed += _tree_bytes_no_follow(path)
+                                shutil.rmtree(path)
+                                deleted += 1
+                            else:
+                                freed += max(0, int(info.st_size))
+                                os.unlink(name, dir_fd=fd)
+                                deleted += 1
+                        except OSError as exc:
+                            failed += 1
+                            logger.error("笔记回收站清空：删除条目失败：{!r}", exc)
+                finally:
+                    os.close(fd)
+            self._purge_tmp(now)
+            if failed:
+                logger.error(
+                    "笔记回收站清空未完成：已删除 {} 条，{} 条删除失败",
+                    deleted, failed)
+                raise Unavailable(
+                    f"清空回收站未完成：已删除 {deleted} 条，"
+                    f"{failed} 条删除失败，请稍后重试")
+            if deleted == 0:
+                return "回收站已经是空的"
+            logger.info(
+                "笔记回收站已清空：删除 {} 条记录，释放 {} 字节", deleted, freed)
+            return f"已清空回收站：删除 {deleted} 条记录，释放 {_human_bytes(freed)}"
 
     # ------------------------------------------------------------ 内部：锁与清理
 
@@ -619,8 +1005,12 @@ class NotesStore:
         self._purge_tmp(now)
 
     def _purge_tmp(self, now: datetime) -> None:
-        if not self.tmp_root.is_dir():
+        try:
+            root_info = os.lstat(self.tmp_root)
+        except OSError:
             return
+        if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
+            return  # 不跟随符号链接或异常路径
         cutoff = now.timestamp() - config.TMP_MAX_AGE_S
         try:
             entries = list(os.scandir(self.tmp_root))
@@ -664,6 +1054,8 @@ class NotesStore:
                 if not paths.segment_ok(name):
                     continue
                 if stat.S_ISDIR(info.st_mode):
+                    if name.lower().endswith(config.MARKDOWN_SUFFIX):
+                        continue
                     if depth + 1 > config.MAX_DEPTH:
                         continue
                     usage.dirs += 1
@@ -694,47 +1086,127 @@ class NotesStore:
             if stat.S_ISLNK(info.st_mode):
                 continue
             if stat.S_ISDIR(info.st_mode):
+                if name.lower().endswith(config.MARKDOWN_SUFFIX):
+                    continue
                 rows.append((name, info, True))
             elif stat.S_ISREG(info.st_mode) and name.lower().endswith(
                     config.MARKDOWN_SUFFIX):
                 rows.append((name, info, False))
         return rows
 
-    def _subtree_size(self, parts: list[str]) -> tuple[int, int]:
-        """子树条目数（目录 + 文件）与字节合计（早退：超过删除上限即停）。
-
-        祖先链已在打开时逐段 ``O_NOFOLLOW`` 校验；这里从相对路径起走
-        ``scandir(follow_symlinks=False)``，符号链接只跳过不跟随。
-        """
-        count = 0
-        size = 0
-        root = self.notes_root.joinpath(*parts)
+    def _inspect_subtree(self, parent_fd: int, name: str, root_dev: int,
+                         depth: int, *, limit: int | None
+                         ) -> tuple[int, int, int, int]:
+        """打开目录条目（``O_NOFOLLOW``）并扫描整棵子树；任何不合规条目即拒绝。"""
         try:
-            stack = [list(os.scandir(root))]
-        except FileNotFoundError:
-            return 0, 0
+            fd = paths.open_subdir(parent_fd, name, root_dev, create=False)
+        except NotesError:
+            raise InvalidPath(DIRTY_DIR_TEXT) from None
+        try:
+            return self._inspect_dir_fd(fd, root_dev, depth, limit=limit)
+        finally:
+            os.close(fd)
+
+    def _inspect_dir_fd(self, dir_fd: int, root_dev: int, depth: int, *,
+                        limit: int | None) -> tuple[int, int, int, int]:
+        """扫描已打开目录的子树，返回 (entries, dirs, files, bytes)。
+
+        只接受合规目录与合规 ``.md`` 普通文件；符号链接、非 ``.md``、隐藏名、
+        保留名、特殊文件、跨设备条目、超深或超单文件上限的条目一律抛
+        ``InvalidPath(DIRTY_DIR_TEXT)``。``limit`` 非 None 时条目数超过即早退
+        （只用于删除目录的分批上限判断）。
+        """
+        entries = dirs = files = size = 0
+        try:
+            names = sorted(os.listdir(dir_fd))
         except OSError as exc:
             raise paths.map_os_error(exc) from None
-        while stack:
-            batch = stack.pop()
-            for entry in batch:
+        for name in names:
+            if not paths.segment_ok(name):
+                raise InvalidPath(DIRTY_DIR_TEXT)
+            try:
+                info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except OSError as exc:
+                raise paths.map_os_error(exc) from None
+            if stat.S_ISLNK(info.st_mode) or info.st_dev != root_dev:
+                raise InvalidPath(DIRTY_DIR_TEXT)
+            if stat.S_ISDIR(info.st_mode):
+                if name.lower().endswith(config.MARKDOWN_SUFFIX):
+                    raise InvalidPath(DIRTY_DIR_TEXT)
+                if depth + 1 > config.MAX_DEPTH:
+                    raise InvalidPath(DIRTY_DIR_TEXT)
+                entries += 1
+                dirs += 1
+                if limit is not None and entries > limit:
+                    return entries, dirs, files, size
                 try:
-                    info = entry.stat(follow_symlinks=False)
-                except OSError:
+                    child_fd = paths.open_subdir(dir_fd, name, root_dev, create=False)
+                except NotesError:
+                    raise InvalidPath(DIRTY_DIR_TEXT) from None
+                try:
+                    sub_entries, sub_dirs, sub_files, sub_size = self._inspect_dir_fd(
+                        child_fd, root_dev, depth + 1, limit=limit)
+                finally:
+                    os.close(child_fd)
+                entries += sub_entries
+                dirs += sub_dirs
+                files += sub_files
+                size += sub_size
+                if limit is not None and entries > limit:
+                    return entries, dirs, files, size
+            elif stat.S_ISREG(info.st_mode):
+                if not name.lower().endswith(config.MARKDOWN_SUFFIX):
+                    raise InvalidPath(DIRTY_DIR_TEXT)
+                if depth + 1 > config.MAX_DEPTH:
+                    raise InvalidPath(DIRTY_DIR_TEXT)
+                if int(info.st_size) > config.MAX_FILE_BYTES:
+                    raise InvalidPath(DIRTY_DIR_TEXT)
+                entries += 1
+                files += 1
+                size += int(info.st_size)
+                if limit is not None and entries > limit:
+                    return entries, dirs, files, size
+            else:
+                raise InvalidPath(DIRTY_DIR_TEXT)
+        return entries, dirs, files, size
+
+    def _collect_search_files(self, dir_fd: int, root_dev: int,
+                              base_parts: tuple[str, ...], depth: int,
+                              out: list[tuple[str, tuple[str, ...]]]) -> None:
+        """收集搜索范围内的合规 ``.md`` 文件（跳过符号链接与不合规条目）。"""
+        try:
+            names = sorted(os.listdir(dir_fd))
+        except OSError as exc:
+            raise paths.map_os_error(exc) from None
+        for name in names:
+            if not paths.segment_ok(name):
+                continue
+            try:
+                info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or info.st_dev != root_dev:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                if name.lower().endswith(config.MARKDOWN_SUFFIX):
                     continue
-                if stat.S_ISLNK(info.st_mode):
+                if depth + 1 > config.MAX_DEPTH:
                     continue
-                count += 1
-                if count > config.DELETE_MAX_ENTRIES:
-                    return count, size
-                if stat.S_ISDIR(info.st_mode):
-                    try:
-                        stack.append(list(os.scandir(entry.path)))
-                    except OSError:
-                        continue
-                elif stat.S_ISREG(info.st_mode):
-                    size += int(info.st_size)
-        return count, size
+                try:
+                    child_fd = paths.open_subdir(dir_fd, name, root_dev, create=False)
+                except NotesError:
+                    continue
+                try:
+                    self._collect_search_files(
+                        child_fd, root_dev, (*base_parts, name), depth + 1, out)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(info.st_mode):
+                if not name.lower().endswith(config.MARKDOWN_SUFFIX):
+                    continue
+                if depth + 1 > config.MAX_DEPTH:
+                    continue
+                out.append(("/".join((*base_parts, name)), (*base_parts, name)))
 
     # ------------------------------------------------------------ 内部：写
 
@@ -781,9 +1253,44 @@ class NotesStore:
 
     # ------------------------------------------------------------ 内部：回收站
 
+    @contextlib.contextmanager
+    def _open_trash(self, *, create: bool):
+        """安全打开回收站根：拒绝符号链接/非目录，逐段访问都不跟随链接。"""
+        if create:
+            try:
+                os.makedirs(self.trash_root.parent, mode=0o700, exist_ok=True)
+                try:
+                    os.mkdir(self.trash_root, 0o700)
+                except FileExistsError:
+                    pass
+            except OSError as exc:
+                raise paths.map_os_error(exc) from None
+        try:
+            info = os.lstat(self.trash_root)
+        except FileNotFoundError:
+            raise NotFound("回收站不存在") from None
+        except OSError as exc:
+            raise paths.map_os_error(exc) from None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise Unavailable(TRASH_UNAVAILABLE_TEXT)
+        try:
+            fd = os.open(
+                os.fspath(self.trash_root),
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise paths.map_os_error(exc) from None
+        try:
+            yield fd, os.fstat(fd).st_dev
+        finally:
+            os.close(fd)
+
     def _trash_records(self) -> list[tuple[str, dict, Path]]:
         root = self.trash_root
-        if not root.is_dir():
+        try:
+            root_info = os.lstat(root)
+        except OSError:
+            return []
+        if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
             return []
         records: list[tuple[str, dict, Path]] = []
         try:
@@ -809,7 +1316,7 @@ class NotesStore:
     def _new_trash_record(self, meta: dict) -> Path:
         stamp = self._clock().strftime("%Y%m%dT%H%M%SZ")
         record = f"{stamp}-{uuid.uuid4().hex[:8]}"
-        with paths.open_root(self.trash_root, create=True) as (trash_fd, trash_dev):
+        with self._open_trash(create=True) as (trash_fd, trash_dev):
             try:
                 os.mkdir(record, 0o700, dir_fd=trash_fd)
             except OSError as exc:
@@ -853,7 +1360,7 @@ class NotesStore:
             "bytes": int(size),
         }
         record_path = self._new_trash_record(meta)
-        with paths.open_root(self.trash_root, create=True) as (trash_fd, trash_dev):
+        with self._open_trash(create=True) as (trash_fd, trash_dev):
             rec_fd = paths.open_subdir(
                 trash_fd, record_path.name, trash_dev, create=False)
             try:
@@ -862,10 +1369,13 @@ class NotesStore:
                     dest = paths.open_dir_chain(
                         payload_fd, trash_dev, parts[:-1], create=True)
                     try:
-                        os.rename(
-                            parts[-1], parts[-1],
-                            src_dir_fd=source_parent_fd, dst_dir_fd=dest)
-                        os.fsync(dest)
+                        try:
+                            os.rename(
+                                parts[-1], parts[-1],
+                                src_dir_fd=source_parent_fd, dst_dir_fd=dest)
+                            os.fsync(dest)
+                        except OSError as exc:
+                            raise paths.map_os_error(exc) from None
                     finally:
                         os.close(dest)
                 finally:
@@ -884,7 +1394,7 @@ class NotesStore:
             "bytes": len(body),
         }
         record_path = self._new_trash_record(meta)
-        with paths.open_root(self.trash_root, create=True) as (trash_fd, trash_dev):
+        with self._open_trash(create=True) as (trash_fd, trash_dev):
             rec_fd = paths.open_subdir(
                 trash_fd, record_path.name, trash_dev, create=False)
             try:
@@ -912,8 +1422,51 @@ class NotesStore:
             shutil.rmtree(path, ignore_errors=True)
 
 
+def _search_snippet(line: str, needle: str) -> str:
+    """命中行 → 单行内容片段（不换行，超长围绕命中位置截取，加省略号）。"""
+    text = line.strip()
+    if not text:
+        return ""
+    limit = config.SEARCH_SNIPPET_CHARS
+    if len(text) <= limit:
+        return text
+    index = text.casefold().find(needle)
+    start = 0 if index < limit // 2 else max(0, index - limit // 3)
+    piece = text[start:start + limit]
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if start + limit < len(text) else ""
+    return f"{prefix}{piece}{suffix}"
+
+
+def _tree_bytes_no_follow(path: Path) -> int:
+    """递归统计普通文件字节数（不跟随符号链接；读不了按 0 计）。"""
+    total = 0
+    try:
+        stack = [os.scandir(path)]
+    except OSError:
+        return 0
+    while stack:
+        iterator = stack.pop()
+        try:
+            with iterator:
+                for entry in iterator:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        try:
+                            stack.append(os.scandir(entry.path))
+                        except OSError:
+                            continue
+                    elif stat.S_ISREG(info.st_mode):
+                        total += max(0, int(info.st_size))
+        except OSError:
+            continue
+    return total
+
+
 def _mtime_epoch(value) -> float:
-    """ISO 8601（含 +08:00）→ epoch；解析失败按 0（只影响展示）。"""
     if isinstance(value, (int, float)):
         return float(value)
     parsed = _parse_ts(value)

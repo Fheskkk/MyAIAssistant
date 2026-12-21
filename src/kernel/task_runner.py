@@ -37,7 +37,8 @@ AUTONOMOUS_BASE_TOOL_NAMES: frozenset[str] = frozenset({
 })
 
 # 任务执行体白名单 = 基础只读 + 知识家族（knowledge_search / knowledge_read）+
-# 笔记只读两件（notes_list / notes_read：任务体不写用户可见区域）。
+# 笔记只读工具（notes_list / notes_read / notes_search / notes_trash_list：
+# 任务体不写用户可见区域，也不清空回收站）。
 # 知识工具与主对话同源同形，差异只在「是否直调」：主对话直调（结果回传同一个
 # 模型续跑），本环按只读工具轮计预算。旧 file_search 已下线，大文件检索统一走
 # knowledge_search(scope="files")。

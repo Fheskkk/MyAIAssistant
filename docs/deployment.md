@@ -87,7 +87,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 ## 备份与恢复
 
 - `scripts/backup.py` 普通模式只是文件镜像，不含 PostgreSQL；日常定时备份使用 `scripts/scheduled_joint_backup.py`（包含 PostgreSQL 逻辑备份、包校验与保留期），需要部署者自行用 cron、systemd 定时器或其他调度工具定时运行，参数与运行规则见[联合备份与干净环境恢复](../deploy/backup-restore.md)。
-- 切换或回滚前使用停写联合备份（PostgreSQL/pgvector、本地资产目录、日记原文、`avatars/`、服务端身份、非密钥配置、`soul/` / `state/` / 历史版本目录、AI 笔记正文 `notes/` 与账本 SQLite；笔记回收站 `notes_trash/` 不进备份）：
+- 切换或回滚前使用停写联合备份（PostgreSQL/pgvector、本地资产目录、日记原文、`avatars/`、服务端身份、非密钥配置、`soul/` / `state/` / 历史版本目录、AI 笔记正文 `notes/` 与笔记回收站 `notes_trash/`、账本 SQLite；笔记临时区 `notes_tmp/` 不进备份）：
 
   ```bash
   python scripts/backup.py --joint --root data --configs configs --out /path/to/joint-backup
@@ -122,7 +122,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 - **音频资产**：STT 原始录音、实时语音 WAV 与 TTS 单句音频走同一资产落盘步骤；资产落盘失败只丢音频，文本回答与消息主路保留，不生成伪造资产引用。
 - **知识资料**：原件保存在本地资产目录，PostgreSQL 保存文档、版本、提取文本、chunk 与向量；对话上传的永久资料、会话临时件与长期文件按 `scope` 区分。
-- **AI 的笔记**：正文保存在 `data/notes/`，回收站 `data/notes_trash/` 与临时区 `data/notes_tmp/` 位于文档根之外；正文随日常镜像备份与联合备份保存，回收站不进备份。
+- **AI 的笔记**：正文保存在 `data/notes/`，回收站 `data/notes_trash/` 与临时区 `data/notes_tmp/` 位于文档根之外；正文与回收站随日常镜像备份与联合备份保存，临时区不进备份。
 - **监测**：设置页「监测」通过 `GET /monitor/storage` 显示 PostgreSQL、pgvector、投影状态、本地资产目录和当前权威后端；`GET /monitor/tasks` 显示任务运行摘要；语音块显示持久化成功/失败计数与 `persist_ms` p50/p90 分位；`GET /monitor/eventstream` 提供事件流聚合。
 
 ## 发布通道与版本号

@@ -10,12 +10,15 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from src.notes import config, paths
 from src.notes.errors import (
     BUSY_TEXT,
+    RESTORE_BROKEN_TEXT,
+    RESTORE_MISMATCH_TEXT,
     Conflict,
     InvalidPath,
     NotFound,
@@ -426,3 +429,466 @@ def test_create_mode_refuses_to_overwrite(store):
         store.write("missing.md", "B", mode="append")
     store.write("a.md", "B", mode="append")
     assert store.read("a.md")["content"] == "A\nB"
+
+
+# ---------------------------------------------------------------- 类型/扩展名边界
+
+
+def test_move_rejects_non_markdown_and_extension_mismatch(store):
+    store.write("a.md", "A")
+    store.mkdir("目录")
+    store.write("目录/x.md", "X")
+    notes = store.notes_root
+    (notes / "foo.txt").write_text("ops", encoding="utf-8")
+    (notes / "noext").write_text("ops", encoding="utf-8")
+    (notes / "dir.md").mkdir()
+    (notes / "dir.md" / "inner.md").write_text("inner", encoding="utf-8")
+
+    for src, dst in [
+        ("a.md", "a"),
+        ("a.md", "b.txt"),
+        ("foo.txt", "foo2.txt"),
+        ("noext", "renamed.md"),
+        ("目录", "目录.md"),
+        ("dir.md", "dir2"),
+    ]:
+        with pytest.raises(InvalidPath):
+            store.move(src, dst)
+        assert (notes / src).exists(), (src, dst)
+    assert not (notes / "a").exists()
+    assert not (notes / "foo2.txt").exists()
+    # 合法目标扩展名大写规范化为小写 .md
+    store.move("a.md", "B.MD")
+    assert (notes / "B.md").is_file()
+    # 目录不能移进自己的子目录
+    with pytest.raises(InvalidPath) as excinfo:
+        store.move("目录", "目录/子目录")
+    assert "子目录" in str(excinfo.value)
+    assert (notes / "目录" / "x.md").is_file()
+    # 目标父目录不存在（且不是子目录前缀情形）
+    store.mkdir("已有")
+    with pytest.raises(NotFound):
+        store.move("B.md", "不存在/目标.md")
+    assert (notes / "B.md").is_file()
+
+
+def test_move_rejects_symlinks_special_files_and_unmanaged_dir_contents(store, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    notes = store.notes_root
+    store.write("ok.md", "ok")
+    os.symlink(outside, notes / "link.md")
+    with pytest.raises(InvalidPath):
+        store.move("link.md", "moved.md")
+    assert outside.read_text(encoding="utf-8") == "secret"
+    assert (notes / "link.md").is_symlink()
+
+    store.mkdir("混合")
+    store.write("混合/a.md", "A")
+    (notes / "混合" / "ops.txt").write_text("ops", encoding="utf-8")
+    with pytest.raises(InvalidPath) as excinfo:
+        store.move("混合", "新位置")
+    assert "不属于笔记工具" in str(excinfo.value)
+    assert (notes / "混合" / "ops.txt").is_file()
+    assert not (notes / "新位置").exists()
+
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(notes / "pipe.md")
+        with pytest.raises(InvalidPath):
+            store.move("pipe.md", "pipe2.md")
+        with pytest.raises(InvalidPath):
+            store.delete("pipe.md")
+        assert (notes / "pipe.md").exists()
+
+
+def test_delete_rejects_unmanaged_entries_and_mixed_directories(store, tmp_path):
+    notes = store.notes_root
+    store.write("ok.md", "ok")
+    (notes / "foo.txt").write_text("manual", encoding="utf-8")
+    (notes / "noext").write_text("manual", encoding="utf-8")
+    (notes / ".hidden.md").write_text("hidden", encoding="utf-8")
+    (notes / "dir.md").mkdir()
+    (notes / "dir.md" / "inner.md").write_text("inner", encoding="utf-8")
+    store.mkdir("混合")
+    store.write("混合/a.md", "A")
+    (notes / "混合" / "manual.txt").write_text("manual", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    store.mkdir("带链接")
+    store.write("带链接/a.md", "A")
+    os.symlink(outside, notes / "带链接" / "link.md")
+    store.mkdir("深层")
+    (notes / "深层" / "sub.md").mkdir()
+
+    for path, recursive in [
+        ("foo.txt", False), ("noext", False), (".hidden.md", False),
+        ("dir.md", True), ("混合", True), ("带链接", True), ("深层", True),
+    ]:
+        with pytest.raises(InvalidPath):
+            store.delete(path, recursive=recursive)
+    assert (notes / "foo.txt").is_file()
+    assert (notes / ".hidden.md").is_file()
+    assert (notes / "混合" / "manual.txt").is_file()
+    assert (notes / "带链接" / "link.md").is_symlink()
+    assert outside.read_text(encoding="utf-8") == "secret"
+    assert store._trash_records() == []
+    # 合规文件仍可正常删除
+    store.delete("ok.md")
+    assert store._trash_records()
+
+
+def _make_trash_record(store, name, meta, *, payload_files=None, payload_dirs=()):
+    record = store.trash_root / name
+    (record / "payload").mkdir(parents=True)
+    (record / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    for directory in payload_dirs:
+        (record / "payload" / directory).mkdir(parents=True, exist_ok=True)
+    for relative, content in (payload_files or {}).items():
+        target = record / "payload" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    return record
+
+
+def test_restore_rejects_record_type_mismatch_and_corrupt_records(store, tmp_path):
+    notes = store.notes_root
+    # 目录 payload 被标成 .md 文件路径 → 类型不匹配
+    _make_trash_record(store, "20261221T000001Z-aaaaaaaa", {
+        "schema_version": 1, "kind": "delete", "original_path": "周报.md",
+        "deleted_at": "2026-12-21T00:00:01+00:00", "files": 1, "bytes": 0,
+    }, payload_dirs=("周报.md",))
+    with pytest.raises(Conflict) as excinfo:
+        store.restore("周报.md")
+    assert str(excinfo.value) == RESTORE_MISMATCH_TEXT
+    # 普通文件 payload 被标成目录路径 → 类型不匹配
+    _make_trash_record(store, "20261221T000002Z-bbbbbbbb", {
+        "schema_version": 1, "kind": "delete", "original_path": "资料",
+        "deleted_at": "2026-12-21T00:00:02+00:00", "files": 1, "bytes": 1,
+    }, payload_files={"资料": "x"})
+    with pytest.raises(Conflict) as excinfo:
+        store.restore("资料")
+    assert str(excinfo.value) == RESTORE_MISMATCH_TEXT
+    # prewrite 只针对文件：目录路径上的 prewrite 记录拒绝
+    _make_trash_record(store, "20261221T000003Z-cccccccc", {
+        "schema_version": 1, "kind": "prewrite", "original_path": "目录",
+        "deleted_at": "2026-12-21T00:00:03+00:00", "files": 1, "bytes": 0,
+    }, payload_dirs=("目录",))
+    with pytest.raises(Conflict) as excinfo:
+        store.restore("目录")
+    assert str(excinfo.value) == RESTORE_MISMATCH_TEXT
+    # 回收站里的 payload 是符号链接：拒绝且不跟随
+    outside = tmp_path / "outside.md"
+    outside.write_text("secret", encoding="utf-8")
+    record = store.trash_root / "20261221T000004Z-dddddddd"
+    (record / "payload").mkdir(parents=True)
+    (record / "meta.json").write_text(json.dumps({
+        "schema_version": 1, "kind": "delete", "original_path": "link.md",
+        "deleted_at": "2026-12-21T00:00:04+00:00", "files": 1, "bytes": 1,
+    }), encoding="utf-8")
+    os.symlink(outside, record / "payload" / "link.md")
+    with pytest.raises(Conflict) as excinfo:
+        store.restore("link.md")
+    assert str(excinfo.value) == RESTORE_BROKEN_TEXT
+    assert not (notes / "link.md").exists()
+    assert outside.read_text(encoding="utf-8") == "secret"
+    # 损坏记录（deleted_at 不可解析）拒绝且文案安全
+    _make_trash_record(store, "20261221T000005Z-eeeeeeee", {
+        "schema_version": 1, "kind": "delete", "original_path": "坏.md",
+        "deleted_at": "not-a-time", "files": 1, "bytes": 1,
+    }, payload_files={"坏.md": "x"})
+    with pytest.raises(Conflict) as excinfo:
+        store.restore("坏.md")
+    assert str(excinfo.value) == RESTORE_BROKEN_TEXT
+    assert str(store.notes_root) not in str(excinfo.value)
+
+
+def test_restore_rejects_directory_payload_with_unmanaged_entries(store):
+    _make_trash_record(store, "20261221T000001Z-aaaaaaaa", {
+        "schema_version": 1, "kind": "delete", "original_path": "周报",
+        "deleted_at": "2026-12-21T00:00:01+00:00", "files": 2, "bytes": 4,
+    }, payload_files={"周报/a.md": "A", "周报/ops.txt": "ops"})
+    with pytest.raises(Conflict) as excinfo:
+        store.restore("周报")
+    assert str(excinfo.value) == RESTORE_BROKEN_TEXT
+    assert not (store.notes_root / "周报").exists()
+    # 目录 payload 过深同样拒绝
+    _make_trash_record(store, "20261221T000002Z-bbbbbbbb", {
+        "schema_version": 1, "kind": "delete", "original_path": "d1",
+        "deleted_at": "2026-12-21T00:00:02+00:00", "files": 1, "bytes": 1,
+    }, payload_files={"d1/d2/d3/d4/d5/d6/f.md": "x"})
+    with pytest.raises(Conflict):
+        store.restore("d1")
+    assert not (store.notes_root / "d1").exists()
+
+
+def test_restore_checks_quota_casefold_and_directory_count(store, monkeypatch):
+    store.write("a.md", "abc")
+    store.delete("a.md")
+    store.write("A.md", "other")
+    with pytest.raises(Conflict):
+        store.restore("a.md")
+    store.delete("A.md")
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "MAX_TOTAL_BYTES", 1)
+        with pytest.raises(QuotaExceeded):
+            store.restore("a.md")
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "MAX_FILES", 0)
+        with pytest.raises(QuotaExceeded):
+            store.restore("a.md")
+    assert "已恢复" in store.restore("a.md")
+    assert store.read("a.md")["content"] == "abc"
+
+    store.mkdir("周报")
+    store.write("周报/a.md", "A")
+    store.delete("周报", recursive=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "MAX_DIRS", 0)
+        with pytest.raises(QuotaExceeded):
+            store.restore("周报")
+    assert "已恢复" in store.restore("周报")
+    assert store.read("周报/a.md")["content"] == "A"
+
+
+# ---------------------------------------------------------------- 笔记内搜索
+
+
+def test_search_matches_filename_and_body_case_insensitively(store, tmp_path):
+    store.write("周报/计划.md", "# 计划\n本周完成 Search 功能\nsecond line SEARCH again\n无关")
+    store.write("灵感/搜索.md", "nothing here")
+    store.write("other.md", "无关键词")
+    store.write("其他/说明.md", "search in another")
+    store.write("Search 记录.md", "无")
+    notes = store.notes_root
+    (notes / "ignored.txt").write_text("search 不应命中", encoding="utf-8")
+    (notes / ".hidden.md").write_text("search hidden", encoding="utf-8")
+    outside = tmp_path / "outside.md"
+    outside.write_text("search outside", encoding="utf-8")
+    os.symlink(outside, notes / "link.md")
+    (notes / "dir.md").mkdir()
+    (notes / "dir.md" / "inner.md").write_text("search inner", encoding="utf-8")
+
+    result = store.search_text("search")
+    assert "共 4 条匹配" in result
+    assert "Search 记录.md:0: （文件名匹配）" in result
+    assert "周报/计划.md:2: 本周完成 Search 功能" in result
+    assert "周报/计划.md:3: second line SEARCH again" in result
+    assert "其他/说明.md:1: search in another" in result
+    assert "ignored.txt" not in result and "hidden" not in result
+    assert "link.md" not in result and "dir.md" not in result
+    assert str(notes) not in result
+    # 按路径 + 行号有序
+    assert (result.index("Search 记录.md:0:")
+            < result.index("其他/说明.md:1:")
+            < result.index("周报/计划.md:2:")
+            < result.index("周报/计划.md:3:"))
+    # 文件名与正文都命中：行号 0 在前，正文行在后
+    named = store.search_text("计划")
+    assert "周报/计划.md:0: （文件名匹配）" in named
+    assert "周报/计划.md:1: # 计划" in named
+    assert named.index("周报/计划.md:0:") < named.index("周报/计划.md:1:")
+    # 中文文件名匹配
+    chinese = store.search_text("搜索")
+    assert "灵感/搜索.md:0: （文件名匹配）" in chinese
+    assert "共 1 条匹配" in chinese
+    # 限定目录
+    limited = store.search_text("search", path="周报")
+    assert "周报/计划.md:2:" in limited and "共 2 条匹配" in limited
+    none = store.search_text("search", path="灵感")
+    assert "共 0 条匹配" in none
+
+
+def test_search_on_empty_area_does_not_create_notes_root(store):
+    assert store.search_text("任意") == "搜索「任意」：共 0 条匹配"
+    assert not store.notes_root.exists()
+
+
+@pytest.mark.parametrize("query", ["", "   ", None, 123, ["x"]])
+def test_search_rejects_invalid_query(store, query):
+    with pytest.raises(InvalidPath) as excinfo:
+        store.search_text(query)
+    assert str(excinfo.value) == "搜索关键词必须是非空字符串"
+
+
+def test_search_rejects_bad_path(store):
+    store.write("计划.md", "x")
+    for bad in ("../x", "a/../../b", "计划.md"):
+        with pytest.raises(InvalidPath):
+            store.search_text("x", path=bad)
+
+
+def test_search_limits_results_and_output_length(store):
+    store.write("many.md", "\n".join(f"match line {i}" for i in range(30)))
+    result = store.search_text("match", max_results=5)
+    assert "共 30 条匹配（显示前 5 条）" in result
+    assert "还有 25 条未显示" in result
+    lines = result.splitlines()
+    assert len(lines) == 1 + 5 + 1
+    assert lines[1].startswith("many.md:1: ") and lines[5].startswith("many.md:5: ")
+    clamped = store.search_text("match", max_results=999)
+    assert "共 30 条匹配" in clamped and "还有" not in clamped
+    # 大量长行时按字符上限截断，整个返回仍 < 8000
+    store.write("长文.md", "\n".join("needle " + "x" * 120 for _ in range(200)))
+    long_result = store.search_text("needle", max_results=200)
+    assert len(long_result) < 8000
+    assert "共 200 条匹配" in long_result
+    assert "还有" in long_result and "条未显示" in long_result
+
+
+def test_search_skips_non_utf8_and_oversized_files(store):
+    notes = store.notes_root
+    store.write("ok.md", "plain")
+    (notes / "gbk.md").write_bytes("搜索".encode("gbk"))
+    (notes / "big.md").write_bytes(b"x" * (config.MAX_FILE_BYTES + 1))
+    assert "共 0 条匹配" in store.search_text("搜索")
+    by_name = store.search_text("gbk")
+    assert "gbk.md:0: （文件名匹配）" in by_name
+
+
+# ---------------------------------------------------------------- 回收站查看与清空
+
+
+def test_trash_list_shows_records_newest_first_with_details(store):
+    now = [datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)]
+    store._clock = lambda: now[0]
+    store.write("a.md", "12345")
+    store.delete("a.md")
+    now[0] = now[0] + timedelta(minutes=10)
+    store.write("周报/b.md", "B")
+    store.write("周报/c.md", "C")
+    store.delete("周报", recursive=True)
+    now[0] = now[0] + timedelta(minutes=10)
+    store.write("big.md", "旧" * 5000)
+    store.write("big.md", "新")  # 覆盖大文件触发 prewrite 快照
+    now[0] = now[0] + timedelta(minutes=1)
+
+    text = store.trash_list_text()
+    assert "回收站共 3 条记录" in text
+    assert text.index("[prewrite] big.md") < text.index("[delete] 周报")
+    assert text.index("[delete] 周报") < text.index("[delete] a.md")
+    assert "[delete] a.md（5 B）" in text
+    assert "[delete] 周报（2 B，2 项）" in text
+    assert "剩余 30 天" in text and "到期" in text
+    assert str(store.trash_root) not in text
+    now[0] = now[0] + timedelta(days=31)
+    expired = store.trash_list_text()
+    assert "剩余 0 天" in expired
+
+
+def test_trash_list_empty_store(store):
+    assert store.trash_list_text() == "回收站是空的"
+
+
+def test_trash_empty_requires_explicit_confirm_and_clears_everything(store, tmp_path):
+    store.write("a.md", "A")
+    store.delete("a.md")
+    for bad in (False, None, "", "false", 0):
+        with pytest.raises(Conflict) as excinfo:
+            store.trash_empty(confirm=bad)
+        assert "未删除" in str(excinfo.value)
+    assert store._trash_records()
+
+    store.tmp_root.mkdir(parents=True, exist_ok=True)
+    old_tmp = store.tmp_root / ".write-old"
+    old_tmp.write_text("old", encoding="utf-8")
+    os.utime(old_tmp, (1_000_000.0, 1_000_000.0))
+    fresh_tmp = store.tmp_root / ".write-fresh"
+    fresh_tmp.write_text("fresh", encoding="utf-8")
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    os.symlink(outside, store.trash_root / "stray-link")
+    record = next(
+        path for path in store.trash_root.iterdir()
+        if path.is_dir() and not path.is_symlink())
+    outside_dir_file = tmp_path / "keep.txt"
+    outside_dir_file.write_text("keep", encoding="utf-8")
+    (record / "payload" / "link-out").symlink_to(tmp_path)
+
+    message = store.trash_empty(confirm=True)
+    assert "已清空" in message and "删除 2 条记录" in message
+    assert store._trash_records() == []
+    assert list(store.trash_root.iterdir()) == []
+    assert outside.read_text(encoding="utf-8") == "keep"
+    assert outside_dir_file.read_text(encoding="utf-8") == "keep"
+    assert not old_tmp.exists()
+    assert fresh_tmp.exists()
+    assert store.trash_list_text() == "回收站是空的"
+    with pytest.raises(NotFound):
+        store.restore("a.md")
+    assert store.trash_empty(confirm=True) == "回收站已经是空的"
+
+
+def test_trash_empty_reports_partial_failure_without_leaking_internals(
+        store, monkeypatch):
+    import src.notes.store as store_module
+
+    store.write("a.md", "A")
+    store.write("b.md", "B")
+    store.delete("a.md")
+    store.delete("b.md")
+    records = store._trash_records()
+    assert len(records) == 2
+    failing_name = records[0][0]
+    original_rmtree = store_module.shutil.rmtree
+
+    def flaky(target, *args, **kwargs):
+        if Path(target).name == failing_name:
+            raise OSError("模拟删除失败")
+        return original_rmtree(target, *args, **kwargs)
+
+    monkeypatch.setattr(store_module.shutil, "rmtree", flaky)
+    with pytest.raises(Unavailable) as excinfo:
+        store.trash_empty(confirm=True)
+    message = str(excinfo.value)
+    assert "未完成" in message
+    assert "已删除 1 条" in message and "1 条删除失败" in message
+    assert "模拟" not in message and "OSError" not in message
+    assert str(store.trash_root) not in message
+    remaining = store._trash_records()
+    assert len(remaining) == 1 and remaining[0][0] == failing_name
+
+
+def test_trash_empty_refuses_symlinked_trash_root(store, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    store.root.mkdir(parents=True, exist_ok=True)
+    os.symlink(outside, store.trash_root)
+    with pytest.raises(Unavailable) as excinfo:
+        store.trash_empty(confirm=True)
+    assert "回收站" in str(excinfo.value)
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert store.trash_list_text() == "回收站是空的"
+
+
+def test_trash_list_truncates_and_skips_corrupt_records(store, monkeypatch):
+    for index in range(3):
+        store.write(f"n{index}.md", "x")
+        store.delete(f"n{index}.md")
+    monkeypatch.setattr(config, "TRASH_LIST_MAX_ENTRIES", 2)
+    text = store.trash_list_text()
+    assert "回收站共 3 条记录" in text
+    assert "还有 1 条未列出" in text
+    assert len(text.splitlines()) == 1 + 2 + 1
+    assert len(text) < 8000
+
+    bad = store.trash_root / "20261221T999999Z-badbadba"
+    bad.mkdir()
+    (bad / "meta.json").write_text(json.dumps({
+        "kind": "delete", "original_path": "../escape.md", "deleted_at": "坏时间",
+    }), encoding="utf-8")
+    broken = store.trash_root / "20261221T999998Z-brokenbr"
+    broken.mkdir()
+    (broken / "meta.json").write_text("{not json", encoding="utf-8")
+    text2 = store.trash_list_text()
+    assert "另有 1 条记录已损坏" in text2
+    assert "../escape.md" not in text2
+    assert len(text2) < 8000
+
+    monkeypatch.setattr(config, "TRASH_LIST_MAX_ENTRIES", 100)
+    monkeypatch.setattr(config, "TRASH_LIST_MAX_CHARS", 200)
+    text3 = store.trash_list_text()
+    assert len(text3) < 8000
+    assert "还有" in text3

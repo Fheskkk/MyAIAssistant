@@ -12,15 +12,17 @@
     accounting/accounting.db      记账账本快照
     identity/server_identity.json 服务端持久身份
     configs/...                   非密钥配置（.env / *.local.yaml / 缓存不入包）
-    data_dirs/...                 数据根下的 soul、state、soul_versions、diary_versions
+    data_dirs/...                 数据根下的 soul、state、soul_versions、diary_versions、
+                                  notes、notes_trash
 
 恢复顺序：校验包完整性 → 本地资产与文件 → PostgreSQL（migrations + COPY）→
 avatars/身份/配置 → 对账（事件链、投影、被引用资产、RAG golden query、向量空间、任务读模型、
 当前形象）。只有全部通过才写 `restore-complete.json`；任何失败不写成功标记，并保留失败检查项
 供人工处理。备份/恢复只使用显式 DSN 与目标数据根，合成测试不读取真实用户数据。
 
-灵魂历史正文 soul_versions/ 与日记证据快照 diary_versions/ 随 data_dirs/ 一并备份；
-这些可选目录缺席时保留目标现状，其余当前表与列清单缺失则明确拒绝。
+灵魂历史正文 soul_versions/、日记证据快照 diary_versions/ 与 AI 笔记回收站
+notes_trash/ 随 data_dirs/ 一并备份；这些可选目录缺席时保留目标现状，其余当前表与
+列清单缺失则明确拒绝。AI 笔记临时区 notes_tmp/ 不备份。
 """
 
 from __future__ import annotations
@@ -88,9 +90,12 @@ _TABLES = (
 )
 
 # 随联合备份整棵复制/恢复的数据根子目录，包内路径为 data_dirs/<名字>：灵魂当前正文、各域状态
-# JSON、灵魂历史正文 soul_versions/、日记证据快照 diary_versions/（后两者是数据根下的独立目录，
-# 不嵌套在 soul/ 或 state/ 下）。数据根里没有的目录不进包；包里没有的目录恢复时保留目标现状。
-_DATA_DIRS = ("soul", "state", "soul_versions", "diary_versions", "notes")
+# JSON、灵魂历史正文 soul_versions/、日记证据快照 diary_versions/、AI 笔记正文 notes/ 与
+# 笔记回收站 notes_trash/（都是数据根下的独立目录，不嵌套在 soul/ 或 state/ 下；
+# notes_tmp/ 临时区不备份）。数据根里没有的目录不进包；包里没有的目录恢复时保留目标现状。
+_DATA_DIRS = (
+    "soul", "state", "soul_versions", "diary_versions", "notes", "notes_trash",
+)
 _DATA_DIRS_PREFIX = "data_dirs"
 _DIARY_DIR = "diary"
 _CONFIG_SUFFIXES = {".yaml", ".yml", ".json", ".md", ".txt"}
