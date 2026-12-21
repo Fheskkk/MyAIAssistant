@@ -4,9 +4,10 @@
  * 服务端按固定口径分成「今天 / 接下来 / 已完成」三区，每区最多 limit 条（缺省 50、
  * 上限 200），超出用 truncated 标记；客户端只读消费，没有任何写接口。
  *
- * 请求走 api/client 的 apiRequest（Bearer 鉴权、超时与 ApiError 分级），
- * 响应做一层字段归一：缺数组按空数组、缺 totals 按本区条数、缺 limit 按请求值，
- * 不让旧服务端或畸形响应把页面打崩。
+ * 请求走 api/client 的 apiRequest（Bearer 鉴权、超时与 ApiError 分级）。
+ * 响应做字段归一：顶层或 sections 不是对象、已出现的分区不是数组时明确抛错
+ * （视图进入失败态，不伪装成空数据）；缺分区按空数组、缺 totals 按本区条数、
+ * 缺 limit 按请求值降级。
  */
 import { apiRequest } from './client'
 
@@ -87,8 +88,19 @@ function normalizeItem(value: unknown): IntentionItem | null {
 }
 
 function normalizeOverview(raw: unknown, fallbackLimit: number): IntentionOverview {
-  const body = asRecord(raw)
-  const rawSections = asRecord(body.sections)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('安排数据格式异常：响应不是对象')
+  }
+  const body = raw as Record<string, unknown>
+  if (!body.sections || typeof body.sections !== 'object' || Array.isArray(body.sections)) {
+    throw new Error('安排数据格式异常：缺少 sections')
+  }
+  const rawSections = body.sections as Record<string, unknown>
+  for (const key of SECTION_KEYS) {
+    if (key in rawSections && !Array.isArray(rawSections[key])) {
+      throw new Error(`安排数据格式异常：${key} 不是数组`)
+    }
+  }
   const rawTotals = asRecord(body.totals)
   const rawTruncated = asRecord(body.truncated)
   const sections = {} as Record<IntentionSectionKey, IntentionItem[]>

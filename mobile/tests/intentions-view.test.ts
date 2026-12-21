@@ -519,6 +519,24 @@ describe('IntentionsView 只读覆盖层', () => {
     expect(byTestId(host, 'intentions-done-toggle').textContent?.trim()).toContain('已完成（2）')
   })
 
+  it('畸形响应（顶层/分区不是数组或缺少 sections）进入失败态，不伪装空数据', async () => {
+    for (const bad of [
+      null,
+      [],
+      {},
+      { sections: null },
+      { sections: { today: null, upcoming: [], done: [] } },
+      { sections: { today: [], upcoming: 'bad', done: [] } },
+    ]) {
+      api.apiRequest.mockResolvedValueOnce(bad)
+      const { host } = mount()
+      await flush()
+      expect(byTestId(host, 'intentions-error').textContent).toContain('安排')
+      expect(host.querySelector('[data-testid="intentions-empty"]')).toBeNull()
+      expect(host.querySelector('[data-testid="intention-row"]')).toBeNull()
+    }
+  })
+
   it('硬性只读：没有输入框与写操作按钮，行不可点，所有请求都是 GET', async () => {
     const { host } = mount()
     await flush()
