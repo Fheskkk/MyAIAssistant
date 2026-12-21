@@ -4,10 +4,11 @@
 状态与重建的编排。我不是：SQL（`catalog.store`）、文档写入（`knowledge.documents`）、
 AI 访问授权（`knowledge.access.LibraryAccess` 仍是唯一权威）。
 
-两条产品默认在这里落地：
+产品规则：
 - **内置库不可删除**、类型不可改（`default` / `diary` / `gallery`）；
-- **删库不可恢复**：文档/切片/向量/库行与原件一起硬删除，删除事实写墓碑，
-  重建索引、目录同步与备份恢复对账都不得复活（见 .agent/docs/notes/design/knowledge-api.md §4）。
+- **删除自建库 = 整库移入最近删除**（`knowledge.trash.TrashService`）：库行归档、
+  文档/切片/向量保留但不可见、原件挪进回收目录，保留 N 天可恢复；删除写墓碑，
+  重建索引、目录同步与备份恢复对账都不得复活；到期/清空才永久删除并释放空间。
 """
 
 from __future__ import annotations
@@ -26,6 +27,13 @@ from src.common.library import (
 )
 from src.knowledge.catalog.store import LibraryStore
 from src.knowledge.config import GenerationPlan, RetrievalPlan
+from src.knowledge.lifecycle_events import (
+    EVENT_LIBRARY_CREATED,
+    EVENT_LIBRARY_DELETED,
+    EVENT_LIBRARY_UPDATED,
+    EVENT_INDEX_REBUILT,
+)
+from src.knowledge.trash import TrashError
 
 LIBRARY_TYPES = ("text", "image", "mixed")
 _TYPE_NAME = {"text": "文本", "image": "图片", "mixed": "混合"}
@@ -64,17 +72,24 @@ class LibraryService:
 
     def __init__(self, store: LibraryStore, *, library_access=None,
                  plans_provider=None, registry_provider=None, pg_library_ids=None,
-                 embedding_view=None, reindex=None, asset_store=None,
-                 asset_referenced=None) -> None:
+                 embedding_view=None, embedding_spaces=None, reindex=None,
+                 asset_store=None, asset_referenced=None, events=None,
+                 trash_service=None) -> None:
         self._store = store
         self._access = library_access
         self._plans = plans_provider
         self._registry = registry_provider
         self._pg_ids = pg_library_ids
+        # 逐库 embedding：embedding_spaces 是向量空间服务（effective_space /
+        # bindable_space / activate_space / cleanup_unreferenced_library_vectors）；
+        # embedding_view 保留为旧装配面/替身的只读回退（恒默认空间）。
         self._embedding_view = embedding_view
+        self._spaces = embedding_spaces
         self._reindex = reindex
         self._asset_store = asset_store
         self._asset_referenced = asset_referenced
+        self._events = events
+        self._trash = trash_service
         self._ready = False
 
     # ------------------------------------------------------------- 启动准备
@@ -180,10 +195,13 @@ class LibraryService:
         }
 
     def get_library(self, library_id: str) -> dict:
-        """单库详情（含 index/embedding）；未知库 404。"""
+        """单库详情（含 index/embedding）；未知库与已删除（回收站）库 404。"""
         self._ensure()
         key = str(library_id or "").strip()
         row = self._store.get(key)
+        if row is not None and str(row.get("status") or "") == "archived":
+            # 已删除库（在最近删除里）不在读面返回，改由 GET /knowledge/trash 列出。
+            raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
         known = set(self.catalog_ids())
         if row is None and key not in known:
             raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
@@ -256,7 +274,7 @@ class LibraryService:
             "source_kind": str(row.get("source_kind") or "upload"),
             "status": str(row.get("status") or "active"),
             "ai_access": library_id in authorized,
-            "embedding": self._embedding_block(row),
+            "embedding": self._embedding_block(library_id, row),
             "retrieval": {
                 "bm25": retrieval.bm25, "vector": retrieval.vector,
                 "rrf_k": retrieval.rrf_k, "bm25_k1": retrieval.bm25_k1,
@@ -277,36 +295,144 @@ class LibraryService:
             item["index"] = self.index_status(library_id)
         return item
 
-    def _embedding_block(self, row: dict) -> dict:
-        """embedding 显示块：A9a 恒「跟随全局」（库级覆盖不开启）。"""
-        view = {}
+    def _space_info(self, library_id: str) -> dict | None:
+        """库的有效向量空间（唯一口径）：绑定了用绑定空间，否则默认空间。"""
+        if self._spaces is not None:
+            try:
+                info = self._spaces.effective_space(library_id)
+            except Exception as exc:  # noqa: BLE001 — 空间读取失败按不可用显示
+                logger.warning("有效向量空间解析失败（{}）：{!r}", library_id, exc)
+                return None
+            return dict(info) if info else None
         if self._embedding_view is not None:
             try:
                 view = dict(self._embedding_view() or {})
             except Exception as exc:  # noqa: BLE001 — 空间读取失败按不可用显示
                 logger.warning("向量空间视图读取失败：{!r}", exc)
-                view = {}
+                return None
+            return view or None
+        return None
+
+    def _embedding_block(self, library_id: str, row: dict) -> dict:
+        """embedding 显示块：真实继承/覆盖 + 是否需要按当前空间重建。
+
+        只增键保持旧客户端兼容：``space_id`` 恒为库的有效空间（含覆盖时的绑定
+        空间），``inherited``/``override`` 表示是否显式绑定，``requires_rebuild``
+        看有效空间里该库是否还有缺失向量。
+        """
+        override = row.get("embedding_space_id") or None
+        inherited = override is None
+        info = self._space_info(library_id)
+        info = info or {}
+        model = info.get("model")
+        dims = info.get("dimensions")
+        if inherited:
+            display = "跟随全局"
+        elif info.get("space_id"):
+            display = f"{model} · {dims} 维" if model and dims else str(model or override)
+        else:
+            display = "绑定空间不可用"
+        requires_rebuild = False
+        space_id = info.get("space_id")
+        if space_id:
+            try:
+                counts = self._store.index_counts(library_id, space_id)
+                requires_rebuild = bool(
+                    int(counts.get("chunks") or 0) > 0
+                    and int(counts.get("missing_vectors") or 0) > 0)
+            except Exception:  # noqa: BLE001 — 聚合失败不影响显示块
+                requires_rebuild = False
         return {
-            "space_id": view.get("space_id"),
-            "provider": view.get("provider"),
-            "model": view.get("model"),
-            "dimensions": view.get("dimensions"),
-            "status": view.get("status") or "unavailable",
-            "inherited": True,
-            "display": "跟随全局",
-            "override": row.get("embedding_space_id"),
+            "space_id": space_id,
+            "provider": info.get("provider"),
+            "model": model,
+            "dimensions": dims,
+            "status": info.get("status") or "unavailable",
+            "inherited": inherited,
+            "display": display,
+            "override": override,
+            "requires_rebuild": requires_rebuild,
         }
+
+    def _emit(self, event_type: str, **payload) -> bool:
+        """生命周期事件落账（尽力：失败只记日志，不反转已提交的业务操作）。"""
+        if self._events is None:
+            return False
+        try:
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            return bool(emitter(event_type, **payload))
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
+            logger.warning("知识库生命周期事件发射失败（{}）：{!r}",
+                           event_type, exc.__class__.__name__)
+            return False
+
+    def _trash_emits_events(self) -> bool:
+        """回收站服务是否已在内部落账生命周期事件（是则本层不重复发）。"""
+        return bool(getattr(self._trash, "emits_lifecycle_events", False))
+
+    def _emit_batch(self, items: list[tuple[str, dict]]) -> bool:
+        """批量事件落账（单次 writer 调用/单事务锁表；失败只记日志）。"""
+        if not items or self._events is None:
+            return False
+        try:
+            batch = getattr(self._events, "emit_batch", None)
+            if callable(batch):
+                return bool(batch(items))
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            ok = True
+            for event_type, payload in items:
+                ok = bool(emitter(event_type, **payload)) and ok
+            return ok
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
+            logger.warning("知识库生命周期事件批量发射失败：{!r}", exc.__class__.__name__)
+            return False
+
+    @staticmethod
+    def _normalize_binding(value) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise LibraryError(
+                "embedding_space_incompatible", 409,
+                "embedding_space_id 必须是向量空间标识或 null")
+        return value.strip() or None
+
+    def _require_bindable(self, space_id: str) -> dict:
+        if self._spaces is None:
+            raise LibraryError(
+                "embedding_space_incompatible", 409,
+                "向量空间管理未装配，无法绑定向量模型")
+        checker = getattr(self._spaces, "bindable_space", None)
+        info = None
+        if callable(checker):
+            try:
+                info = checker(space_id)
+            except Exception as exc:  # noqa: BLE001 — 校验失败 = 不可绑定
+                logger.warning("向量空间绑定校验失败（{}）：{!r}", space_id, exc)
+                info = None
+        if not info:
+            raise LibraryError(
+                "embedding_space_incompatible", 409,
+                "目标向量空间不可用或不兼容（需要已构建完成、属于知识域且模型可用的空间）")
+        return dict(info)
+
+    def _activate_binding(self, space_id: str) -> None:
+        activate = getattr(self._spaces, "activate_space", None)
+        if callable(activate):
+            try:
+                activate(space_id)
+            except Exception as exc:  # noqa: BLE001 — 激活失败留下日志（空间保持 ready）
+                logger.warning("绑定向量空间激活失败（{}）：{!r}", space_id, exc)
 
     # ------------------------------------------------------------- 索引状态
 
     def index_status(self, library_id: str) -> dict:
         key = str(library_id or "").strip()
-        space_id = None
-        if self._embedding_view is not None:
-            try:
-                space_id = (self._embedding_view() or {}).get("space_id")
-            except Exception:  # noqa: BLE001 — 空间不可用 = 无向量口径
-                space_id = None
+        space_id = (self._space_info(key) or {}).get("space_id")
         counts = self._store.index_counts(key, space_id)
         running = self._store.running_job(key)
         if running is not None:
@@ -335,40 +461,68 @@ class LibraryService:
             "job": running or last,
         }
 
-    def rebuild(self, library_id: str, mode: str = "missing") -> dict:
-        """逐库重建：只登记作业并排队执行，不动其他库。"""
+    def rebuild(self, library_id: str, mode: str = "missing",
+                space_id: str | None = None) -> dict:
+        """逐库重建：目标空间 = 该库的有效空间；只登记作业，不动其他库。
+
+        可选 ``space_id`` 仅用于校验（与有效空间不一致 → 409
+        embedding_space_incompatible），不能把重建指向别的空间。
+        """
         key = str(library_id or "").strip()
         row = self.require_library(key)
         if row.get("builtin") == DIARY_LIBRARY_ID:
             raise LibraryError("library_readonly", 403, "内置日记库的索引由日记页驱动")
         if mode not in ("missing", "full"):
             raise LibraryError("invalid_mode", 400, "mode 只能是 missing 或 full")
-        space_id = None
-        if self._embedding_view is not None:
-            try:
-                space_id = (self._embedding_view() or {}).get("space_id")
-            except Exception:  # noqa: BLE001
-                space_id = None
-        if not space_id or self._reindex is None:
+        info = self._space_info(key)
+        effective_id = (info or {}).get("space_id")
+        requested = None
+        if space_id not in (None, ""):
+            requested = str(space_id).strip()
+        if requested is not None:
+            if not effective_id or requested != str(effective_id):
+                raise LibraryError(
+                    "embedding_space_incompatible", 409,
+                    "指定的向量空间与该知识库当前使用的空间不一致")
+        target_space = requested or effective_id
+        if not target_space or self._reindex is None:
             raise LibraryError("embedding_unavailable", 503, "向量空间未就绪，无法重建索引")
+        status = str((info or {}).get("status") or "")
+        if info is not None and status and status not in ("active", "ready"):
+            raise LibraryError(
+                "embedding_space_incompatible", 409,
+                f"该知识库的向量空间当前不可用（状态 {status}）")
         running = self._store.running_job(key)
         if running is not None:
             raise LibraryError("index_job_running", 409, "该库已有重建作业在跑",
                                job_id=running["job_id"])
-        total = self._store.index_counts(key, space_id)["chunks"]
+        total = self._store.index_counts(key, target_space)["chunks"]
         job = self._store.insert_job(
-            f"kjob_{secrets.token_hex(8)}", key, space_id, mode, total=total)
-        logger.info("知识库重建作业已登记：{}（库 {}，模式 {}）", job["job_id"], key, mode)
+            f"kjob_{secrets.token_hex(8)}", key, target_space, mode, total=total)
+        logger.info("知识库重建作业已登记：{}（库 {}，模式 {}，空间 {}）",
+                    job["job_id"], key, mode, target_space)
         return job
+
+    def _cleanup_old_vectors(self, library_id: str, keep_space_id) -> None:
+        cleanup = getattr(self._spaces, "cleanup_unreferenced_library_vectors", None)
+        if not callable(cleanup):
+            return
+        try:
+            cleanup(library_id, keep_space_id=keep_space_id)
+        except Exception as exc:  # noqa: BLE001 — 清理失败留日志，不反转已完成的重建
+            logger.warning("旧空间残留向量清理失败（{}）：{!r}",
+                           library_id, exc.__class__.__name__)
 
     def run_job(self, job: dict) -> dict:
         """执行一个已登记的作业（在后台线程里跑）；失败只落作业状态，不抛出。"""
         job_id = job["job_id"]
         library_id = job["library_id"]
         mode = job["mode"]
+        space_id = job.get("space_id")
         self._store.set_job(job_id, status="running")
         try:
-            report = self._reindex(library_ids=[library_id], full=(mode == "full"))
+            report = self._reindex(
+                library_ids=[library_id], full=(mode == "full"), space_id=space_id)
         except Exception as exc:  # noqa: BLE001 — 作业失败可重试，不炸后台线程
             logger.warning("知识库重建失败：{}（{}）：{!r}", job_id, library_id, exc)
             return self._store.set_job(
@@ -383,11 +537,29 @@ class LibraryService:
                 job_id, status="failed",
                 error=f"embedding_paused: {reason}" + (f"（{label}）" if label else ""),
             ) or job
-        return self._store.set_job(
+        done = self._store.set_job(
             job_id, status="ready",
             processed=int(report.get("embedded") or 0),
             total=int(report.get("chunks") or 0),
         ) or job
+        self._cleanup_old_vectors(library_id, space_id)
+        chunks = int(report.get("chunks") or 0)
+        vectors = int(report.get("embedded") or 0) + int(report.get("existing") or 0)
+        try:
+            stats = self._store.index_counts(library_id, space_id)
+            chunks = int(stats.get("chunks") or chunks)
+            vectors = int(stats.get("vectors") or vectors)
+        except Exception:  # noqa: BLE001 — 统计失败回落 reindex 报告
+            pass
+        self._emit(
+            EVENT_INDEX_REBUILT,
+            library_id=library_id,
+            space_id=str(space_id or report.get("space_id") or ""),
+            mode=mode,
+            chunks=chunks,
+            vectors=vectors,
+        )
+        return done
 
     def job(self, library_id: str, job_id: str) -> dict:
         row = self._store.get_job(job_id)
@@ -405,14 +577,29 @@ class LibraryService:
         if type_ not in LIBRARY_TYPES:
             raise LibraryError(
                 "invalid_type", 400, "type 只能是 text / image / mixed")
+        binding = None
+        if "embedding_space_id" in payload:
+            binding = self._normalize_binding(payload.get("embedding_space_id"))
+            if binding is not None:
+                self._require_bindable(binding)
         library_id = f"lib_{secrets.token_hex(4)}"
         try:
-            row = self._store.insert(library_id, name, description, type_)
+            row = self._store.insert(
+                library_id, name, description, type_,
+                embedding_space_id=binding)
         except Exception as exc:  # noqa: BLE001 — 唯一名冲突 = 409，其余 = 503
             if _is_unique_violation(exc):
                 raise LibraryError("library_exists", 409, f"库名已存在：{name}") from exc
             raise LibraryError("catalog_unavailable", 503, "知识库写入失败") from exc
+        if binding is not None:
+            # 先成功写库再激活 ready 空间：写库失败不留下无绑定的 active 空间
+            self._activate_binding(binding)
         logger.info("知识库已创建：{}（{}，类型 {}）", library_id, name, type_)
+        self._emit(
+            EVENT_LIBRARY_CREATED,
+            library_id=library_id, name=name, type=type_,
+            builtin=None, description=description, embedding_space_id=binding,
+        )
         return self._view(library_id, row, authorized=self._authorised(),
                           include_index=True)
 
@@ -420,15 +607,22 @@ class LibraryService:
         self._ensure()
         key = str(library_id or "").strip()
         row = self._store.get(key)
-        if row is None:
+        if row is None or str(row.get("status") or "") == "archived":
             raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
         builtin = row.get("builtin")
         fields: dict = {}
+        changes: dict[str, tuple] = {}
         if "name" in payload:
-            fields["name"] = _clean_name(
+            name = _clean_name(
                 payload.get("name"), field="库名", code="invalid_name")
+            fields["name"] = name
+            if name != (row.get("name") or ""):
+                changes["name"] = (row.get("name"), name)
         if "description" in payload:
-            fields["description"] = _clean_description(payload.get("description"))
+            description = _clean_description(payload.get("description"))
+            fields["description"] = description
+            if description != str(row.get("description") or ""):
+                changes["description"] = (str(row.get("description") or ""), description)
         if "type" in payload and payload.get("type") is not None:
             type_ = str(payload.get("type")).strip().lower()
             if type_ not in LIBRARY_TYPES:
@@ -444,6 +638,23 @@ class LibraryService:
                         "library_type_change_requires_rebuild", 409,
                         "库内已有资料，改类型需要先清空（A9a 不提供类型迁移）")
                 fields["type"] = type_
+                changes["type"] = (row.get("type"), type_)
+        activation = None
+        if "embedding_space_id" in payload:
+            binding = self._normalize_binding(payload.get("embedding_space_id"))
+            old_binding = row.get("embedding_space_id") or None
+            if binding != old_binding:
+                running = self._store.running_job(key)
+                if running is not None:
+                    raise LibraryError(
+                        "library_embedding_binding_locked", 409,
+                        "该库正在重建索引，等完成后再更换向量模型",
+                        job_id=running["job_id"])
+                if binding is not None:
+                    self._require_bindable(binding)
+                    activation = binding
+                fields["embedding_space_id"] = binding
+                changes["embedding_space_id"] = (old_binding, binding)
         expected = payload.get("expected_revision")
         current = self._store.revision_of(key)
         if current is None:
@@ -454,34 +665,70 @@ class LibraryService:
             raise LibraryError(
                 "library_revision_conflict", 409, "库元信息已被修改",
                 current_revision=current)
+        access_present = "ai_access" in payload and payload.get("ai_access") is not None
+        new_access = bool(payload.get("ai_access")) if access_present else None
+        old_access = key in self._authorised() if access_present else None
+        access_changed = bool(access_present and new_access != old_access)
+        if access_changed:
+            changes["ai_access"] = (old_access, new_access)
+        # 顺序：授权记录先写（不可写时直接失败，库字段一字不改）→ 库字段写入 →
+        # 绑定空间激活。库字段写入失败/冲突时回滚已写的授权，保证审计事件与最终
+        # 成功变更一致（不会出现「库改了但没发事件」或「授权变了库没改」）。
+        if access_present:
+            self._set_access(key, new_access)
         updated = None
         if fields:
             try:
                 updated = self._store.update(key, fields, expected_revision=current)
             except Exception as exc:  # noqa: BLE001
+                if access_changed:
+                    self._rollback_access(key, old_access)
                 if _is_unique_violation(exc):
                     raise LibraryError(
                         "library_exists", 409,
                         f"库名已存在：{fields.get('name')}") from exc
                 raise LibraryError("catalog_unavailable", 503, "知识库写入失败") from exc
             if updated is None:
+                if access_changed:
+                    self._rollback_access(key, old_access)
                 raise LibraryError(
                     "library_revision_conflict", 409, "库元信息已被修改",
                     current_revision=self._store.revision_of(key) or current)
-        if "ai_access" in payload and payload.get("ai_access") is not None:
-            self._set_access(key, bool(payload.get("ai_access")))
+            if activation is not None:
+                # 库行已经成功写入新绑定后再激活 ready 空间；写入被拒/冲突时空间
+                # 状态保持原样（不会留下无绑定的 active 空间）。
+                self._activate_binding(activation)
+        if changes:
+            changed_keys = sorted(changes)
+            before = {name: changes[name][0] for name in changed_keys}
+            after = {name: changes[name][1] for name in changed_keys}
+            self._emit(
+                EVENT_LIBRARY_UPDATED,
+                library_id=key, changed_keys=changed_keys,
+                before=before, after=after,
+            )
         return self.get_library(key)
 
-    def delete_library(self, library_id: str, *, confirm: str | None) -> dict:
-        """硬删除知识库：文档/切片/向量/库行/原件一起清理，不可恢复。
+    def _rollback_access(self, library_id: str, old_access: bool | None) -> None:
+        """库字段写入失败时尽力回滚已写的 AI 访问（失败只记日志）。"""
+        if old_access is None:
+            return
+        try:
+            self._set_access(library_id, bool(old_access))
+        except Exception as exc:  # noqa: BLE001 — 回滚失败留下明确日志
+            logger.warning("回滚 AI 访问授权失败（{}）：{!r}", library_id, exc)
 
-        产品决定：删库要释放空间，原件物理删除；删除前必须 ``?confirm=<id>``。
-        删除事实写库/文档墓碑，之后重建索引、目录同步与备份恢复对账都不得复活。
+    def delete_library(self, library_id: str, *, confirm: str | None) -> dict:
+        """把自建知识库整体移入最近删除（可恢复，保留 N 天）。
+
+        内置库 403；缺 ``?confirm=<id>`` 400；重建作业进行中 409；目录同步库 409。
+        删除时尽力关闭 AI 访问（授权状态记在回收条目里，恢复整库时还原），
+        写库/文档墓碑并隐藏读面；到期或清空才永久删除全部数据与原件。
         """
         self._ensure()
         key = str(library_id or "").strip()
         row = self._store.get(key)
-        if row is None:
+        if row is None or str(row.get("status") or "") == "archived":
             raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
         if row.get("builtin") or key in BUILTIN_LIBRARY_IDS:
             raise LibraryError(
@@ -489,52 +736,118 @@ class LibraryService:
         if str(confirm or "").strip() != key:
             raise LibraryError(
                 "confirm_required", 400, f"删库需要显式确认：?confirm={key}")
+        if self._directory_managed(key, row):
+            raise LibraryError(
+                "library_directory_managed", 409,
+                "目录同步的知识库由源目录管理，不能移入最近删除")
         running = self._store.running_job(key)
         if running is not None:
             raise LibraryError(
                 "index_job_running", 409, "该库正在重建索引，稍后再删",
                 job_id=running["job_id"])
-        # 先关 AI 访问：即使后面的物理清理失败，已删库也不会继续被检索。
+        if self._trash is None:
+            raise LibraryError(
+                "catalog_unavailable", 503, "知识回收站未装配，无法删除知识库")
+        previous_access = False
+        if self._access is not None:
+            try:
+                previous_access = key in set(self._access.authorised_ids())
+            except Exception:  # noqa: BLE001 — 授权读取失败按未授权记录
+                previous_access = False
+        # 先关 AI 访问：即使后面的清理失败，已删库也不会继续被检索。
+        if self._access is not None:
+            try:
+                self._set_access(key, False)
+            except LibraryError as exc:
+                logger.warning("删库时关闭 AI 访问失败（{}）：{}", key, exc.code)
         try:
-            self._set_access(key, False)
-        except LibraryError as exc:
-            logger.warning("硬删除库时关闭 AI 访问失败（{}）：{}", key, exc.code)
-        result = self._store.delete_library(key)
-        if result is None:
-            raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
-        assets_purged = self._purge_assets(result.get("assets") or [])
-        logger.info(
-            "知识库已硬删除：{}（{} 份文档，物理清理 {} 个原件）",
-            key, result["documents"], assets_purged,
-        )
+            result = self._trash.trash_library(key, ai_access=previous_access)
+        except TrashError as exc:
+            if previous_access and self._access is not None:
+                try:
+                    self._set_access(key, True)
+                except LibraryError as restore_exc:
+                    logger.warning(
+                        "删库失败后恢复 AI 访问失败（{}）：{}", key, restore_exc.code)
+            raise LibraryError(
+                exc.code, exc.status, exc.detail, **exc.extra) from exc
+        if not self._trash_emits_events():
+            self._emit(
+                EVENT_LIBRARY_DELETED,
+                library_id=key,
+                mode="trash",
+                documents_removed=int(
+                    result.get("documents_removed",
+                               result.get("document_count") or 0)),
+            )
+        return result
+
+    def restore_library(self, library_id: str) -> dict:
+        """从最近删除恢复整库（同名在用库冲突 409 library_name_conflict）。"""
+        self._ensure()
+        key = str(library_id or "").strip()
+        if self._trash is None:
+            raise LibraryError(
+                "catalog_unavailable", 503, "知识回收站未装配，无法恢复知识库")
+        try:
+            result = self._trash.restore_library(key)
+        except TrashError as exc:
+            raise LibraryError(
+                exc.code, exc.status, exc.detail, **exc.extra) from exc
+        try:
+            view = self.get_library(key)
+        except LibraryError:
+            view = None
+        if not self._trash_emits_events():
+            row: dict = {}
+            try:
+                row = self._store.get(key) or {}
+            except Exception:  # noqa: BLE001 — 事件字段读取失败按默认值
+                row = {}
+            builtin = row.get("builtin")
+            if builtin not in (None, "default", "diary", "gallery"):
+                builtin = None
+            type_ = str(row.get("type") or "text")
+            if type_ not in LIBRARY_TYPES:
+                type_ = "text"
+            space_id = row.get("embedding_space_id")
+            self._emit(
+                EVENT_LIBRARY_CREATED,
+                library_id=str(result.get("library_id") or key),
+                name=str((view or {}).get("name") or result.get("name")
+                         or row.get("name") or key),
+                type=type_,
+                builtin=builtin,
+                description=str(row.get("description") or ""),
+                embedding_space_id=str(space_id) if space_id else None,
+                restored=True,
+            )
         return {
-            "deleted": True,
-            "mode": "hard",
-            "library_id": key,
-            "documents_removed": int(result["documents"]),
-            "assets_removed": assets_purged,
-            "restorable": False,
+            "restored": True,
+            "item_type": "library",
+            "library_id": str(result.get("library_id") or key),
+            "name": str(result.get("name") or ""),
+            "ai_access": bool(result.get("ai_access")),
+            "documents_restored": int(result.get("documents_restored") or 0),
+            "library": view,
         }
 
-    def _purge_assets(self, asset_ids) -> int:
-        """原件物理清理（共享引用保留）。失败只记日志，不反转已提交的库删除。"""
-        if self._asset_store is None:
-            return 0
-        purged = 0
-        for asset_id in dict.fromkeys(str(item or "") for item in asset_ids):
-            if not asset_id:
-                continue
-            try:
-                if self._asset_referenced is not None and self._asset_referenced(asset_id):
-                    continue
-                purge = getattr(self._asset_store, "purge", None)
-                if callable(purge):
-                    purged += 1 if purge(asset_id) else 0
-                else:  # 旧资产存储只有 delete（移入 trash）
-                    purged += 1 if self._asset_store.delete(asset_id) else 0
-            except Exception as exc:  # noqa: BLE001 — 原件清理失败留日志
-                logger.warning("知识库原件物理清理失败（{}）：{!r}", asset_id, exc)
-        return purged
+    def _directory_managed(self, key: str, row: dict) -> bool:
+        """目录同步来的知识库（登记表/Wik在建或 source_kind='directory'）不在回收站范围。"""
+        if str(row.get("source_kind") or "") == "directory":
+            return True
+        if self._registry is None:
+            return False
+        try:
+            registry = dict(self._registry() or {})
+        except Exception:  # noqa: BLE001 — 登记表不可读时交给回收站按文档 mode 兜底
+            return False
+        entry = registry.get(key)
+        if entry is None:
+            return False
+        if isinstance(entry, dict) and entry.get("retired"):
+            return False
+        return True
 
     def _set_access(self, library_id: str, ai_access: bool) -> None:
         if self._access is None:

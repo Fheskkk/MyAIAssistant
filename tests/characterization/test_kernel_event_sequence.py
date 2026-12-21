@@ -126,7 +126,7 @@ def test_dialogue_turn_keeps_tool_pair_then_reply(data_root):
         llm = ScriptLLM([[_call("knowledge_search", "call_seq")], [_delta("答案")]])
         kernel = _kernel(data_root, writer, llm)
         event = new_event(
-            "message", "ses_seq", role="user", content="查一下", channel="terminal",
+            "message", "ses_seq", role="user", content="查一下", channel="web",
         )
         chunks = [chunk async for chunk in kernel.handle_message(event)]
         return kernel, event, chunks
@@ -311,5 +311,5 @@ def test_recover_requeues_late_reminder_with_late_mark(data_root):
 def test_validate_payload_accepts_proactive_message_shape():
     validate_payload("message", {
         "role": "assistant", "content": "记得喝水", "model": "fake-chat",
-        "channel": "terminal", "proactive": True,
+        "channel": "web", "proactive": True,
     })

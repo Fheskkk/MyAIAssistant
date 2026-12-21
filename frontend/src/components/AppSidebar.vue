@@ -7,7 +7,7 @@ import { connectionState, type ConnectionState } from '../stores/connection'
 import { openMessageSearch, refreshTimelineTotal, timelineTotal } from '../stores/messageSearch'
 import { notesTitle } from '../lib/notesTitle'
 
-export type AppSection = 'chat' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'notes' | 'soul' | 'settings' | 'companion'
+export type AppSection = 'chat' | 'intentions' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'notes' | 'soul' | 'settings' | 'companion'
 
 defineProps<{ active: AppSection }>()
 defineEmits<{ select: [section: AppSection] }>()
@@ -15,6 +15,7 @@ defineEmits<{ select: [section: AppSection] }>()
 /** 笔记入口标签跟随品牌里的助手名（「<助手名> 的笔记」，取不到名时「助手笔记」）。 */
 const navItems = computed<Array<{ id: AppSection; label: string; icon: string; section: string }>>(() => [
   { id: 'chat', label: '对话', icon: '💬', section: '日常' },
+  { id: 'intentions', label: '安排', icon: '🗓', section: '日常' },
   { id: 'memory', label: '记忆', icon: '🧠', section: '日常' },
   { id: 'diary', label: '日记', icon: '📔', section: '日常' },
   { id: 'gallery', label: '图库', icon: '🖼', section: '日常' },

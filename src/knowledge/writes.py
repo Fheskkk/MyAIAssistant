@@ -93,11 +93,15 @@ class KnowledgeWrites:
             (header.doc_id, header.filename, header.content_type, header.ext,
              header.size, header.sha256, header.asset_id, header.library_id),
         ).fetchone()
+        if row is None:
+            # 未写入新行（同库已有同 sha 的文档，可能在最近删除里）：不得清它的墓碑，
+            # 否则已删内容会被这次重复上传悄悄复活。
+            return False
         conn.execute(
             "DELETE FROM knowledge_document_tombstones WHERE doc_id = %s",
             (header.doc_id,),
         )
-        return row is not None
+        return True
 
     def register_failed_document(self, conn, header: DocumentHeader, message: str) -> None:
         """失败登记：不覆盖同库已 ready 的同 sha 文档；只更新非 ready 行。"""
@@ -388,7 +392,7 @@ class KnowledgeWrites:
     def insert_library_tombstone(self, conn, library_id: str, *,
                                  name: str | None = None,
                                  reason: str = "deleted") -> None:
-        """写知识库删除墓碑（库已不可恢复；用于审计与自动路径拒绝）。"""
+        """写知识库删除墓碑（库删除进回收站/永久清理；用于审计、自动路径拒绝与防复活）。"""
         conn.execute(
             """
             INSERT INTO knowledge_library_tombstones(
@@ -403,7 +407,7 @@ class KnowledgeWrites:
         )
 
     def library_tombstoned(self, conn, library_id: str) -> bool:
-        """该库是否已被硬删除（自动写入与显式上传都拒绝复活）。"""
+        """该库是否有删除墓碑（自动写入与显式上传都拒绝复活）。"""
         row = conn.execute(
             "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
             (str(library_id),),
@@ -416,6 +420,14 @@ class KnowledgeWrites:
             "DELETE FROM knowledge_document_tombstones WHERE doc_id = %s",
             (str(doc_id),),
         )
+
+    def document_exists(self, conn, doc_id: str) -> bool:
+        """文档行是否存在（日记空正文移除前判断是否真的删了索引行）。"""
+        row = conn.execute(
+            "SELECT 1 FROM knowledge_documents WHERE doc_id = %s",
+            (str(doc_id),),
+        ).fetchone()
+        return row is not None
 
     def delete_document_row(self, conn, doc_id: str) -> None:
         """只删文档行（失败行重登记前的清理；不动向量）。"""

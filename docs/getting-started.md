@@ -82,14 +82,11 @@ roles:
 运行方式：
 
 ```bash
-# 终端模式：在终端里直接对话；HTTP/WS 接口层默认关闭
-python -m src.main
-
-# Web/桌面客户端模式：启用 HTTP/WebSocket（默认 127.0.0.1:8800）
-ASSISTANT_HEADLESS=1 ASSISTANT_ENABLE_WEB=1 python -m src.main
+# 启用 HTTP/WebSocket（默认监听 127.0.0.1:8800），桌面端与安卓端都连接后端使用
+ASSISTANT_ENABLE_WEB=1 python -m src.main
 ```
 
-终端模式会从 stdin 读取输入，stdin EOF 会触发整个进程收尾。systemd、容器或后台无标准输入运行（包括只需要 Web/桌面客户端时）必须设置 `ASSISTANT_HEADLESS=1` 或 `ASSISTANT_TERMINAL=0`，否则可能启动后立即退出。
+启动后保持前台运行，按 `Ctrl-C` 停止。不设置 `ASSISTANT_ENABLE_WEB=1` 时只会运行后台核心任务（定时提醒、夜间摄取、灵魂演化等），不提供客户端连接接口；日记索引依赖 Web 适配器，同样不会运行。
 
 ## 使用 Docker Compose 启动后端
 
@@ -114,17 +111,16 @@ compose 固定，容器内运行时文件在 `/runtime`（`data/`、`logs/`、`c
 详见[配置说明](configuration.md#模型与密钥)。
 
 > [!IMPORTANT]
-> 当前 `compose.yaml` 没有默认传入无头模式与 CORS 白名单。用于桌面端或安卓端时，请用本地 compose 覆盖文件补充：
+> 当前 `compose.yaml` 没有默认传入 CORS 白名单。用于桌面端或安卓端时，请用本地 compose 覆盖文件补充：
 >
 > ```yaml
 > services:
 >   backend:
 >     environment:
->       ASSISTANT_HEADLESS: "1"
 >       ASSISTANT_WEB_CORS_ORIGINS: "http://tauri.localhost,http://localhost"
 > ```
 >
-> 然后运行 `docker compose -f compose.yaml -f compose.local.yaml up -d --build`。不设置无头模式时，detached 容器可能因 stdin EOF 自动退出；不设置 CORS 时桌面端直连可能被同源策略拦截。
+> 然后运行 `docker compose -f compose.yaml -f compose.local.yaml up -d --build`。不设置 CORS 时桌面端直连可能被同源策略拦截。
 
 需要把运行目录放到宿主机持久路径时，设置 `ASSISTANT_RUNTIME_HOST_DIR=/srv/myaiassistant/runtime` 并确保 UID/GID `10001` 可写，此时把 `models.local.yaml` 放到宿主机的 `<运行目录>/configs/`；生产环境还应设置 `ASSISTANT_CONTAINER_PROFILE=prod`，并按[部署与备份](deployment.md#生产运行目录)的要求提供显式路径与只读 `.env`。容器首次启动同样允许空配置，不再强制先绑定 embedding。
 
@@ -174,7 +170,6 @@ ASSISTANT_WEB_CORS_ORIGINS=http://tauri.localhost,http://localhost
 git pull --ff-only
 conda activate myaiassistant
 python -m pip install -r requirements.txt
-(cd frontend && npm ci && npm run build)
 python -m src.common.config_lifecycle check
 ```
 

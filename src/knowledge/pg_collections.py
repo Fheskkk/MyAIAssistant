@@ -9,7 +9,7 @@ KnowledgeBase 与 IngestIndexer 经注入的集合面访问两个逻辑 collecti
   （大文件专属检索域；同一份 chunk 只存一次，不复制双域数据）。
 
 会话临时资料作用域（``knowledge_session_{sid}``）已随单时间线下线，历史
-``scope='session'`` 行由迁移 020 归为普通 permanent 资料。
+``scope='session'`` 行由迁移 021 归为普通 permanent 资料。
 
 文档 / 版本 / chunk 使用 ``knowledge_documents`` /
 ``knowledge_document_versions`` / ``knowledge_chunks``，检索与向量索引

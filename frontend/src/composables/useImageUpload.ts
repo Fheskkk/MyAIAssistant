@@ -30,7 +30,7 @@ export type ImageErrorKind = 'none' | 'upload' | 'vision-absent'
 
 export interface ImageUploadOptions {
   /** 200 响应体 server truth 本地追加（content 逐字；eventId 用于快照按 event_id 去重） */
-  onAccepted: (content: string, assetId: string, eventId: string) => void
+  onAccepted: (content: string, assetId: string, eventId: string) => void | Promise<void>
 }
 
 /** 后端白名单同口径（_IMAGE_UPLOAD_EXTS：png/jpg/jpeg/webp/gif） */
@@ -126,7 +126,7 @@ export function useImageUpload(opts: ImageUploadOptions) {
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return
       const assetId = typeof data?.asset_id === 'string' ? data.asset_id : ''
       const eventId = typeof data?.event_id === 'string' ? data.event_id : ''
-      if (typeof data?.content === 'string' && assetId) opts.onAccepted(data.content, assetId, eventId)
+      if (typeof data?.content === 'string' && assetId) await opts.onAccepted(data.content, assetId, eventId)
       state.value = 'idle'
     } catch {
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return

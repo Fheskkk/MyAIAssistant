@@ -38,7 +38,7 @@ export type VoiceErrorKind = 'none' | 'upload' | 'asr-absent'
 
 export interface VoiceInputOptions {
   /** 200 响应体 server truth 本地追加（content 逐字；eventId 用于快照按 event_id 去重） */
-  onTranscribed: (content: string, eventId: string) => void
+  onTranscribed: (content: string, eventId: string) => void | Promise<void>
   /** 丢弃/取消后焦点回输入框（焦点约定同构） */
   onRefocus: () => void
 }
@@ -363,7 +363,7 @@ export function useVoiceInput(opts: VoiceInputOptions) {
       // 200 响应体 server truth 本地追加——content 逐字交消费侧上屏
       // （零臆造零改写；transcribed=false 时后端回 "(语音)" 占位即原样直出）。
       const eventId = typeof data?.event_id === 'string' ? data.event_id : ''
-      if (typeof data?.content === 'string') opts.onTranscribed(data.content, eventId)
+      if (typeof data?.content === 'string') await opts.onTranscribed(data.content, eventId)
       resetTransient()
       state.value = 'idle'
     } catch {

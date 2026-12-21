@@ -13,7 +13,7 @@ collection 名面（冻结 + 本实现大文件扩展）：
                                "只在该文件的 collection 检索"字面）
 
 单时间线下不再有会话临时资料作用域（session: 作用域、promote 与 drop_session
-已下线）；历史 scope='session' 行由迁移 020 归为普通 permanent 资料。
+已下线）；历史 scope='session' 行由迁移 021 归为普通 permanent 资料。
 
 三档处理（判据 = doc.text 字符数，阈值来自 knowledge.yaml `knowledge:` 段）：
 - 小（< small_tier_max_chars，默认 4K）：全文进待注入态（不进任何 collection）；
@@ -326,7 +326,7 @@ class KnowledgeBase:
         logger.bind(kb_id=key).info("知识库资料已删除（用户手术权）：{}", info.get("title"))
 
     def meta(self, kb_id) -> dict | None:
-        """资料元信息（GET /files/{kb_id}）；未知/已删 → None（web 410）。
+        """资料元信息读面；未知/已删 → None。
 
         进程内登记表优先；PG 集合面持久化后，重启亦经 `describe` 恢复身份。
         """

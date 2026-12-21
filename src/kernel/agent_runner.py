@@ -287,7 +287,7 @@ class AgentRunner:
             self.execution_ref = self.handle.execution_ref
 
         model = str(getattr(self._llm, "model", "") or "unknown")
-        channel = str(event.payload.get("channel") or "terminal")
+        channel = str(event.payload.get("channel") or "web")
         tool_events = self.tool_events
         executed = sum(1 for item in tool_events if item.type == "tool_call")
         tool_rounds = 0
@@ -748,7 +748,7 @@ class AgentRunner:
         绝不带 system_notice / execution_failed。"""
         event = self._event
         model = str(getattr(self._llm, "model", "") or "unknown")
-        channel = str(event.payload.get("channel") or "terminal")
+        channel = str(event.payload.get("channel") or "web")
         return new_event(
             "message",
             event.session_id,

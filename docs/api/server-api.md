@@ -42,26 +42,27 @@
 | 方法 | 路径 | 说明 | 声明状态码 |
 | --- | --- | --- | --- |
 | GET | `/knowledge/libraries` | 逻辑知识库清单与逐库生效方案。 | 200, 401, 422, 500 |
-| POST | `/knowledge/libraries` | POST /knowledge/libraries：建自建库（文本/图片/混合）。 | 200, 401, 422, 500 |
+| POST | `/knowledge/libraries` | POST /knowledge/libraries：建自建库（文本/图片/混合；可选 embedding_space_id 绑定向量空间）。 | 200, 401, 422, 500 |
 | GET | `/knowledge/files` | GET /knowledge/files：资料列表（唯一主路径，游标分页）。 | 200, 401, 422, 500 |
 | POST | `/knowledge/files` | Knowledge Files Upload | 200, 401, 422, 500 |
 | GET | `/knowledge/files/{doc_id}` | Knowledge File Detail | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/files/{doc_id}` | Knowledge File Delete | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}` | GET /knowledge/libraries/{id}：库详情（含 embedding 与 index）。 | 200, 401, 404, 422, 500 |
-| PATCH | `/knowledge/libraries/{library_id}` | PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）。 | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/libraries/{library_id}` | DELETE：硬删除（文档/切片/向量/原件一起清理，不可恢复；需 confirm）。 | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/files/{doc_id}` | DELETE /knowledge/files/{doc_id}：移入「最近删除」（可恢复，保留 N 天）。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/libraries/{library_id}` | GET /knowledge/libraries/{id}：库详情（含有效向量空间 embedding 块与逐库索引状态）。 | 200, 401, 404, 422, 500 |
+| PATCH | `/knowledge/libraries/{library_id}` | PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）/向量模型绑定（embedding_space_id，null=回继承默认空间）。 | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/libraries/{library_id}` | DELETE：把自建库整体移入最近删除（可恢复，保留 N 天；需 confirm=<id>）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/trash/restore` | POST .../trash/restore：把已删除的自建库从最近删除整库恢复。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index` | Library Index Status | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/index/rebuild` | POST rebuild：只重建该库（202 + 作业；后台线程执行，轮询作业端点）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/index/rebuild` | POST rebuild：只重建该库到它的有效向量空间（202 + 作业）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index/jobs/{job_id}` | Library Index Job | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}/items` | Library Items List | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/libraries/{library_id}/items` | GET items：条目列表（unfiled=true 只看无相册；与 album_id 互斥）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/items` | POST items：引用已有资产入图库（对话「收藏」，不复制字节）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/items/batch` | POST batch：批量删除/恢复/加标签/去标签/改相册（逐条报告失败）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/images` | POST images：上传图片入图库（caption 当正文 → 切块 → 可检索）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Detail | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Update | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/libraries/{library_id}/items/{doc_id}` | DELETE 条目：进「最近删除」（30 天，可恢复）。 | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail` | 缩略图：302 到 `/assets/{ast_id}`（A9a 不做服务端缩放）。 | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}/search` | GET search：图库文本检索（备注/标签/画面描述/标题，不做以图搜图）。 | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/libraries/{library_id}/items/{doc_id}` | DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail` | 缩略图：服务端切图并缓存（最长边 480px，不放大）；超大像素/损坏/不支持格式回退原图。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/libraries/{library_id}/search` | GET search：图库文本检索（相关度排序、游标分页；不做以图搜图）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/storage` | GET storage：存储占用（在架/最近删除/按相册/未整理）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/albums` | Library Albums List | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/albums` | Library Album Create | 200, 401, 404, 422, 500 |
@@ -71,15 +72,20 @@
 | POST | `/knowledge/libraries/{library_id}/tags` | Library Tag Create | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}/tags/{tag_id}` | Library Tag Update | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}/tags/{tag_id}` | Library Tag Delete | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}/trash` | GET trash：最近删除（30 天；进入时惰性清理到期条目）。 | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/libraries/{library_id}/trash` | DELETE trash：清空最近删除（真删文档/切片/向量，原件进资产 trash）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/trash/{doc_id}/restore` | Library Trash Restore | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/embeddings/spaces` | GET /knowledge/embeddings/spaces：向量空间清单（规范路径，A7 起）。 | 200, 401, 500 |
+| GET | `/knowledge/libraries/{library_id}/trash` | GET trash：图库最近删除（统一回收站；保留 N 天；进入时惰性清理到期条目）。 | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/libraries/{library_id}/trash` | DELETE trash：清空图库最近删除（永久删除文档/切片/向量与原件，释放空间）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/trash/{doc_id}/restore` | POST trash/{doc_id}/restore：恢复图库最近删除里的条目（补索引）。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/libraries/{library_id}/trash/{doc_id}/thumbnail` | GET trash/{doc_id}/thumbnail：最近删除条目预览（鉴权后从回收目录取原件字节）。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/trash` | GET /knowledge/trash：统一最近删除（资料 / 图库 / 自建库）。 | 200, 401, 422, 500 |
+| DELETE | `/knowledge/trash` | DELETE /knowledge/trash：清空最近删除（永久删除原件并释放空间）。 | 200, 401, 422, 500 |
+| POST | `/knowledge/trash/{doc_id}/restore` | POST /knowledge/trash/{doc_id}/restore：恢复最近删除里的资料或图库条目。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/embeddings/spaces` | GET /knowledge/embeddings/spaces：向量空间清单（含默认空间与每个空间的绑定知识库）。 | 200, 401, 500 |
 | POST | `/knowledge/embeddings/spaces` | POST /knowledge/embeddings/spaces：登记/启动向量空间构建作业。 | 200, 401, 500 |
 | GET | `/knowledge/embeddings/jobs/{job_id}` | GET /knowledge/embeddings/jobs/{job_id}：构建作业状态。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/embeddings/spaces/{space_id}/switch` | POST /knowledge/embeddings/spaces/{space_id}/switch：切换活动空间。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/embeddings/spaces/{space_id}/switch` | POST /knowledge/embeddings/spaces/{space_id}/switch：切换默认空间（被库绑定的旧默认保持 active）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/embeddings/jobs/{job_id}/retry` | POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建作业。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/embeddings/spaces/{space_id}/probe` | POST /knowledge/embeddings/spaces/{space_id}/probe：手动检测模型可用性。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/embeddings/spaces/{space_id}/archive` | POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use，构建中或有排队/运行中作业返回 409 space_busy。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/access` | GET /knowledge/access：库级 AI 访问授权视图（见 LibraryAccess.view）。 | 200, 401, 500 |
 | PUT | `/knowledge/access/{library_id}` | PUT /knowledge/access/{library_id}：改单个库的 ai_access。 | 200, 401, 404, 422, 500 |
 
@@ -89,17 +95,10 @@
 
 | 方法 | 路径 | 说明 | 声明状态码 |
 | --- | --- | --- | --- |
-| GET | `/recall/status` | GET /recall/status（接口契约，A7 起的规范路径）：只读状态卡，只有 | 200, 401, 500 |
-| GET | `/memory/status` | GET /memory/status（**deprecated 兼容面**，A7 起）：与 /recall/status（已废弃） | 200, 401, 500 |
+| GET | `/recall/status` | GET /recall/status（接口契约）：只读状态卡，只有 | 200, 401, 500 |
 | GET | `/soul/operations/{request_id}` | Status | 200, 401, 404, 422, 500 |
 | GET | `/soul/history` | History | 200, 401, 422, 500 |
 | GET | `/soul/history/{version}` | Version | 200, 401, 404, 422, 500 |
-| GET | `/memory/embedding/spaces` | GET /memory/embedding/spaces（**deprecated**，A7 起改用（已废弃） | 200, 401, 500 |
-| POST | `/memory/embedding/spaces` | POST /memory/embedding/spaces（**deprecated**，同上）。（已废弃） | 200, 401, 500 |
-| GET | `/memory/embedding/jobs/{job_id}` | GET /memory/embedding/jobs/{job_id}（**deprecated**，同上）。（已废弃） | 200, 401, 404, 422, 500 |
-| POST | `/memory/embedding/spaces/{space_id}/switch` | POST /memory/embedding/spaces/{space_id}/switch（**deprecated**，同上）。（已废弃） | 200, 401, 404, 422, 500 |
-| POST | `/memory/embedding/jobs/{job_id}/retry` | POST /memory/embedding/jobs/{job_id}/retry（**deprecated**，同上）。（已废弃） | 200, 401, 404, 422, 500 |
-| POST | `/memory/embedding/spaces/{space_id}/probe` | POST /memory/embedding/spaces/{space_id}/probe（**deprecated**，同上）。（已废弃） | 200, 401, 404, 422, 500 |
 | POST | `/memory/sensitive/preview` | Preview | 200, 401, 500 |
 | POST | `/memory/sensitive/requests` | Submit | 200, 401, 500 |
 | GET | `/memory/sensitive/requests/{request_id}` | Status | 200, 401, 404, 422, 500 |
@@ -155,7 +154,7 @@
 | GET | `/config/brand` | GET /config/brand：当前 AI/用户显示名（独立名称记录）与聊天头像 | 200, 401, 500 |
 | POST | `/config/brand/avatar/{role}` | POST /config/brand/avatar/{ai\|user}：PNG 头像原子写盘（≤8MB）。 | 200, 401, 404, 422, 500 |
 | DELETE | `/config/brand/avatar/{role}` | DELETE /config/brand/avatar/{ai\|user}：移除自定义头像（幂等）。 | 200, 401, 404, 422, 500 |
-| GET | `/config/providers` | GET /config/providers（端点族）：合并视图台账（local > | 200, 401, 500 |
+| GET | `/config/providers` | GET /config/providers（端点族）：合并视图台账（local > tracked，影删吞同名）——每行含 enabled 启停（缺省 true）与健康，零密钥值。 | 200, 401, 500 |
 | POST | `/config/providers` | POST /config/providers（端点族）：添加 OpenAI 协议渠道 | 200, 401, 422, 500 |
 | PUT | `/config/providers/{name}` | PUT /config/providers/{name}（端点族）：改配 | 200, 401, 404, 422, 500 |
 | DELETE | `/config/providers/{name}` | DELETE /config/providers/{name}（端点族）：删除——被守卫 | 200, 401, 404, 422, 500 |
@@ -300,6 +299,7 @@ AI 自有文档区（只读）。
 | `document_indexing` | 409 | 资料正在建立索引 |
 | `document_not_found` | 404 | 资料不存在 |
 | `embedding_paused` | 400 | 向量空间已暂停，请先检测可用性 |
+| `embedding_space_incompatible` | 409 | 目标向量空间不可用或不兼容 |
 | `embedding_spaces_unavailable` | 503 | 向量空间管理未启用 |
 | `embedding_unavailable` | 503 | 向量空间未就绪 |
 | `empty_file` | 400 | 文件内容为空 |
@@ -322,6 +322,7 @@ AI 自有文档区（只读）。
 | `invalid_cursor` | 400 | 游标不合法 |
 | `invalid_description` | 400 | 说明不合法 |
 | `invalid_doc_ids` | 400 | 资料标识列表不合法 |
+| `invalid_filter` | 400 | 筛选条件不合法或互相冲突 |
 | `invalid_key_reference` | 400 | 密钥引用不合法 |
 | `invalid_library` | 400 | 知识库标识不合法 |
 | `invalid_limit` | 400 | limit 不合法 |
@@ -348,8 +349,11 @@ AI 自有文档区（只读）。
 | `library_already_archived` | 409 | 该知识库已是删除状态 |
 | `library_archived` | 409 | 该知识库已删除 |
 | `library_builtin_protected` | 403 | 内置库受保护 |
+| `library_directory_managed` | 409 | 目录同步的知识库不支持删除 |
+| `library_embedding_binding_locked` | 409 | 该知识库正在重建索引，暂时不能更换向量模型 |
 | `library_exists` | 409 | 同名知识库已存在 |
 | `library_mismatch` | 409 | 资料不属于该知识库 |
+| `library_name_conflict` | 409 | 已有同名知识库，无法恢复 |
 | `library_not_archived` | 409 | 该知识库不在删除状态 |
 | `library_not_found` | 404 | 知识库不存在 |
 | `library_readonly` | 403 | 该知识库为只读 |
@@ -382,6 +386,8 @@ AI 自有文档区（只读）。
 | `retry_failed` | 503 | 作业重试失败 |
 | `sensitive_unavailable` | 503 | 敏感内容治理未启用 |
 | `soul_operations_unavailable` | 503 | 灵魂运维面未启用 |
+| `space_busy` | 409 | 该向量空间正在构建或有排队/运行中的作业 |
+| `space_in_use` | 409 | 该向量空间是默认空间或仍被知识库使用 |
 | `space_not_ready` | 400 | 向量空间尚未就绪 |
 | `speech_admin_disabled` | 503 | 语音渠道管理未启用 |
 | `state_unreadable` | 503 | 状态读取失败 |

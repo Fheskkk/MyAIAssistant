@@ -366,9 +366,10 @@ function oldestTimelineKey(): [string, string] | null {
 function mergeTimeline(incoming: WireMessage[]): void {
   if (!incoming.length) return
   const known = new Set(chat.timeline.map((message) => message.eventId))
-  // 锚点旧页态（搜索跳转/窗口之上有更新消息）：不把最新快照或实时消息追加到
-  // 旧页尾部（旧页 + 断档 + 最新）；只提示有新消息，由「回到最新」重拉首页。
-  if (chat.jumpedAway || chat.hasNewer) {
+  // 锚点旧页态（仅搜索跳转离开最新页）：不把最新快照或实时消息追加到旧页
+  // 尾部（旧页 + 断档 + 最新）；只提示有新消息，由「回到最新」重拉首页。
+  // hasNewer 只是提示/翻页状态：普通上滑后窗口底部仍有最新页，不能当成锚点旧页。
+  if (chat.jumpedAway) {
     if (incoming.some((message) => message.eventId && !known.has(message.eventId))) {
       chat.hasNewer = true
     }
@@ -428,10 +429,11 @@ export async function backToLatest(): Promise<void> {
   await refreshTimeline()
 }
 
-/** 发送前的窗口前置：窗口停在旧消息页时先回到最新，避免新消息落进时间线中段
- *  （服务端按最新落账，旧页再刷新就会看到永久缺口）。 */
+/** 发送/上传前的窗口前置：只有锚点旧页（搜索跳转）先回到最新，避免新消息落进
+ *  旧页中段（刷新后看到永久缺口）。普通上滑后窗口底部仍是最新页，hasNewer 只作提示，
+ *  不触发重拉（否则会丢掉已加载的更早分页）。 */
 async function ensureLatestWindow(): Promise<void> {
-  if (chat.jumpedAway || chat.hasNewer) await backToLatest()
+  if (chat.jumpedAway) await backToLatest()
 }
 
 // ── 全局时间线快照（对账/收口，不直接展示） ──
@@ -859,7 +861,7 @@ function connectStream(): void {
     },
     onDelta: (delta) => {
       // 锚点旧页态：实时草稿不追加到旧页尾部，只提示有新消息（回到最新重拉）
-      if (chat.jumpedAway || chat.hasNewer) {
+      if (chat.jumpedAway) {
         chat.hasNewer = true
         return
       }

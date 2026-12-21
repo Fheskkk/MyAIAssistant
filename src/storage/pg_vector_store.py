@@ -38,6 +38,15 @@ class VectorSpaceError(RuntimeError):
     """向量空间身份/生命周期错误基类。"""
 
 
+class SpaceInUseError(VectorSpaceError, ValueError):
+    """向量空间仍被知识库绑定：归档/清理被拒（稳定码 space_in_use）。"""
+
+    code = "space_in_use"
+
+    def __init__(self, message: str = "space_in_use") -> None:
+        super().__init__(message)
+
+
 class VectorSpaceMismatchError(VectorSpaceError):
     """同一 space_id 的身份字段不一致（不同模型/维度不得共用空间）。"""
 
@@ -120,7 +129,7 @@ def load_space(dsn: str, *, schema: str = "public", space_id: str) -> dict | Non
         row = conn.execute(
             """
             SELECT space_id, provider, model, dimensions, metric, normalization,
-                   preprocess_version, status, created_at, archived_at
+                   preprocess_version, status, created_at, archived_at, is_default
             FROM vector_spaces WHERE space_id = %s
             """,
             (space_id,),
@@ -130,8 +139,11 @@ def load_space(dsn: str, *, schema: str = "public", space_id: str) -> dict | Non
 
 def load_active_space(dsn: str, *, schema: str = "public",
                       domain: str = "knowledge") -> dict | None:
-    """当前激活向量空间（status='active'；同域多条 active 取最新创建者）。
+    """域的当前（默认）向量空间：优先 is_default 标记，读不到回退最新 active。
 
+    逐库 embedding 后知识域可以有多个 active 空间（被库绑定的空间保持 active）；
+    ``is_default=true`` 且 ``status='active'`` 的空间是未显式绑定库的继承目标。
+    旧数据/旧备份没有默认标记时仍取最新创建的 active（兼容旧行为）。
     `domain` 区分知识与对话原文：两域可绑定不同 embedding 空间，互不混写。
     """
     if not _SCHEMA_RE.fullmatch(schema):
@@ -144,24 +156,69 @@ def load_active_space(dsn: str, *, schema: str = "public",
         row = conn.execute(
             """
             SELECT space_id, provider, model, dimensions, metric, normalization,
-                   preprocess_version, status, created_at, archived_at
+                   preprocess_version, status, created_at, archived_at, is_default
             FROM vector_spaces WHERE status = %s AND domain = %s
-            ORDER BY created_at DESC, space_id DESC LIMIT 1
+            ORDER BY is_default DESC, created_at DESC, space_id DESC LIMIT 1
             """,
             (_ACTIVE, domain),
         ).fetchone()
     return _space_row(row) if row is not None else None
 
 
+def ensure_default_knowledge_space(dsn: str, *, schema: str = "public") -> str | None:
+    """自愈：知识域没有默认空间时，把最新 active 空间标为默认（幂等）。
+
+    旧备份包没有 is_default 列，恢复后该列全为 false；启动/恢复后调用本函数
+    补回默认标记，否则所有未绑定库会失去继承目标。已有默认空间时不做任何改动。
+    返回当前默认空间 id（没有 active 知识空间时为 None）。
+    """
+    if not _SCHEMA_RE.fullmatch(schema):
+        raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
+    import psycopg
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(
+            f'SET search_path TO "{schema}", public'
+            if schema != "public" else 'SET search_path TO "public"'
+        )
+        try:
+            with conn.transaction():
+                conn.execute(
+                    """
+                    UPDATE vector_spaces SET is_default = true
+                    WHERE space_id = (
+                        SELECT space_id FROM vector_spaces
+                        WHERE domain = 'knowledge' AND status = 'active'
+                        ORDER BY created_at DESC, space_id DESC LIMIT 1
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM vector_spaces
+                        WHERE domain = 'knowledge' AND is_default
+                    )
+                    """
+                )
+        except Exception as exc:  # noqa: BLE001 — 并发自愈撞唯一索引 = 别人已补默认
+            if exc.__class__.__name__ not in ("UniqueViolation", "UniqueViolationError") \
+                    and getattr(exc, "sqlstate", None) != "23505":
+                raise
+        row = conn.execute(
+            "SELECT space_id FROM vector_spaces "
+            "WHERE domain = 'knowledge' AND is_default "
+            "ORDER BY created_at DESC, space_id DESC LIMIT 1"
+        ).fetchone()
+    return str(row[0]) if row is not None else None
+
+
 def _space_row(row) -> dict:
     keys = (
         "space_id", "provider", "model", "dimensions", "metric", "normalization",
-        "preprocess_version", "status", "created_at", "archived_at",
+        "preprocess_version", "status", "created_at", "archived_at", "is_default",
     )
     item = dict(zip(keys, row))
     item["dimensions"] = int(item["dimensions"])
     item["created_at"] = _iso(item.get("created_at"))
     item["archived_at"] = _iso(item.get("archived_at"))
+    item["is_default"] = bool(item.get("is_default"))
     return item
 
 
@@ -219,7 +276,8 @@ class PgVectorStore:
                 row = conn.execute(
                     """
                     SELECT space_id, provider, model, dimensions, metric,
-                           normalization, preprocess_version, status, created_at, archived_at
+                           normalization, preprocess_version, status, created_at,
+                           archived_at, is_default
                     FROM vector_spaces WHERE space_id = %s
                     """,
                     (self.space_id,),
@@ -261,19 +319,37 @@ class PgVectorStore:
 
         归档时记录 archived_at；离开归档状态清空时间戳。写入合法性由
         `_assert_writable` 单独把关（building/active 可写，ready/archived/failed
-        只读）。
+        只读）。知识域空间仍被知识库绑定时拒绝归档（SpaceInUseError /
+        space_in_use），避免绑定库被写成只读。
         """
         if status not in _LIFECYCLE:
             raise ValueError(f"非法向量空间状态：{status!r}")
         with self._connect() as conn:
+            if status == _ARCHIVED:
+                bound = conn.execute(
+                    "SELECT 1 FROM knowledge_libraries "
+                    "WHERE embedding_space_id = %s LIMIT 1",
+                    (self.space_id,),
+                ).fetchone()
+                if bound is not None:
+                    raise SpaceInUseError()
+                default = conn.execute(
+                    "SELECT 1 FROM vector_spaces WHERE space_id = %s "
+                    "AND domain = 'knowledge' AND is_default LIMIT 1",
+                    (self.space_id,),
+                ).fetchone()
+                if default is not None:
+                    raise SpaceInUseError()
             conn.execute(
                 """
                 UPDATE vector_spaces
                 SET status = %s,
-                    archived_at = CASE WHEN %s = %s THEN now() ELSE NULL END
+                    archived_at = CASE WHEN %s = %s THEN now() ELSE NULL END,
+                    is_default = CASE WHEN %s = %s AND domain = 'knowledge'
+                                      THEN false ELSE is_default END
                 WHERE space_id = %s
                 """,
-                (status, status, _ARCHIVED, self.space_id),
+                (status, status, _ARCHIVED, status, _ARCHIVED, self.space_id),
             )
         return self.space_info()
 
@@ -361,6 +437,53 @@ class PgVectorStore:
                 (str(doc_id),),
             )
             return int(result.rowcount or 0)
+
+    def delete_doc_in_space(self, doc_id: str) -> int:
+        """只删除某文档在**本空间**的向量（逐库重建的 full 模式用）。
+
+        与 ``delete_doc``（跨所有空间，物理文档删除用）不同：换模型后旧空间
+        里其他库的向量不能被误删，本空间重嵌也只应清自己的空间。
+        """
+        self._assert_writable()
+        with self._connect() as conn:
+            result = conn.execute(
+                "DELETE FROM knowledge_chunk_vectors "
+                "WHERE space_id = %s AND doc_id = %s",
+                (self.space_id, str(doc_id)),
+            )
+            return int(result.rowcount or 0)
+
+    def delete_docs_in_space(self, doc_ids) -> int:
+        """批量删除这些文档在**本空间**的向量（先校验空间可写）。"""
+        keys = [str(item) for item in dict.fromkeys(doc_ids or []) if str(item)]
+        self._assert_writable()
+        if not keys:
+            return 0
+        with self._connect() as conn:
+            result = conn.execute(
+                "DELETE FROM knowledge_chunk_vectors "
+                "WHERE space_id = %s AND doc_id = ANY(%s)",
+                (self.space_id, keys),
+            )
+            return int(result.rowcount or 0)
+
+    def existing_map(self) -> dict[str, dict]:
+        """本空间已有向量摘要 ``{chunk_key: {text, dims}}``（判断缺失/变更用）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT chunk_key, text, vector_dims(embedding)
+                FROM knowledge_chunk_vectors WHERE space_id = %s
+                """,
+                (self.space_id,),
+            ).fetchall()
+        return {
+            str(key): {
+                "text": str(text),
+                "dims": int(dims) if dims is not None else None,
+            }
+            for key, text, dims in rows
+        }
 
     # ------------------------------------------------------------ 读面
 

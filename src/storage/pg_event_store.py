@@ -25,7 +25,7 @@ _MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 _OUTBOX_TYPES = frozenset({"interactive_action", "command", "reminder", "review_due"})
 # 数据型（幂等）迁移：旧备份在空表上 apply_migrations 时已记入 schema_migrations，
 # 但 COPY 回灌的是迁移前数据；恢复后需按备份版本决定重放一次把旧数据归一。
-_DATA_MIGRATIONS = ("020_knowledge_session_scope_merge.sql",)
+_DATA_MIGRATIONS = ("021_knowledge_session_scope_merge.sql",)
 
 
 def postgres_config(environ=None) -> tuple[str, str] | None:
@@ -163,6 +163,59 @@ class PgEventStore:
                     self._project_event(conn, event)
         except errors.UniqueViolation as exc:
             raise DuplicateEventError(f"PostgreSQL 已存在同事件或 content_hash: {event.event_id}") from exc
+
+    async def append_many(self, events) -> None:
+        """同一事务内批量追加多条事件（单次表锁、按序续哈希链）。
+
+        供生命周期事件的批量落账使用（删库/清空最近删除等）：把 N 次独立事务
+        的锁表与提交合并为一次；任一条不合法或重复则整批回滚并抛出。
+        """
+        items = list(events)
+        if not items:
+            return
+        for event in items:
+            event.content_hash = compute_content_hash(event)
+            validate_payload(event.type, event.payload)
+        try:
+            with self._connect() as conn:
+                with conn.transaction():
+                    conn.execute("LOCK TABLE events IN SHARE ROW EXCLUSIVE MODE")
+                    previous = conn.execute(
+                        "SELECT content_hash FROM events ORDER BY seq DESC LIMIT 1"
+                    ).fetchone()
+                    prev_hash = previous[0] if previous else None
+                    for event in items:
+                        event.prev_hash = prev_hash
+                        conn.execute(
+                            """
+                            INSERT INTO events(
+                                event_id, ts, ts_text, day, version, type, session_id,
+                                payload, content_hash, prev_hash
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            """,
+                            (
+                                event.event_id,
+                                datetime.fromisoformat(event.ts),
+                                event.ts,
+                                datetime.fromisoformat(event.ts).date(),
+                                event.version,
+                                event.type,
+                                event.session_id,
+                                Jsonb(event.payload),
+                                event.content_hash,
+                                event.prev_hash,
+                            ),
+                        )
+                        if _needs_outbox(event):
+                            conn.execute(
+                                "INSERT INTO event_outbox(event_id, seq) VALUES (%s, %s)",
+                                (event.event_id, _event_seq(conn, event.event_id)),
+                            )
+                        self._project_event(conn, event)
+                        prev_hash = event.content_hash
+        except errors.UniqueViolation as exc:
+            raise DuplicateEventError(
+                f"PostgreSQL 已存在同事件或 content_hash：{items[0].event_id}") from exc
 
     def _project_event(self, conn, event: Event) -> None:
         if event.type != "message" or event.session_id is None:

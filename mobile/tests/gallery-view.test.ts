@@ -10,10 +10,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   listGalleryItems: vi.fn(),
+  searchGalleryItems: vi.fn(),
   listGalleryAlbums: vi.fn(),
   listGalleryTags: vi.fn(),
   getGalleryStorage: vi.fn(),
   getGalleryLibrary: vi.fn(),
+  getGalleryRetentionDays: vi.fn(),
   listGalleryTrash: vi.fn(),
   restoreGalleryItem: vi.fn(),
   purgeGalleryTrash: vi.fn(),
@@ -27,12 +29,16 @@ const api = vi.hoisted(() => ({
   deleteGalleryTag: vi.fn(),
 }))
 
-vi.mock('../src/api/gallery', () => ({ GALLERY_LIBRARY: 'gallery', ...api }))
-vi.mock('../src/api/assets', () => ({
+const assets = vi.hoisted(() => ({
   loadAssetUrl: vi.fn(async () => null),
+loadTrashThumbnailUrl: vi.fn(async () => null),
+  loadGalleryThumbUrl: vi.fn(async () => 'blob:thumb'),
   playAsset: vi.fn(async () => true),
   playingAssetId: { value: '' },
 }))
+
+vi.mock('../src/api/gallery', () => ({ GALLERY_LIBRARY: 'gallery', ...api }))
+vi.mock('../src/api/assets', () => assets)
 vi.mock('@capacitor/app', () => ({
   App: { addListener: vi.fn(async () => ({ remove: vi.fn(async () => {}) })) },
 }))
@@ -45,10 +51,20 @@ vi.mock('@capacitor/preferences', () => ({
 
 import GalleryView from '../src/views/GalleryView.vue'
 import { gallery } from '../src/stores/gallery'
+import { loadAssetUrl, loadTrashThumbnailUrl } from '../src/api/assets'
+
+const mockedLoadAssetUrl = vi.mocked(loadAssetUrl)
+const mockedLoadTrashThumb = vi.mocked(loadTrashThumbnailUrl)
 
 async function flush(): Promise<void> {
   for (let index = 0; index < 10; index += 1) await Promise.resolve()
   await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+}
+
+/** fake timers 下的微任务刷新（不依赖真实 setTimeout）。 */
+async function flushMicro(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) await Promise.resolve()
   await nextTick()
 }
 
@@ -81,11 +97,14 @@ function resetGallery(): void {
     trashItems: [],
     trashCursor: null,
     trashLoading: false,
+    retentionDays: 30,
     imports: [],
     viewMode: 'grid',
     albumFilter: '',
+    unfiledFilter: false,
     tagFilter: '',
     keyword: '',
+    searchTotal: null,
     storage: null,
     aiAccess: null,
   })
@@ -95,6 +114,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   document.body.innerHTML = ''
   resetGallery()
+  assets.loadGalleryThumbUrl.mockResolvedValue('blob:thumb')
+  assets.loadAssetUrl.mockResolvedValue(null)
   api.listGalleryItems.mockResolvedValue({
     items: [
       {
@@ -106,6 +127,13 @@ beforeEach(() => {
     next_cursor: null,
     count: 2,
   })
+  api.searchGalleryItems.mockResolvedValue({
+    query: '海',
+    items: [{ doc_id: 'd1', asset_id: 'a1', filename: 'one.png' }],
+    next_cursor: null,
+    count: 1,
+    total: 1,
+  })
   api.listGalleryAlbums.mockResolvedValue({ albums: [{ album_id: 'alb1', name: '旅行', item_count: 1 }], count: 1 })
   api.listGalleryTags.mockResolvedValue({ tags: [{ tag_id: 't1', name: '海', item_count: 1 }], count: 1 })
   api.getGalleryStorage.mockResolvedValue({
@@ -113,6 +141,7 @@ beforeEach(() => {
     albums: [], unfiled: { items: 1, bytes: 1024 },
   })
   api.getGalleryLibrary.mockResolvedValue({ library_id: 'gallery', ai_access: false, index: { state: 'ready' } })
+  api.getGalleryRetentionDays.mockResolvedValue(30)
   api.listGalleryTrash.mockResolvedValue({
     items: [{ doc_id: 'd9', asset_id: 'a9', filename: 'gone.png', expires_at: null }],
     next_cursor: null,
@@ -120,7 +149,10 @@ beforeEach(() => {
     retention_days: 30,
     purged_expired: 0,
   })
-  api.purgeGalleryTrash.mockResolvedValue({ purged: 1, documents_removed: 1, assets_trashed: 1 })
+  api.purgeGalleryTrash.mockResolvedValue({
+    purged: 1, documents_removed: 1, libraries_removed: 0,
+    assets_purged: 1, files_removed: 1, bytes_freed: 2048,
+  })
 })
 
 describe('GalleryView', () => {
@@ -133,17 +165,97 @@ describe('GalleryView', () => {
     expect(host.textContent).toContain('存入图库')
   })
 
-  it('渲染网格条目，点开后进入详情', async () => {
+  it('渲染网格条目，缩略图走服务端 thumbnail 端点，点开后进入详情', async () => {
     const host = mount()
     await flush()
 
     const cards = host.querySelectorAll('.gallery-card')
     expect(cards.length).toBe(2)
+    expect(assets.loadGalleryThumbUrl).toHaveBeenCalledWith('d1')
+    expect(assets.loadGalleryThumbUrl).toHaveBeenCalledWith('d2')
     ;(cards[0] as HTMLElement).click()
     await flush()
 
     expect(host.querySelector('.detail-sheet')).toBeTruthy()
     expect(host.querySelector('.detail-sheet')?.textContent).toContain('画面描述')
+  })
+
+  it('「未整理」是服务端筛选入口：传 unfiled=true、回到第一页，空态提示筛选无结果', async () => {
+    const host = mount()
+    await flush()
+
+    chip(host, '相册：').click()
+    await flush()
+    ;(host.querySelector('[data-testid="gallery-unfiled-filter"]') as HTMLElement).click()
+    await flush()
+
+    const call = api.listGalleryItems.mock.calls.at(-1)
+    expect(call?.[1]).toMatchObject({ unfiled: true, album_id: undefined, cursor: null })
+    expect(chip(host, '相册：').textContent).toContain('未整理')
+
+    api.listGalleryItems.mockResolvedValue({ items: [], next_cursor: null, count: 0 })
+    chip(host, '相册：').click()
+    await flush()
+    ;(host.querySelector('[data-testid="gallery-unfiled-filter"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('.gallery-empty')?.textContent).toContain('没有符合条件的照片')
+  })
+
+  it('搜索走 search 端点并支持加载更多，结果不重复，命中总数在网格上方', async () => {
+    api.searchGalleryItems
+      .mockResolvedValueOnce({
+        query: '海', items: [{ doc_id: 's1', asset_id: 'a1' }],
+        next_cursor: 'p2', count: 1, total: 2,
+      })
+      .mockResolvedValueOnce({
+        query: '海', items: [{ doc_id: 's2', asset_id: 'a2' }],
+        next_cursor: null, count: 1, total: 2,
+      })
+    const host = mount()
+    await flush()
+
+    vi.useFakeTimers()
+    try {
+      const input = host.querySelector('[data-testid="gallery-search"]') as HTMLInputElement
+      input.value = '海'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(400)
+      await flushMicro()
+
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[0]).toBe('gallery')
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[1]).toBe('海')
+      const total = host.querySelector('[data-testid="gallery-search-total"]')
+      expect(total?.textContent).toContain('找到 2 张')
+      const grid = host.querySelector('.gallery-grid')
+      expect(grid).not.toBeNull()
+      // 命中总数在网格上方（文档顺序里 total 先于 grid）
+      expect(total!.compareDocumentPosition(grid!) & Node.DOCUMENT_POSITION_FOLLOWING)
+        .toBeTruthy()
+      expect(host.querySelectorAll('.gallery-card')).toHaveLength(1)
+
+      const more = host.querySelector('.load-more') as HTMLButtonElement
+      expect(more).toBeTruthy()
+      more.click()
+      await flushMicro()
+
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[2]).toMatchObject({ cursor: 'p2' })
+      expect(host.querySelectorAll('.gallery-card')).toHaveLength(2)
+      expect(host.querySelector('.load-more')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('缩略图加载失败时显示「预览失败」占位', async () => {
+    assets.loadGalleryThumbUrl.mockResolvedValue(null)
+    const host = mount()
+    await flush()
+    await flush()
+
+    const placeholders = host.querySelectorAll('.gallery-thumb .thumb-placeholder')
+    expect(placeholders).toHaveLength(2)
+    expect(placeholders[0]?.textContent).toContain('预览失败')
   })
 
   it('进入选择模式后批量条出现，点条目计数', async () => {
@@ -181,5 +293,40 @@ describe('GalleryView', () => {
     await flush()
 
     expect(api.purgeGalleryTrash).toHaveBeenCalledTimes(1)
+    expect(gallery.notice).toContain('永久删除')
+    expect(gallery.notice).toContain('释放')
+  })
+
+  it('最近删除条目预览走回收目录缩略图端点，不请求已移走的 /assets 原件', async () => {
+    const host = mount()
+    await flush()
+    mockedLoadTrashThumb.mockClear()
+    mockedLoadAssetUrl.mockClear()
+
+    chip(host, '最近删除').click()
+    await flush()
+
+    expect(mockedLoadTrashThumb).toHaveBeenCalledWith('gallery', 'd9')
+    expect(mockedLoadAssetUrl).not.toHaveBeenCalledWith('a9')
+  })
+
+  it('进入图库读取服务端保留天数：自定义 7 天时删除确认文案使用真实天数', async () => {
+    api.getGalleryRetentionDays.mockResolvedValue(7)
+    api.trashGalleryItem.mockResolvedValue({
+      action: 'delete', requested: 1, succeeded: 1, failed: [],
+    })
+    const host = mount()
+    await flush()
+
+    expect(gallery.retentionDays).toBe(7)
+    ;(host.querySelector('.gallery-card') as HTMLElement).click()
+    await flush()
+    const deleteButton = Array.from(host.querySelectorAll<HTMLElement>('button'))
+      .find((node) => (node.textContent || '').includes('删除（移入最近删除）'))
+    expect(deleteButton).toBeTruthy()
+    deleteButton?.click()
+    await flush()
+
+    expect(host.querySelector('.gallery-dialog')?.textContent).toContain('保留 7 天')
   })
 })

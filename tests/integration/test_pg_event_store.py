@@ -312,3 +312,32 @@ def test_put_nowait_marks_outbox_delivered(store):
 
     assert queue.qsize() == 1
     assert _rows(store, "SELECT COUNT(*) FROM event_outbox WHERE delivered_at IS NULL") == [(0,)]
+
+
+def test_append_many_writes_batch_in_one_chain_and_rolls_back_duplicates(store):
+    events = [
+        new_event(
+            "knowledge_document_removed", None, library_id="lib_a",
+            doc_id=f"d{index}", reason="library_deleted")
+        for index in range(3)
+    ]
+    asyncio.run(store.append_many(events))
+
+    rows = _rows(
+        store,
+        "SELECT content_hash, prev_hash, payload->>'doc_id' FROM events ORDER BY seq")
+    assert [row[2] for row in rows] == ["d0", "d1", "d2"]
+    assert rows[0][1] is None
+    assert rows[1][1] == rows[0][0]
+    assert rows[2][1] == rows[1][0]
+
+    # 批内任一条重复（同一 event 对象）→ 整批回滚，表里不多出行
+    duplicate_batch = [
+        new_event("knowledge_document_removed", None, library_id="lib_a",
+                  doc_id="d9", reason="library_deleted"),
+        events[0],
+    ]
+    with pytest.raises(DuplicateEventError):
+        asyncio.run(store.append_many(duplicate_batch))
+    count = _rows(store, "SELECT count(*) FROM events")[0][0]
+    assert count == 3

@@ -92,8 +92,12 @@ function listPage(path: string): Record<string, unknown> {
 }
 
 type Overrides = Partial<Record<
-  'recall' | 'libraries' | 'files' | 'usage' | 'gallery' | 'access' | 'libraryIndex', unknown
+  'recall' | 'libraries' | 'files' | 'usage' | 'gallery' | 'access' | 'libraryIndex' | 'trash', unknown
 >>
+
+const EMPTY_TRASH = {
+  items: [], next_cursor: null, count: 0, retention_days: 30, purged_expired: 0,
+}
 
 /** 后端假面：按路径前缀分发（含知识库管理卡与授权卡的请求）。 */
 function mockBackend(overrides: Overrides = {}): void {
@@ -114,6 +118,12 @@ function mockBackend(overrides: Overrides = {}): void {
     if (path === 'knowledge/libraries/gallery/storage') {
       if (overrides.gallery instanceof Error) throw overrides.gallery
       return overrides.gallery ?? GALLERY_STORAGE
+    }
+    if (method === 'POST' && /^knowledge\/libraries\/[^/]+\/trash\/restore$/.test(path)) {
+      return {
+        restored: true, item_type: 'library', library_id: 'lib_old',
+        name: '旧项目', ai_access: true, documents_restored: 2,
+      }
     }
     if (path.startsWith('knowledge/libraries/') && path.endsWith('/index')) {
       if (overrides.libraryIndex instanceof Error) throw overrides.libraryIndex
@@ -137,6 +147,10 @@ function mockBackend(overrides: Overrides = {}): void {
       return overrides.files ?? listPage(path)
     }
     if (path === 'knowledge/access') return ACCESS_VIEW
+    if (path.startsWith('knowledge/trash')) {
+      if (overrides.trash instanceof Error) throw overrides.trash
+      return overrides.trash ?? EMPTY_TRASH
+    }
     if (method === 'DELETE') return { deleted: 'ok', status: 'ok' }
     return {}
   })
@@ -290,6 +304,12 @@ describe('记忆页资料表与入口', () => {
     expect(table?.textContent).not.toContain('2026-12-01.md')
     expect(host.querySelector('[data-testid="gallery-entry"]')).not.toBeNull()
     expect(host.querySelector('[data-testid="diary-entry"]')).not.toBeNull()
+    // 统一「最近删除」区域：进入时读取 /knowledge/trash 并显示空态与保留期文案。
+    expect(host.querySelector('[data-testid="knowledge-trash-card"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="trash-empty"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="trash-retention"]')?.textContent).toContain('30 天')
+    expect(mockedRequest.mock.calls.some((call) => String(call[1]).startsWith('knowledge/trash')))
+      .toBe(true)
   })
 
   it('资料列表读取失败时表格显示可重试失败态，数字卡不受影响', async () => {
@@ -319,6 +339,39 @@ describe('记忆页资料表与入口', () => {
 })
 
 describe('记忆页保留的授权卡', () => {
+  it('从最近删除恢复整库后刷新知识库管理卡、AI 授权卡与资料表', async () => {
+    const libraryItem = {
+      trash_id: 'tr_lib', item_type: 'library', doc_id: null,
+      library_id: 'lib_old', library_name: '旧项目', filename: '旧项目',
+      size: 2048, asset_id: null, trash_path: null,
+      deleted_at: '2026-12-19T08:00:00Z', expires_at: '2027-01-18T08:00:00Z',
+      retention_days: 30, days_remaining: 28, document_count: 2,
+    }
+    mockBackend({
+      trash: {
+        items: [libraryItem], next_cursor: null, count: 1,
+        retention_days: 30, purged_expired: 0,
+      },
+    })
+    const host = mountPage()
+    await flush()
+    const countGet = (prefix: string): number => mockedRequest.mock.calls.filter(
+      (call) => call[0] === 'GET' && String(call[1]).startsWith(prefix)).length
+    const librariesBefore = countGet('knowledge/libraries')
+    const accessBefore = countGet('knowledge/access')
+    const filesBefore = countGet('knowledge/files')
+
+    ;(host.querySelector('[data-testid="trash-restore"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+
+    expect(mockedRequest.mock.calls.some((call) => call[0] === 'POST'
+      && call[1] === 'knowledge/libraries/lib_old/trash/restore')).toBe(true)
+    expect(countGet('knowledge/libraries')).toBeGreaterThan(librariesBefore)
+    expect(countGet('knowledge/access')).toBeGreaterThan(accessBefore)
+    expect(countGet('knowledge/files')).toBeGreaterThan(filesBefore)
+  })
+
   it('知识库授权卡：渲染开关并带 expected_revision 切换', async () => {
     const host = mountPage()
     await flush()

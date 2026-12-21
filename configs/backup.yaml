@@ -11,7 +11,7 @@
 config_version: 1          # 配置格式版本（src/common/config_version；高于程序支持即拒绝装载）
 backup:
   # 本地镜像根：备份集各源（assets/ soul/ soul_versions/ diary/ diary_versions/
-  # configs/ state/）直接置于其下（精确镜像，--delete 语义）
+  # notes/ notes_trash/ configs/ state/）直接置于其下（精确镜像，--delete 语义）
   local_dir: backups/
   # 可选：异地备份（rsync over ssh；留空 = 仅本地）
   # remote_dir: user@backup-host:/srv/backup

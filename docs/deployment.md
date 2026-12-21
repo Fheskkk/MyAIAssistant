@@ -87,7 +87,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 ## 备份与恢复
 
 - `scripts/backup.py` 普通模式只是文件镜像，不含 PostgreSQL；日常定时备份使用 `scripts/scheduled_joint_backup.py`（包含 PostgreSQL 逻辑备份、包校验与保留期），需要部署者自行用 cron、systemd 定时器或其他调度工具定时运行，参数与运行规则见[联合备份与干净环境恢复](../deploy/backup-restore.md)。
-- 切换或回滚前使用停写联合备份（PostgreSQL/pgvector、本地资产目录、日记原文、`avatars/`、服务端身份、非密钥配置、`soul/` / `state/` / 历史版本目录、AI 笔记正文 `notes/` 与账本 SQLite；笔记回收站 `notes_trash/` 不进备份）：
+- 切换或回滚前使用停写联合备份（PostgreSQL/pgvector、本地资产目录、日记原文、`avatars/`、服务端身份、非密钥配置、`soul/` / `state/` / 历史版本目录、AI 笔记正文 `notes/` 与笔记回收站 `notes_trash/`、知识「最近删除」原件目录 `knowledge_trash/` 与账本 SQLite；笔记临时区 `notes_tmp/` 不进备份）：
 
   ```bash
   python scripts/backup.py --joint --root data --configs configs --out /path/to/joint-backup
@@ -101,7 +101,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 ## 存储与监测
 
-- **事件存储**：PostgreSQL 是唯一运行时权威。对话消息、工具事件、事务 outbox 和内部读模型写入 PostgreSQL；全局历史走事件表的时间线索引（`migrations/019_event_timeline_index.sql`），`/monitor/eventstream` 从 PostgreSQL 聚合。迁移 `020_knowledge_session_scope_merge.sql` 会把历史 `scope='session'` 知识资料并入普通资料（不删行、不动已晋升永久件）。
+- **事件存储**：PostgreSQL 是唯一运行时权威。对话消息、工具事件、事务 outbox 和内部读模型写入 PostgreSQL；全局历史走事件表的时间线索引（`migrations/019_event_timeline_index.sql`），`/monitor/eventstream` 从 PostgreSQL 聚合。迁移 `021_knowledge_session_scope_merge.sql` 会把历史 `scope='session'` 知识资料并入普通资料（不删行、不动已晋升永久件）。
 - **资产目录**：统一保存在 `data/assets/`，按类型与资产 ID 分片，目录即权威：
 
   ```text
@@ -122,7 +122,9 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 - **音频资产**：STT 原始录音、实时语音 WAV 与 TTS 单句音频走同一资产落盘步骤；资产落盘失败只丢音频，文本回答与消息主路保留，不生成伪造资产引用。
 - **知识资料**：原件保存在本地资产目录，PostgreSQL 保存文档、版本、提取文本、chunk 与向量；资料统一是普通长期资料（不再有会话临时资料作用域）。
-- **AI 的笔记**：正文保存在 `data/notes/`，回收站 `data/notes_trash/` 与临时区 `data/notes_tmp/` 位于文档根之外；正文随日常镜像备份与联合备份保存，回收站不进备份。
+- **最近删除**：知识资料、图库照片与自建知识库删除时，原件从 `data/assets/` 挪进 `data/knowledge_trash/<library_id>/`（保留原文件名，重名自动加序号；共享原件只复制），保留天数见 `knowledge.trash.retention_days`；到期或清空后永久删除并释放空间。该目录随日常文件镜像与联合备份一起保存，清空/到期后自动腾空。
+- **AI 的笔记**：正文保存在 `data/notes/`，回收站 `data/notes_trash/` 与临时区 `data/notes_tmp/` 位于文档根之外；正文与回收站随日常镜像备份与联合备份保存，临时区不进备份。
+- **图库缩略图**：`GET /knowledge/libraries/{id}/items/{doc_id}/thumbnail` 用 Pillow 在服务端切图并直接返回图片字节（最长边 480px、不放大；不透明图 JPEG、透明图 PNG；按 EXIF 校正方向；单张超过 5000 万像素、损坏/不支持格式/SVG 回退原图字节，SVG 按 `application/octet-stream` 返回，响应带 `X-Content-Type-Options: nosniff`），JPEG 直读时先由 Pillow draft 降采样解码以控制内存，切图并发上限 2。缓存写入数据根 `data/thumbnails/`；它是派生缓存，删除后按需重建，不进日常镜像（`scripts/backup.py`）、联合备份与部署前快照（`scripts/delivery.py snapshot` 整棵跳过该目录），也不随资产删除联动清理；默认总量上限 256 MiB、保留 30 天（命中缓存刷新最近使用时间），写入时惰性清理过期条目与残留临时文件，超限时按最旧使用时间淘汰。依赖已锁定在 `requirements.txt`（`pillow`）。
 - **监测**：设置页「监测」通过 `GET /monitor/storage` 显示 PostgreSQL、pgvector、投影状态、本地资产目录和当前权威后端；`GET /monitor/tasks` 显示任务运行摘要；语音块显示持久化成功/失败计数与 `persist_ms` p50/p90 分位；`GET /monitor/eventstream` 提供事件流聚合。
 
 ## 发布通道与版本号
@@ -139,5 +141,5 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 - **客户端功能接口**：桌面端与安卓端实际使用的接口（`/chat`、`/chat/stop`、`/tasks`、`/history`、`/knowledge/*`、`/accounting/*` 等）。服务端只有一条全局时间线：`GET /history` 唯一游标参数为 `before`、唯一游标字段为 `next_before`（另有 `limit`、`anchor`、`total`、`has_newer`），消息条目不含会话编号；`POST /chat`、`/tasks` 不接受 `session_id` 也不返回（`/tasks` 的 query 与 body 带旧 `session_id` 均返回 400 `deprecated_parameter`），`POST /chat/stop` 按必填的 `turn_ref` 停止；下行 WS 为 `/stream`、全局语音上行为 `/stream/audio`（同一时刻只允许一路）。接口清单见[服务端接口说明](api/server-api.md)。高危操作的确认请求经 WebSocket `confirm_request` 帧广播下发，客户端以 `POST /chat` 的 `interactive_action` 回传确认或拒绝。
 - **内部 / 运维接口**：`GET /config/capabilities`、`/memory/sensitive/*`（治理与诊断面）等，保留给排查脚本与内部工具使用，不承诺长期稳定，客户端不得依赖。
-- **已下线旧入口**：旧 `/files*`、`/knowledge/libraries/{library_id}/files*` 与 `POST /knowledge/libraries/{library_id}/restore` 只返回 410 `endpoint_gone` 且不在 OpenAPI 中；资料管理统一使用 `/knowledge/files*`。会话相关旧接口 `POST /session`、`GET /history/{session_id}`、`GET /sessions`、`DELETE /sessions/{session_id}`、旧 WS `/stream/{sid}` 与 `/stream/{sid}/audio`、以及会话临时资料转长期的 `POST /knowledge/files/{doc_id}/promote` 已全部删除；`POST /chat`、`GET /history`、`GET /history/search`、`/tasks` 传入已废弃的 `session_id`（以及 `/history*` 的 `before_ts`/`before_id`）会得到 400 `deprecated_parameter`（这些旧参数也不再出现在 OpenAPI 中）；`POST /audio`、`POST /images` 的旧 `session_id` 表单字段按兼容口径忽略，不改变上传结果。
+- **已移除的旧入口**：旧 `/files*`、`/knowledge/libraries/{library_id}/files*`、`POST /knowledge/libraries/{library_id}/restore`、`GET /memory/status` 与 `/memory/embedding/*` 已从服务端删除（访问按未知路径返回 404 `not_found`，不在 OpenAPI 中）；资料管理统一使用 `/knowledge/files*`，删除与恢复统一走最近删除接口（`/knowledge/trash*` 与 `POST /knowledge/libraries/{library_id}/trash/restore`）。会话相关旧接口 `POST /session`、`GET /history/{session_id}`、`GET /sessions`、`DELETE /sessions/{session_id}`、旧 WS `/stream/{sid}` 与 `/stream/{sid}/audio`、以及会话临时资料转长期的 `POST /knowledge/files/{doc_id}/promote` 已全部删除；`POST /chat`、`GET /history`、`GET /history/search`、`/tasks` 传入已废弃的 `session_id`（以及 `/history*` 的 `before_ts`/`before_id`）会得到 400 `deprecated_parameter`（这些旧参数也不再出现在 OpenAPI 中）；`POST /audio`、`POST /images` 的旧 `session_id` 表单字段按兼容口径忽略，不改变上传结果。
 - **资产读取**：`GET /assets/{ast_id}` 支持 `Authorization: Bearer <token>`；桌面端 `<img>` / `<a>` 等无法附加请求头的场景可用 `?token=<token>`（仅该读路径生效，其余接口仍只认请求头）。

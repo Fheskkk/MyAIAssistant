@@ -4,9 +4,9 @@
 映射成 HTTP/WS 形状。我不是：业务实现（服务在各自单元；web 只持有鸭子面
 注入的依赖）。
 
-入口唯一性（A2 收口）：`/knowledge/files*` 是资料上传/列表/详情/删除/转长期的
-唯一主路径；旧 `/files*` 只保留 410 Gone 声明（`include_in_schema=False`），
-不再提供第二套实现。响应身份统一为 `doc_id` + `library_id`。
+入口唯一性（A2 收口）：`/knowledge/files*` 是资料上传/列表/详情/删除进最近删除的
+唯一主路径，不提供旧资料入口；统一最近删除走 `/knowledge/trash*`。响应身份统一为
+`doc_id` + `library_id`。
 
 本模块由 WebAdapter._register_routes() 按固定顺序调用：路径、方法、handler
 函数名、注册顺序与拆分前逐条一致（路由快照测试守护；handler 名同时是
@@ -24,44 +24,11 @@ from fastapi.responses import JSONResponse
 
 from src.adapters.web import _MAX_UPLOAD_BYTES, valid_library_id
 from src.adapters.web.errors import code_for_status, error_response, resolve_code
-
-_LEGACY_FILES_DETAIL = (
-    "旧 /files 资料入口已下线；请改用 /knowledge/files（上传/列表/详情/删除）。"
-)
+from src.knowledge.trash import TrashError
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册唯一资料入口 /knowledge/files* 与 /knowledge/* 权威面。"""
-    # ------------------------------------------------- 旧 /files 入口（只留 410）
-    # 不注册第二套业务实现：路由仍在（旧客户端得到明确下线答复），但不进
-    # OpenAPI、不读 kb/store、不写任何数据。兼容窗口结束即可整段删除。
-
-    @app.post("/files", include_in_schema=False)
-    async def legacy_upload_file_gone() -> JSONResponse:
-        return error_response("endpoint_gone", _LEGACY_FILES_DETAIL)
-
-    @app.get("/files/{kb_id}", include_in_schema=False)
-    async def legacy_file_meta_gone(kb_id: str) -> JSONResponse:
-        return error_response(
-            "endpoint_gone",
-            f"旧 /files/{kb_id} 已下线；请改用 GET /knowledge/files/{kb_id}。",
-        )
-
-    @app.delete("/files/{kb_id}", include_in_schema=False)
-    async def legacy_delete_file_gone(kb_id: str) -> JSONResponse:
-        return error_response(
-            "endpoint_gone",
-            f"旧 DELETE /files/{kb_id} 已下线；请改用 "
-            f"DELETE /knowledge/files/{kb_id}。",
-        )
-
-    @app.post("/files/{kb_id}/promote", include_in_schema=False)
-    async def legacy_promote_file_gone(kb_id: str) -> JSONResponse:
-        return error_response(
-            "endpoint_gone",
-            f"旧 /files/{kb_id}/promote 已下线；会话临时资料作用域已移除，"
-            "资料默认长期保存。",
-        )
 
     # ------------------------------------------------- /knowledge/libraries 逻辑库
     @app.get("/knowledge/libraries")
@@ -240,19 +207,29 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         @app.delete("/knowledge/files/{doc_id}")
         async def knowledge_file_delete(doc_id: str) -> JSONResponse:
-            from src.knowledge.documents import ReadOnlyLibraryError
+            """DELETE /knowledge/files/{doc_id}：移入「最近删除」（可恢复，保留 N 天）。
 
+            成功返回 `{deleted:true, trash:true, doc_id, library_id, item_type,
+            retention_days, expires_at, status:"ok"}`；原件从 assets 挪进
+            `data/knowledge_trash/<library_id>/`（共享资产只复制）。日记库 403
+            `library_readonly`；目录同步资料 409 `library_directory_managed`；
+            图库条目同样走回收站（不再硬删绕过）；不存在/已在回收站 404。
+            """
+            trash = getattr(web, "_trash_service", None)
+            if trash is None:
+                return error_response("unavailable", "知识回收站未装配，暂时无法删除资料")
             try:
-                deleted = await asyncio.to_thread(knowledge.delete, doc_id)
-            except ReadOnlyLibraryError as exc:
-                # 内置日记库在资料面只读：删了也会被夜间对账重建，必须 403。
-                logger.info("拒绝从资料面删除内置库文档：{}", doc_id)
+                result = await asyncio.to_thread(trash.trash_document, doc_id)
+            except TrashError as exc:
+                extra = dict(exc.extra or {})
+                if exc.code == "library_readonly":
+                    # 内置日记库在资料面只读：删了也会被夜间对账重建，必须 403。
+                    logger.info("拒绝从资料面删除内置库文档：{}", doc_id)
+                    extra.setdefault("library_readonly", True)
                 return error_response(
-                    "library_readonly", str(exc), extra={"library_readonly": True})
+                    exc.code, exc.detail, status=exc.status, extra=extra or None)
             except Exception as exc:  # noqa: BLE001 — 删除失败带说明
                 logger.warning("知识资料删除失败：{}", exc.__class__.__name__)
                 return error_response(
                     "pg_failed", f"知识资料删除失败：{exc.__class__.__name__}")
-            if not deleted:
-                return error_response("not_found", f"知识资料不存在或已删除：{doc_id}")
-            return JSONResponse({"deleted": doc_id, "status": "ok"})
+            return JSONResponse(result)

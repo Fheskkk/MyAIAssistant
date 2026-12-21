@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from src.adapters.web import WebAdapter
 from src.knowledge.documents import PGKnowledgeStore, ReadOnlyLibraryError
+from src.knowledge.trash import TrashError
 from src.knowledge.writes import KnowledgeWrites
 from src.storage import extension as extension_unit
 from src.tools import builtin
@@ -246,10 +247,31 @@ class _FakeKnowledgeStore:
         return dict(self.ingest_result)
 
 
-def _client(tmp_path, *, knowledge_store) -> TestClient:
+class _TrashRoute:
+    """资料删除走统一回收站的替身（DELETE /knowledge/files/{doc_id}）。"""
+
+    def __init__(self, *, error=None, result=None) -> None:
+        self.error = error
+        self.result = result
+        self.calls: list = []
+
+    def trash_document(self, doc_id):
+        self.calls.append(doc_id)
+        if self.error is not None:
+            raise self.error
+        return self.result or {
+            "deleted": True, "trash": True, "doc_id": doc_id,
+            "library_id": "default", "item_type": "document",
+            "retention_days": 30, "expires_at": "2027-01-19T12:00:00Z",
+            "status": "ok",
+        }
+
+
+def _client(tmp_path, *, knowledge_store, kernel_ref=None,
+            trash_service=None) -> TestClient:
     adapter = WebAdapter(
         SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
-        knowledge_store=knowledge_store,
+        knowledge_store=knowledge_store, trash_service=trash_service,
     )
     adapter.api_token = "secret"
     return TestClient(adapter.app)
@@ -283,25 +305,53 @@ def test_list_route_rejects_invalid_library_id(tmp_path):
 
 
 def test_delete_route_maps_diary_to_403(tmp_path):
-    store = _FakeKnowledgeStore(
-        delete_error=ReadOnlyLibraryError("内置库 diary 在资料面只读：diary_2026-12-18"))
-    client = _client(tmp_path, knowledge_store=store)
+    store = _FakeKnowledgeStore()
+    trash = _TrashRoute(error=TrashError(
+        "library_readonly", 403, "内置库 diary 在资料面只读：diary_2026-12-18"))
+    client = _client(tmp_path, knowledge_store=store, trash_service=trash)
 
     response = client.delete("/knowledge/files/diary_2026-12-18", headers=AUTH)
 
     assert response.status_code == 403
     assert response.json()["library_readonly"] is True
     assert store.deleted == []
+    assert trash.calls == ["diary_2026-12-18"]
 
 
 def test_delete_route_keeps_404_for_unknown_document(tmp_path):
-    class _MissingStore(_FakeKnowledgeStore):
-        def delete(self, doc_id):
-            return False
-
-    client = _client(tmp_path, knowledge_store=_MissingStore())
+    trash = _TrashRoute(error=TrashError(
+        "document_not_found", 404, "资料不存在或已删除：kdoc_missing"))
+    client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore(),
+                     trash_service=trash)
 
     assert client.delete("/knowledge/files/kdoc_missing", headers=AUTH).status_code == 404
+
+
+def test_delete_route_moves_document_to_trash_and_returns_retention(tmp_path):
+    trash = _TrashRoute()
+    client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore(),
+                     trash_service=trash)
+
+    response = client.delete("/knowledge/files/kdoc_1", headers=AUTH)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["deleted"] is True and body["trash"] is True
+    assert body["doc_id"] == "kdoc_1"
+    assert body["retention_days"] == 30 and body["expires_at"].endswith("Z")
+    assert body["status"] == "ok"
+    assert trash.calls == ["kdoc_1"]
+
+
+def test_delete_route_is_unavailable_without_trash_service(tmp_path):
+    store = _FakeKnowledgeStore()
+    client = _client(tmp_path, knowledge_store=store)
+
+    response = client.delete("/knowledge/files/kdoc_1", headers=AUTH)
+
+    assert response.status_code == 503
+    assert response.json()["error"] == "unavailable"
+    assert store.deleted == []
 
 
 def test_upload_route_maps_diary_to_403(tmp_path):
@@ -325,7 +375,7 @@ def test_upload_route_maps_diary_to_403(tmp_path):
     assert store.ingested == [("note.txt", "diary")]
 
 
-def test_legacy_files_routes_are_gone_not_a_second_implementation(tmp_path):
+def test_legacy_files_routes_are_removed_not_a_second_implementation(tmp_path):
     client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore())
 
     for method, path, kwargs in (
@@ -335,8 +385,9 @@ def test_legacy_files_routes_are_gone_not_a_second_implementation(tmp_path):
         ("post", "/files/kb_1/promote", {}),
     ):
         response = getattr(client, method)(path, headers=AUTH, **kwargs)
-        assert response.status_code == 410, (method, path)
-        assert response.json()["error"] == "endpoint_gone"
+        assert response.status_code == 404, (method, path)
+        assert response.json()["error"] == "not_found"
+
     assert "/files" not in client.app.openapi()["paths"]
 
 

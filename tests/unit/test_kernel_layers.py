@@ -65,17 +65,36 @@ def test_receipt_written_with_round_anchor():
     async def scenario():
         storage = MemoryStorage()
         sink = ChannelSink(storage, RecordingRenderer())
-        sink.registry["terminal"] = SimpleNamespace(render=lambda _chunk: None)
+        sink.registry["web"] = SimpleNamespace(render=lambda _chunk: None)
         sink.set_anchor("ses", "evt_round")
-        await sink.emit_kernel_receipt("terminal", "ses", True)
+        await sink.emit_kernel_receipt("web", "ses", True)
         return storage
 
     storage = asyncio.run(scenario())
 
     assert [item.type for item in storage.events] == ["delivery"]
     assert storage.events[0].payload == {
-        "message_id": "evt_round", "channel": "terminal", "card_id": "",
+        "message_id": "evt_round", "channel": "web", "card_id": "",
     }
+
+
+def test_missing_default_renderer_and_legacy_terminal_channel_do_not_break_delivery():
+    """未启用 web 感官（无缺省 renderer、注册表为空）与历史 terminal 事件都能静默处理。"""
+    async def scenario():
+        storage = MemoryStorage()
+        sink = ChannelSink(storage, None)
+        chunk = SimpleNamespace(delta="历史消息")
+        await sink.render_via(None, chunk)  # 无消费者、无缺省 renderer：静默丢弃
+        await sink.flush_via(None, "ses_legacy")
+        # 历史事件里的 channel="terminal"：未注册渠道不崩溃、不落回执
+        await sink.emit_kernel_receipt("terminal", "ses_legacy", True)
+        publisher = ProactivePublisher(storage, sink)
+        await publisher.publish("记得喝水", model="fake-chat")
+        return storage
+
+    storage = asyncio.run(scenario())
+    assert [item.type for item in storage.events] == ["message"]
+    assert storage.events[0].payload["channel"] == "web"
 
 
 # ---------------------------------------------------------------- Publisher
@@ -98,7 +117,7 @@ def test_publisher_is_the_only_proactive_message_writer():
         "role": "assistant",
         "content": "记得喝水",
         "model": "fake-chat",
-        "channel": "terminal",
+        "channel": "web",
         "proactive": True,
         "intention_ref": "int_1",
     }

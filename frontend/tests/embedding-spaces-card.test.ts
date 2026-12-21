@@ -39,10 +39,13 @@ vi.mock('../src/api/client', () => {
 
 const mockedRequest = vi.mocked(apiRequest)
 
+const mountedApps: Array<{ unmount: () => void }> = []
+
 function mountCard(): { host: HTMLElement; vm: any } {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const vm = createApp(EmbeddingSpacesCard).mount(host)
+  mountedApps.push(vm)
   return { host, vm }
 }
 
@@ -157,6 +160,13 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const app of mountedApps.splice(0)) {
+    try {
+      app.unmount()
+    } catch {
+      /* 已卸载 */
+    }
+  }
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })
@@ -205,8 +215,14 @@ function mockBackend(overrides?: BackendOptions): { resolveProbe: (value: unknow
       }
       return overrides?.probe ?? { ok: true, dimensions: 8, elapsed_ms: 320 }
     }
-    if (method === 'POST' && path === 'knowledge/embeddings/spaces/vsp_d/switch') {
-      return { active_space_id: 'vsp_d', space: spacesPayload.spaces[3], embedded: 0 }
+    if (method === 'POST' && path.endsWith('/switch')) {
+      const spaceId = path.split('/')[3]
+      return {
+        active_space_id: spaceId,
+        default_space_id: spaceId,
+        space: spacesPayload.spaces.find((space) => space.space_id === spaceId) ?? null,
+        embedded: 0,
+      }
     }
     if (method === 'POST' && path === 'knowledge/embeddings/jobs/job_c/retry') {
       return { job_id: 'job_c', space_id: 'vsp_c', status: 'queued', processed: 0, total: 4, error: null }
@@ -604,6 +620,57 @@ describe('EmbeddingSpacesCard', () => {
     expect(cancelled.textContent).not.toContain('25%')
   })
 
+  it('显示默认空间标记与每个空间绑定的知识库', async () => {
+    mockBackend({
+      payload: {
+        ...spacesPayload,
+        default_space_id: 'vsp_a',
+        spaces: [
+          {
+            ...spacesPayload.spaces[0],
+            is_default: true,
+            libraries: ['default', 'notes'],
+            library_count: 2,
+          },
+          {
+            ...spacesPayload.spaces[1],
+            is_default: false,
+            libraries: [],
+            library_count: 0,
+          },
+        ],
+      },
+    })
+    const { host } = mountCard()
+    await flush()
+
+    const rows = host.querySelectorAll('[data-testid="embedding-space-row"]')
+    expect(rows[0].querySelector('[data-testid="embedding-default-badge"]')?.textContent)
+      .toContain('默认空间')
+    const bound = rows[0].querySelector('[data-testid="embedding-space-libraries"]')?.textContent || ''
+    expect(bound).toContain('2 个知识库')
+    expect(bound).toContain('default')
+    expect(bound).toContain('notes')
+    expect(rows[1].querySelector('[data-testid="embedding-default-badge"]')).toBeNull()
+    expect(rows[1].querySelector('[data-testid="embedding-space-libraries"]')?.textContent)
+      .toContain('未被知识库单独绑定')
+  })
+
+  it('default_space_id 与旧键 active_space_id 不一致时以默认空间为准', async () => {
+    mockBackend({
+      payload: {
+        ...spacesPayload,
+        active_space_id: 'vsp_a',
+        default_space_id: 'vsp_d',
+      },
+    })
+    const { host } = mountCard()
+    await flush()
+
+    const activeLine = host.querySelector('[data-testid="embedding-active-model"]')
+    expect(activeLine?.textContent).toContain('fake-24')
+  })
+
   it('后端未提供向量空间管理时声明式降级且仍展示外发提示', async () => {
     mockBackend({ spacesStatus: 503 })
     const { host } = mountCard()
@@ -612,5 +679,91 @@ describe('EmbeddingSpacesCard', () => {
     const text = host.textContent ?? ''
     expect(text).toContain('未提供向量空间管理')
     expect(text).toContain('远程 embedding 服务商')
+  })
+})
+
+
+describe('EmbeddingSpacesCard 多 active 空间', () => {
+  it('默认空间与已绑定的 active 空间并存：非默认行展示模型维度并可设为默认空间', async () => {
+    mockBackend({
+      payload: {
+        active_space_id: 'vsp_a',
+        default_space_id: 'vsp_a',
+        spaces: [
+          {
+            ...spacesPayload.spaces[0],
+            status: 'active',
+            is_default: true,
+            libraries: [],
+            library_names: [],
+            library_count: 0,
+          },
+          {
+            ...spacesPayload.spaces[0],
+            space_id: 'vsp_bound',
+            model: 'fake-16',
+            dimensions: 16,
+            status: 'active',
+            is_default: false,
+            libraries: ['notes'],
+            library_names: ['笔记库'],
+            library_count: 1,
+          },
+        ],
+        remote_egress: spacesPayload.remote_egress,
+      },
+    })
+    const { host } = mountCard()
+    await flush()
+
+    const rows = host.querySelectorAll('[data-testid="embedding-space-row"]')
+    const defaultRow = rows[0] as HTMLElement
+    const boundRow = rows[1] as HTMLElement
+    // 默认行：顶部「当前激活」已展示模型，行内不重复；默认行不提供设为默认按钮
+    expect(defaultRow.querySelector('[data-testid="embedding-default-badge"]')?.textContent)
+      .toContain('默认空间')
+    expect(defaultRow.textContent).not.toContain('fake-8')
+    expect(defaultRow.querySelector('[data-testid="embedding-switch"]')).toBeNull()
+    // 非默认 active 行：展示模型与维度、可读绑定库名、有「设为默认空间」入口
+    expect(boundRow.querySelector('[data-testid="embedding-default-badge"]')).toBeNull()
+    expect(boundRow.textContent).toContain('fake-16')
+    expect(boundRow.textContent).toContain('16 维')
+    expect(boundRow.textContent).toContain('笔记库')
+    const switchBtn = boundRow.querySelector(
+      '[data-testid="embedding-switch"]') as HTMLButtonElement
+    expect(switchBtn).not.toBeNull()
+    expect(switchBtn.textContent).toContain('设为默认空间')
+
+    switchBtn.click()
+    await flush()
+    expect(mockedRequest).toHaveBeenCalledWith(
+      'POST',
+      'knowledge/embeddings/spaces/vsp_bound/switch',
+    )
+  })
+
+  it('绑定库名称优先显示 library_names（缺省回退内部 ID）', async () => {
+    mockBackend({
+      payload: {
+        ...spacesPayload,
+        spaces: [
+          {
+            ...spacesPayload.spaces[0],
+            is_default: true,
+            libraries: ['default', 'notes'],
+            library_names: ['默认知识库', '笔记'],
+            library_count: 2,
+          },
+        ],
+      },
+    })
+    const { host } = mountCard()
+    await flush()
+
+    const text = host.querySelector(
+      '[data-testid="embedding-space-libraries"]')?.textContent || ''
+    expect(text).toContain('默认知识库')
+    expect(text).toContain('笔记')
+    expect(text).not.toContain('default')
   })
 })

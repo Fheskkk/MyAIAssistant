@@ -9,7 +9,7 @@
   场景"开通" = 注册表中有执行器；未开通场景返回「场景未开通」字面（零副作用
   ——无提案登记、无执行器调用）；
 - 确认送达双缝（复用 interactive_action 既有机制，不发明新机制）：
-  ① 方法缝 confirm(proposal_id, accepted)——终端 y/n 归一化到确认输入
+  ① 方法缝 confirm(proposal_id, accepted)——y/n 文本归一化到确认输入
     （"y"/"n" 字符串与 bool 双形态容忍；不可识别字符串按拒绝处理——高危
     动作的失败方向）；
   ② 事件缝 handle_event(interactive_action 事件)——按钮 value 携带
@@ -86,7 +86,7 @@ def _new_proposal_id() -> str:
 
 
 def _normalize_verdict(value) -> bool:
-    """确认输入归一（终端 y/n 归一化面；bool 与字符串双形态容忍）。
+    """确认输入归一（y/n 文本归一化面；bool 与字符串双形态容忍）。
 
     字符串：y/yes/确认/同意/是/true/1 → True；n/no/拒绝/否/false/0 → False；
     不可识别字符串 = False（拒绝方向——高危动作不猜语义，宁可放弃不误执行）。

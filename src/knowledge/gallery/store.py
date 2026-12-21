@@ -42,25 +42,99 @@ def normalize_names(values) -> list[str]:
             out.append(text)
     return out
 
-_ITEM_SELECT = """
-    SELECT i.doc_id, i.library_id, i.asset_id, i.album_id, a.name AS album_name,
-           i.title, i.note, i.width, i.height, i.source, i.deleted_at,
-           i.created_at, i.updated_at,
-           d.filename, d.size, d.sha256, d.status,
-           COALESCE((
-               SELECT v.text FROM knowledge_document_versions v
-               WHERE v.doc_id = i.doc_id ORDER BY v.version DESC LIMIT 1
-           ), '') AS caption
-    FROM knowledge_gallery_items i
+_CAPTION_TEXT = (
+    "COALESCE((SELECT v.text FROM knowledge_document_versions v "
+    "WHERE v.doc_id = i.doc_id ORDER BY v.version DESC LIMIT 1), '')"
+)
+
+_ITEM_COLUMNS = f"""
+    i.doc_id, i.library_id, i.asset_id, i.album_id, a.name AS album_name,
+    i.title, i.note, i.width, i.height, i.source, i.deleted_at,
+    i.created_at, i.updated_at,
+    d.filename, d.size, d.sha256, d.status,
+    {_CAPTION_TEXT} AS caption
+"""
+
+_ITEM_FROM = """
+    knowledge_gallery_items i
     JOIN knowledge_documents d ON d.doc_id = i.doc_id
     LEFT JOIN knowledge_gallery_albums a ON a.album_id = i.album_id
 """
+
+_ITEM_SELECT = f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM}"
+
+# 搜索相关度：命中字段优先级 标题 > 标签 > 备注 > 画面描述 > 文件名（数字越小越靠前）。
+# 与 match_rank() 保持同一顺序；改优先级时两处一起改。
+MATCH_FIELD_BY_RANK = {
+    1: "title", 2: "tag", 3: "note", 4: "caption", 5: "file",
+}
+MATCH_RANK_BY_FIELD = {
+    "title": 1, "tag": 2, "note": 3, "caption": 4, "file": 5,
+}
+
+# LIKE/ILIKE 字面量转义：用字符 ``!`` 作 ESCAPE，用户输入里的 % _ \ 都按字面匹配
+# （反斜杠在 ESCAPE '!' 下不具特殊含义，无需单独处理）。
+_LIKE_ESCAPE = "!"
+_MAX_FETCH_LIMIT = 201  # service 取 size+1 作下一页哨兵；上限 200 页时也不能截掉它
+
+
+def _like_pattern(text: str) -> str:
+    escaped = (str(text or "")
+               .replace(_LIKE_ESCAPE, _LIKE_ESCAPE * 2)
+               .replace("%", f"{_LIKE_ESCAPE}%")
+               .replace("_", f"{_LIKE_ESCAPE}_"))
+    return f"%{escaped}%"
+
+
+_SEARCH_RANK_SQL = f"""CASE
+        WHEN i.title ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 1
+        WHEN EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it
+                     JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id
+                     WHERE it.doc_id = i.doc_id
+                       AND t.name ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}') THEN 2
+        WHEN i.note ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 3
+        WHEN {_CAPTION_TEXT} ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 4
+        WHEN d.filename ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 5
+        ELSE 6
+    END"""
 
 _ITEM_KEYS = (
     "doc_id", "library_id", "asset_id", "album_id", "album_name", "title", "note",
     "width", "height", "source", "deleted_at", "created_at", "updated_at",
     "filename", "size", "sha256", "status", "caption",
 )
+
+
+def _match_text(value) -> str:
+    # SQL ILIKE 是逐字符大小写不敏感（不做 casefold 膨胀）；测试替身同口径用 lower()。
+    return str(value or "").lower()
+
+
+def match_rank(item: dict, needle: str) -> int | None:
+    """命中字段优先级（1..5）；无命中返回 ``None``。与 SQL ``_SEARCH_RANK_SQL`` 同序。
+
+    供测试替身使用（生产排序在 SQL 里完成）。caption 优先取完整 ``caption`` 字段
+    （测试数据），没有时退回 API 形状的 ``caption_preview``；SQL 侧始终匹配完整 caption。
+    """
+    text = _match_text(needle)
+    if not text:
+        return None
+    if text in _match_text(item.get("title")):
+        return 1
+    for tag in item.get("tags") or []:
+        name = tag.get("name") if isinstance(tag, dict) else tag
+        if text in _match_text(name):
+            return 2
+    if text in _match_text(item.get("note")):
+        return 3
+    caption = item.get("caption")
+    if caption is None:
+        caption = item.get("caption_preview")
+    if text in _match_text(caption):
+        return 4
+    if text in _match_text(item.get("filename")):
+        return 5
+    return None
 
 
 def _iso(value):
@@ -126,7 +200,9 @@ class GalleryStore:
                 """
                 SELECT a.album_id, a.library_id, a.name, a.sort_order,
                        (SELECT count(*) FROM knowledge_gallery_items i
-                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL),
+                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL
+                          AND d.status <> 'deleted'),
                        a.created_at, a.updated_at
                 FROM knowledge_gallery_albums a
                 WHERE a.library_id = %s
@@ -142,7 +218,9 @@ class GalleryStore:
                 """
                 SELECT a.album_id, a.library_id, a.name, a.sort_order,
                        (SELECT count(*) FROM knowledge_gallery_items i
-                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL),
+                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL
+                          AND d.status <> 'deleted'),
                        a.created_at, a.updated_at
                 FROM knowledge_gallery_albums a
                 WHERE a.library_id = %s AND a.album_id = %s
@@ -208,7 +286,9 @@ class GalleryStore:
                 SELECT t.tag_id, t.library_id, t.name,
                        (SELECT count(*) FROM knowledge_gallery_item_tags it
                         JOIN knowledge_gallery_items i ON i.doc_id = it.doc_id
-                        WHERE it.tag_id = t.tag_id AND i.deleted_at IS NULL),
+                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                        WHERE it.tag_id = t.tag_id AND i.deleted_at IS NULL
+                          AND d.status <> 'deleted'),
                        t.created_at
                 FROM knowledge_gallery_tags t
                 WHERE t.library_id = %s
@@ -225,7 +305,9 @@ class GalleryStore:
                 SELECT t.tag_id, t.library_id, t.name,
                        (SELECT count(*) FROM knowledge_gallery_item_tags it
                         JOIN knowledge_gallery_items i ON i.doc_id = it.doc_id
-                        WHERE it.tag_id = t.tag_id AND i.deleted_at IS NULL),
+                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                        WHERE it.tag_id = t.tag_id AND i.deleted_at IS NULL
+                          AND d.status <> 'deleted'),
                        t.created_at
                 FROM knowledge_gallery_tags t
                 WHERE t.library_id = %s AND t.tag_id = %s
@@ -313,12 +395,13 @@ class GalleryStore:
                 (doc_id, tag_id),
             )
 
-    def get_item(self, library_id: str, doc_id: str) -> dict | None:
+    def get_item(self, library_id: str, doc_id: str, *,
+                 include_deleted: bool = False) -> dict | None:
+        sql = _ITEM_SELECT + " WHERE i.library_id = %s AND i.doc_id = %s"
+        if not include_deleted:
+            sql += " AND d.status <> 'deleted'"
         with self._connect() as conn:
-            row = conn.execute(
-                _ITEM_SELECT + " WHERE i.library_id = %s AND i.doc_id = %s",
-                (str(library_id), str(doc_id)),
-            ).fetchone()
+            row = conn.execute(sql, (str(library_id), str(doc_id))).fetchone()
             if row is None:
                 return None
             tags = self._tags_for(conn, [str(doc_id)]).get(str(doc_id), [])
@@ -331,16 +414,29 @@ class GalleryStore:
             ).fetchone()
         return _item(row) if row is not None else None
 
-    def list_items(self, library_id: str, *, album_id: str | None = None,
-                   tag: str | None = None, query: str | None = None,
-                   limit: int = 50, before=None, deleted: bool = False
-                   ) -> list[dict]:
-        """条目列表（``deleted=True`` = 最近删除；否则只在架上的图）。"""
+    @staticmethod
+    def _filters(library_id: str, *, album_id: str | None = None,
+                 unfiled: bool = False, tag: str | None = None,
+                 query: str | None = None, deleted: bool = False
+                 ) -> tuple[list[str], dict]:
+        """列表/搜索共用的 WHERE 子句与参数（``unfiled`` = 不属于任何相册）。
+
+        live 面同时排除旧软删除标记（历史数据兜底）与统一回收站里的文档
+        （``status='deleted'`` + 墓碑）；``deleted=True`` 只按统一回收站条目判断。
+        """
         clauses = ["i.library_id = %(lib)s"]
         params: dict = {"lib": str(library_id)}
-        clauses.append(
-            "i.deleted_at IS NOT NULL" if deleted else "i.deleted_at IS NULL")
-        if album_id:
+        if deleted:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM knowledge_trash_items t "
+                "WHERE t.doc_id = i.doc_id "
+                "AND t.item_type IN ('document', 'gallery'))")
+        else:
+            clauses.append("i.deleted_at IS NULL")
+            clauses.append("d.status <> 'deleted'")
+        if unfiled:
+            clauses.append("i.album_id IS NULL")
+        elif album_id:
             clauses.append("i.album_id = %(album)s")
             params["album"] = str(album_id)
         if tag:
@@ -351,24 +447,36 @@ class GalleryStore:
             params["tag"] = str(tag)
         text = str(query or "").strip()
         if text:
+            esc = _LIKE_ESCAPE
             clauses.append(
-                "(i.note ILIKE %(like)s OR i.title ILIKE %(like)s "
-                "OR d.filename ILIKE %(like)s "
+                f"(i.note ILIKE %(like)s ESCAPE '{esc}' "
+                f"OR i.title ILIKE %(like)s ESCAPE '{esc}' "
+                f"OR d.filename ILIKE %(like)s ESCAPE '{esc}' "
                 "OR EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it "
                 "           JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id "
-                "           WHERE it.doc_id = i.doc_id AND t.name ILIKE %(like)s) "
-                "OR COALESCE((SELECT v.text FROM knowledge_document_versions v "
-                "             WHERE v.doc_id = i.doc_id "
-                "             ORDER BY v.version DESC LIMIT 1), '') ILIKE %(like)s)")
-            params["like"] = f"%{text}%"
+                "           WHERE it.doc_id = i.doc_id "
+                f"             AND t.name ILIKE %(like)s ESCAPE '{esc}') "
+                f"OR {_CAPTION_TEXT} ILIKE %(like)s ESCAPE '{esc}')")
+            params["like"] = _like_pattern(text)
+        return clauses, params
+
+    def list_items(self, library_id: str, *, album_id: str | None = None,
+                   unfiled: bool = False, tag: str | None = None,
+                   query: str | None = None, limit: int = 50, before=None,
+                   deleted: bool = False) -> list[dict]:
+        """条目列表（``deleted=True`` = 最近删除；否则只在架上的图）。"""
+        clauses, params = self._filters(
+            library_id, album_id=album_id, unfiled=unfiled, tag=tag,
+            query=query, deleted=deleted)
         if before:
             clauses.append("(i.created_at, i.doc_id) < (%(bts)s, %(bid)s)")
             params["bts"], params["bid"] = before
         order = (
-            "ORDER BY i.deleted_at DESC, i.doc_id DESC" if deleted
+            "ORDER BY (SELECT t.deleted_at FROM knowledge_trash_items t "
+            "WHERE t.doc_id = i.doc_id) DESC, i.doc_id DESC" if deleted
             else "ORDER BY i.created_at DESC, i.doc_id DESC"
         )
-        params["limit"] = max(1, min(int(limit), 200))
+        params["limit"] = max(1, min(int(limit), _MAX_FETCH_LIMIT))
         with self._connect() as conn:
             rows = conn.execute(
                 _ITEM_SELECT + " WHERE " + " AND ".join(clauses)
@@ -377,6 +485,52 @@ class GalleryStore:
             ).fetchall()
             tag_map = self._tags_for(conn, [str(row[0]) for row in rows])
         return [_item(row, tag_map.get(str(row[0]), [])) for row in rows]
+
+    def search_items(self, library_id: str, query: str, *, album_id: str | None = None,
+                     unfiled: bool = False, tag: str | None = None,
+                     limit: int = 50, before=None) -> tuple[list[dict], int]:
+        """按相关度排序的搜索页：``(当前页条目, 命中总数)``。
+
+        相关度 = 命中字段优先级（1 标题 / 2 标签 / 3 备注 / 4 画面描述 / 5 文件名），
+        同分按 ``created_at DESC, doc_id DESC``；``before=(rank, ts, doc_id)`` 是上一页
+        末尾的完整排序键，翻页不重不漏。每条结果带 ``match`` 字段（实际命中字段）。
+        """
+        text = str(query or "").strip()
+        if not text:
+            return [], 0
+        clauses, base_params = self._filters(
+            library_id, album_id=album_id, unfiled=unfiled, tag=tag, query=text)
+        base = f"FROM {_ITEM_FROM} WHERE " + " AND ".join(clauses)
+        page_clauses: list[str] = []
+        page_params = dict(base_params)
+        if before is not None:
+            rank, ts, doc_id = before
+            page_clauses.append(
+                "(match_rank > %(rank)s OR (match_rank = %(rank)s "
+                "AND (created_at, doc_id) < (%(bts)s, %(bid)s)))")
+            page_params["rank"] = int(rank)
+            page_params["bts"], page_params["bid"] = ts, doc_id
+        page_where = (" WHERE " + " AND ".join(page_clauses)) if page_clauses else ""
+        page_params["limit"] = max(1, min(int(limit), _MAX_FETCH_LIMIT))
+        sql = (
+            f"WITH matched AS (SELECT {_ITEM_COLUMNS}, {_SEARCH_RANK_SQL} AS match_rank "
+            f"{base}) "
+            f"SELECT * FROM matched{page_where} "
+            "ORDER BY match_rank ASC, created_at DESC, doc_id DESC LIMIT %(limit)s"
+        )
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT count(*) {base}", base_params).fetchone()
+            rows = conn.execute(sql, page_params).fetchall()
+            tag_map = self._tags_for(conn, [str(row[0]) for row in rows])
+        total = int(total_row[0] or 0) if total_row is not None else 0
+        items = []
+        for row in rows:
+            item = _item(row, tag_map.get(str(row[0]), []))
+            rank = int(row[len(_ITEM_KEYS)]) if len(row) > len(_ITEM_KEYS) else 6
+            # rank 1..5 一一对应命中字段；6 仅是不可达的兜底（WHERE 至少命中一项）
+            item["match"] = MATCH_FIELD_BY_RANK.get(rank, "file")
+            items.append(item)
+        return items, total
 
     def _tags_for(self, conn, doc_ids: list[str]) -> dict[str, list[dict]]:
         if not doc_ids:
@@ -415,65 +569,6 @@ class GalleryStore:
                     (fields["title"] or "未命名图片", str(doc_id)),
                 )
 
-    def soft_delete(self, conn, library_id: str, doc_id: str) -> bool:
-        """进「最近删除」：条目打 ``deleted_at``，文档行标 ``status='deleted'``。
-
-        文档状态位是检索可见性的开关（``iter_chunks`` 只取 ``status='ready'``）；
-        向量由调用方在同一事务里摘除。
-        """
-        row = conn.execute(
-            """
-            UPDATE knowledge_gallery_items
-            SET deleted_at = now(), updated_at = now()
-            WHERE library_id = %s AND doc_id = %s AND deleted_at IS NULL
-            RETURNING doc_id
-            """,
-            (str(library_id), str(doc_id)),
-        ).fetchone()
-        if row is None:
-            return False
-        conn.execute(
-            "UPDATE knowledge_documents SET status = 'deleted' WHERE doc_id = %s",
-            (str(doc_id),),
-        )
-        return True
-
-    def restore_item(self, conn, library_id: str, doc_id: str) -> bool:
-        row = conn.execute(
-            """
-            UPDATE knowledge_gallery_items
-            SET deleted_at = NULL, updated_at = now()
-            WHERE library_id = %s AND doc_id = %s AND deleted_at IS NOT NULL
-            RETURNING doc_id
-            """,
-            (str(library_id), str(doc_id)),
-        ).fetchone()
-        if row is None:
-            return False
-        conn.execute(
-            "UPDATE knowledge_documents SET status = 'ready' WHERE doc_id = %s",
-            (str(doc_id),),
-        )
-        return True
-
-    def trash_rows(self, library_id: str) -> list[dict]:
-        """最近删除里的全部条目（含已过期，供惰性清理判定）。"""
-        with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT doc_id, asset_id, deleted_at
-                FROM knowledge_gallery_items
-                WHERE library_id = %s AND deleted_at IS NOT NULL
-                ORDER BY deleted_at DESC
-                """,
-                (str(library_id),),
-            ).fetchall()
-        return [
-            {"doc_id": str(r[0]), "asset_id": str(r[1] or ""),
-             "deleted_at": _iso(r[2])}
-            for r in rows
-        ]
-
     # ------------------------------------------------------------- 统计
 
     def storage(self, library_id: str) -> dict:
@@ -483,21 +578,27 @@ class GalleryStore:
                 SELECT
                     COALESCE((
                         SELECT count(*) FROM knowledge_gallery_items i
+                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
                         WHERE i.library_id = %(lib)s AND i.deleted_at IS NULL
+                          AND d.status <> 'deleted'
                     ), 0),
                     COALESCE((
                         SELECT sum(d.size) FROM knowledge_gallery_items i
                         JOIN knowledge_documents d ON d.doc_id = i.doc_id
                         WHERE i.library_id = %(lib)s AND i.deleted_at IS NULL
+                          AND d.status <> 'deleted'
                     ), 0),
                     COALESCE((
-                        SELECT count(*) FROM knowledge_gallery_items i
-                        WHERE i.library_id = %(lib)s AND i.deleted_at IS NOT NULL
+                        SELECT count(*) FROM knowledge_trash_items t
+                        JOIN knowledge_documents d ON d.doc_id = t.doc_id
+                        WHERE t.library_id = %(lib)s
+                          AND t.item_type IN ('document', 'gallery')
                     ), 0),
                     COALESCE((
-                        SELECT sum(d.size) FROM knowledge_gallery_items i
-                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
-                        WHERE i.library_id = %(lib)s AND i.deleted_at IS NOT NULL
+                        SELECT sum(d.size) FROM knowledge_trash_items t
+                        JOIN knowledge_documents d ON d.doc_id = t.doc_id
+                        WHERE t.library_id = %(lib)s
+                          AND t.item_type IN ('document', 'gallery')
                     ), 0)
                 """,
                 {"lib": str(library_id)},
@@ -506,11 +607,14 @@ class GalleryStore:
                 """
                 SELECT a.album_id, a.name,
                        (SELECT count(*) FROM knowledge_gallery_items i
-                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL),
+                        JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                        WHERE i.album_id = a.album_id AND i.deleted_at IS NULL
+                          AND d.status <> 'deleted'),
                        COALESCE((SELECT sum(d.size) FROM knowledge_gallery_items i
                                  JOIN knowledge_documents d ON d.doc_id = i.doc_id
                                  WHERE i.album_id = a.album_id
-                                   AND i.deleted_at IS NULL), 0)
+                                   AND i.deleted_at IS NULL
+                                   AND d.status <> 'deleted'), 0)
                 FROM knowledge_gallery_albums a
                 WHERE a.library_id = %s
                 ORDER BY a.sort_order, a.name
@@ -523,7 +627,7 @@ class GalleryStore:
                 FROM knowledge_gallery_items i
                 JOIN knowledge_documents d ON d.doc_id = i.doc_id
                 WHERE i.library_id = %s AND i.album_id IS NULL
-                  AND i.deleted_at IS NULL
+                  AND i.deleted_at IS NULL AND d.status <> 'deleted'
                 """,
                 (str(library_id),),
             ).fetchone()
@@ -546,8 +650,12 @@ class GalleryStore:
     def count_live(self, library_id: str) -> int:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT count(*) FROM knowledge_gallery_items "
-                "WHERE library_id = %s AND deleted_at IS NULL",
+                """
+                SELECT count(*) FROM knowledge_gallery_items i
+                JOIN knowledge_documents d ON d.doc_id = i.doc_id
+                WHERE i.library_id = %s AND i.deleted_at IS NULL
+                  AND d.status <> 'deleted'
+                """,
                 (str(library_id),),
             ).fetchone()
         return int(row[0] or 0) if row is not None else 0

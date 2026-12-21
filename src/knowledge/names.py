@@ -5,9 +5,9 @@
 - knowledge_file_{kb_id}       大文件专属 collection（file_search 只检它）
 
 会话临时资料作用域（session: / knowledge_session_*）已随单时间线下线；
-历史行由迁移 020 归为普通 permanent 资料。
+历史行由迁移 021 归为普通 permanent 资料。
 
-MODE_* 三值同样是公开可观测面（POST /files 响应 mode）。
+MODE_* 三值是知识面公开可观测的 mode 取值。
 """
 
 from __future__ import annotations

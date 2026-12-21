@@ -49,10 +49,11 @@ API_DESCRIPTION = """\
 `WWW-Authenticate: Bearer`。
 
 ## 分组
-接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除
-都在 `/knowledge/files*`）。旧 `/files*` 已不在 OpenAPI 中，请求会得到
-410 `endpoint_gone`。状态码约定：语法/类型错误 422，语义/业务规则错误 400，
-业务冲突 409，组件未装配 503。
+接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除进
+最近删除、统一最近删除与整库回收都在 `/knowledge/*`）。旧 `/files*`、旧按库资料
+入口与旧恢复别名已移除，不在 OpenAPI 中，访问按未知路径返回 404 `not_found`。
+状态码约定：语法/类型错误 422，语义/业务规则错误 400，业务冲突 409，组件未装配
+503。
 """
 
 BEARER_SCHEME = "bearerAuth"

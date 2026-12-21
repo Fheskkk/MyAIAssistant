@@ -3,27 +3,31 @@
  * KnowledgeLibrariesCard ——记忆页的「知识库」管理面（A2 唯一资料入口契约）。
  *
  * 覆盖：内置 default / 日记 / 图库 + 用户自建库的列表与详情；类型、说明、
- * AI 访问开关、索引状态；新建、改名/改说明/改类型、硬删除、按库重建。
+ * AI 访问开关、索引状态；新建、改名/改说明/改类型、删除进最近删除、按库重建。
  *
  * 边界（A2 契约）：
  * - 日记库只读：不可改名/改类型/删除，索引由日记页驱动（重建 403）。
- * - 内置库不可删除；删除 = **硬删除**（文档/切片/向量/库行与原件一起清理，
- *   不可恢复，没有恢复入口）。
+ * - 内置库不可删除；删除自建库 = **整库移入最近删除**（库名、说明、类型、AI 授权、
+ *   资料与原件都保留，保留 N 天可在「最近删除」恢复；到期或清空才永久删除并释放空间）。
  * - 删库与重建都是破坏性/耗时操作，界面强制二次确认。
- * - 逐库 embedding 恒「跟随全局」（不做逐库模型选择）。
+ * - 逐库 embedding：每个库可选「跟随全局」（默认空间）或一个已构建的向量空间；
+ *   保存走 PATCH `embedding_space_id`（null = 回继承），失败保留原值并提示；
+ *   换模型后需要按该库重建索引（日记库由下次保存/夜间对账重建）。
  * - 类型变更要求库内为空（服务端 409 library_type_change_requires_rebuild）。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   createLibrary,
   deleteLibrary,
   getLibraryIndex,
+  listEmbeddingSpaces,
   listLibraries,
   rebuildLibraryIndex,
   setLibraryAccess,
   updateLibrary,
 } from '../../api/knowledge'
 import type {
+  EmbeddingSpaceInfo,
   KnowledgeLibrary,
   LibraryIndexStatus,
   LibraryStatus,
@@ -46,6 +50,10 @@ const selectedId = ref('')
 /** 逐库索引实时状态（列表里的 index 是列表快照，这里以 /index 为准）。 */
 const indexState = ref<LibraryIndexStatus | null>(null)
 const detailLoading = ref(false)
+/** 可用向量空间清单（逐库 embedding 下拉；读不到时仍显示当前有效空间）。 */
+const spaces = ref<EmbeddingSpaceInfo[]>([])
+const embeddingSaving = ref(false)
+const embeddingChoice = ref('')
 
 const showCreate = ref(false)
 const createName = ref('')
@@ -66,6 +74,9 @@ const deleting = ref(false)
 const confirmRebuild = ref(false)
 const rebuildMode = ref<'missing' | 'full'>('missing')
 const rebuilding = ref(false)
+const REBUILD_POLL_MS = 600
+let rebuildPollTimer: ReturnType<typeof setTimeout> | null = null
+let disposed = false
 
 const TYPE_OPTIONS: { value: LibraryType; label: string; hint: string }[] = [
   { value: 'text', label: '文本', hint: '放文档、笔记（上传 txt / md / pdf）' },
@@ -98,6 +109,49 @@ const needsEmptyForTypeChange = computed(() => {
   return (index.documents || 0) + (index.chunks || 0) > 0
 })
 
+function spaceLabel(space: EmbeddingSpaceInfo): string {
+  const provider = space.provider ? `${space.provider}/` : ''
+  const model = space.model || space.space_id
+  const dims = typeof space.dimensions === 'number' && space.dimensions > 0
+    ? ` · ${space.dimensions} 维` : ''
+  return `${provider}${model}${dims}`
+}
+
+const defaultSpace = computed<EmbeddingSpaceInfo | null>(() => (
+  spaces.value.find((space) => space.is_default === true) || null))
+const defaultSpaceLabel = computed(() => (
+  defaultSpace.value
+    ? `（默认：${defaultSpace.value.model || defaultSpace.value.space_id}）` : ''))
+const spaceOptions = computed<EmbeddingSpaceInfo[]>(() => {
+  const list = spaces.value.filter((space) => (
+    space.status === 'active' || space.status === 'ready'))
+  const emb = selected.value?.embedding
+  if (emb && !emb.inherited && emb.space_id
+      && !list.some((space) => space.space_id === emb.space_id)) {
+    list.push({
+      space_id: emb.space_id,
+      provider: emb.provider ?? null,
+      model: emb.model ?? null,
+      dimensions: emb.dimensions ?? null,
+      status: emb.status || 'active',
+    })
+  }
+  return list
+})
+const embeddingStateText = computed(() => {
+  const emb = selected.value?.embedding
+  if (!emb) return ''
+  if (emb.inherited) {
+    const model = emb.model || ''
+    const dims = typeof emb.dimensions === 'number' && emb.dimensions > 0
+      ? ` · ${emb.dimensions} 维` : ''
+    return model
+      ? `跟随全局（继承默认空间）：${model}${dims}`
+      : '跟随全局（继承默认空间）'
+  }
+  return `单独指定模型（覆盖默认空间）：${emb.display || emb.model || emb.space_id || ''}`
+})
+
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
     const code = String(error.body?.error || '')
@@ -108,6 +162,12 @@ function describeError(error: unknown): string {
     if (code === 'library_readonly') return '内置日记库只读：内容请在日记页维护'
     if (code === 'confirm_required') return '删库需要显式确认，资料没有被删除，请刷新后重试'
     if (code === 'library_builtin_protected') return '内置库不能删除'
+    if (code === 'library_directory_managed') {
+      return '目录同步的知识库由源目录管理，不能移入最近删除'
+    }
+    if (code === 'library_name_conflict') {
+      return '已有同名知识库，请先给在用的同名库改名后再恢复'
+    }
     if (code === 'library_not_found') return '这个知识库已经不存在（可能已被删除）'
     if (code === 'index_job_running') return '这个库正在重建索引，等它完成后再删除'
     if (code === 'catalog_unavailable') return '知识库目录暂不可用，资料没有被删除，请稍后重试'
@@ -115,6 +175,14 @@ function describeError(error: unknown): string {
       return 'AI 访问授权暂不可用，库本身没问题，稍后可在「AI 开关」上重试'
     }
     if (code === 'unknown_library') return 'AI 授权目录里暂时找不到这个库，稍后可在「AI 开关」上重试'
+    if (code === 'embedding_space_incompatible') {
+      return '目标向量模型不可用或不兼容（需要已构建完成且模型可用的向量空间）'
+    }
+    if (code === 'library_embedding_binding_locked') {
+      return '这个库正在重建索引，等完成后再更换向量模型'
+    }
+    if (code === 'space_in_use') return '这个向量空间仍被知识库使用，不能归档或清理'
+    if (code === 'embedding_unavailable') return '向量空间未就绪，暂时不能更换向量模型'
     return error.message
   }
   return error instanceof Error ? error.message : '操作失败，请稍后重试'
@@ -132,11 +200,30 @@ function formatDate(value: string | null | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
+async function loadSpaces(): Promise<void> {
+  try {
+    const body = await listEmbeddingSpaces()
+    spaces.value = Array.isArray(body?.spaces) ? body.spaces : []
+  } catch {
+    // 空间清单读不到时下拉仍展示当前有效空间，不阻塞库管理。
+  }
+}
+
+function syncEmbeddingChoice(): void {
+  const emb = selected.value?.embedding
+  embeddingChoice.value = emb && !emb.inherited
+    ? String(emb.override || emb.space_id || '')
+    : ''
+}
+
 async function loadLibraries(keepSelection = true): Promise<void> {
   loading.value = true
   const epoch = connectionEpoch.value
   try {
-    const body = await listLibraries({ includeIndex: true })
+    const [body] = await Promise.all([
+      listLibraries({ includeIndex: true }),
+      loadSpaces(),
+    ])
     if (epoch !== connectionEpoch.value) return
     libraries.value = body.libraries || []
     if (!keepSelection || !libraries.value.some((item) => item.library_id === selectedId.value)) {
@@ -144,6 +231,7 @@ async function loadLibraries(keepSelection = true): Promise<void> {
       selectedId.value = first?.library_id || libraries.value[0]?.library_id || ''
     }
     if (selectedId.value) await loadDetail(selectedId.value)
+    syncEmbeddingChoice()
   } catch (error) {
     if (epoch !== connectionEpoch.value) return
     errorText.value = describeError(error)
@@ -175,6 +263,7 @@ async function selectLibrary(libraryId: string): Promise<void> {
   errorText.value = ''
   notice.value = ''
   noticeWarn.value = false
+  syncEmbeddingChoice()
   await loadDetail(libraryId)
 }
 
@@ -269,6 +358,51 @@ async function submitEdit(): Promise<void> {
   }
 }
 
+async function changeEmbedding(event: Event): Promise<void> {
+  const row = selected.value
+  const select = event.target as HTMLSelectElement
+  if (!row) return
+  const emb = row.embedding
+  const previous = emb && !emb.inherited
+    ? String(emb.override || emb.space_id || '')
+    : ''
+  const next = select.value || ''
+  if (next === previous && embeddingChoice.value === previous) return
+  if (embeddingSaving.value) {
+    select.value = embeddingChoice.value
+    return
+  }
+  embeddingSaving.value = true
+  errorText.value = ''
+  try {
+    const updated = await updateLibrary(row.library_id, {
+      embedding_space_id: next === '' ? null : next,
+      expected_revision: row.revision,
+    })
+    embeddingChoice.value = next
+    noticeWarn.value = false
+    if (next === '') {
+      notice.value = `「${updated.name}」已改回跟随全局向量模型`
+    } else {
+      notice.value = `「${updated.name}」已改用 ${updated.embedding?.display || next}`
+    }
+    if (updated.embedding?.requires_rebuild) {
+      notice.value += '；该库还需要重建索引，检索才会用新模型'
+    }
+    await loadLibraries(true)
+  } catch (error) {
+    // 失败保留原值（不假装已切换），把服务端原因提示给用户。
+    embeddingChoice.value = previous
+    select.value = previous
+    errorText.value = describeError(error)
+    if (error instanceof ApiError && error.body?.error === 'library_revision_conflict') {
+      await loadLibraries(true)
+    }
+  } finally {
+    embeddingSaving.value = false
+  }
+}
+
 async function toggleAccess(next: boolean): Promise<void> {
   const row = selected.value
   if (!row) return
@@ -293,17 +427,17 @@ async function submitDelete(): Promise<void> {
   try {
     const result = await deleteLibrary(row.library_id)
     confirmDelete.value = false
-    const removed = numericCount(result.documents_removed)
-    const assets = numericCount(result.assets_removed)
-    // 旧服务端仍是软删除应答（无这两个计数）：只报结果，不拿 0 冒充。
+    const days = numericCount(result.retention_days) ?? 30
+    const docs = numericCount(result.document_count)
+    const until = formatDate(result.expires_at)
     noticeWarn.value = false
-    notice.value = removed !== null && assets !== null
-      ? `已永久删除「${row.name}」：移除 ${removed} 份资料、清理 ${assets} 个原件，`
-        + '空间已释放；不可恢复。'
-      : `已永久删除「${row.name}」；不可恢复。`
+    notice.value = `已将「${row.name}」移入最近删除`
+      + (docs !== null ? `（${docs} 份资料）` : '')
+      + `，保留 ${days} 天${until ? `（到 ${until}）` : ''}，期间可在「最近删除」恢复；`
+      + '到期或清空后才会永久删除并释放空间。'
     selectedId.value = ''
     await loadLibraries(true)
-    // 通知记忆页：刷新资料列表与存储占用（删库后原件已释放）。
+    // 通知记忆页：刷新资料列表、最近删除与存储占用。
     emit('changed')
   } catch (error) {
     errorText.value = describeError(error)
@@ -318,6 +452,40 @@ async function submitDelete(): Promise<void> {
   }
 }
 
+async function refreshAfterRebuild(
+  libraryId: string,
+  jobId: string,
+): Promise<void> {
+  try {
+    const status = await getLibraryIndex(libraryId)
+    // 请求在途时组件已卸载：不再写状态、不再安排下一次轮询
+    if (disposed) return
+    if (selectedId.value === libraryId) indexState.value = status
+    const job = status.job
+    if (job && job.job_id === jobId
+      && (job.state === 'queued' || job.state === 'running')) {
+      // 大库重建可能持续数分钟：持续轮询直到作业结束或页面卸载（onUnmounted
+      // 置位 disposed 并清理定时器，不留下后台轮询）。
+      if (rebuildPollTimer) clearTimeout(rebuildPollTimer)
+      rebuildPollTimer = setTimeout(() => {
+        rebuildPollTimer = null
+        if (disposed) return
+        void refreshAfterRebuild(libraryId, jobId)
+      }, REBUILD_POLL_MS)
+      return
+    }
+  } catch {
+    if (disposed) return
+    // 作业状态读不到时仍刷新库列表，避免界面停在旧的「需要重建」提示上。
+  }
+  // 作业完成（或已读取不到运行中状态）：重新拉库列表/详情与 embedding 选择，
+  // requires_rebuild 提示随服务器最新状态消失。
+  await loadLibraries(true)
+  if (disposed) return
+  syncEmbeddingChoice()
+  emit('changed')
+}
+
 async function submitRebuild(): Promise<void> {
   const row = selected.value
   if (!row) return
@@ -328,9 +496,7 @@ async function submitRebuild(): Promise<void> {
     confirmRebuild.value = false
     noticeWarn.value = false
     notice.value = `已开始重建「${row.name}」（${job.mode === 'full' ? '全量重嵌' : '补缺失向量'}），只影响这个库`
-    await loadDetail(row.library_id)
-    // 重建会改索引状态与资料行：通知记忆页让资料表回到第一页重新加载。
-    emit('changed')
+    await refreshAfterRebuild(row.library_id, job.job_id)
   } catch (error) {
     errorText.value = describeError(error)
   } finally {
@@ -341,6 +507,16 @@ async function submitRebuild(): Promise<void> {
 onMounted(() => {
   void loadLibraries(false)
 })
+
+onUnmounted(() => {
+  disposed = true
+  if (rebuildPollTimer) {
+    clearTimeout(rebuildPollTimer)
+    rebuildPollTimer = null
+  }
+})
+
+defineExpose({ reload: () => loadLibraries(true) })
 </script>
 
 <template>
@@ -350,7 +526,8 @@ onMounted(() => {
         <div class="text-sm font-semibold text-slate-200">知识库</div>
         <div class="text-xs text-slate-500 mt-1">
           内置「默认」「日记」「图库」+ 你自建的库。每个库有独立的类型、AI 访问与索引状态；
-          删除是不可恢复的硬删除（库内资料与原件一起清理、释放空间），重建只影响该库。
+          删除会把整个库移入「最近删除」（保留期内可恢复，到期或清空才永久删除并释放空间），
+          重建只影响该库。
         </div>
       </div>
       <div class="knowledge-upload-actions">
@@ -506,6 +683,35 @@ onMounted(() => {
           </div>
         </div>
 
+        <div class="library-embedding" data-testid="library-embedding">
+          <label class="library-field">
+            <span>向量模型</span>
+            <select
+              class="library-input"
+              data-testid="library-embedding-select"
+              :value="embeddingChoice"
+              :disabled="embeddingSaving"
+              @change="changeEmbedding"
+            >
+              <option value="">跟随全局{{ defaultSpaceLabel }}</option>
+              <option v-for="space in spaceOptions" :key="space.space_id" :value="space.space_id">
+                {{ spaceLabel(space) }}
+              </option>
+            </select>
+          </label>
+          <em class="library-hint" data-testid="library-embedding-state">{{ embeddingStateText }}</em>
+          <em v-if="embeddingSaving" class="library-hint">正在保存…</em>
+          <em
+            v-if="selected.embedding?.requires_rebuild"
+            class="library-hint-warn"
+            data-testid="library-embedding-rebuild-hint"
+          >
+            {{ isReadonly
+              ? '换模型后，日记会在下次保存或夜间对账时按新模型重建。'
+              : '该库还没按当前向量模型重建，请用下方「重建索引」重算（只影响这个库）。' }}
+          </em>
+        </div>
+
         <label class="library-switch">
           <input
             type="checkbox"
@@ -581,11 +787,12 @@ onMounted(() => {
               <button type="button" class="btn-sm library-delete" data-testid="library-delete" @click="confirmDelete = true">
                 删除这个知识库
               </button>
-              <span class="library-hint">删除不可恢复：会删除原件并释放空间。</span>
+              <span class="library-hint">删除后移入最近删除：保留期内可恢复，不会立刻删除原件。</span>
             </template>
             <template v-else>
               <span class="library-confirm">
-                确认删除「{{ selected.name }}」？不可恢复，会删除原件并释放空间。
+                确认删除「{{ selected.name }}」？整个库会移入最近删除，可在保留期内恢复；
+                到期或清空后才会永久删除并释放空间。
               </span>
               <button
                 type="button"
@@ -593,7 +800,7 @@ onMounted(() => {
                 :disabled="deleting"
                 data-testid="library-delete-confirm"
                 @click="submitDelete"
-              >{{ deleting ? '删除中…' : '确认删除' }}</button>
+              >{{ deleting ? '移入中…' : '移入最近删除' }}</button>
               <button type="button" class="btn-sm" @click="confirmDelete = false">取消</button>
             </template>
           </template>
@@ -720,6 +927,11 @@ onMounted(() => {
 .library-hint-warn {
   color: var(--warn);
   font-style: normal;
+}
+.library-embedding {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .library-index {
   border: 1px solid var(--border-soft);

@@ -55,10 +55,10 @@ deliver_background_task / _task_tools 都委托上述模块。event 顺序、幂
 回执锚点与折叠时点在拆分前后逐字一致（characterization 基线守护）。
 
 多渠道渲染注册表：StreamChunk 消费
-端从"终端"扩为注册表——渠道交付面 ChannelSink 持 renderer_registry（渠道名 →
+端按渠道注册表分派——渠道交付面 ChannelSink 持 renderer_registry（渠道名 →
 渲染消费者，装配根注册），chunk 按事件 session 的 channel 字段路由到对应感官（web WS 逐
-delta / terminal 整段 print）；proactive 无会话归属 → 全渠广播。注册表为空 =
-渠道全走缺省 renderer（冻结 5 参形态、既有渲染测试零影响）。流收尾
+delta）；proactive 无会话归属 → 全渠广播。注册表为空或消费者缺席时回退构造注入的
+缺省 renderer（可为 None = 静默丢弃，未启用 web 感官时不崩溃）。流收尾
 后经消费者的 flush(session_id) 缝冲刷渠道缓冲（真实 provider 流尾无终结
 chunk，整段渲染渠道"生成完成后一次发出"的确定性信号）。interactive_action 折成
 用户消息视角走同一条舞。
@@ -89,16 +89,15 @@ registry 升格为带能力校验的 CapabilityRegistry（src/kernel/channel_cap
 注册时读 configs/channel_capabilities.yaml，渠道缺席能力表 → 拒绝注册抛错
 ，表内渠道判绿；注册时点读表读后封存（进程生命周期内冻结）。回执
 口径统一：delivery 全渠道覆盖、message_id 主口径 = 本轮 assistant 事件的
-event_id（事件锚点）——delivery_receipt=kernel 的渠道（terminal/web）由 kernel
-集中回执（_run_turn 流收尾 flush 成功后落账，terminal render 是 sync print 无法
-await append，集中回执是唯一解），self 模式渠道的回执归适配器自写
+event_id（事件锚点）——delivery_receipt=kernel 的渠道（web）由 kernel
+集中回执（_run_turn 流收尾 flush 成功后落账），self 模式渠道的回执归适配器自写
 （平台 id 只有发送方拿得到），锚点取数经公开只读缝 round_assistant_event_id。
 锚点账（ChannelSink.anchors，兼容别名 _round_anchors）：轮起点清位、assistant
 落账（reply/error）置位、proactive 渲染前置位（None = 系统级会话键）——流中断
 轮无锚点事件即无回执（语义自洽）；
 投递失败（flush 抛错，如 web 零连接）不落回执（未送达不是事实）且不阻塞主
-循环；回执只落盘不入信箱（自产事件铁律延伸）；注册表为空的缺省 renderer
-时代（形态）零回执（既有测试零影响）。
+循环；回执只落盘不入信箱（自产事件铁律延伸）；注册表为空或消费者缺席时
+零回执。
 
 启动补跑（recover 4' 扩展）：4'. 悬空提醒——判定在
 task_ring.dangling_reminders（reminder 已过期且其后无 message(proactive)，按
@@ -211,9 +210,9 @@ class Kernel:
     构造依赖（契约序）：storage（需要 append(event) 与 root 属性——
     写走事件存储这个唯一写入口，恢复扫描的读入口 = storage.root + reader）、
     queue（信箱）、llm（LLMClient 协议鸭子面）、context_builder（组装）、
-    renderer（感官交付面 render(chunk)； 另有 renderer_registry 属性 =
-    渠道 → 消费者注册表，缺席渠道回退 renderer）； 追加 tools（工具执行边界
-    ToolExecutor——缺省自建，main 显式注入）； 追加 guard
+    renderer（感官交付面 render(chunk)，缺省 None = 消费者缺席时静默丢弃；
+    另有 renderer_registry 属性 = 渠道 → 消费者注册表，缺席渠道回退 renderer）；
+    追加 tools（工具执行边界 ToolExecutor——缺省自建，main 显式注入）； 追加 guard
     （轮内注入检测器，鸭子面 scan(text) -> "pass" | "flag"——缺省 None =
     降级放行，护栏不破对话主路）与 confirm_flow（高危动作确认流，ConfirmFlow
     协议鸭子面——缺省 None = interactive_action 照旧折用户消息走对话环）；
@@ -223,7 +222,7 @@ class Kernel:
     None = 零压缩行为）。
     """
 
-    def __init__(self, storage, queue: asyncio.Queue, llm, context_builder, renderer,
+    def __init__(self, storage, queue: asyncio.Queue, llm, context_builder, renderer=None,
                  tools=None,
                  guard=None, confirm_flow=None, intention_view=None,
                  task_llm=None, compressor=None, vision_reject_hook=None,
@@ -249,10 +248,10 @@ class Kernel:
         self._builder = context_builder
         self._renderer = renderer
         # 渠道交付面（A5 拆层）：渲染注册表 + 本轮锚点账 + 集中回执的唯一载体。
-        # 注册表键 = 渠道名（message.channel 字面，如 web/terminal），值 =
-        # 感官渲染消费者（render(chunk) 鸭子面；可选 flush(session_id) 冲刷缝）。
-        # 注册权在装配根（main）；注册表为空 = 渠道全走缺省 renderer（冻结 5 参
-        # 形态零影响，且集中回执零触发）。
+        # 注册表键 = 渠道名（message.channel 字面，如 web；历史事件可能带旧渠道名
+        # terminal，读取与重放照常兼容），值 = 感官渲染消费者（render(chunk)
+        # 鸭子面；可选 flush(session_id) 冲刷缝）。注册权在装配根（main）；
+        # 消费者缺席 = 回退缺省 renderer（None = 静默丢弃，集中回执零触发）。
         self._sink = channel_sink.ChannelSink(storage, renderer)
         # 本轮 assistant 事件锚点账（事件锚点主口径）：与 ChannelSink 共享同一
         # dict（kernel 与主动出口同写同读；公开缝 round_assistant_event_id）。
@@ -287,12 +286,11 @@ class Kernel:
         # （检测模型 LLM 消耗不进 pytest gate）。
         self._guard = guard
         # 高危动作确认流（接口契约）：propose →
-        # 确认（interactive_action 按钮 value 携 proposal_id / 终端 y/n）→ 配对
+        # 确认（interactive_action 按钮 value 携 proposal_id，兼容 y/n 文本输入）→ 配对
         # 落账。注入面与生效面分账：
         # - _injected_confirm_flow（confirm_flow property 的 backing）= 装配注入
         #   面——None = 确认流缺席（语义冻结：interactive_action 照旧走
-        #   对话环；web promote 路由据此走自装/降级，装配缝探测以
-        #   kernel.confirm_flow 判空为自建注入的前置）；
+        #   对话环，装配缝探测以 kernel.confirm_flow 判空为自建注入的前置）；
         # - _confirm_flow = 生效流——注入流或自建缺省流（dangerous_op 执行器
         #   = 本实例闭包 `_execute_intention_proposal`：确认后经 self._storage
         #   写边界落账；经 builtin.bind(confirm_flow=…) 注入工具运行时面供
@@ -416,8 +414,8 @@ class Kernel:
     @property
     def confirm_flow(self):
         """高危动作确认流注入面（装配缝）：None = 确认流缺席——
-        语义冻结面（interactive_action 照旧走对话环；web promote 路由据此
-        自装/降级，装配缝探测以本属性判空为自建注入的前置）。
+        语义冻结面（interactive_action 照旧走对话环，装配缝探测以本属性判空
+        为自建注入的前置）。
         生效流（dangerous_op 执行器所在，注入缺席时自建缺省流）另存
         `_confirm_flow`——kernel 内部探缝与工具运行时面绑定均用生效流。"""
         return self._injected_confirm_flow
@@ -696,7 +694,7 @@ class Kernel:
                 except Exception as exc:  # noqa: BLE001 — 回流源失败不拦对话
                     logger.warning("主动消息回流准备失败（本轮不注入）：{!r}", exc)
             try:
-                channel = str(event.payload.get("channel") or "terminal")
+                channel = str(event.payload.get("channel") or "web")
                 consumer = self.renderer_registry.get(channel)
                 async for chunk in self.handle_message(event):
                     self._sink.annotate(chunk, channel, event.session_id)
@@ -739,7 +737,7 @@ class Kernel:
                 f"[卡片按钮交互] action_id={event.payload.get('action_id')} "
                 f"payload={detail}"
             ),
-            channel=str(event.payload.get("channel") or "terminal"),
+            channel=str(event.payload.get("channel") or "web"),
             action_ref=str(event.payload.get("action_id") or ""),
         )
 

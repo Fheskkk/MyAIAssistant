@@ -14,8 +14,8 @@
  * 任一来源失败或字段缺席 = 对应数字卡显示「状态不可用」，并给出可重试的说明；
  * 只有一部分失败时其余部分照常显示（部分失败态）。
  *
- * 保留入口：图库、日记（路由链到既有页面，不在这里重做一套）、知识库管理卡、
- * 知识库 AI 访问授权卡。
+ * 保留入口：图库、日记（路由链到既有页面，不在这里重做一套）、最近删除（回收站）、
+ * 知识库管理卡、知识库 AI 访问授权卡。
  */
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -24,6 +24,7 @@ import { listKnowledgeFiles } from '../api/knowledge'
 import KnowledgeFilesTable from './settings/KnowledgeFilesTable.vue'
 import KnowledgeLibrariesCard from './settings/KnowledgeLibrariesCard.vue'
 import KnowledgeLibraryAccessCard from './settings/KnowledgeLibraryAccessCard.vue'
+import KnowledgeTrashCard from './settings/KnowledgeTrashCard.vue'
 
 type SourceState = 'loading' | 'ready' | 'unavailable'
 
@@ -81,6 +82,11 @@ const refreshing = ref(false)
 const loadedOnce = ref(false)
 /** 资料表句柄：重建索引后让它回到第一页重新加载。 */
 const filesTable = ref<{ reload: () => Promise<void> } | null>(null)
+/** 最近删除卡片句柄：资料/库删除或恢复后让它刷新。 */
+const trashCard = ref<{ reload: () => Promise<void> } | null>(null)
+/** 知识库管理卡与 AI 访问授权卡句柄：从最近删除恢复整库后同步刷新。 */
+const librariesCard = ref<{ reload: () => Promise<void> } | null>(null)
+const accessCard = ref<{ reload: () => Promise<void> } | null>(null)
 
 function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -161,9 +167,34 @@ async function refresh(): Promise<void> {
 
 const initialLoading = computed(() => refreshing.value && !loadedOnce.value)
 
-/** 知识库卡片重建索引后：资料表回到第一页，数字卡一起刷新。 */
+/** 知识库卡片重建索引/删库后：资料表回到第一页、最近删除、授权卡与数字卡一起刷新。 */
 function onLibrariesChanged(): void {
   void filesTable.value?.reload()
+  void trashCard.value?.reload()
+  void accessCard.value?.reload()
+  void refresh()
+}
+
+/** 资料表删除/上传后：数字卡与最近删除一起刷新。 */
+function onFilesChanged(): void {
+  void trashCard.value?.reload()
+  void refresh()
+}
+
+/** 最近删除恢复/清空后：资料表、知识库管理卡、AI 授权卡与数字卡全部刷新。 */
+function onTrashChanged(): void {
+  void filesTable.value?.reload()
+  void librariesCard.value?.reload()
+  void accessCard.value?.reload()
+  void refresh()
+}
+
+/** 手动刷新：数字卡、资料表、最近删除、知识库管理与授权卡全部重新读取。 */
+function refreshAll(): void {
+  void filesTable.value?.reload()
+  void trashCard.value?.reload()
+  void librariesCard.value?.reload()
+  void accessCard.value?.reload()
   void refresh()
 }
 
@@ -268,7 +299,7 @@ onMounted(() => {
         class="btn-sm"
         data-testid="memory-refresh"
         :disabled="refreshing"
-        @click="refresh"
+        @click="refreshAll"
       >
         {{ refreshing ? '刷新中…' : '刷新' }}
       </button>
@@ -397,12 +428,18 @@ onMounted(() => {
         ref="filesTable"
         :libraries="tableLibraries"
         :libraries-ready="sources.libraries === 'ready'"
-        @changed="refresh"
+        @changed="onFilesChanged"
       />
 
-      <KnowledgeLibrariesCard @changed="onLibrariesChanged" />
+      <KnowledgeLibrariesCard ref="librariesCard" @changed="onLibrariesChanged" />
 
-      <KnowledgeLibraryAccessCard />
+      <KnowledgeTrashCard
+        ref="trashCard"
+        :libraries="libraries"
+        @changed="onTrashChanged"
+      />
+
+      <KnowledgeLibraryAccessCard ref="accessCard" />
     </div>
   </div>
 </template>

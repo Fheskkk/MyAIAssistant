@@ -15,6 +15,8 @@
     state/          提炼位点（增量）——位点随备份一起恢复，恢复后无需重新提炼
     diary/          日记正文（AI 可读来源）
     diary_versions/ 日记证据快照（原文库续读依据）
+    notes/          AI 文档区（AI 的笔记，用户只读）
+    notes_trash/    AI 笔记回收站（删除记录与覆盖前快照，保留 30 天）
 
 `--joint`（恢复用，不是每日镜像）：额外导出 PostgreSQL 逻辑 CSV、完整本地资产目录、
 `avatars/`、`server_identity.json` 与非密钥配置，写入独立 `--out`
@@ -22,8 +24,8 @@
 `deploy/backup-restore.md`。
 
 不进备份：logs/、数据根下不在源清单里的内容（形象 avatars/、品牌 brand/、
-记账库 accounting.db 只进 --joint 联合备份）、.env 与一切密钥文件
-（configs/.env 也不备——排除面按文件名，密钥永不落备份集）。
+记账库 accounting.db 只进 --joint 联合备份；AI 笔记临时区 notes_tmp/）、.env 与
+一切密钥文件（configs/.env 也不备——排除面按文件名，密钥永不落备份集）。
 
 目标（YAML 配置文件 backup: 段）：
     backup:
@@ -72,9 +74,15 @@ LOCAL_CONFIG_PATH = REPO_ROOT / "configs" / "backup.local.yaml"
 CONFIG_ENV_VARS = ("ASSISTANT_BACKUP_YAML",)
 
 # 备份集源清单：数据根下的目录源；数据根下没有 configs/ 时回退仓库 configs/。
-# notes = AI 文档区（AI 的笔记，用户只读）；回收站 notes_trash/ 是临时可恢复窗口，
-# 不进日常镜像（与联合备份同口径）。
-DIR_SOURCES = ("assets", "soul", "soul_versions", "state", "diary", "diary_versions", "notes")
+# notes = AI 文档区（AI 的笔记，用户只读）；notes_trash = 笔记回收站（删除记录与
+# 覆盖前快照，与联合备份同口径）；notes_tmp 临时区不备份。
+# knowledge_trash = 知识资料/图库照片/自建库「最近删除」的原件目录：删除时原件已
+# 从 assets 挪出，若不备份它，恢复后数据库里还有待恢复记录但原件缺失（与联合备份
+# 的 _DATA_DIRS 同口径）。
+DIR_SOURCES = (
+    "assets", "soul", "soul_versions", "state", "diary", "diary_versions",
+    "notes", "notes_trash", "knowledge_trash",
+)
 FALLBACK_DIR_SOURCES = {"configs": REPO_ROOT / "configs"}
 
 # 排除面：密钥文件（.env 及 .env.* 前缀、secrets.local.yaml 及其锁/临时文件）。
@@ -197,27 +205,37 @@ def rsync_available() -> bool:
 
 def mirror_tree(src: Path, dst: Path) -> None:
     """纯 Python 精确镜像（rsync 缺席的等价物，--delete 行为语义同构）：
-    新增/更新复制、源侧删除同步删除、目标遗留物清除、排除面同一谓词。"""
+    新增/更新复制、源侧删除同步删除、目标遗留物清除、排除面同一谓词。
+    源里的符号链接一律跳过（不跟随、不复制），目标侧同名遗留物按键不存在清除。"""
     dst.mkdir(parents=True, exist_ok=True)
-    src_names = {p.name for p in src.iterdir()}
-    for entry in dst.iterdir():  # 目标清理：遗留物与历史排除物（.env 等）一并清除
-        if entry.name in src_names and not is_excluded((entry.name,)):
+    src_entries = []
+    for entry in src.iterdir():
+        if entry.is_symlink() or is_excluded((entry.name,)):
+            continue  # 符号链接与密钥排除物不进备份，也不跟随
+        if not entry.is_dir() and not entry.is_file():
+            continue  # FIFO/设备等特殊文件同样跳过
+        src_entries.append(entry)
+    src_names = {entry.name for entry in src_entries}
+    for entry in dst.iterdir():  # 目标清理：遗留物、排除物与源侧链接的同名物一并清除
+        if entry.name in src_names:
             continue
-        if entry.is_dir() and not entry.is_symlink():
+        if entry.is_symlink():
+            entry.unlink()  # 只删链接本身，不跟随
+        elif entry.is_dir():
             shutil.rmtree(entry)
         else:
             entry.unlink()
-    for entry in src.iterdir():
-        if is_excluded((entry.name,)):
-            continue
+    for entry in src_entries:
         target = dst / entry.name
+        if target.is_symlink():
+            target.unlink()  # 目标侧同名符号链接先移除，避免经链接写到外部目录
         if entry.is_dir():
             mirror_tree(entry, target)
             continue
         if not entry.is_file():
-            continue  # 符号链接等特殊条目不进备份（个人场景无此形态）
+            continue  # 特殊文件（FIFO/设备等）不进备份
         need = True
-        if target.is_file():
+        if target.is_file() and not target.is_symlink():
             t_stat, s_stat = target.stat(), entry.stat()
             need = (t_stat.st_size != s_stat.st_size
                     or t_stat.st_mtime_ns != s_stat.st_mtime_ns)

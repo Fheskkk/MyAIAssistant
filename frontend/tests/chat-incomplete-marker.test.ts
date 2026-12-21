@@ -1135,3 +1135,68 @@ describe('ChatView 上传、他端回合与锚点刷新', () => {
     expect(floater?.textContent ?? '').toContain('回到最新')
   })
 })
+
+describe('ChatView 普通上滑翻页不是锚点旧页', () => {
+  it('普通上滑后实时 delta 与语音/图片上传正常显示，浮钮仍是回到底部', async () => {
+    const newest = [
+      { event_id: 'evt_new2', ts: '2026-01-02T10:02:00+08:00', role: 'assistant', content: '最新回答', session_id: 'timeline' },
+      { event_id: 'evt_new1', ts: '2026-01-02T10:01:00+08:00', role: 'user', content: '最新提问', session_id: 'timeline' },
+    ]
+    const older = [
+      { event_id: 'evt_old2', ts: '2026-01-02T10:00:00+08:00', role: 'assistant', content: '较早回答', session_id: 'timeline' },
+      { event_id: 'evt_old1', ts: '2026-01-02T09:59:00+08:00', role: 'user', content: '较早提问', session_id: 'timeline' },
+    ]
+    mocks.apiRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
+      if (path.startsWith('history/voice')) return { messages: {} }
+      if (path.startsWith('history?limit=0')) return { messages: [], has_more: false, total: 4 }
+      if (path.includes('before=')) {
+        return { messages: older, has_more: false, next_before: null, total: 4, has_newer: true }
+      }
+      if (path.startsWith('history?limit=200')) {
+        return { messages: [], has_more: false, next_before: null, total: 4, has_newer: false }
+      }
+      if (path.startsWith('history?limit=50')) {
+        return { messages: newest, has_more: true, next_before: 'cursor-old', total: 4, has_newer: false }
+      }
+      if (method === 'POST' && path === 'chat') return { turn_ref: 'turn_1' }
+      if (path === 'knowledge/libraries') return { libraries: [] }
+      return {}
+    })
+    const host = mount()
+    await settle()
+    expect(host.textContent).toContain('最新回答')
+
+    const scroller = host.querySelector('.chat-messages') as HTMLElement
+    scroller.scrollTop = 0
+    scroller.dispatchEvent(new Event('scroll'))
+    await settle()
+    await settle()
+    expect(host.textContent).toContain('较早回答')
+
+    // 暂停跟随（非锚点态）：浮钮文案必须是回到底部而不是回到最新
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    scroller.scrollTop = 100
+    scroller.dispatchEvent(new Event('scroll'))
+    await flush()
+    const floater = host.querySelector('.scroll-bottom-btn')
+    expect(floater?.textContent ?? '').toContain('回到底部')
+    expect(floater?.textContent ?? '').not.toContain('回到最新')
+
+    // 他端实时 delta 正常上屏，不被当成锚点旧页吞掉
+    streamHandlers.current?.onDelta?.('实时回答')
+    await flush()
+    expect(host.textContent).toContain('实时回答')
+    const floaterAfterDelta = host.querySelector('.scroll-bottom-btn')
+    expect(floaterAfterDelta?.textContent ?? '').toContain('回到底部')
+
+    // 本端语音/图片上传正常显示（不落进旧页断档，也不被吞掉）
+    await uploadCallbacks.voice?.onTranscribed?.('语音提问', 'evt_voice')
+    await flush()
+    expect(host.textContent).toContain('语音提问')
+    await uploadCallbacks.image?.onAccepted?.('图片描述', 'ast_img', 'evt_img')
+    await flush()
+    expect(host.textContent).toContain('图片描述')
+    expect(host.querySelectorAll('[data-testid="chat-message"].msg-user').length).toBeGreaterThanOrEqual(4)
+  })
+})

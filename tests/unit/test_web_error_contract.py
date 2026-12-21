@@ -171,11 +171,6 @@ def test_knowledge_and_upload_errors_use_stable_codes(tmp_path):
             "/knowledge/files",
             files={"file": ("clip.mp4", b"\x00" * 16, "video/mp4")}),
         415, "unsupported_media")
-    _assert_error(
-        client.post(
-            "/files",
-            files={"file": ("clip.mp4", b"\x00" * 16, "video/mp4")}),
-        410, "endpoint_gone")
 
 
 def test_upload_size_limit_is_413(tmp_path):

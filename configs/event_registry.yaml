@@ -60,7 +60,7 @@ events:
       # incomplete：assistant 回复被停止或流中断、但已展示
       # 非空文本时按「未完成回复」落账，值恒为 true（缺省 = 完整）。
       optional: [model, assets, asset_kind, message_id, proactive, intention_ref, review, late, late_note, action_ref, decision_ref, task_ref, task_state, system_notice, execution_failed, incomplete]
-    # 复合写者：adapters=对话感官摄取（web/terminal 用户入站）；
+    # 复合写者：adapters=对话感官摄取（web 用户入站）；
     # kernel=assistant 回复/错误兜底/proactive（含主动链路认知 ask）；
     # soul=夜间提炼环内认知 ask（in-memory 视图不落 T0，调用点属实
     # 故按机械口径登记）。
@@ -73,7 +73,7 @@ events:
       required: [name, args, result_summary]
       optional: [channel, message_id]
     producer: adapters   # 唯一写者：web 斜杠指令入口（POST /chat 的 /ingest-status 等，
-                         # 只落命令结果事实、不走主循环；terminal 无命令面）
+                         # 只落命令结果事实、不走主循环）
     side_effects: [none]  # 命令面直接执行旁路（不走主循环），不入投影、无派生写
     idempotency_key: content_hash
 
@@ -337,4 +337,58 @@ events:
       optional: [title, instruction, progress, result_ref, result, delivery_state, idempotency_key, error]
     producer: kernel # 唯一写者：kernel/background_tasks.BackgroundTaskService
     side_effects: [task_projection, delivery_render] # PG 读模型更新；终态经主对话统一交付
+    idempotency_key: content_hash
+
+  # 知识库/图库生命周期事件族六行（只追加行；不改任何既有行/列）。
+  # 写者 = knowledge（LibraryService / TrashService / GalleryService /
+  # PGKnowledgeStore / DiaryIndexer 经 knowledge.lifecycle_events.LifecycleEvents
+  # 落账；统一回收站路径以 TrashService 为准，装配层包装器不重复发）。
+  # payload 只含库/文档标识与安全元数据（不含密钥、正文或绝对路径）；事件写入
+  # 失败只记日志，不反转已提交的业务操作。
+  knowledge_library_created:
+    payload:
+      required: [library_id, name, type]   # type ∈ {text,image,mixed}
+      optional: [builtin, description, embedding_space_id, restored]   # builtin ∈ {default,diary,gallery} 或 null；restored=true 表示从最近删除恢复整库
+    producer: knowledge # 唯一写者：LibraryService.create_library / TrashService.restore_library（提交成功后）
+    side_effects: [none] # 审计事实；库表是权威，事件不参与派生写
+    idempotency_key: content_hash
+
+  knowledge_library_updated:
+    payload:
+      required: [library_id, changed_keys]   # changed_keys 本次实际变更键（name/description/type/ai_access/embedding_space_id 等）
+      optional: [before, after]   # 变更键的前后值映射（安全字段）
+    producer: knowledge # 唯一写者：LibraryService.update_library（含 AI 访问/embedding 绑定变更）
+    side_effects: [none]
+    idempotency_key: content_hash
+
+  knowledge_library_deleted:
+    payload:
+      required: [library_id, mode]   # mode ∈ {trash,hard}：trash=整体移入最近删除（可恢复）；hard=清空/到期永久清除（终态）
+      optional: [documents_removed]   # 本次涉及的文档数（trash 为被移出的在用文档数；hard 为永久清除文档数）
+    producer: knowledge # 唯一写者：TrashService.trash_library / TrashService.purge_trash（提交后；逐文档事实另发 knowledge_document_removed）
+    side_effects: [none]
+    idempotency_key: content_hash
+
+  knowledge_document_added:
+    payload:
+      required: [library_id, doc_id, sha256, modality, source]   # modality ∈ {text,image}；source ∈ upload/gallery/diary/...
+      optional: [filename, chunk_count, asset_id, restored]   # restored=true：从最近删除恢复的资料或图库条目（含整库恢复）
+    producer: knowledge # 唯一写者：PGKnowledgeStore.ingest / GalleryService / DiaryIndexer / TrashService.restore_document / TrashService.restore_library（新文档或恢复提交后）
+    side_effects: [none]
+    idempotency_key: content_hash
+
+  knowledge_document_removed:
+    payload:
+      required: [library_id, doc_id, reason]   # reason ∈ document_trashed/gallery_trashed/library_trashed/trash_purged/document_deleted/gallery_purged/library_deleted/content_empty
+      optional: [asset_disposition]   # trashed=原件进入最近删除（或共享原件保留副本）；purged=永久清理；kept=仍被引用保留；none=无原件；failed=清理失败
+    producer: knowledge # 唯一写者：TrashService（移入/清空/到期与整库回收/清除）/ PGKnowledgeStore.delete / DiaryIndexer
+    side_effects: [none]
+    idempotency_key: content_hash
+
+  knowledge_index_rebuilt:
+    payload:
+      required: [library_id, space_id, mode]   # mode ∈ {missing,full}；space_id 是本次有效空间
+      optional: [chunks, vectors]   # 重建完成后的本库切片数与目标空间向量数
+    producer: knowledge # 唯一写者：LibraryService.run_job（逐库重建作业成功后）
+    side_effects: [none]
     idempotency_key: content_hash

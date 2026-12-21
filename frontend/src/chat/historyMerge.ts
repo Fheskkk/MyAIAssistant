@@ -148,7 +148,8 @@ function firstReplyAfter(
   return first
 }
 
-/** 快照里位于 anchorIndex 之后的第一条尚未认领 assistant 回复（跳过主动消息/已知消息）。 */
+/** 快照里紧接在 anchorIndex 之后、尚未跨过下一条用户消息的未认领 assistant 回复。
+ *  遇到下一条 user 即停止（不跨用户去认领更早回合/旧回复）；主动消息与已知消息跳过。 */
 function firstUnclaimedAssistantAfter(
   messages: ServerHistoryMessage[],
   anchorIndex: number,
@@ -157,12 +158,19 @@ function firstUnclaimedAssistantAfter(
 ): ServerHistoryMessage | null {
   for (let cursor = anchorIndex + 1; cursor < messages.length; cursor += 1) {
     const message = messages[cursor]
+    if (message.role === 'user') break
     if (message.role !== 'assistant' || message.proactive === true) continue
     if (message.event_id && knownEventIds.has(message.event_id)) continue
     if (claimed.has(message)) continue
     return message
   }
   return null
+}
+
+/** 占位气泡之前最近一条本地用户消息是否带配对键（event_id/client_message_id）。 */
+function precedingUserHasKey<T extends MergeEntryShape>(working: T[], index: number): boolean {
+  const user = nearestPrecedingUser(working, index)
+  return user !== null && pairingKeyOf(user) !== null
 }
 
 /** 本地占位气泡前方最近的用户条目（跨过已落账历史 assistant；遇到本地 assistant 即停）。 */
@@ -229,16 +237,20 @@ function expectedReplies<T extends MergeEntryShape>(
         (message) => message.role === 'user' && isSameMessage(key, message),
       )
       if (userIndex >= 0) {
-        claim(item, firstReplyAfter(messages, userIndex, knownEventIds, claimed))
-        return
+        const reply = firstReplyAfter(messages, userIndex, knownEventIds, claimed)
+        if (reply !== null) {
+          claim(item, reply)
+          return
+        }
+        // 该用户之后先出现他端新用户（firstReplyAfter 遇 user 停止）返回 null：
+        // 已完成回复（localReply）不能就此认领 null，继续走快照位置兜底；
+        // 只有待对账气泡才保留「这一轮没有回复」的 null 结论。
+        if (!(item.localReply === true && item.awaitingReconcile === undefined)) {
+          claim(item, null)
+          return
+        }
       }
-      // 已完成本地回复的带键用户不在快照里（快照只剩别的无关消息）：不按时间戳
-      // 顶替；待对账气泡保留旧的未知配对回退语义。
-      if (item.localReply === true && item.awaitingReconcile === undefined) {
-        expected.set(item, null)
-        return
-      }
-      // 带键用户不在快照里：继续尝试按内容/位置配对，最后回退时间戳规则
+      // 带键用户不在快照里或无直接回复：继续尝试按内容/位置配对，最后回退时间戳规则
     }
     const barrier = hasLocalAssistantBarrier(working, index)
     // 最近的已落账本地条目作为快照位置锚点（跨过本地才有的占位条目；
@@ -269,12 +281,43 @@ function expectedReplies<T extends MergeEntryShape>(
         }
       }
       if (userIndex >= 0) {
-        claim(item, firstReplyAfter(messages, userIndex, knownEventIds, claimed))
-        return
+        const reply = firstReplyAfter(messages, userIndex, knownEventIds, claimed)
+        if (reply !== null) {
+          claim(item, reply)
+          return
+        }
+        if (!(item.localReply === true && item.awaitingReconcile === undefined)) {
+          claim(item, null)
+          return
+        }
       }
     }
     if (anchorIndex >= 0) {
-      claim(item, firstUnclaimedAssistantAfter(messages, anchorIndex, knownEventIds, claimed))
+      // 锚点之后不能跨过下一条用户消息认领旧回复；先看紧邻的 assistant，
+      // 没有则取锚点之后最后一条未认领用户消息的回复（他端新回合）。
+      const direct = firstUnclaimedAssistantAfter(
+        messages, anchorIndex, knownEventIds, claimed)
+      if (direct !== null) {
+        claim(item, direct)
+        return
+      }
+      let lastUserAfterAnchor = -1
+      for (let cursor = messages.length - 1; cursor > anchorIndex; cursor -= 1) {
+        const message = messages[cursor]
+        if (message.role !== 'user') continue
+        if (message.event_id && knownEventIds.has(message.event_id)) continue
+        lastUserAfterAnchor = cursor
+        break
+      }
+      if (lastUserAfterAnchor >= 0) {
+        const reply = firstReplyAfter(
+          messages, lastUserAfterAnchor, knownEventIds, claimed)
+        if (reply !== null) {
+          claim(item, reply)
+          return
+        }
+      }
+      if (item.awaitingReconcile !== undefined) expected.set(item, null)
       return
     }
     // 无任何本地锚点（如全新窗口只看到他端流式）：认领快照最后一条用户消息的回复
@@ -287,8 +330,15 @@ function expectedReplies<T extends MergeEntryShape>(
         }
       }
       if (lastUserIndex >= 0) {
-        claim(item, firstReplyAfter(messages, lastUserIndex, knownEventIds, claimed))
-        return
+        const reply = firstReplyAfter(messages, lastUserIndex, knownEventIds, claimed)
+        if (reply !== null) {
+          claim(item, reply)
+          return
+        }
+        if (!(item.localReply === true && item.awaitingReconcile === undefined)) {
+          claim(item, null)
+          return
+        }
       }
     }
     // 快照里连用户消息都没有：不写入 expected，交给时间戳规则兜底
@@ -318,6 +368,10 @@ function reconcileTargetIndex<T extends MergeEntryShape>(
   for (let index = working.length - 1; index >= 0; index -= 1) {
     const item = working[index]
     if (!isReconcileTarget(item) || expected.has(item)) continue
+    // 已完成本地回复前面有带键用户、但该用户不在本快照里时，快照里的无关 assistant
+    // 消息不能按时间戳顶替它（正常完成路径的既有回归）。
+    if (item.localReply === true && item.awaitingReconcile === undefined
+        && precedingUserHasKey(working, index)) continue
     const itemTs = tsValue(item.timestamp)
     if (!Number.isNaN(itemTs) && itemTs <= entryTs) return index
   }

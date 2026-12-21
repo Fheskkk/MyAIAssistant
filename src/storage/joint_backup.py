@@ -12,15 +12,17 @@
     accounting/accounting.db      记账账本快照
     identity/server_identity.json 服务端持久身份
     configs/...                   非密钥配置（.env / *.local.yaml / 缓存不入包）
-    data_dirs/...                 数据根下的 soul、state、soul_versions、diary_versions
+    data_dirs/...                 数据根下的 soul、state、soul_versions、diary_versions、
+                                  notes、notes_trash、knowledge_trash
 
 恢复顺序：校验包完整性 → 本地资产与文件 → PostgreSQL（migrations + COPY）→
 avatars/身份/配置 → 对账（事件链、投影、被引用资产、RAG golden query、向量空间、任务读模型、
 当前形象）。只有全部通过才写 `restore-complete.json`；任何失败不写成功标记，并保留失败检查项
 供人工处理。备份/恢复只使用显式 DSN 与目标数据根，合成测试不读取真实用户数据。
 
-灵魂历史正文 soul_versions/ 与日记证据快照 diary_versions/ 随 data_dirs/ 一并备份；
-这些可选目录缺席时保留目标现状，其余当前表与列清单缺失则明确拒绝。
+灵魂历史正文 soul_versions/、日记证据快照 diary_versions/ 与 AI 笔记回收站
+notes_trash/ 随 data_dirs/ 一并备份；这些可选目录缺席时保留目标现状，其余当前表与
+列清单缺失则明确拒绝。AI 笔记临时区 notes_tmp/ 不备份。
 """
 
 from __future__ import annotations
@@ -72,6 +74,10 @@ _TABLES = (
     "knowledge_gallery_tags",
     "knowledge_gallery_items",
     "knowledge_gallery_item_tags",
+    # 统一「最近删除」回收站（migrations/018）：条目与原件清单；必须随库备份/恢复，
+    # 才知道哪些 resource 在回收目录里、到期何时，以及恢复/清空怎么做。
+    "knowledge_trash_items",
+    "knowledge_trash_files",
     "vector_space_jobs",
     # 构建暂停状态（migrations/016）：纯运行状态，但必须随库一起备份/恢复，
     # 否则恢复到新机后「已暂停」会丢失、后台又去打上游。
@@ -88,9 +94,15 @@ _TABLES = (
 )
 
 # 随联合备份整棵复制/恢复的数据根子目录，包内路径为 data_dirs/<名字>：灵魂当前正文、各域状态
-# JSON、灵魂历史正文 soul_versions/、日记证据快照 diary_versions/（后两者是数据根下的独立目录，
-# 不嵌套在 soul/ 或 state/ 下）。数据根里没有的目录不进包；包里没有的目录恢复时保留目标现状。
-_DATA_DIRS = ("soul", "state", "soul_versions", "diary_versions", "notes")
+# JSON、灵魂历史正文 soul_versions/、日记证据快照 diary_versions/、AI 笔记正文 notes/ 与
+# 笔记回收站 notes_trash/；knowledge_trash/ 是知识「最近删除」的原件目录——删除时
+# 原件已从 assets 挪进去，不备份它会导致恢复后数据库有待恢复记录但文件缺失。
+# （都是数据根下的独立目录，不嵌套在 soul/ 或 state/ 下；notes_tmp/ 临时区不备份。）
+# 数据根里没有的目录不进包；包里没有的目录恢复时保留目标现状。
+_DATA_DIRS = (
+    "soul", "state", "soul_versions", "diary_versions", "notes", "notes_trash",
+    "knowledge_trash",
+)
 _DATA_DIRS_PREFIX = "data_dirs"
 _DIARY_DIR = "diary"
 _CONFIG_SUFFIXES = {".yaml", ".yml", ".json", ".md", ".txt"}
@@ -442,6 +454,11 @@ def restore_postgres(dsn: str, schema: str, backup_root: Path, manifest: dict) -
             )
             """
         )
+    # 旧备份没有 vector_spaces.is_default（恢复后全为 false）：恢复完成即自愈补回
+    # 默认空间标记（幂等；启动时 EmbeddingSpaceService 还会再兜底一次）。
+    from src.storage.pg_vector_store import ensure_default_knowledge_space
+
+    ensure_default_knowledge_space(dsn, schema=schema)
 
 
 # ------------------------------------------------------------------ 基线/对账
@@ -499,10 +516,11 @@ def _pg_baseline(conn) -> dict:
             """
         ).fetchall()
     ]
+    # 与 load_active_space 同口径：优先 is_default 默认空间，旧数据/旧备份回退最新 active
     active = conn.execute(
         "SELECT space_id, provider, model, dimensions, status FROM vector_spaces "
         "WHERE status = 'active' AND domain = 'knowledge' "
-        "ORDER BY created_at DESC, space_id DESC LIMIT 1"
+        "ORDER BY is_default DESC, created_at DESC, space_id DESC LIMIT 1"
     ).fetchone()
     active_space = None
     if active is not None:
@@ -616,9 +634,12 @@ def _verify_assets(dsn: str, schema: str, manifest: dict,
         knowledge_ids = {
             str(row[0]) for row in conn.execute(
                 "SELECT DISTINCT asset_id FROM knowledge_documents "
-                "WHERE asset_id IS NOT NULL AND btrim(asset_id) <> ''"
+                "WHERE asset_id IS NOT NULL AND btrim(asset_id) <> '' "
+                "AND status <> 'deleted'"
             ).fetchall()
         }
+        # 回收站里的文档（status='deleted'）原件在 data/knowledge_trash/ 随 data_dirs
+        # 备份，不要求在 assets/ 里；仍在用的文档/事件引用仍必须能在 assets/ 找到。
         # 事件 payload 的 assets 数组里的 ast_ 引用只做存在性核对，不反写事件。
         event_ids: set[str] = set()
         for (payload,) in conn.execute(

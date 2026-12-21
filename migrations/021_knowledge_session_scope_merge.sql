@@ -1,4 +1,4 @@
--- 020_knowledge_session_scope_merge.sql —— 遗留会话临时资料并入普通资料
+-- 021_knowledge_session_scope_merge.sql —— 遗留会话临时资料并入普通资料
 --
 -- 单时间线下没有「会话结束」，也不再创建 session 作用域的资料：临时资料作用域
 -- 与 promote 入口一并下线。历史 knowledge_documents 里 scope='session' 的行按

@@ -107,6 +107,7 @@ class LibraryStore:
                        '由既有资料自动登记', 'text', NULL, 'upload'
                 FROM knowledge_documents d
                 WHERE d.library_id NOT IN ('default', 'diary', 'gallery')
+                  AND d.status <> 'deleted'
                 ON CONFLICT (library_id) DO NOTHING
                 RETURNING library_id
                 """
@@ -143,16 +144,19 @@ class LibraryStore:
     # ------------------------------------------------------------- 写
 
     def insert(self, library_id: str, name: str, description: str, type_: str,
-               *, source_kind: str = "upload") -> dict:
+               *, source_kind: str = "upload",
+               embedding_space_id: str | None = None) -> dict:
         with self._connect() as conn:
             row = conn.execute(
                 f"""
                 INSERT INTO knowledge_libraries(
-                    library_id, name, description, type, source_kind
-                ) VALUES (%s, %s, %s, %s, %s)
+                    library_id, name, description, type, source_kind,
+                    embedding_space_id
+                ) VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING {_COLUMNS}
                 """,
-                (library_id, name, description, type_, source_kind),
+                (library_id, name, description, type_, source_kind,
+                 embedding_space_id),
             ).fetchone()
         return _row(row)
 
@@ -194,7 +198,10 @@ class LibraryStore:
         return _row(row) if row is not None else None
 
     def delete_library(self, library_id: str) -> dict | None:
-        """硬删除库：同事务写库/文档墓碑，删文档与向量，最后删库行。
+        """底层永久删除库：同事务写库/文档墓碑，删文档与向量，最后删库行。
+
+        用户可见的删库走 `LibraryService.delete_library` → 统一最近删除（整库可恢复）；
+        本方法只保留为不可恢复的永久清理原语。
 
         返回 ``None`` = 库不存在；否则返回 ``{library, doc_ids, documents,
         assets}`` 供上层物理清理原件。图库侧表/索引作业靠既有外键级联删除。

@@ -20,6 +20,12 @@ NOT_FOUND_TEXT = "笔记不存在"
 UNAVAILABLE_TEXT = "笔记区暂时不可用"
 BUSY_TEXT = "笔记区正在被其他操作占用，请稍后重试"
 UNSUPPORTED_TEXT = "只支持 Markdown 文件（.md）"
+# 笔记工具只操作合规的 .md 文件与目录；以下固定文案不暴露路径、errno 或异常类型
+NOT_MANAGED_TEXT = "目标不是笔记工具管理的条目（只操作合规的 .md 文件和目录）"
+DIRTY_DIR_TEXT = "目录里含有不属于笔记工具管理的条目，无法操作"
+RESTORE_BROKEN_TEXT = "回收站里的备份已损坏或不符合笔记规则，无法恢复"
+RESTORE_MISMATCH_TEXT = "回收站记录的类型与路径不一致，无法恢复"
+TRASH_UNAVAILABLE_TEXT = "回收站目录异常，无法使用"
 
 
 class NotesError(Exception):
@@ -64,8 +70,13 @@ __all__ = [
     "Unavailable",
     "UnsupportedType",
     "BUSY_TEXT",
+    "DIRTY_DIR_TEXT",
     "NOT_FOUND_TEXT",
+    "NOT_MANAGED_TEXT",
     "PATH_INVALID_TEXT",
+    "RESTORE_BROKEN_TEXT",
+    "RESTORE_MISMATCH_TEXT",
+    "TRASH_UNAVAILABLE_TEXT",
     "UNAVAILABLE_TEXT",
     "UNSUPPORTED_TEXT",
 ]

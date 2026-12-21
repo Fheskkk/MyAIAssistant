@@ -13,9 +13,37 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.knowledge.gallery import GalleryError, GalleryService
-from src.knowledge.gallery.store import new_id, normalize_names
+from src.knowledge.gallery.store import (
+    MATCH_FIELD_BY_RANK,
+    _like_pattern,
+    match_rank,
+    new_id,
+    normalize_names,
+)
+from src.knowledge.trash import TrashError
 
 LIB = "gallery"
+
+
+def _rank_name(rank):
+    from src.knowledge.gallery.store import MATCH_FIELD_BY_RANK
+
+    return MATCH_FIELD_BY_RANK.get(rank, "file")
+
+
+def _ts_key(value) -> float:
+    """测试替身里的 ISO 时间 → 可比较时间戳（游标解码后会归一化为 +00:00）。"""
+    from datetime import datetime
+
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return 0.0
 
 
 # ---------------------------------------------------------------- 替身
@@ -192,6 +220,7 @@ class _GalleryStore:
         self.items[kwargs["doc_id"]] = {
             **kwargs,
             "deleted_at": None,
+            "modality": "image",
             "created_at": "2026-12-18T00:00:00Z",
             "updated_at": "2026-12-18T00:00:00Z",
             "filename": kwargs["title"] or "IMG.png",
@@ -201,22 +230,83 @@ class _GalleryStore:
     def set_item_tags(self, conn, doc_id, tag_ids):
         self.item_tags[doc_id] = list(tag_ids)
 
-    def get_item(self, library_id, doc_id):
+    def get_item(self, library_id, doc_id, *, include_deleted=False):
         item = self.items.get(doc_id)
         if item is None:
             return None
+        if item.get("status") == "deleted" and not include_deleted:
+            return None
         return self._view(item)
 
-    def list_items(self, library_id, *, album_id=None, tag=None, query=None,
-                   limit=50, before=None, deleted=False):
+    def list_items(self, library_id, *, album_id=None, unfiled=False, tag=None,
+                   query=None, limit=50, before=None, deleted=False):
+        from src.knowledge.gallery.store import match_rank
+
         rows = []
         for item in self.items.values():
-            if bool(item["deleted_at"]) is not bool(deleted):
+            is_deleted = item.get("status") == "deleted"
+            if is_deleted is not bool(deleted):
                 continue
-            if album_id and item["album_id"] != album_id:
+            if unfiled:
+                if item["album_id"] is not None:
+                    continue
+            elif album_id and item["album_id"] != album_id:
                 continue
-            rows.append(self._view(item))
-        return rows[:limit]
+            view = self._view(item)
+            if tag and not any(t["name"] == tag for t in view["tags"]):
+                continue
+            if query is not None and query.strip() and match_rank(view, query) is None:
+                continue
+            rows.append(view)
+        rows.sort(key=lambda view: view["doc_id"], reverse=True)
+        rows.sort(key=lambda view: _ts_key(view["created_at"]), reverse=True)
+        if before:
+            before_key = (_ts_key(before[0]), str(before[1]))
+            rows = [view for view in rows
+                    if (_ts_key(view["created_at"]), view["doc_id"]) < before_key]
+        return rows[:max(1, min(int(limit), 201))]
+
+    def search_items(self, library_id, query, *, album_id=None, unfiled=False,
+                     tag=None, limit=50, before=None):
+        """相关度排序（标题 1 / 标签 2 / 备注 3 / 画面描述 4 / 文件名 5）+ 稳定排序。"""
+        from src.knowledge.gallery.store import match_rank
+
+        rows = []
+        for item in self.items.values():
+            if item["deleted_at"]:
+                continue
+            if unfiled:
+                if item["album_id"] is not None:
+                    continue
+            elif album_id and item["album_id"] != album_id:
+                continue
+            view = self._view(item)
+            if tag and not any(t["name"] == tag for t in view["tags"]):
+                continue
+            rank = match_rank(view, query)
+            if rank is None:
+                continue
+            rows.append((rank, view))
+        # 升序 rank，同分按 created_at DESC、doc_id DESC（稳定排序分步做）
+        rows.sort(key=lambda pair: pair[1]["doc_id"], reverse=True)
+        rows.sort(key=lambda pair: _ts_key(pair[1]["created_at"]), reverse=True)
+        rows.sort(key=lambda pair: pair[0])
+        total = len(rows)
+        if before:
+            rank_before, ts_before, doc_before = before
+            before_key = (_ts_key(ts_before), str(doc_before))
+            rows = [
+                pair for pair in rows
+                if pair[0] > rank_before
+                or (pair[0] == rank_before
+                    and (_ts_key(pair[1]["created_at"]), pair[1]["doc_id"]) < before_key)
+            ]
+        page = []
+        for rank, view in rows[:max(1, min(int(limit), 201))]:
+            view = dict(view)
+            view["match"] = _rank_name(rank)
+            page.append(view)
+        return page, total
 
     def _view(self, item):
         view = dict(item)
@@ -225,7 +315,10 @@ class _GalleryStore:
             for tid in self.item_tags.get(item["doc_id"], []) if tid in self.tags
         ]
         view["modality"] = "image"
-        view.setdefault("caption_preview", "")
+        if "caption" in view:
+            view["caption_preview"] = str(item.get("caption") or "")[:200]
+        else:
+            view.setdefault("caption_preview", "")
         view["url"] = f"/assets/{item['asset_id']}"
         return view
 
@@ -234,7 +327,7 @@ class _GalleryStore:
 
     def soft_delete(self, conn, library_id, doc_id):
         item = self.items.get(doc_id)
-        if item is None or item["deleted_at"]:
+        if item is None or item.get("status") == "deleted":
             return False
         item["deleted_at"] = "2026-12-18T00:00:00Z"
         item["status"] = "deleted"
@@ -242,18 +335,11 @@ class _GalleryStore:
 
     def restore_item(self, conn, library_id, doc_id):
         item = self.items.get(doc_id)
-        if item is None or not item["deleted_at"]:
+        if item is None or item.get("status") != "deleted":
             return False
         item["deleted_at"] = None
         item["status"] = "ready"
         return True
-
-    def trash_rows(self, library_id):
-        return [
-            {"doc_id": item["doc_id"], "asset_id": item["asset_id"],
-             "deleted_at": item["deleted_at"]}
-            for item in self.items.values() if item["deleted_at"]
-        ]
 
     def storage(self, library_id):
         live = [item for item in self.items.values() if not item["deleted_at"]]
@@ -282,8 +368,129 @@ class _Libraries:
         return {"library_id": library_id, "type": self.type, "status": "active"}
 
 
+class _Trash:
+    """统一回收站服务替身：模拟图库条目的进回收站/列表/恢复/清空调用。"""
+
+    def __init__(self, store, *, error=None) -> None:
+        self.store = store
+        self.error = error
+        self.calls: list = []
+        self.entries: dict[str, dict] = {}
+        self.blobs: dict[str, bytes] = {}
+
+    def trash_document(self, doc_id, *, expected_library_id=None,
+                       expected_item_type=None):
+        self.calls.append(
+            ("trash_document", doc_id, expected_library_id, expected_item_type))
+        if self.error is not None:
+            raise self.error
+        item = self.store.items.get(doc_id)
+        if (item is None or item.get("status") == "deleted"
+                or (expected_library_id and item["library_id"] != expected_library_id)
+                or (expected_item_type == "gallery"
+                    and item.get("modality") != "image")):
+            raise TrashError("document_not_found", 404, "条目不存在")
+        item["status"] = "deleted"
+        item["deleted_at"] = "2026-12-20T12:00:00Z"
+        self.entries[doc_id] = {
+            "item_type": "gallery",
+            "deleted_at": "2026-12-20T12:00:00Z",
+            "expires_at": "2027-01-19T12:00:00Z",
+            "days_remaining": 30,
+            "retention_days": 30,
+        }
+        return {
+            "deleted": True, "trash": True, "doc_id": doc_id,
+            "library_id": item["library_id"], "item_type": "gallery",
+            "retention_days": 30, "expires_at": "2027-01-19T12:00:00Z",
+            "status": "ok",
+        }
+
+    def list_items(self, *, library_id=None, limit=50, cursor=None,
+                   item_types=None):
+        types = tuple(item_types or ())
+        self.calls.append(("list_items", library_id, limit, cursor, types))
+        if self.error is not None:
+            raise self.error
+        items = []
+        for doc_id, overlay in self.entries.items():
+            item = self.store.items.get(doc_id)
+            if item is None or (library_id and item["library_id"] != library_id):
+                continue
+            if types and overlay.get("item_type", "gallery") not in types:
+                continue
+            items.append({
+                "trash_id": f"tr_{doc_id}",
+                "item_type": overlay.get("item_type", "gallery"),
+                "doc_id": doc_id, "library_id": item["library_id"],
+                "library_name": "图库", "filename": item["filename"],
+                "size": item.get("size", 0), "asset_id": item["asset_id"],
+                **overlay,
+            })
+        return {
+            "items": items[:limit], "next_cursor": None, "count": len(items[:limit]),
+            "retention_days": 30, "purged_expired": 0,
+        }
+
+    def read_trash_file(self, doc_id, *, expected_library_id=None,
+                        item_types=("gallery",)):
+        self.calls.append(
+            ("read_trash_file", doc_id, expected_library_id, tuple(item_types)))
+        if self.error is not None:
+            raise self.error
+        entry = self.entries.get(doc_id)
+        item = self.store.items.get(doc_id)
+        if (entry is None or item is None
+                or entry.get("item_type", "gallery") not in tuple(item_types)
+                or (expected_library_id
+                    and item["library_id"] != expected_library_id)):
+            raise TrashError("document_not_found", 404, "最近删除里没有该条目")
+        return self.blobs.get(doc_id, b"\x89PNG\r\n\x1a\npreview"), "image/png"
+
+    def restore_document(self, doc_id, *, expected_library_id=None,
+                         expected_item_type=None):
+        self.calls.append(
+            ("restore_document", doc_id, expected_library_id, expected_item_type))
+        if self.error is not None:
+            raise self.error
+        if doc_id not in self.entries:
+            raise TrashError("document_not_found", 404, "最近删除里没有该条目")
+        item = self.store.items[doc_id]
+        if expected_library_id and item["library_id"] != expected_library_id:
+            raise TrashError("document_not_found", 404, "最近删除里没有该条目")
+        self.entries.pop(doc_id, None)
+        item["status"] = "ready"
+        item["deleted_at"] = None
+        return {"restored": True, "item_type": "gallery", "doc_id": doc_id,
+                "library_id": item["library_id"]}
+
+    def purge_trash(self, *, confirm=None, library_id=None, item_types=None):
+        types = tuple(item_types or ())
+        self.calls.append(("purge_trash", confirm, library_id, types))
+        token = str(confirm if confirm is not None else "").strip()
+        if token not in ("1", "true", "yes") and not (
+                library_id and token == str(library_id)):
+            raise TrashError("confirm_required", 400, "清空最近删除需要 ?confirm=1")
+        if self.error is not None:
+            raise self.error
+        removed = [
+            doc_id for doc_id in list(self.entries)
+            if doc_id in self.store.items
+            and self.store.items[doc_id]["library_id"] == library_id
+            and (not types or self.entries[doc_id].get("item_type", "gallery") in types)
+        ]
+        for doc_id in removed:
+            self.entries.pop(doc_id, None)
+            self.store.items.pop(doc_id, None)
+        return {
+            "purged": len(removed), "documents_removed": len(removed),
+            "libraries_removed": 0, "assets_purged": 0,
+            "files_removed": len(removed), "bytes_freed": 3 * len(removed),
+        }
+
+
 def _service(*, type_="image", assets=None, writes=None, reindex=None,
-             missing=()) -> tuple[GalleryService, _GalleryStore]:
+             missing=(), events=None, trash_service=None) -> tuple[GalleryService, _GalleryStore]:
     store = _GalleryStore()
     writer = writes or _Writes()
     writer.store = store  # delete_documents 反映到替身表（级联语义）
@@ -293,9 +500,10 @@ def _service(*, type_="image", assets=None, writes=None, reindex=None,
         asset_store=assets or _AssetStore(),
         reindex=reindex,
         asset_referenced=lambda asset_id: False,
+        events=events,
+        trash_service=trash_service if trash_service is not None else _Trash(store),
     )
     return service, store
-
 
 def _image(tag: bytes = b"1") -> bytes:
     return b"\x89PNG\r\n\x1a\n" + tag
@@ -460,44 +668,63 @@ def test_tag_delete_untags_items():
     assert store.item_tags[item["doc_id"]] == []
 
 
-# ---------------------------------------------------------------- 最近删除
+# ---------------------------------------------------------------- 最近删除（统一回收站委托）
 
 
-def test_delete_item_moves_to_trash_and_drops_vectors():
-    writes = _Writes()
-    service, store = _service(writes=writes)
+def test_delete_item_delegates_to_unified_trash():
+    service, store = _service()
+    trash = service._trash
     item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
 
     result = service.delete_item(LIB, item["doc_id"])
 
     assert result["trash"] is True and result["retention_days"] == 30
     assert result["expires_at"].endswith("Z")
-    assert ("delete_vectors", item["doc_id"]) in writes.calls
-    assert store.items[item["doc_id"]]["deleted_at"]
+    assert ("trash_document", item["doc_id"], LIB, "gallery") in trash.calls
     assert store.items[item["doc_id"]]["status"] == "deleted"
+    with pytest.raises(GalleryError) as hidden:
+        service.get_item(LIB, item["doc_id"])
+    assert hidden.value.code == "item_not_found"
 
 
-def test_trash_lists_expired_retention_and_purges_only_expired():
+def test_delete_item_maps_missing_and_rejected_cases():
+    service, _store = _service()
+    with pytest.raises(GalleryError) as missing:
+        service.delete_item(LIB, "kdoc_missing")
+    assert missing.value.code == "item_not_found"
+
+    text_service, _ = _service(type_="text")
+    with pytest.raises(GalleryError) as mismatch:
+        text_service.delete_item(LIB, "kdoc_1")
+    assert mismatch.value.code == "library_type_mismatch"
+
+    diaryService, _ = _service()
+    with pytest.raises(GalleryError) as readonly:
+        diaryService.delete_item("diary", "kdoc_1")
+    assert readonly.value.code == "library_readonly" and readonly.value.status == 403
+
+
+def test_trash_lists_unified_items_with_expiry_overlay():
+    service, _store = _service()
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫", note="青岛")
+    service.delete_item(LIB, item["doc_id"])
+    trash = service._trash
+    trash.calls.clear()
+
+    page = service.trash(LIB, limit=20, cursor=None)
+
+    assert trash.calls == [("list_items", LIB, 20, None, ("gallery",))]
+    assert page["retention_days"] == 30 and page["purged_expired"] == 0
+    entry = page["items"][0]
+    assert entry["doc_id"] == item["doc_id"]
+    assert entry["deleted_at"] == "2026-12-20T12:00:00Z"
+    assert entry["expires_at"] == "2027-01-19T12:00:00Z"
+    assert entry["days_remaining"] == 30 and entry["retention_days"] == 30
+    assert entry["note"] == "青岛" and entry["modality"] == "image"
+
+
+def test_restore_delegates_to_unified_trash_and_returns_live_item():
     service, store = _service()
-    fresh = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
-    old = service.ingest_image(LIB, "b.png", _image(b"b"), "png", "一只狗")
-    service.delete_item(LIB, fresh["doc_id"])
-    service.delete_item(LIB, old["doc_id"])
-    store.items[old["doc_id"]]["deleted_at"] = (
-        datetime.now(timezone.utc) - timedelta(days=31)
-    ).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    page = service.trash(LIB)
-
-    assert page["retention_days"] == 30
-    assert page["purged_expired"] == 1
-    assert [item["doc_id"] for item in page["items"]] == [fresh["doc_id"]]
-    assert old["doc_id"] not in store.items
-
-
-def test_restore_returns_item_and_reindexes_library():
-    calls: list = []
-    service, store = _service(reindex=lambda library_id: calls.append(library_id))
     item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
     service.delete_item(LIB, item["doc_id"])
 
@@ -505,7 +732,9 @@ def test_restore_returns_item_and_reindexes_library():
 
     assert restored["restored"] is True
     assert restored["item"]["deleted_at"] is None
-    assert calls[-1] == LIB
+    assert restored["item"]["status"] == "ready"
+    assert ("restore_document", item["doc_id"], LIB, "gallery") in service._trash.calls
+    assert store.items[item["doc_id"]]["status"] == "ready"
 
 
 def test_restore_rejects_item_not_in_trash():
@@ -515,13 +744,11 @@ def test_restore_rejects_item_not_in_trash():
     with pytest.raises(GalleryError) as excinfo:
         service.restore(LIB, item["doc_id"])
 
-    assert excinfo.value.code == "item_not_found"
+    assert excinfo.value.code == "item_not_found" and excinfo.value.status == 404
 
 
-def test_purge_trash_requires_confirm_and_deletes_documents():
-    writes = _Writes()
-    assets = _AssetStore()
-    service, store = _service(writes=writes, assets=assets)
+def test_purge_trash_requires_confirm_and_delegates_true_delete():
+    service, store = _service()
     item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
     service.delete_item(LIB, item["doc_id"])
 
@@ -531,25 +758,68 @@ def test_purge_trash_requires_confirm_and_deletes_documents():
 
     result = service.purge_trash(LIB, confirm="1")
 
-    assert result["purged"] == 1
-    assert ("delete_documents", (item["doc_id"],)) in writes.calls
+    assert result["purged"] == 1 and result["documents_removed"] == 1
+    assert result["bytes_freed"] == 3
+    assert "assets_purged" in result and "files_removed" in result
     assert item["doc_id"] not in store.items
-    assert assets.deleted  # 原件移交资产 trash（不是物理删除）
+    assert ("purge_trash", "1", LIB, ("gallery",)) in service._trash.calls
 
 
-def test_purge_keeps_assets_still_referenced():
-    store_assets = _AssetStore()
-    service = GalleryService(
-        _GalleryStore(), _Libraries(), writes=_Writes(),
-        asset_store=store_assets, asset_referenced=lambda asset_id: True,
-    )
+def test_trash_thumbnail_returns_recycled_bytes_and_maps_missing():
+    service, store = _service()
     item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
     service.delete_item(LIB, item["doc_id"])
+    service._trash.blobs[item["doc_id"]] = b"\x89PNG\r\n\x1a\nbytes"
 
+    data, media_type = service.trash_thumbnail(LIB, item["doc_id"])
+
+    assert data == b"\x89PNG\r\n\x1a\nbytes" and media_type == "image/png"
+    assert ("read_trash_file", item["doc_id"], LIB, ("gallery",)) in service._trash.calls
+    with pytest.raises(GalleryError) as missing:
+        service.trash_thumbnail(LIB, "kdoc_missing")
+    assert missing.value.code == "item_not_found" and missing.value.status == 404
+    # 只读预览：条目仍在最近删除里，恢复/清空不受影响
+    assert [row["doc_id"] for row in service.trash(LIB)["items"]] == [item["doc_id"]]
+
+
+def test_trash_and_purge_only_handle_gallery_items_in_mixed_library():
+    service, store = _service(type_="mixed")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    service.delete_item(LIB, item["doc_id"])
+    # 模拟统一回收站里同库还有一条文本资料回收条目：图库端点只列/只清图库条目。
+    service._trash.entries["kdoc_text"] = {
+        "item_type": "document", "deleted_at": "2026-12-20T12:00:00Z",
+        "expires_at": "2027-01-19T12:00:00Z", "days_remaining": 30,
+        "retention_days": 30,
+    }
+    store.items["kdoc_text"] = {
+        "doc_id": "kdoc_text", "library_id": LIB, "asset_id": "ast_t",
+        "filename": "note.md", "status": "deleted", "deleted_at": None,
+        "modality": "text", "title": "", "note": "", "album_id": None,
+        "width": None, "height": None, "source": "upload", "created_at": None,
+        "updated_at": None,
+    }
+
+    page = service.trash(LIB)
+
+    assert [row["doc_id"] for row in page["items"]] == [item["doc_id"]]
+    assert service._trash.calls[-1] == (
+        "list_items", LIB, 50, None, ("gallery",))
     result = service.purge_trash(LIB, confirm="1")
+    assert result["purged"] == 1
+    assert "kdoc_text" in service._trash.entries  # 文本资料条目不由图库端点清空
 
-    assert result["assets_trashed"] == 0
-    assert store_assets.deleted == []
+
+def test_delete_item_reports_unavailable_without_trash_service():
+    store = _GalleryStore()
+    service = GalleryService(store, _Libraries(), writes=_Writes(),
+                             asset_store=_AssetStore(), trash_service=None)
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+
+    with pytest.raises(GalleryError) as excinfo:
+        service.delete_item(LIB, item["doc_id"])
+
+    assert excinfo.value.code == "unavailable" and excinfo.value.status == 503
 
 
 # ---------------------------------------------------------------- 批量与检索
@@ -597,3 +867,441 @@ def test_storage_passes_through_counts():
 
     assert usage["items"] == 1
     assert usage["trash_items"] == 0
+
+
+# ---------------------------------------------------------------- 生命周期事件
+
+
+def test_gallery_ingest_and_reference_emit_document_added():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    assets = _AssetStore(existing=("ast_chat",))
+    service, _store = _service(assets=assets, events=LifecycleEvents(sink=sink))
+
+    item = service.ingest_image(
+        LIB, "nested/IMG_0001.png", _image(), "png", "海边日落", title="海边")
+
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 1
+    payload = added[0].payload
+    assert payload["library_id"] == LIB
+    assert payload["doc_id"] == item["doc_id"]
+    assert payload["modality"] == "image"
+    assert payload["source"] == "gallery"
+    assert payload["filename"] == "IMG_0001.png"  # 事件只记录 basename
+    assert payload["asset_id"] == item["asset_id"]
+    assert payload["chunk_count"] >= 1
+    assert payload["sha256"]
+
+    referenced = service.reference_asset(
+        LIB, "ast_chat", b"img", "png", "对话里收藏的图", source="chat_favorite")
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 2
+    assert added[1].payload["doc_id"] == referenced["doc_id"]
+    assert added[1].payload["asset_id"] == "ast_chat"
+
+
+def test_gallery_trash_purge_emit_document_removed_with_reasons():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    service, _store = _service(events=LifecycleEvents(sink=sink))
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+
+    service.delete_item(LIB, item["doc_id"])
+    removed = sink.of_type("knowledge_document_removed")
+    assert len(removed) == 1
+    assert removed[0].payload == {
+        "library_id": LIB, "doc_id": item["doc_id"],
+        "reason": "gallery_trashed", "asset_disposition": "trashed",
+    }
+
+    service.purge_trash(LIB, confirm="1")
+    removed = sink.of_type("knowledge_document_removed")
+    assert len(removed) == 2
+    assert removed[1].payload["doc_id"] == item["doc_id"]
+    assert removed[1].payload["reason"] == "trash_purged"
+    assert removed[1].payload["asset_disposition"] == "purged"
+
+
+def test_gallery_event_failure_does_not_break_ingest_or_delete():
+    from src.knowledge.lifecycle_events import LifecycleEvents
+
+    def boom(_event):
+        raise RuntimeError("sink down")
+
+    service, _store = _service(events=LifecycleEvents(sink=boom))
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    assert item["doc_id"]
+    assert service.delete_item(LIB, item["doc_id"])["trash"] is True
+
+
+def test_gallery_restore_emits_document_added_marked_restored():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    service, _store = _service(events=LifecycleEvents(sink=sink))
+    item = service.ingest_image(
+        LIB, "restore.png", _image(), "png", "一只猫", title="猫")
+    service.delete_item(LIB, item["doc_id"])
+    assert sink.of_type("knowledge_document_removed")[-1].payload["reason"] == (
+        "gallery_trashed")
+
+    service.restore(LIB, item["doc_id"])
+
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 2
+    payload = added[-1].payload
+    assert payload["library_id"] == LIB
+    assert payload["doc_id"] == item["doc_id"]
+    assert payload["modality"] == "image"
+    assert payload["source"] == "gallery"
+    assert payload["restored"] is True
+    assert payload["asset_id"] == item["asset_id"]
+    assert payload["filename"] == item["filename"]
+    # 恢复后重新进入检索面：再次触发该库补嵌
+    removed = sink.of_type("knowledge_document_removed")
+    assert removed[-1].payload["reason"] == "gallery_trashed"
+
+# ---------------------------------------------------------------- 未整理筛选
+
+
+def test_list_items_unfiled_filters_null_album_and_rejects_album_conflict():
+    service, store = _service()
+    album = service.create_album(LIB, {"name": "旅行"})["album"]
+    filed = service.ingest_image(
+        LIB, "a.png", _image(b"a"), "png", "一只猫", album_id=album["album_id"])
+    unfiled = service.ingest_image(LIB, "b.png", _image(b"b"), "png", "一只狗")
+
+    page = service.list_items(LIB, unfiled=True)
+
+    assert [item["doc_id"] for item in page["items"]] == [unfiled["doc_id"]]
+    assert filed["doc_id"] not in {item["doc_id"] for item in page["items"]}
+
+    with pytest.raises(GalleryError) as excinfo:
+        service.list_items(LIB, album_id=album["album_id"], unfiled=True)
+    assert excinfo.value.code == "invalid_filter"
+
+
+def test_list_items_unfiled_paginates_with_cursor():
+    service, store = _service()
+    created = []
+    for index in range(3):
+        item = service.ingest_image(
+            LIB, f"{index}.png", _image(str(index).encode()), "png", "一只猫")
+        created.append(item["doc_id"])
+    for offset, doc_id in enumerate(created):
+        store.items[doc_id]["created_at"] = f"2026-12-1{offset}T00:00:00Z"
+
+    first = service.list_items(LIB, unfiled=True, limit=2)
+    second = service.list_items(LIB, unfiled=True, limit=2, cursor=first["next_cursor"])
+
+    assert first["count"] == 2 and second["count"] == 1
+    assert second["next_cursor"] is None
+    seen = [item["doc_id"] for item in first["items"] + second["items"]]
+    assert len(seen) == len(set(seen)) == 3
+
+
+# ---------------------------------------------------------------- 搜索排序与分页
+
+
+def _seed_search_items(service, store):
+    """五条各在一档命中字段的条目（同一关键词「海」）+ 一条不命中的。"""
+    fixtures = [
+        # (文件名, 标题, 备注, 标签, 画面描述)
+        ("t.png", "海", "", "", ""),
+        ("tag.png", "无题标签", "", "海", ""),
+        ("note.png", "无题备注", "海", "", ""),
+        ("cap.png", "无题描述", "", "", "画面里有海"),
+        ("海上文件.png", "无题文件", "", "", ""),
+        ("none.png", "无关", "无关", "", "无关"),
+    ]
+    ids = {}
+    for filename, title, note, tags, caption in fixtures:
+        item = service.ingest_image(
+            LIB, filename, _image(filename.encode()), "png", caption or title or "默认",
+            title=title, note=note, tags=tags)
+        store.items[item["doc_id"]]["filename"] = filename
+        store.items[item["doc_id"]]["caption_preview"] = caption
+        ids[filename] = item["doc_id"]
+    return ids
+
+
+def test_search_ranks_title_over_tag_over_note_over_caption_over_filename():
+    service, store = _service()
+    ids = _seed_search_items(service, store)
+
+    result = service.search(LIB, "海", limit=20)
+
+    assert result["total"] == 5
+    assert [item["match"] for item in result["items"]] == [
+        "title", "tag", "note", "caption", "file"]
+    assert [item["doc_id"] for item in result["items"]] == [
+        ids["t.png"], ids["tag.png"], ids["note.png"], ids["cap.png"], ids["海上文件.png"]]
+    assert ids["none.png"] not in {item["doc_id"] for item in result["items"]}
+
+
+def test_search_tie_break_is_created_at_then_doc_id_desc_and_stable():
+    service, store = _service()
+    ids = {}
+    for index, stamp in enumerate(("2026-12-10T00:00:00Z", "2026-12-12T00:00:00Z",
+                                   "2026-12-11T00:00:00Z", "2026-12-12T00:00:00Z")):
+        item = service.ingest_image(
+            LIB, f"same{index}.png", _image(str(index).encode()), "png", "海边",
+            title="海边")
+        store.items[item["doc_id"]]["created_at"] = stamp
+        ids[item["doc_id"]] = stamp
+
+    first = service.search(LIB, "海边", limit=10)
+    second = service.search(LIB, "海边", limit=10)
+
+    order = [item["doc_id"] for item in first["items"]]
+    assert order == [item["doc_id"] for item in second["items"]]  # 重复请求顺序稳定
+    expected = sorted(
+        ids, key=lambda doc_id: (ids[doc_id], doc_id), reverse=True)
+    assert order == expected
+    # 同分：2026-12-12 的两条按 doc_id 倒序排在最前
+    top_two = order[:2]
+    assert top_two == sorted(
+        [doc_id for doc_id, stamp in ids.items() if stamp == "2026-12-12T00:00:00Z"],
+        reverse=True)
+
+
+def test_search_paginates_without_duplicates_or_gaps_and_degrades_bad_cursor():
+    service, store = _service()
+    ids = {}
+    for index in range(5):
+        item = service.ingest_image(
+            LIB, f"page{index}.png", _image(str(index).encode()), "png", "一只猫")
+        store.items[item["doc_id"]]["title"] = "猫" if index % 2 == 0 else "猫猫"
+        store.items[item["doc_id"]]["created_at"] = f"2026-12-1{index}T00:00:00Z"
+        ids[index] = item["doc_id"]
+
+    # 标题命中「猫」的 3 条（rank1）排在只有标签之外：这里全是标题命中 → 同档
+    all_items = []
+    cursor = None
+    pages = 0
+    while True:
+        page = service.search(LIB, "猫", limit=2, cursor=cursor)
+        all_items.extend(page["items"])
+        assert page["total"] == 5
+        cursor = page["next_cursor"]
+        pages += 1
+        if cursor is None:
+            break
+        assert pages < 10
+    seen = [item["doc_id"] for item in all_items]
+    assert len(seen) == len(set(seen)) == 5
+    assert pages == 3
+
+    # 非法游标与空游标同义：按第一页降级，不报错
+    first = service.search(LIB, "猫", limit=2)
+    bad = service.search(LIB, "猫", limit=2, cursor="not-a-cursor")
+    assert [item["doc_id"] for item in bad["items"]] == [
+        item["doc_id"] for item in first["items"]]
+
+
+def test_search_empty_result_and_match_field_consistency():
+    service, store = _service()
+    item = service.ingest_image(
+        LIB, "seaside.png", _image(), "png", "画面", title="山", note="", tags=[])
+    store.items[item["doc_id"]]["filename"] = "seaside.png"
+    store.items[item["doc_id"]]["caption_preview"] = "海边的山"
+
+    cap_hit = service.search(LIB, "海边")
+    assert [entry["match"] for entry in cap_hit["items"]] == ["caption"]
+
+    file_hit = service.search(LIB, "seaside")
+    assert [entry["match"] for entry in file_hit["items"]] == ["file"]
+
+    both = service.ingest_image(
+        LIB, "beach.png", _image(b"beach"), "png", "海边", title="beach")
+    title_hit = service.search(LIB, "beach")
+    assert title_hit["items"][0]["doc_id"] == both["doc_id"]
+    assert title_hit["items"][0]["match"] == "title"
+
+    empty = service.search(LIB, "不存在")
+    assert empty["items"] == [] and empty["count"] == 0 and empty["total"] == 0
+    assert empty["next_cursor"] is None
+
+
+def test_search_supports_unfiled_filter_and_rejects_album_conflict():
+    service, store = _service()
+    album = service.create_album(LIB, {"name": "旅行"})["album"]
+    filed = service.ingest_image(
+        LIB, "filed.png", _image(b"1"), "png", "海", title="海",
+        album_id=album["album_id"])
+    unfiled = service.ingest_image(
+        LIB, "unfiled.png", _image(b"2"), "png", "海", title="海")
+
+    page = service.search(LIB, "海", unfiled=True)
+
+    assert [item["doc_id"] for item in page["items"]] == [unfiled["doc_id"]]
+    assert page["total"] == 1
+    assert filed["doc_id"] not in {item["doc_id"] for item in page["items"]}
+
+    with pytest.raises(GalleryError) as excinfo:
+        service.search(LIB, "海", album_id=album["album_id"], unfiled=True)
+    assert excinfo.value.code == "invalid_filter"
+
+
+def test_search_and_list_degrade_decodable_cursor_with_bad_timestamp_or_rank():
+    from src.common.cursor import encode_cursor
+
+    service, store = _service()
+    for index in range(3):
+        item = service.ingest_image(
+            LIB, f"badcur{index}.png", _image(f"bc{index}".encode()), "png", "猫",
+            title="猫")
+        store.items[item["doc_id"]]["created_at"] = f"2026-12-1{index}T00:00:00Z"
+
+    first = service.search(LIB, "猫", limit=2)
+    first_ids = [item["doc_id"] for item in first["items"]]
+    bad_timestamp = encode_cursor("not-a-timestamp", "1:kdoc_x")
+    assert bad_timestamp
+    # base64 可解码，但时间戳非法：降级第一页，不抛 5xx
+    degraded = service.search(LIB, "猫", limit=2, cursor=bad_timestamp)
+    assert [item["doc_id"] for item in degraded["items"]] == first_ids
+
+    valid_ts = "2026-12-11T00:00:00Z"
+    for bad_right in ("0:kdoc_x", "6:kdoc_x", "7:kdoc_x", "abc:kdoc_x",
+                      "1" + "0" * 5000 + ":kdoc_x", "1:", ":kdoc_x"):
+        cursor = encode_cursor(valid_ts, bad_right)
+        assert cursor
+        page = service.search(LIB, "猫", limit=2, cursor=cursor)
+        assert [item["doc_id"] for item in page["items"]] == first_ids, bad_right
+
+    # 列表分页同样对非法时间戳游标降级第一页
+    list_first = service.list_items(LIB, limit=2)
+    list_page = service.list_items(LIB, limit=2, cursor=bad_timestamp)
+    assert [item["doc_id"] for item in list_page["items"]] == [
+        item["doc_id"] for item in list_first["items"]]
+
+
+def test_cursor_normalizes_python_iso_extensions_before_reaching_store():
+    from src.common.cursor import decode_cursor, encode_cursor
+
+    cases = {
+        "2026-W01-1": "2025-12-29T00:00:00",
+        "20261221T000000": "2026-12-21T00:00:00",
+        "2026-12-21T00:00:00,5": "2026-12-21T00:00:00.500000",
+        "2026-12-21T00:00:00Z": "2026-12-21T00:00:00+00:00",
+    }
+    service, store = _service()
+    item = service.ingest_image(
+        LIB, "norm.png", _image(b"norm"), "png", "猫", title="猫")
+    store.items[item["doc_id"]]["created_at"] = "2026-12-18T00:00:00Z"
+
+    for raw, expected in cases.items():
+        assert decode_cursor(encode_cursor(raw, "kdoc_x")) == (expected, "kdoc_x")
+        search_cursor = encode_cursor(raw, f"1:{item['doc_id']}")
+        search_page = service.search(LIB, "猫", limit=2, cursor=search_cursor)
+        assert isinstance(search_page["items"], list)
+        list_page = service.list_items(LIB, limit=2, cursor=encode_cursor(raw, "kdoc_x"))
+        assert isinstance(list_page["items"], list)
+
+
+def test_like_pattern_escapes_wildcards_and_backslash():
+    from src.knowledge.gallery.store import _like_pattern
+
+    assert _like_pattern("50%") == "%50!%%"
+    assert _like_pattern("IMG_2024") == "%IMG!_2024%"
+    assert _like_pattern("a\\b") == "%a\\b%"
+    assert _like_pattern("wow!") == "%wow!!%"
+
+
+def test_match_rank_uses_full_caption_lowercase_and_unique_rank_map():
+    assert set(MATCH_FIELD_BY_RANK) == {1, 2, 3, 4, 5}
+    assert set(MATCH_FIELD_BY_RANK.values()) == {"title", "tag", "note", "caption", "file"}
+    long_caption = "x" * 300 + "秘密"
+    item = {"title": "", "tags": [], "note": "",
+            "caption": long_caption, "caption_preview": long_caption[:200],
+            "filename": "a.png"}
+    assert match_rank(item, "秘密") == 4
+    assert match_rank(item, "不存在") is None
+    # 与 SQL ILIKE 同口径：逐字符小写比较，不做 casefold 膨胀（ß 不等于 ss）
+    assert match_rank({"title": "ABC"}, "abc") == 1
+    assert match_rank({"title": "straße"}, "STRASSE") is None
+
+
+def test_search_long_caption_beyond_preview_matches_as_caption():
+    service, store = _service()
+    item = service.ingest_image(
+        LIB, "long.png", _image(b"long"), "png", "默认", title="无题")
+    store.items[item["doc_id"]]["caption"] = "x" * 250 + "稀有词"
+    store.items[item["doc_id"]]["caption_preview"] = "x" * 200
+
+    hit = service.search(LIB, "稀有词")
+
+    assert hit["count"] == 1
+    assert hit["items"][0]["doc_id"] == item["doc_id"]
+    assert hit["items"][0]["match"] == "caption"
+    assert "稀有词" not in hit["items"][0]["caption_preview"]
+
+
+def test_list_items_limit_200_still_returns_next_cursor_and_all_items():
+    service, _store = _service()
+    for index in range(202):
+        service.ingest_image(
+            LIB, f"many{index}.png", _image(f"many-{index}".encode()), "png", "一只猫")
+
+    first = service.list_items(LIB, limit=200)
+    assert first["count"] == 200 and first["next_cursor"]
+    second = service.list_items(LIB, limit=200, cursor=first["next_cursor"])
+    assert second["count"] == 2 and second["next_cursor"] is None
+    seen = [item["doc_id"] for item in first["items"] + second["items"]]
+    assert len(seen) == len(set(seen)) == 202
+
+
+def test_search_limit_100_still_returns_next_cursor_and_all_items():
+    service, _store = _service()
+    for index in range(105):
+        service.ingest_image(
+            LIB, f"hit{index}.png", _image(f"hit-{index}".encode()), "png", "海",
+            title="海")
+
+    first = service.search(LIB, "海", limit=100)
+    assert first["count"] == 100 and first["total"] == 105 and first["next_cursor"]
+    second = service.search(LIB, "海", limit=100, cursor=first["next_cursor"])
+    assert second["count"] == 5 and second["next_cursor"] is None
+    seen = [item["doc_id"] for item in first["items"] + second["items"]]
+    assert len(seen) == len(set(seen)) == 105
+
+
+def test_store_clamps_fetch_limit_to_allow_size_plus_one_sentinel():
+    from src.knowledge.gallery.store import GalleryStore
+
+    calls: list[tuple[str, dict]] = []
+
+    class _Cursor:
+        def fetchone(self):
+            return (0,)
+
+        def fetchall(self):
+            return []
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params=()):
+            calls.append((" ".join(str(sql).split()), dict(params)))
+            return _Cursor()
+
+    store = GalleryStore("postgresql://u:p@127.0.0.1:1/db")
+    store._connect = lambda: _Conn()  # type: ignore[method-assign]
+
+    store.list_items("gallery", limit=201)
+    store.list_items("gallery", limit=999)
+    store.search_items("gallery", "海", limit=201)
+    store.search_items("gallery", "海", limit=999)
+
+    list_limits = [params["limit"] for sql, params in calls if "LIMIT %(limit)s" in sql
+                   and "match_rank" not in sql]
+    search_limits = [params["limit"] for sql, params in calls if "match_rank" in sql]
+    assert list_limits == [201, 201]
+    assert search_limits == [201, 201]

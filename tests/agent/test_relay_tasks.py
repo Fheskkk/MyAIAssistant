@@ -794,8 +794,10 @@ def test_dialogue_execution_factory_uses_real_tools_not_scheduled_read_only_tool
 # 下面是字面值：集合的任何增删都必须同时改本测试，而不是悄悄漂移。
 RELAY_BLOCKED_LITERAL = frozenset({
     "dispatch_task", "resolve_delivery", "accounting_add_transaction", "claude_code",
-    # AI 文档区（笔记）写类工具：接力任务只读，只留 notes_list / notes_read。
+    # AI 文档区（笔记）写类/不可逆工具：接力任务只读，只留
+    # notes_list / notes_read / notes_search / notes_trash_list。
     "notes_write", "notes_mkdir", "notes_move", "notes_delete", "notes_restore",
+    "notes_trash_empty",
 })
 
 
@@ -876,14 +878,14 @@ def test_scheduled_task_ring_tool_surface_is_exactly_the_autonomous_whitelist(
 
     kernel, _storage = _real_relay_kernel()
 
-    # 接口契约：基础只读四件 + 知识家族 + 笔记只读两件（任务体不写用户可见区域）。
+    # 接口契约：基础只读四件 + 知识家族 + 笔记只读工具（任务体不写用户可见区域）。
     assert task_runner.AUTONOMOUS_BASE_TOOL_NAMES == frozenset({
         "web_search", "read_file", "list_files", "intention_list",
     })
     assert task_runner.AUTONOMOUS_TOOL_WHITELIST == frozenset({
         "web_search", "read_file", "list_files", "intention_list",
         "knowledge_libraries", "knowledge_search", "knowledge_read",
-        "notes_list", "notes_read",
+        "notes_list", "notes_read", "notes_search", "notes_trash_list",
     })
     exposed = {schema.name for schema in kernel._task_tools().render_schemas()}
     assert exposed == task_runner.AUTONOMOUS_TOOL_WHITELIST
@@ -902,7 +904,8 @@ def test_main_dialogue_whitelist_is_exactly_the_pinned_literal_set():
         "intention_create", "intention_update", "intention_complete",
         "intention_cancel", "intention_list",
         "read_file", "list_files", "request_tool_extension",
-        # AI 文档区（笔记）：主对话七件（写只发生在主对话）
-        "notes_list", "notes_read", "notes_write", "notes_mkdir",
+        # AI 文档区（笔记）：主对话十件（写与清空回收站只发生在主对话）
+        "notes_list", "notes_read", "notes_search", "notes_write", "notes_mkdir",
         "notes_move", "notes_delete", "notes_restore",
+        "notes_trash_list", "notes_trash_empty",
     })

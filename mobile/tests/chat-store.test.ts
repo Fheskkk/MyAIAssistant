@@ -1198,3 +1198,35 @@ describe('单时间线客户端修正：翻页边界、锚点态、切服务器�
     expect(mocks.stopChat).toHaveBeenCalledWith('evt-user-1')
   })
 })
+describe('普通上滑翻页（hasNewer 只作提示）', () => {
+  it('普通上滑后 hasNewer=true 不是锚点旧页：实时草稿、实时消息与快照仍正常合并', async () => {
+    const store = await loadStore()
+    await store.reloadAll()
+    store.chat.timeline = [
+      { eventId: 'evt-old', ts: '2026-01-01T10:00:00.000Z', role: 'user', content: '旧页内容' },
+      { eventId: 'evt-new', ts: '2026-01-02T10:00:00.000Z', role: 'assistant', content: '最新内容' },
+    ]
+    store.chat.timelineCursor = 'cursor-old'
+    store.chat.timelineHasMore = true
+    store.chat.hasNewer = true
+    store.chat.jumpedAway = false
+
+    mocks.streams[0].handlers.onDelta?.('实时回答')
+    expect(store.chat.streamingText).toBe('实时回答')
+
+    mocks.streams[0].handlers.onUserMessage?.({
+      eventId: 'evt-live', ts: '2026-01-03T10:00:00.000Z', content: '他端实时消息', assets: [],
+    })
+    expect(store.chat.timeline.some((item) => item.eventId === 'evt-live')).toBe(true)
+
+    mocks.getHistoryRaw.mockResolvedValueOnce({
+      messages: [{
+        event_id: 'evt-snap', ts: '2026-01-03T10:01:00.000Z', role: 'assistant', content: '快照新消息',
+      }],
+    })
+    await store.refreshHistory()
+    expect(store.chat.timeline.some((item) => item.eventId === 'evt-snap')).toBe(true)
+    expect(store.chat.hasNewer).toBe(true)
+  })
+})
+

@@ -136,6 +136,7 @@ interface MissingItem {
   required?: boolean
   optional?: boolean
   state?: string
+  code?: string
   reason?: string
 }
 
@@ -427,6 +428,40 @@ describe('模型未配置提示条', () => {
     expect(summary.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('唯一绑定的对话模型停用：提示条与输入区都给出具体停用原因并拦发送', async () => {
+    state.setup = setupPayload([{
+      role: 'chat',
+      label: '对话模型',
+      required: true,
+      state: 'disabled',
+      code: 'provider_disabled',
+      reason: '绑定的渠道 alpha 已停用',
+    }])
+    const host = mount()
+    await settle()
+
+    const bannerEl = banner(host)
+    expect(bannerEl, '停用绑定也显示提示条').not.toBeNull()
+    expect(bannerEl?.querySelector('.setup-headline')?.textContent?.trim()).toBe('必需模型已停用')
+    const row = bannerEl?.querySelector('[data-testid="setup-status-chat"]')
+    expect(row?.textContent).toContain('绑定的渠道 alpha 已停用')
+    expect(row?.textContent).toContain('暂时不能发送消息')
+    expect(row?.querySelector('[data-testid="setup-action-chat"]')?.textContent)
+      .toContain('去启用或改绑')
+
+    const textarea = host.querySelector('textarea') as HTMLTextAreaElement
+    textarea.value = '你好'
+    textarea.dispatchEvent(new Event('input'))
+    await flush()
+    expect(sendButton(host).disabled, '对话模型停用时发送被禁用').toBe(true)
+    expect(host.querySelector('[data-testid="chat-send-blocked"]')?.textContent)
+      .toContain('绑定的渠道 alpha 已停用')
+    expect(host.querySelector('[data-testid="chat-send-blocked"]')?.textContent)
+      .toContain('启用或改绑')
+    expect(chatPostCount()).toBe(0)
+    expect(textarea.value, '草稿保留').toBe('你好')
+  })
+
   it('配置修好后回到聊天页：ready=true 提示立即收起，发送恢复', async () => {
     state.setup = setupPayload([{ role: 'chat', required: true }])
     const host = mount()
@@ -501,6 +536,37 @@ describe('POST /chat 503 model_not_configured', () => {
     const failed = userBubbles[0].querySelector('[data-testid="msg-retry"]') as HTMLButtonElement
     expect(failed.disabled, '缺对话模型期间重试禁用').toBe(true)
     expect(failed.getAttribute('title')).toContain('还没有配置对话模型')
+  })
+
+  it('503 带 reason 时原消息显示具体停用原因', async () => {
+    state.setup = setupPayload([], null)
+    const host = mount()
+    await settle()
+    expect(banner(host)).toBeNull()
+
+    state.setup = setupPayload([{
+      role: 'chat',
+      label: '对话模型',
+      required: true,
+      state: 'disabled',
+      code: 'model_disabled',
+      reason: '模型 beta/chat 已停用',
+    }])
+    state.chatError = Object.assign(new Error('请求失败（HTTP 503）：model_not_configured'), {
+      name: 'ApiError',
+      kind: 'http',
+      status: 503,
+      body: { error: 'model_not_configured', reason: '模型 beta/chat 已停用' },
+    })
+
+    await typeAndSend(host, '在吗')
+
+    expect(banner(host)).not.toBeNull()
+    const userBubble = host.querySelector('[data-testid="chat-message"].msg-user')
+    expect(userBubble?.textContent).toContain('发送失败')
+    const retry = userBubble?.querySelector('[data-testid="msg-retry"]')
+    expect(retry?.getAttribute('title')).toContain('对话模型不可用：模型 beta/chat 已停用')
+    expect(chatPostCount(), '只发一次，不自动重试').toBe(1)
   })
 })
 

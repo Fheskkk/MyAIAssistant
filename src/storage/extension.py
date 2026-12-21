@@ -109,9 +109,9 @@ def knowledge_libraries_backend() -> Callable | None:
 
 # --------------------------------------------------- file_search 库授权槽位
 #
-# file_search 检索长期保存的大文件（scope=
-# 'permanent'）时按文档的 library_id 过滤已授权库；会话附件（scope='session'）
-# 不是库，不受影响。knowledge 域构造 KnowledgeBase 早于 main 装配出
+# file_search 检索长期保存的大文件（scope='permanent'）时按文档的
+# library_id 过滤已授权库（档案库资料统一为普通长期资料）。
+# knowledge 域构造 KnowledgeBase 早于 main 装配出
 # LibraryAccess（见 main._build_library_access 的装配顺序注释），本槽位允许
 # 装配根晚于 KnowledgeBase 构造完成后再补登记——file_search 运行期现查槽位，
 # 不依赖构造期快照。

@@ -1,9 +1,10 @@
-"""tools/notes_tools.py ——AI 文档区的 7 个 ``notes_*`` 工具（描述与实现同文件）。
+"""tools/notes_tools.py ——AI 文档区的 10 个 ``notes_*`` 工具（描述与实现同文件）。
 
-我是：模型可见的笔记工具面（列/读/写/建目录/移动/删除/恢复），把参数转给
-``NotesStore`` 并把域错误归一为 ``ToolRejected``（越界）/``ToolFailed``（授权区
-内的预期失败）。我不是：路径算法、配额、原子写、回收站（都在 src/notes/store.py），
-也不是权限矩阵（白名单/blocked 在 src/tools/families.py + 装配根 main）。
+我是：模型可见的笔记工具面（列/读/搜/写/建目录/移动/删除/恢复，以及查看/清空
+回收站），把参数转给 ``NotesStore`` 并把域错误归一为 ``ToolRejected``（越界）/
+``ToolFailed``（授权区内的预期失败）。我不是：路径算法、配额、原子写、回收站
+（都在 src/notes/store.py），也不是权限矩阵（白名单/blocked 在
+src/tools/families.py + 装配根 main）。
 
 纪律：
 - 工具只做 Markdown 文件，不派生子进程、不 import 被写内容、不作为模板渲染；
@@ -18,6 +19,7 @@ import asyncio
 
 from loguru import logger
 
+from src.notes import config as notes_config
 from src.notes.errors import (
     Busy,
     Conflict,
@@ -64,6 +66,10 @@ async def _invoke(method: str, *args, **kwargs) -> str:
         logger.bind(call_id=registry_unit.current_call_id()).error(
             "笔记工具 IO 失败（对外固定文案）：{!r}", exc)
         raise registry_unit.ToolFailed("笔记区暂时不可用，请稍后重试") from exc
+    except Exception as exc:  # noqa: BLE001 — 非预期异常也不把类型/细节透给模型
+        logger.bind(call_id=registry_unit.current_call_id()).error(
+            "笔记工具执行异常（对外固定文案）：{!r}", exc)
+        raise registry_unit.ToolFailed("笔记区暂时不可用，请稍后重试") from exc
 
 
 @registry_unit.tool(
@@ -101,6 +107,34 @@ async def notes_list(path: str = "") -> str:
 )
 async def notes_read(path: str, start_line: int = 1, max_lines: int = 200) -> str:
     return await _invoke("read_text", path, start_line, max_lines)
+
+
+@registry_unit.tool(
+    "notes_search",
+    "在你的笔记里按关键词搜索（文件名与正文，不区分大小写子串匹配；只扫描合规的 .md "
+    "文件，跳过符号链接与不合规条目）。参数：query（必填，非空关键词）、path（可选，"
+    "只在该目录下搜索，缺省整棵笔记树）、max_results（可选，最多返回条数，缺省 50，"
+    "最大 200）。返回纯文本：首行给出匹配总数，之后每行 `路径:行号: 内容片段`（文件名"
+    "匹配行号为 0），按路径与行号排序，结果过多时截断并提示总数。",
+    {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "搜索关键词（非空）"},
+            "path": {"type": "string", "description": "限定搜索的相对目录路径（缺省整棵笔记树）"},
+            "max_results": {
+                "type": "integer",
+                "description": "最多返回多少条（缺省 50，最大 200）",
+            },
+        },
+        "required": ["query"],
+    },
+)
+async def notes_search(
+    query: str,
+    path: str = "",
+    max_results: int = notes_config.SEARCH_MAX_RESULTS_DEFAULT,
+) -> str:
+    return await _invoke("search_text", query, path, max_results)
 
 
 @registry_unit.tool(
@@ -145,7 +179,9 @@ async def notes_mkdir(path: str) -> str:
 
 @registry_unit.tool(
     "notes_move",
-    "移动或重命名你的笔记（文件或目录，不做覆盖）。参数：from_path、to_path"
+    "移动或重命名你的笔记（不做覆盖）：只允许文件与文件互移（合规 .md）、"
+    "目录与目录互移（目录名不能以 .md 结尾）；源目录里含不合规条目、符号链接或"
+    "特殊文件时拒绝；目标位置的层级或路径长度超限时拒绝。参数：from_path、to_path"
     "（都必填，相对笔记区；目标父目录必须已存在，目标不能已存在）。",
     {
         "type": "object",
@@ -194,6 +230,38 @@ async def notes_delete(path: str, recursive: bool = False) -> str:
 )
 async def notes_restore(path: str) -> str:
     return await _invoke("restore", path)
+
+
+@registry_unit.tool(
+    "notes_trash_list",
+    "查看笔记回收站（只读）：列出所有删除记录与覆盖快照的原路径、类型"
+    "（delete = 删除记录，prewrite = 覆盖前快照）、删除时间、剩余保留天数/到期时间"
+    "与大小，按删除时间从新到旧排列；记录较多时只显示前一部分并提示总数。"
+    "回收站里的笔记可用 notes_restore 按原路径恢复，保留 30 天。",
+    {"type": "object", "properties": {}},
+)
+async def notes_trash_list() -> str:
+    return await _invoke("trash_list_text")
+
+
+@registry_unit.tool(
+    "notes_trash_empty",
+    "永久清空你的笔记回收站（不可恢复），并顺带清理笔记临时区的过期残留。"
+    "参数：confirm（必须是布尔值 true 才会执行；缺省、false 或其他值都不会删除"
+    "任何内容）。清空会真正删除回收站里的所有记录与覆盖快照，之后 notes_restore "
+    "无法找回。",
+    {
+        "type": "object",
+        "properties": {
+            "confirm": {
+                "type": "boolean",
+                "description": "必须为布尔 true 才会清空（缺省 false，不删除任何内容）",
+            },
+        },
+    },
+)
+async def notes_trash_empty(confirm: bool = False) -> str:
+    return await _invoke("trash_empty", confirm)
 
 
 __all__ = ["NOTES_TOOL_NAMES", "NOTES_READ_TOOL_NAMES", "bind"]

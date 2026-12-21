@@ -17,6 +17,7 @@ import ChatView from '../views/ChatView.vue'
 import CompanionView from '../views/CompanionView.vue'
 import CompanionPartsPanelView from '../views/CompanionPartsPanelView.vue'
 import DiaryView from '../views/DiaryView.vue'
+import IntentionsView from '../views/IntentionsView.vue'
 import GalleryView from '../views/GalleryView.vue'
 import AccountingView from '../views/AccountingView.vue'
 import MemoryView from '../views/MemoryView.vue'
@@ -35,6 +36,8 @@ export function createAppRouter() {
     history: createWebHashHistory(),
     routes: [
       { path: '/', name: 'chat', component: ChatView },
+      // 只读：AI 排好的待办与日程（GET /intentions/overview），无写入口
+      { path: '/intentions', name: 'intentions', component: IntentionsView },
       { path: '/memory', name: 'memory', component: MemoryView },
       { path: '/diary', name: 'diary', component: DiaryView },
       // A9b：图库（内置知识库「图库」的主界面；聊天图片需显式「存入图库」才进来）

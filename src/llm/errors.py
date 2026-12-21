@@ -16,6 +16,25 @@ class UnknownRoleError(RuntimeError):
     """
 
 
+class ModelDisabledError(RuntimeError):
+    """绑定的渠道或模型被用户停用（enabled: false），不是配置损坏。
+
+    `role` 为受影响的用途，`provider` / `model` 为解析后的绑定，`reason` 是面向
+    用户的短说明（只含渠道名、模型名，绝不含密钥）。停用是显式配置：解析/装配
+    失败关闭，不回退到其他渠道或模型；重新启用后按新绑定恢复。
+    """
+
+    def __init__(self, role: str, provider: str, model: str, reason: str = "") -> None:
+        self.role = str(role or "")
+        self.provider = str(provider or "")
+        self.model = str(model or "")
+        self.reason = str(reason or "")
+        super().__init__(
+            f"模型已停用（role={self.role or 'unknown'}）："
+            f"{self.reason or '渠道或模型已停用'}（{self.provider}/{self.model}）"
+        )
+
+
 class ModelNotConfiguredError(RuntimeError):
     """运行所需模型尚未配置（首次安装的合法状态，不是配置损坏）。
 

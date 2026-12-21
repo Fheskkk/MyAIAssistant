@@ -38,12 +38,12 @@ const bareMode = computed(() => overlayMode.value || panelMode.value)
 const showCompanionDock = computed(() => overlayMode.value)
 
 const SECTION_BY_ROUTE: Record<string, AppSection> = {
-  chat: 'chat', memory: 'memory', diary: 'diary', gallery: 'gallery',
+  chat: 'chat', intentions: 'intentions', memory: 'memory', diary: 'diary', gallery: 'gallery',
   accounting: 'accounting', notes: 'notes', soul: 'soul',
   settings: 'settings', companion: 'companion',
 }
 const SECTION_TO_PATH: Record<AppSection, string> = {
-  chat: '/', memory: '/memory', diary: '/diary', gallery: '/gallery',
+  chat: '/', intentions: '/intentions', memory: '/memory', diary: '/diary', gallery: '/gallery',
   accounting: '/accounting', notes: '/notes', soul: '/soul',
   settings: '/settings', companion: '/companion',
 }

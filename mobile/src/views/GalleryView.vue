@@ -10,7 +10,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { App as CapacitorApp } from '@capacitor/app'
 import type { PluginListenerHandle } from '@capacitor/core'
 
-import { loadAssetUrl } from '../api/assets'
+import { loadGalleryThumbUrl, loadTrashThumbnailUrl } from '../api/assets'
 import type { GalleryItem } from '../api/gallery'
 import {
   daysUntil, formatBytes, formatDate, itemLabel, tagNames,
@@ -41,6 +41,7 @@ import {
   selectAllVisible,
   setAlbumFilter,
   setTagFilter,
+  setUnfiledFilter,
   setViewMode,
   toggleSelected,
   toggleSelectionMode,
@@ -73,6 +74,8 @@ const batchAlbumId = ref('')
 const batchTags = ref('')
 const thumbs = reactive<Record<string, string>>({})
 const thumbFailed = reactive<Record<string, boolean>>({})
+const trashThumbs = reactive<Record<string, string>>({})
+const trashThumbFailed = reactive<Record<string, boolean>>({})
 
 let backHandle: PluginListenerHandle | null = null
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -84,8 +87,9 @@ const selectionCount = computed(() => gallery.selected.length)
 const items = computed(() => gallery.items)
 const trashItems = computed(() => gallery.trashItems)
 const hasFilters = computed(
-  () => !!(gallery.albumFilter || gallery.tagFilter || gallery.keyword))
+  () => !!(gallery.albumFilter || gallery.unfiledFilter || gallery.tagFilter || gallery.keyword))
 const albumLabel = computed(() => {
+  if (gallery.unfiledFilter) return '未整理'
   if (!gallery.albumFilter) return '全部照片'
   return gallery.albums.find((album) => album.album_id === gallery.albumFilter)?.name || '相册'
 })
@@ -102,18 +106,36 @@ const aiText = computed(() => {
     : 'AI 未开启：模型检索不到图库（可在电脑端开启）'
 })
 
-function ensureThumb(assetId: string): void {
-  if (!assetId || thumbs[assetId] || thumbFailed[assetId]) return
-  void loadAssetUrl(assetId).then((url) => {
-    if (url) thumbs[assetId] = url
-    else thumbFailed[assetId] = true
+function ensureThumb(docId: string): void {
+  if (!docId || thumbs[docId] || thumbFailed[docId]) return
+  void loadGalleryThumbUrl(docId).then((url) => {
+    if (url) thumbs[docId] = url
+    else thumbFailed[docId] = true
+  })
+}
+
+/** 最近删除条目的原件已挪进回收目录：预览走回收目录缩略图端点，不再请求 /assets。 */
+function ensureTrashThumb(item: GalleryItem): void {
+  const docId = String(item.doc_id || '')
+  if (!docId || trashThumbs[docId] || trashThumbFailed[docId]) return
+  void loadTrashThumbnailUrl(item.library_id || 'gallery', docId).then((url) => {
+    if (url) trashThumbs[docId] = url
+    else trashThumbFailed[docId] = true
   })
 }
 
 watch(
-  () => [gallery.items, gallery.trashItems] as const,
+  () => gallery.items,
   () => {
-    for (const item of [...gallery.items, ...gallery.trashItems]) ensureThumb(item.asset_id)
+    for (const item of gallery.items) ensureThumb(String(item.doc_id || ''))
+  },
+  { immediate: true },
+)
+
+watch(
+  () => gallery.trashItems,
+  () => {
+    for (const item of gallery.trashItems) ensureTrashThumb(item)
   },
   { immediate: true },
 )
@@ -204,7 +226,7 @@ async function runConfirm(): Promise<void> {
 function askDeleteItem(docId: string): void {
   askConfirm({
     title: '移入最近删除？',
-    message: '照片会进入「最近删除」，保留 30 天，期间可以恢复。',
+    message: `照片会进入「最近删除」，保留 ${gallery.retentionDays} 天，期间可以恢复；到期或清空后才会永久删除并释放空间。`,
     label: '移入最近删除',
     action: async () => {
       const result = await deleteItem(docId)
@@ -222,7 +244,7 @@ function askBatchDelete(): void {
   if (!docIds.length) return
   askConfirm({
     title: `删除 ${docIds.length} 张照片？`,
-    message: '照片会进入「最近删除」，保留 30 天，期间可以恢复。',
+    message: `照片会进入「最近删除」，保留 ${gallery.retentionDays} 天，期间可以恢复；到期或清空后才会永久删除并释放空间。`,
     label: '删除',
     action: async () => {
       await runBatch({ action: 'delete', docIds })
@@ -309,8 +331,8 @@ function askRemoveTag(tagId: string, name: string): void {
 function askPurgeTrash(): void {
   askConfirm({
     title: '清空最近删除？',
-    message: `照片、索引与原件都会被真正删除，无法恢复（保留期 ${gallery.retentionDays} 天）。`,
-    label: '清空',
+    message: `照片、索引与回收目录里的原件会被永久删除并释放空间，无法恢复（只清空已到期或已删除的照片，保留期 ${gallery.retentionDays} 天）。`,
+    label: '清空并释放空间',
     action: async () => {
       const result = await purgeTrash()
       if (!result.ok) actionError.value = result.error
@@ -325,6 +347,11 @@ async function restoreOne(docId: string): Promise<void> {
 
 function pickAlbumFilter(albumId: string): void {
   void setAlbumFilter(albumId)
+  sheet.value = null
+}
+
+function pickUnfiledFilter(): void {
+  void setUnfiledFilter(true)
   sheet.value = null
 }
 
@@ -457,6 +484,12 @@ onUnmounted(() => {
 
     <main class="gallery-body">
       <template v-if="mode === 'gallery'">
+        <p
+          v-if="gallery.keyword && gallery.searchTotal !== null"
+          class="gallery-result-count"
+          data-testid="gallery-search-total"
+        >找到 {{ gallery.searchTotal }} 张</p>
+
         <p v-if="gallery.loading && !items.length" class="gallery-placeholder">正在加载…</p>
         <div v-else-if="!items.length" class="gallery-empty">
           <div class="empty-icon">🖼</div>
@@ -485,9 +518,9 @@ onUnmounted(() => {
             @pointercancel="onPressEnd"
           >
             <span class="gallery-thumb">
-              <img v-if="thumbs[item.asset_id]" :src="thumbs[item.asset_id]" alt="" loading="lazy" />
+              <img v-if="thumbs[item.doc_id]" :src="thumbs[item.doc_id]" alt="" loading="lazy" />
               <span v-else class="thumb-placeholder">
-                {{ thumbFailed[item.asset_id] ? '预览失败' : '…' }}
+                {{ thumbFailed[item.doc_id] ? '预览失败' : '…' }}
               </span>
               <span v-if="gallery.selectionMode" class="select-dot">
                 {{ gallery.selected.includes(item.doc_id) ? '✓' : '' }}
@@ -513,18 +546,20 @@ onUnmounted(() => {
 
       <template v-else>
         <p class="trash-hint">
-          删掉的照片在这里保留 {{ gallery.retentionDays }} 天，可以恢复；到期或清空后无法找回。
+          删掉的照片在这里保留 {{ gallery.retentionDays }} 天，原件存放在回收目录，可以恢复；到期或清空后会永久删除原件并释放空间，无法找回。
         </p>
         <p v-if="gallery.trashLoading && !trashItems.length" class="gallery-placeholder">正在加载…</p>
         <div v-else-if="!trashItems.length" class="gallery-empty">
           <div class="empty-icon">🗑</div>
-          <p>最近删除是空的。删掉的照片会在这里保留 30 天，可随时恢复。</p>
+          <p>最近删除是空的。删掉的照片会在这里保留 {{ gallery.retentionDays }} 天，可随时恢复。</p>
         </div>
         <div v-else class="gallery-grid">
           <div v-for="item in trashItems" :key="item.doc_id" class="gallery-card trash-card">
             <span class="gallery-thumb">
-              <img v-if="thumbs[item.asset_id]" :src="thumbs[item.asset_id]" alt="" loading="lazy" />
-              <span v-else class="thumb-placeholder">…</span>
+              <img v-if="trashThumbs[item.doc_id]" :src="trashThumbs[item.doc_id]" alt="" loading="lazy" />
+              <span v-else class="thumb-placeholder">
+                {{ trashThumbFailed[item.doc_id] ? '预览失败' : '…' }}
+              </span>
             </span>
             <span class="trash-days">{{ expiresLabel(item) }}</span>
             <button class="mini-btn restore-btn" type="button" @click="restoreOne(item.doc_id)">
@@ -565,7 +600,17 @@ onUnmounted(() => {
         <div class="sheet-body">
           <button type="button" class="gallery-pick-row" @click="pickAlbumFilter('')">
             <span>全部照片</span>
-            <span class="pick-mark">{{ gallery.albumFilter ? '' : '✓' }}</span>
+            <span class="pick-mark">{{ !gallery.albumFilter && !gallery.unfiledFilter ? '✓' : '' }}</span>
+          </button>
+          <button
+            type="button"
+            class="gallery-pick-row"
+            data-testid="gallery-unfiled-filter"
+            @click="pickUnfiledFilter"
+          >
+            <span>未整理</span>
+            <span class="pick-count">{{ gallery.storage?.unfiled?.items ?? 0 }} 张</span>
+            <span class="pick-mark">{{ gallery.unfiledFilter ? '✓' : '' }}</span>
           </button>
           <div
             v-for="album in gallery.albums"

@@ -9,20 +9,18 @@
 #     注册校验与回执分派两列；渲染形态分化是未来渠道卡的消费点，值不锁死）。
 # delivery_receipt ——回执写者分派（值漂移即行为破坏）：
 #     self   适配器自回执（平台消息 id 只有发送方拿得到，如平台卡片发送响应）；
-#     kernel 集中回执（terminal render 是 sync print 无法 await append——kernel
-# _flush_via 成功后统一落账是唯一解， 硬约束）；
+#     kernel 集中回执（kernel 在 flush 成功后集中落账 delivery，适配器不重复写）；
 #     none   声明豁免（不落回执）。
 #
 # 消费面（装配期读表，进程生命周期内冻结——不做运行时热更新）：
 #   - 注册校验：renderer_registry 注册时读表，渠道缺席能力表 → 拒绝注册抛错
 # （src/kernel/channel_caps.py 的 CapabilityRegistry）；
 #   - 回执分派：kernel 集中回执只对 delivery_receipt=kernel 的渠道落账
-#     （src/kernel/kernel.py _emit_kernel_receipt）；
+#     （src/kernel/channel_sink.py emit_kernel_receipt）；
 #   - 表缺失/损坏：装配期拒绝注册 + 日志——渠道不可用的失败方向明确
 #     （不静默降级为无表运行）。
 
 channels:
-  terminal: {text: true, audio: false, avatar: false, interactive: false, delivery_receipt: kernel}
   # web.audio: true ——TTS 出站的消费闸；实际合成还须 tts_client 装配 + 文本非空，
   # 缺一则跳帧
   web:      {text: true, audio: true, avatar: false, interactive: false, delivery_receipt: kernel}

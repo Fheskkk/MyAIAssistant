@@ -128,7 +128,7 @@ def test_meta_and_delete_survive_new_instance(collections):
 def test_legacy_session_scope_rows_merge_into_permanent_without_touching_permanent(
     collections, storage_env
 ):
-    """历史 scope='session' 行由迁移 020 归为普通 permanent 资料：不删除任何行、
+    """历史 scope='session' 行由迁移 021 归为普通 permanent 资料：不删除任何行、
     不动已晋升的 permanent 文档，重复应用幂等。"""
     import psycopg
 
@@ -172,7 +172,7 @@ def test_legacy_session_scope_rows_merge_into_permanent_without_touching_permane
             " '{\"scope\": \"session:s_old\", \"session_id\": \"s_old\"}'::jsonb,"
             " (SELECT array_fill(0.1, ARRAY[3])::vector))"
         )
-        migration = (REPO_ROOT / "migrations" / "020_knowledge_session_scope_merge.sql").read_text(
+        migration = (REPO_ROOT / "migrations" / "021_knowledge_session_scope_merge.sql").read_text(
             encoding="utf-8")
         conn.execute(migration)
         conn.execute(migration)  # 幂等可重复应用

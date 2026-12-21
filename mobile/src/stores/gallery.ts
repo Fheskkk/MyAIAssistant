@@ -19,6 +19,7 @@ import {
   deleteGalleryAlbum,
   deleteGalleryTag,
   getGalleryLibrary,
+  getGalleryRetentionDays,
   getGalleryStorage,
   listGalleryAlbums,
   listGalleryItems,
@@ -26,15 +27,17 @@ import {
   listGalleryTrash,
   purgeGalleryTrash,
   restoreGalleryItem,
+  searchGalleryItems,
   trashGalleryItem,
   updateGalleryItem,
   uploadGalleryImage,
 } from '../api/gallery'
-import type { BatchResult, GalleryAlbum, GalleryItem, GalleryStorage, GalleryTag } from '../api/gallery'
+import type { BatchResult, GalleryAlbum, GalleryItem, GalleryPage, GalleryStorage, GalleryTag } from '../api/gallery'
 import {
   MAX_IMAGE_TEXT,
   UNSUPPORTED_MEDIA_TEXT,
   formatBatchOutcome,
+  formatBytes,
   itemLabel,
   validateImportFile,
 } from '../gallery/format'
@@ -67,9 +70,13 @@ export interface GalleryState {
   albums: GalleryAlbum[]
   tags: GalleryTag[]
   albumFilter: string
+  /** 只看「未整理」（无相册），与 `albumFilter` 互斥。 */
+  unfiledFilter: boolean
   tagFilter: string
-  /** 已应用的关键词（输入框的原始值在组件里做防抖）。 */
+  /** 已应用的关键词（输入框的原始值在组件里做防抖）；非空时走搜索端点。 */
   keyword: string
+  /** 搜索命中总数（服务端 `total`；列表模式为 null）。 */
+  searchTotal: number | null
   storage: GalleryStorage | null
   /** 图库的 AI 访问状态（只读展示，开关在电脑端）。 */
   aiAccess: boolean | null
@@ -101,8 +108,10 @@ export const gallery = reactive<GalleryState>({
   albums: [],
   tags: [],
   albumFilter: '',
+  unfiledFilter: false,
   tagFilter: '',
   keyword: '',
+  searchTotal: null,
   storage: null,
   aiAccess: null,
   indexState: '',
@@ -145,30 +154,52 @@ export function describeError(error: unknown): string {
 
 // ── 列表与元信息 ──
 
+/** 读取服务端真实保留天数（进入图库/元信息刷新时）；失败保留当前值。 */
+export async function refreshRetentionDays(): Promise<number> {
+  const days = await getGalleryRetentionDays().catch(() => null)
+  if (days) gallery.retentionDays = days
+  return Number(gallery.retentionDays || 30)
+}
+
+/** 当前过滤条件下的一页：有关键词走搜索（相关度排序），否则走列表（时间倒序）。 */
+async function fetchPage(cursor: string | null): Promise<GalleryPage & { total?: number }> {
+  const options = {
+    album_id: gallery.unfiledFilter ? undefined : (gallery.albumFilter || undefined),
+    unfiled: gallery.unfiledFilter || undefined,
+    tag: gallery.tagFilter || undefined,
+    limit: PAGE_SIZE,
+    cursor,
+  }
+  if (gallery.keyword) {
+    return searchGalleryItems(GALLERY_LIBRARY, gallery.keyword, options)
+  }
+  return listGalleryItems(GALLERY_LIBRARY, options)
+}
+
 export async function refreshAll(): Promise<void> {
   const epoch = ++loadEpoch
   gallery.loading = true
   gallery.error = ''
   try {
-    const [page, albumBody, tagBody, storageBody, meta] = await Promise.all([
-      listGalleryItems(GALLERY_LIBRARY, {
-        album_id: gallery.albumFilter || undefined,
-        tag: gallery.tagFilter || undefined,
-        q: gallery.keyword || undefined,
-        limit: PAGE_SIZE,
-      }),
+    const [page, albumBody, tagBody, storageBody, meta, retention] = await Promise.all([
+      fetchPage(null),
       // 元信息失败不应把已拿到的照片列表一起清空：各自降级
       listGalleryAlbums().catch(() => null),
       listGalleryTags().catch(() => null),
       getGalleryStorage().catch(() => null),
       getGalleryLibrary().catch(() => null),
+      getGalleryRetentionDays().catch(() => null),
     ])
     if (epoch !== loadEpoch) return
     gallery.items = page.items || []
     gallery.cursor = page.next_cursor ?? null
+    gallery.searchTotal = gallery.keyword && typeof page.total === 'number'
+      ? page.total
+      : null
     if (albumBody) gallery.albums = albumBody.albums || []
     if (tagBody) gallery.tags = tagBody.tags || []
     if (storageBody) gallery.storage = storageBody
+    if (retention) gallery.retentionDays = retention
     if (meta) {
       gallery.aiAccess = Boolean(meta.ai_access)
       gallery.indexState = String(meta.index?.state || '')
@@ -183,15 +214,17 @@ export async function refreshAll(): Promise<void> {
 /** 只刷新相册/标签/占用/库元信息（导入完成、批量后调用，不动当前列表）。 */
 export async function refreshMeta(): Promise<void> {
   try {
-    const [albumBody, tagBody, storageBody, meta] = await Promise.all([
+    const [albumBody, tagBody, storageBody, meta, retention] = await Promise.all([
       listGalleryAlbums(),
       listGalleryTags(),
       getGalleryStorage(),
       getGalleryLibrary().catch(() => null),
+      getGalleryRetentionDays().catch(() => null),
     ])
     gallery.albums = albumBody.albums || []
     gallery.tags = tagBody.tags || []
     gallery.storage = storageBody
+    if (retention) gallery.retentionDays = retention
     if (meta) {
       gallery.aiAccess = Boolean(meta.ai_access)
       gallery.indexState = String(meta.index?.state || '')
@@ -205,6 +238,7 @@ export async function loadItems(reset = true): Promise<void> {
   if (reset) {
     gallery.items = []
     gallery.cursor = null
+    gallery.searchTotal = null
     gallery.selected = []
     gallery.loading = true
   } else {
@@ -214,16 +248,13 @@ export async function loadItems(reset = true): Promise<void> {
   gallery.error = ''
   const epoch = ++loadEpoch
   try {
-    const page = await listGalleryItems(GALLERY_LIBRARY, {
-      album_id: gallery.albumFilter || undefined,
-      tag: gallery.tagFilter || undefined,
-      q: gallery.keyword || undefined,
-      cursor: reset ? null : gallery.cursor,
-      limit: PAGE_SIZE,
-    })
+    const page = await fetchPage(reset ? null : gallery.cursor)
     if (epoch !== loadEpoch) return
     gallery.items = reset ? (page.items || []) : [...gallery.items, ...(page.items || [])]
     gallery.cursor = page.next_cursor ?? null
+    if (gallery.keyword && typeof page.total === 'number') {
+      gallery.searchTotal = page.total
+    }
   } catch (error) {
     if (epoch === loadEpoch) gallery.error = describeError(error)
   } finally {
@@ -245,6 +276,14 @@ export async function applyKeyword(keyword: string): Promise<void> {
 
 export async function setAlbumFilter(albumId: string): Promise<void> {
   gallery.albumFilter = albumId
+  gallery.unfiledFilter = false
+  await loadItems(true)
+}
+
+/** 只看「未整理」（无相册）；与具体相册筛选互斥，切换回到第一页。 */
+export async function setUnfiledFilter(enabled: boolean): Promise<void> {
+  gallery.unfiledFilter = enabled
+  if (enabled) gallery.albumFilter = ''
   await loadItems(true)
 }
 
@@ -255,8 +294,10 @@ export async function setTagFilter(tagName: string): Promise<void> {
 
 export function clearFilters(): void {
   gallery.albumFilter = ''
+  gallery.unfiledFilter = false
   gallery.tagFilter = ''
   gallery.keyword = ''
+  gallery.searchTotal = null
   void loadItems(true)
 }
 
@@ -373,7 +414,8 @@ export async function deleteItem(docId: string): Promise<SaveResult> {
   try {
     await trashGalleryItem(docId)
     gallery.items = gallery.items.filter((item) => item.doc_id !== docId)
-    gallery.notice = '已移入最近删除，30 天内可以恢复'
+    const days = await refreshRetentionDays()
+    gallery.notice = `已移入最近删除，${days} 天内可以恢复`
     gallery.failures = []
     void refreshMeta()
     return { ok: true, error: '' }
@@ -481,7 +523,8 @@ export async function purgeTrash(): Promise<SaveResult> {
     const result = await purgeGalleryTrash()
     gallery.trashItems = []
     gallery.trashCursor = null
-    gallery.notice = `最近删除已清空（${Number(result.purged || 0)} 张，无法恢复）`
+    gallery.notice = `最近删除已清空：永久删除 ${Number(result.documents_removed
+      ?? result.purged ?? 0)} 张照片，释放 ${formatBytes(Number(result.bytes_freed || 0))}`
     gallery.failures = []
     await refreshMeta()
     return { ok: true, error: '' }
@@ -562,7 +605,8 @@ async function pumpImports(): Promise<void> {
   uploadsInFlight += 1
   next.state = 'uploading'
   next.attempts += 1
-  const unfiltered = !gallery.albumFilter && !gallery.tagFilter && !gallery.keyword
+  const unfiltered = !gallery.albumFilter && !gallery.unfiledFilter
+    && !gallery.tagFilter && !gallery.keyword
   try {
     const item = await uploadGalleryImage(next.file, {
       ...(next.albumId ? { albumId: next.albumId } : {}),

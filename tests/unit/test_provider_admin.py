@@ -486,3 +486,245 @@ def test_channel_presets_http_endpoint_returns_the_schema(tmp_path):
         "strategy", "endpoint", "models", "confirmed",
     } for preset in body["presets"])
     assert "api_key" not in response.text
+
+
+# ----------------------------------------------------- 渠道/模型启停（enabled）
+
+
+def test_views_expose_enabled_defaulting_true_for_old_configs(tmp_path):
+    bridge, _callbacks = _bridge(tmp_path)
+    assert _row(bridge, "custom")["enabled"] is True
+
+    status, body = bridge.upsert_model({"provider": "custom", "model": "m1"})
+    assert status == 201, body
+    assert body["model"]["enabled"] is True
+    assert bridge.view_models()[0]["enabled"] is True
+    # 新建且未指定 enabled 不写键：旧配置形状零迁移
+    assert "enabled" not in _overlay_doc(tmp_path)["model_library"]["custom/m1"]
+
+    # 编辑旧条目（无 enabled 键）的标签/价格也不会凭空写 enabled 键
+    status, body = bridge.upsert_model({
+        "provider": "custom", "model": "m1", "category": "视觉",
+        "input_modalities": ["文本", "图片"], "output_modalities": ["文本"],
+        "price": {"input": 2},
+    })
+    assert status == 200, body
+    assert body["model"]["enabled"] is True
+    assert "enabled" not in _overlay_doc(tmp_path)["model_library"]["custom/m1"]
+
+
+def test_provider_enabled_toggle_persists_reloads_and_clears_health(tmp_path):
+    from src.llm import health
+
+    health.configure(tmp_path)
+    try:
+        bridge, callbacks = _bridge(tmp_path)
+        assert bridge.upsert_model({"provider": "custom", "model": "m1"})[0] == 201
+        health.record_failure("custom", "m1", health.FailureInfo(
+            error_code="insufficient_quota", error_source="billing",
+            retryable=False, pause=True, http_status=403,
+        ))
+        callbacks.clear()
+
+        status, body = bridge.update_provider("custom", {"enabled": False})
+
+        assert status == 200, body
+        assert _row(bridge, "custom")["enabled"] is False
+        assert _overlay_doc(tmp_path)["providers"]["custom"]["enabled"] is False
+        assert callbacks == [{"reload": True}]
+        assert health.provider_health("custom")["status"] == "ok"
+
+        callbacks.clear()
+        status, body = bridge.update_provider("custom", {"enabled": True})
+
+        assert status == 200, body
+        assert _row(bridge, "custom")["enabled"] is True
+        assert _overlay_doc(tmp_path)["providers"]["custom"]["enabled"] is True
+        assert callbacks == [{"reload": True}]
+    finally:
+        health.configure(None)
+
+
+@pytest.mark.parametrize("bad", ["false", 0, 1, None, [], {}])
+def test_provider_enabled_rejects_non_boolean_without_write_or_reload(tmp_path, bad):
+    bridge, callbacks = _bridge(tmp_path)
+
+    status, body = bridge.update_provider("custom", {"enabled": bad})
+
+    assert status == 400, body
+    assert "enabled" in body["error"] and "布尔" in body["error"]
+    assert "custom" not in (_overlay_doc(tmp_path).get("providers") or {})
+    assert callbacks == []
+
+
+def test_provider_update_without_enabled_keeps_existing_value(tmp_path):
+    bridge, callbacks = _bridge(tmp_path)
+    assert bridge.update_provider("custom", {"enabled": False})[0] == 200
+    callbacks.clear()
+
+    # 只改显示名：保留停用状态，且不触发热载
+    status, body = bridge.update_provider("custom", {"display_name": "备用渠道"})
+
+    assert status == 200, body
+    row = _row(bridge, "custom")
+    assert row["enabled"] is False
+    assert row["display_name"] == "备用渠道"
+    assert callbacks == []
+    overlay_entry = _overlay_doc(tmp_path)["providers"]["custom"]
+    assert overlay_entry["enabled"] is False
+    assert overlay_entry["display_name"] == "备用渠道"
+
+    # 改地址：同样不能悄悄重新启用
+    status, body = bridge.update_provider("custom", {"base_url": "http://127.0.0.1:19001/v1"})
+    assert status == 200, body
+    assert _row(bridge, "custom")["enabled"] is False
+    assert _overlay_doc(tmp_path)["providers"]["custom"]["enabled"] is False
+
+
+def test_add_provider_accepts_enabled_and_rejects_non_boolean(tmp_path):
+    bridge, _callbacks = _bridge(tmp_path)
+
+    status, body = bridge.add_provider({
+        "name": "kimi", "base_url": "https://api.moonshot.cn/v1",
+        "api_key": "sk-test", "enabled": False,
+    })
+    assert status == 201, body
+    assert _row(bridge, "kimi")["enabled"] is False
+    assert _overlay_doc(tmp_path)["providers"]["kimi"]["enabled"] is False
+
+    status, body = bridge.add_provider({
+        "name": "glm", "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "api_key": "sk-test", "enabled": "false",
+    })
+    assert status == 400, body
+    assert "enabled" in body["error"]
+    assert all(row["id"] != "glm" for row in bridge.view_providers())
+    assert "glm" not in (_overlay_doc(tmp_path).get("providers") or {})
+
+
+def test_model_enabled_toggle_persists_and_only_changed_toggle_reloads(tmp_path):
+    from src.llm import health
+
+    health.configure(tmp_path)
+    try:
+        bridge, callbacks = _bridge(tmp_path)
+        callbacks.clear()
+
+        status, body = bridge.upsert_model({
+            "provider": "custom", "model": "m1", "category": "文本",
+            "input_modalities": ["文本"], "output_modalities": ["文本"],
+            "price": {"input": 1}, "enabled": False,
+        })
+
+        assert status == 201, body
+        assert body["model"]["enabled"] is False
+        assert _overlay_doc(tmp_path)["model_library"]["custom/m1"]["enabled"] is False
+        assert callbacks == [{"reload": True}]
+
+        # 编辑标签/价格（不带 enabled）必须保留停用状态，且不触发热载
+        callbacks.clear()
+        status, body = bridge.upsert_model({
+            "provider": "custom", "model": "m1", "category": "视觉",
+            "input_modalities": ["文本", "图片"], "output_modalities": ["文本"],
+            "price": {"input": 2},
+        })
+        assert status == 200, body
+        assert body["model"]["enabled"] is False
+        assert body["model"]["category"] == "视觉"
+        overlay_entry = _overlay_doc(tmp_path)["model_library"]["custom/m1"]
+        assert overlay_entry["enabled"] is False
+        assert overlay_entry["price"]["input"] == 2
+        assert callbacks == []
+
+        # 重新启用：触发重载并清该模型健康
+        health.record_failure("custom", "m1", health.FailureInfo(
+            error_code="insufficient_quota", error_source="billing",
+            retryable=False, pause=True, http_status=403,
+        ))
+        status, body = bridge.upsert_model({
+            "provider": "custom", "model": "m1", "category": "视觉",
+            "input_modalities": ["文本", "图片"], "output_modalities": ["文本"],
+            "price": {"input": 2}, "enabled": True,
+        })
+        assert status == 200, body
+        assert body["model"]["enabled"] is True
+        assert callbacks == [{"reload": True}]
+        assert health.model_state("custom", "m1") is None
+    finally:
+        health.configure(None)
+
+
+@pytest.mark.parametrize("bad", ["false", 0, 1, None, [], {}])
+def test_model_enabled_rejects_non_boolean_without_write_or_reload(tmp_path, bad):
+    bridge, callbacks = _bridge(tmp_path)
+    callbacks.clear()
+
+    status, body = bridge.upsert_model({
+        "provider": "custom", "model": "m1", "enabled": bad,
+    })
+
+    assert status == 400, body
+    assert "enabled" in body["error"] and "布尔" in body["error"]
+    assert "model_library" not in _overlay_doc(tmp_path)
+    assert callbacks == []
+
+
+def test_set_role_refuses_disabled_provider_or_model(tmp_path):
+    bridge, callbacks = _bridge(tmp_path)
+    assert bridge.upsert_model({"provider": "custom", "model": "m1"})[0] == 201
+    assert bridge.update_provider("custom", {"enabled": False})[0] == 200
+    callbacks.clear()
+
+    status, body = bridge.set_role("chat", "custom/m1")
+
+    assert status == 400, body
+    assert "已停用" in body["error"] and "custom" in body["error"]
+    assert _overlay_doc(tmp_path)["roles"] == {}
+    assert callbacks == []
+
+    assert bridge.update_provider("custom", {"enabled": True})[0] == 200
+    assert bridge.upsert_model({
+        "provider": "custom", "model": "m1", "enabled": False,
+    })[0] == 200
+    callbacks.clear()
+
+    status, body = bridge.set_role("chat", "custom/m1")
+
+    assert status == 400, body
+    assert "custom/m1 已停用" in body["error"]
+    assert _overlay_doc(tmp_path)["roles"] == {}
+    assert callbacks == []
+
+    assert bridge.upsert_model({
+        "provider": "custom", "model": "m1", "enabled": True,
+    })[0] == 200
+    status, body = bridge.set_role("chat", "custom/m1")
+    assert status == 200, body
+    assert _overlay_doc(tmp_path)["roles"]["chat"] == "custom/m1"
+
+
+def test_list_models_reports_provider_enabled_flag(tmp_path):
+    def _make(enabled=None):
+        tracked = tmp_path / "models.yaml"
+        provider = {"base_url": "http://127.0.0.1:19000/v1", "api_key": "local-noop"}
+        if enabled is not None:
+            provider["enabled"] = enabled
+        tracked.write_text(yaml.safe_dump({
+            "config_version": 1, "providers": {"custom": provider}, "roles": {},
+        }, allow_unicode=True), encoding="utf-8")
+        overlay = tmp_path / "models.local.yaml"
+        overlay.write_text("config_version: 1\nproviders: {}\nroles: {}\n", encoding="utf-8")
+        bridge = ProviderAdminBridge(
+            overlay, tracked_path=tracked, environ={},
+            http_get=lambda url, **kwargs: {"data": [{"id": "m1"}, {"id": "m2"}]},
+        )
+        return bridge
+
+    status, body = asyncio.run(_make().list_models("custom"))
+    assert status == 200, body
+    assert body == {"models": ["m1", "m2"], "enabled": True}
+
+    status, body = asyncio.run(_make(enabled=False).list_models("custom"))
+    assert status == 200, body
+    assert body["models"] == ["m1", "m2"]
+    assert body["enabled"] is False

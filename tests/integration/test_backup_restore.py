@@ -166,6 +166,14 @@ def _seed(env, tmp_path: Path) -> dict:
     (data_root / "soul_versions" / "soul-fixture.txt").write_text("灵魂历史正文\n", encoding="utf-8")
     (data_root / "diary_versions" / "abcd1234").mkdir(parents=True)
     (data_root / "diary_versions" / "abcd1234" / "v1.bin").write_bytes(b"\x00diary-snapshot")
+    # AI 笔记回收站：随 data_dirs/ 一并备份与恢复。
+    trash_record = data_root / "notes_trash" / "20261221T000000Z-aaaaaaaa"
+    (trash_record / "payload" / "周报").mkdir(parents=True)
+    (trash_record / "meta.json").write_text(json.dumps({
+        "schema_version": 1, "kind": "delete", "original_path": "周报",
+        "deleted_at": "2026-12-21T00:00:00+00:00", "files": 1, "bytes": 1,
+    }, ensure_ascii=False), encoding="utf-8")
+    (trash_record / "payload" / "周报" / "a.md").write_text("A", encoding="utf-8")
 
     from src.companion.avatar_store import AvatarStore
 
@@ -279,6 +287,7 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
     assert {name: manifest["pg"]["tables"][name]["rows"] for name in CONVERSATION_TABLES} == {
         "conversation_chunks": 1, "conversation_chunk_vectors": 1,
         "conversation_vector_rejects": 1, "conversation_index_state": 1}
+    assert "is_default" in manifest["pg"]["tables"]["vector_spaces"]["columns"]
     assert manifest["filesystem"]["objects"] == 2  # 图片资产 + 知识原件
     assert manifest["avatars"]["active_id"] == "alpha"
     assert manifest["identity"]["server_id"]
@@ -312,6 +321,8 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
     assert (restored_root / "soul_versions" / "soul-fixture.txt").read_text(
         encoding="utf-8") == "灵魂历史正文\n"
     assert (restored_root / "diary_versions" / "abcd1234" / "v1.bin").read_bytes() == b"\x00diary-snapshot"
+    assert (restored_root / "notes_trash" / "20261221T000000Z-aaaaaaaa" / "payload"
+            / "周报" / "a.md").read_text(encoding="utf-8") == "A"
     assert (restored_configs / "models.yaml").is_file()
     assert not (restored_configs / "models.local.yaml").exists()
 
@@ -324,6 +335,11 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
         assert conn.execute(
             "SELECT count(*) FROM knowledge_documents WHERE asset_id IS NOT NULL"
         ).fetchone()[0] == 1
+        # 恢复后自愈：知识域唯一 active 空间被补为默认空间（is_default 列随备份恢复）
+        assert conn.execute(
+            "SELECT is_default FROM vector_spaces "
+            "WHERE space_id = 'space-task19' AND domain = 'knowledge'"
+        ).fetchone()[0] is True
 
     # 对话原文库随联合备份一起恢复：chunk、向量（含 pgvector 文本形态）与位点都回来
     conversation = PgConversationStore(storage_env["ASSISTANT_POSTGRES_DSN"], schema=ctx["schema"])
@@ -363,6 +379,62 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
     })
     assert health["projection"]["status"] == "ok"
     assert health["assets"]["status"] == "ok"
+
+
+def test_joint_backup_restore_keeps_knowledge_trash_and_restorable(storage_env, tmp_path):
+    """联合备份必须包含 knowledge_trash 原件与回收条目，恢复后仍能恢复该资料。"""
+    from src.knowledge.trash import TrashService, TrashStore
+
+    ctx = _seed(storage_env, tmp_path)
+    dsn = storage_env["ASSISTANT_POSTGRES_DSN"]
+    assets = AssetStore(ctx["data_root"])
+    store = PGKnowledgeStore(dsn, schema=ctx["schema"], asset_store=assets)
+    doc_id = ctx["doc_id"]
+    doc = store.get(doc_id)
+    assert doc is not None
+    trashed_asset = str(doc["asset_id"] or "")
+    trash = TrashService(
+        TrashStore(dsn, schema=ctx["schema"]), asset_store=assets,
+        data_root=ctx["data_root"])
+    trash.trash_document(doc_id)
+    assert (ctx["data_root"] / "knowledge_trash" / "default" / "note.txt").is_file()
+    assert assets.find(trashed_asset) is None
+
+    backup = tmp_path / "trash-backup"
+    manifest = create_backup(
+        data_root=ctx["data_root"], out_dir=backup, dsn=dsn,
+        schema=ctx["schema"], configs_dir=ctx["configs"])
+    assert "knowledge_trash" in manifest["data_dirs"]["dirs"]
+    assert manifest["pg"]["tables"]["knowledge_trash_items"]["rows"] == 1
+    assert manifest["pg"]["tables"]["knowledge_trash_files"]["rows"] == 1
+    assert (backup / "data_dirs" / "knowledge_trash" / "default" / "note.txt").is_file()
+
+    _drop_environment(storage_env, ctx)
+    restored_root = tmp_path / "trash-restored"
+    restored_configs = tmp_path / "trash-restored-configs"
+    report = restore_backup(
+        backup_dir=backup, data_root=restored_root, dsn=dsn,
+        schema=ctx["schema"], configs_dir=restored_configs,
+        marker_path=restored_root / "restore-complete.json",
+        knowledge_check=verify_knowledge)
+    assert report["ok"] is True, report
+    trash_file = restored_root / "knowledge_trash" / "default" / "note.txt"
+    assert trash_file.read_bytes() == KNOWLEDGE_TEXT.encode("utf-8")
+
+    restored_assets = AssetStore(restored_root)
+    restored_store = PGKnowledgeStore(dsn, schema=ctx["schema"],
+                                      asset_store=restored_assets)
+    restored_trash = TrashService(
+        TrashStore(dsn, schema=ctx["schema"]), asset_store=restored_assets,
+        data_root=restored_root)
+    page = restored_trash.list_items()
+    assert page["count"] == 1 and page["items"][0]["doc_id"] == doc_id
+    assert restored_store.get(doc_id) is None
+    restored = restored_trash.restore_document(doc_id)
+    assert restored["restored"] is True
+    assert restored_store.get(doc_id) is not None
+    assert restored_assets.load(trashed_asset) == (
+        KNOWLEDGE_TEXT.encode("utf-8"), "txt")
 
 
 def test_online_backup_snapshot_survives_a_concurrent_index_reset(storage_env, tmp_path, monkeypatch):
@@ -460,12 +532,12 @@ def test_restore_old_backup_without_020_replays_data_migration(storage_env, tmp_
         schema=ctx["schema"],
         configs_dir=ctx["configs"],
     )
-    version_020 = "020_knowledge_session_scope_merge.sql"
-    assert version_020 in manifest["pg"]["schema_versions"]
+    version_021 = "021_knowledge_session_scope_merge.sql"
+    assert version_021 in manifest["pg"]["schema_versions"]
     # 模拟升级前产生的旧备份：备份数据保留 session scope，schema 版本清单里没有 020
     old_manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
     old_manifest["pg"]["schema_versions"] = [
-        name for name in old_manifest["pg"]["schema_versions"] if name != version_020
+        name for name in old_manifest["pg"]["schema_versions"] if name != version_021
     ]
     (backup / "manifest.json").write_text(
         json.dumps(old_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -499,3 +571,64 @@ def test_restore_old_backup_without_020_replays_data_migration(storage_env, tmp_
     assert row == ("permanent", None)
     assert chunk_meta.get("scope") == "permanent" and "session_id" not in chunk_meta
     assert vector_meta.get("scope") == "permanent" and "session_id" not in vector_meta
+
+def test_restore_postgres_old_backup_without_is_default_self_heals(
+        storage_env, tmp_path):
+    """旧备份包缺 vector_spaces.is_default（旧 schema）：恢复后自愈补默认空间。"""
+    import csv
+
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    ctx = _seed(storage_env, source_root)
+    backup = tmp_path / "backup"
+    manifest = create_backup(
+        data_root=ctx["data_root"],
+        out_dir=backup,
+        dsn=storage_env["ASSISTANT_POSTGRES_DSN"],
+        schema=ctx["schema"],
+        configs_dir=ctx["configs"],
+    )
+
+    # 把备份改成「旧版本产物」：去掉 is_default 列与 020 迁移版本记录
+    csv_path = backup / "postgres" / "tables" / "vector_spaces.csv"
+    # COPY CSV 默认不带表头：列顺序以 manifest 的列清单为准（SELECT * 顺序）
+    columns = list(manifest["pg"]["tables"]["vector_spaces"]["columns"])
+    column = columns.index("is_default")
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle))
+    stripped = [[cell for index, cell in enumerate(row) if index != column]
+                for row in rows]
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\n").writerows(stripped)
+    manifest["pg"]["tables"]["vector_spaces"]["columns"] = [
+        name for name in columns if name != "is_default"
+    ]
+    manifest["pg"]["schema_versions"] = [
+        version for version in manifest["pg"]["schema_versions"]
+        if version != "020_embedding_space_default.sql"
+    ]
+    (backup / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    _drop_environment(storage_env, ctx)
+    restore_postgres(
+        storage_env["ASSISTANT_POSTGRES_DSN"], ctx["schema"], backup, manifest)
+
+    import psycopg
+
+    from src.storage.pg_vector_store import load_active_space
+
+    with psycopg.connect(storage_env["ASSISTANT_POSTGRES_DSN"]) as conn:
+        conn.execute(f'SET search_path TO "{ctx["schema"]}", public')
+        row = conn.execute(
+            "SELECT is_default FROM vector_spaces WHERE space_id = 'space-task19'"
+        ).fetchone()
+        defaults = conn.execute(
+            "SELECT count(*) FROM vector_spaces "
+            "WHERE domain = 'knowledge' AND is_default"
+        ).fetchone()[0]
+    assert row is not None and row[0] is True
+    assert defaults == 1
+    active = load_active_space(
+        storage_env["ASSISTANT_POSTGRES_DSN"], schema=ctx["schema"])
+    assert active is not None and active["space_id"] == "space-task19"
