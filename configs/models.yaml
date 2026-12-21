@@ -57,7 +57,7 @@ roles:                # 第二层：角色 → 模型（全局统一，不分渠
   # vision: openai/gpt-4o-mini
   # 检索 embedding（第八角色）：OpenAI 兼容 /embeddings 端点。出厂缺席——取消注释
   # 或在覆盖层绑定；缺席 = 后端启动失败，不回退 chat。更换模型后经
-  # /memory/embedding/spaces 构建新向量空间并切换（不同模型的向量分空间存放、
+  # /knowledge/embeddings/spaces 构建新向量空间并切换（不同模型的向量分空间存放、
   # 不混用）。
   # embedding: openai/text-embedding-3-small
   # 检索重排（第九角色）：**专用重排模型**（模型库里分类为「重排」的模型），走标准

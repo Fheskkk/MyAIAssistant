@@ -8,9 +8,8 @@
 并注入 Kernel，工具往返落账后 rebuild 刷新视图。
 双常驻循环装配——Clock（时钟感官：五个独立驱动循环）
 与 Kernel 共用信箱，03:33 旁路直调灵魂演化管道（soul_refiner 只注入 Clock）；
-EOF 停机哨兵——任一常驻任务退场（stdin
-EOF/异常）即全员收尾，演示前干净停机；事件/对话原文/知识运行时统一使用
-PostgreSQL。
+停机哨兵——核心位异常退出时原地重建，感官任务退场或异常即全员收尾；
+事件/对话原文/知识运行时统一使用 PostgreSQL。
 日记感官接线——DiaryAdapter 监视
 data/diary/（Syncthing 目标）mtime 变化（只登记不解析不产事件），回调只把
 变更日记登记到检索索引队列（灵魂演化由时钟按 diary_versions 账本的 soul
@@ -27,7 +26,7 @@ FastAPI+WS，端口 ASSISTANT_WEB_PORT，监听 host ASSISTANT_WEB_HOST，缺省
 KnowledgeBase(PG 集合面) 与事件/对话原文共用 PostgreSQL 结构化权威；
 辐条②检索器直接用 PgKnowledgeRetriever（待注入资料由 ContextBuilder 的
 pending_source 另路注入）；web
-感官构造注入 kb（/files 上传三端点的知识面）；file_search 按需注册随大文件
+感官构造注入 kb（/knowledge/files 资料面与临时件转长期的知识面）；file_search 按需注册随大文件
 入库经 storage/extension 装配槽触发（tools 导入时冲账挂起请求）。
 会话快照接线——
 03:33 旁路与 --refine-now 手动档同为唯一合法物化点，灵魂演化完成后顺带
@@ -40,7 +39,7 @@ collection 随会话显式结束失效；kernel 不 import knowledge 单元，�
 摄取层三层防线落地——
 ①监督分级：常驻任务改工厂形态进 _supervise，kernel/clock/diary 位死亡原地
 重建（同一信箱对象重传工厂、recover 随 run() 重跑、重建计数 ≤3 超限全员
-停机），感官（terminal/web serve）死亡全员收尾（现状语义）；
+停机），感官（web serve）死亡全员收尾（现状语义）；
 ②启动回灌：spool 非空 → 先于任何常驻任务经事件写入口正常 append 回灌
 （重复事件被 events 表对 event_id 与 content_hash 的唯一约束拒绝，append 抛
 DuplicateEventError，回灌记日志后跳过），回灌成功留操作日志
@@ -85,7 +84,7 @@ task_llm·guard 缝 / soul_refiner 私有位）+ PUT /config 内存覆盖重放�
 conversation_read 工具；两个工具名随 _dialogue_tool_whitelist 进入主对话执行器白名单。
 索引追平由 clock 的原文索引同步驱动调用 indexer.sync（clock.recall_sync 注入，独立
 循环、工作线程执行、非阻塞不重入），
-embedding 热载经 pa_cells["recall_indexer"] 同步换入；/memory/status 经 web 适配器的
+embedding 热载经 pa_cells["recall_indexer"] 同步换入；/recall/status 经 web 适配器的
 conversation_index_source 出可选键。装配失败只降级（工具返回未接入文案、状态键缺席），
 不阻断启动与对话主链路。`main --reindex-conversations` 手动全量重建索引。
 红线：import 本模块不得有副作用、不得启动任何循环。
@@ -101,8 +100,8 @@ conversation_index_source 出可选键。装配失败只降级（工具返回未
     → IntentionView(data/intention.json)（启动重放重建投影）
     → 信箱 asyncio.Queue → ContextBuilder(渲染器, executor, 知识检索器)
     → Kernel(信箱消费者, tools=executor, intention_view=…) +
-      Clock(信箱声明者, intention_view=…, soul_refiner=…) + TerminalAdapter(感官/renderer)
-      三常驻任务 + 停机哨兵（_supervise）。
+      Clock(信箱声明者, intention_view=…, soul_refiner=…)
+      常驻任务 + 停机哨兵（_supervise）；ASSISTANT_ENABLE_WEB=1 时另起 web 感官。
 
 装配面按单元模块导入后取属性（main → 任意单元是允许的导入方向）。
 """
@@ -121,7 +120,6 @@ from loguru import logger
 
 from src.adapters import clock as clock_unit
 from src.adapters import diary as diary_unit
-from src.adapters import terminal as terminal_unit
 from src.common import config_io, config_lifecycle, config_sources, config_version, paths, runtime_lock
 from src.common import runtime_secrets as _runtime_secrets
 from src.common.logging import setup_logging
@@ -165,10 +163,6 @@ _REPO_ROOT = paths.REPO_ROOT  # 仓库根
 _ENV_FILE = paths.env_file()  # .env 自举唯一路径源（缺省 仓库根 .env）
 _LOCAL_CONFIG_DIR = paths.local_config_dir()  # 管理桥覆盖层写面根（缺省 configs/）
 _SOUL_TEMPLATE_DIR = paths.TRACKED_CONFIG_DIR / "soul.example"  # 灵魂首启播种模板（随代码发布）
-# 终端感官开关（无头部署：systemd/容器无 stdin 时 EOF 会触发全员停机）：
-# ASSISTANT_TERMINAL=0 或 ASSISTANT_HEADLESS=1 → 不启动终端 stdin 循环
-_FALSY = frozenset({"0", "false", "no", "off"})
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 # 核心位原地重建上限：重建计数 ≤3，超限全员停机；初始实例不计入重建数
 # （初始 + 3 次重建 = 4 实例，第 4 个实例再崩即全员停机）。
@@ -292,22 +286,6 @@ def _ensure_names_at_startup() -> None:
             logger.info("名称记录已创建：ai_name={!r} user_name={!r}", names.ai_name, names.user_name)
     except Exception:
         logger.exception("名称记录初始化失败，按现有读取降级继续启动")
-
-
-def _terminal_enabled(environ=None) -> bool:
-    """终端感官开关（缺省开启）。ASSISTANT_HEADLESS 真值或
-    ASSISTANT_TERMINAL 假值 → 关闭；非法值 → 拒绝启动（开关不静默猜测）。"""
-    env = os.environ if environ is None else environ
-    headless = (env.get("ASSISTANT_HEADLESS") or "").strip().lower()
-    terminal = (env.get("ASSISTANT_TERMINAL") or "").strip().lower()
-    for name, value in (("ASSISTANT_HEADLESS", headless), ("ASSISTANT_TERMINAL", terminal)):
-        if value and value not in _TRUTHY | _FALSY:
-            raise paths.RuntimePathError(f"{name}={value!r} 不是合法开关值（1/0/true/false）")
-    if headless in _TRUTHY:
-        if terminal in _TRUTHY:
-            raise paths.RuntimePathError("ASSISTANT_HEADLESS=1 与 ASSISTANT_TERMINAL=1 互相矛盾")
-        return False
-    return terminal not in _FALSY
 
 
 _RUNTIME_LOCK_FD: int | None = None  # 生产身份常驻进程持有的数据根锁（进程退出自动释放）
@@ -923,7 +901,7 @@ def _render_knowledge_window(window: dict) -> str:
 
 def _capability_status_source(embedding_client, retriever):
     """声明面：embedding 当前绑定的模型与检索链（声明与探测结果分离；
-    本面不触发网络探测）。向量空间与重嵌状态走 /memory/embedding/* 管理面。"""
+    本面不触发网络探测）。向量空间与重嵌状态走 /knowledge/embeddings/* 管理面。"""
     def _status() -> dict:
         label = embedding_status_unit.embedding_model_label(embedding_client)
         out = {"embedding": {"model": label}}
@@ -1229,7 +1207,7 @@ def _build_reranker(pa=None):
 def _sync_retrieval_enhancers(cells: dict) -> None:
     """provider 热载的检索增强换入换出（speech 热载先例同构）：
     重排客户端按合并视图重建换入（None = 换出 → 状态报未配置原因）；embedding 客户端
-    重建后换入对话原文索引器（知识库的向量空间由 /memory/embedding/* 按空间管理，
+    重建后换入对话原文索引器（知识库的向量空间由 /knowledge/embeddings/* 按空间管理，
     不在这里换）。任何故障 = 保留旧端 + warning（重启自愈）。"""
     pa = cells.get("bridge")
     if pa is None:
@@ -1314,7 +1292,7 @@ def _build_recall_runtime(settings, embedding_client):
     """装配对话原文库：store → indexer(embedder) → retriever → service，并绑定回忆工具。
 
     返回 (service, indexer)。store 构造会幂等应用迁移 014；任何一步失败 = (None, None)
-    + warning：回忆工具保持「未接入」降级文案，/memory/status 不出 conversation_index，
+    + warning：回忆工具保持「未接入」降级文案，/recall/status 不出 conversation_index，
     时钟不挂后台同步，启动与对话主链路不受影响。bind 放在最后一步——服务完整可用才
     对工具开放。
     """
@@ -2490,7 +2468,7 @@ def _load_companion_config():
     return cfg
 
 
-def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridge=None,
+def _wire_multichannel_sensory(writer, queue, brain, kb=None, mcp_bridge=None,
                                tts_client=_SPEECH_UNSET, asr_client=_SPEECH_UNSET,
                                provider_admin=None, speech_admin=None,
                                vision_client=None, chat_vision_probe=None,
@@ -2519,7 +2497,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
     未启用/依赖缺失 = 零装配（HTTP/WS 面不导入 fastapi/uvicorn）。
     监听 host 透传：ASSISTANT_WEB_HOST，缺省
     "127.0.0.1" 保持安全缺省——真机局域网验证显式设 0.0.0.0。
-    kb：知识面注入（files 资料面；缺席 = /files 503 声明式缺席——web 不自装）。
+    kb：知识面注入（资料面与临时件转长期；缺席 = 对应资料面 503 声明式缺席——web 不自装）。
     mcp_bridge：MCP 通用桥注入（mcp 管理端点族；缺席 = /mcp 端点族
     503 声明式缺席——web 不再探测进程活动桥）。
     provider_admin：provider 管理桥注入（config/providers|roles 管理
@@ -2530,11 +2508,11 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
     vision_client / chat_vision_probe：/images 图片入站的 vision 角色
     客户端与 chat 视觉能力零参探针（缺省 None = vision 缺席 ∧ 判定非视觉 →
     /images 503 声明式缺席——启动绿）。
-    guard：轮内注入护栏检测器（/files 图片资料 caption 入库前的
+    guard：轮内注入护栏检测器（/knowledge/files 图片资料 caption 入库前的
     注入核验同素材——web 适配器实例属性注入；缺省 None = 核验降级放行 +
     日志，资料主路零影响——启动绿）。
     conversation_index_status：对话原文索引状态的零参数据源（RecallService.status）——
-    注入 web 适配器 conversation_index_source，/memory/status 据此出可选键
+    注入 web 适配器 conversation_index_source，/recall/status 据此出可选键
     conversation_index；缺省 None（原文库装配降级）= 不出该键，端点零破坏。
     library_access：库级 AI 访问授权（src.knowledge.access.LibraryAccess）；
     注入 web 适配器 _library_access，/knowledge/access 与
@@ -2545,7 +2523,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
     intention_view：kernel 与 clock 共用的唯一意图投影实例（/intentions/overview
     只读总览的数据源；缺省 None = 端点 503 state_unreadable）。
     """
-    renderer_pairs: list[tuple[str, object]] = [("terminal", sensory)]
+    renderer_pairs: list[tuple[str, object]] = []
     factories: list = []
     if _enabled("ASSISTANT_ENABLE_WEB"):
         from src.adapters import web as web_unit
@@ -2589,7 +2567,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
             # （guard 缺席 = None → 不设置，web 侧核验降级放行——启动绿）
             web_sensory.guard = guard
         if conversation_index_status is not None:
-            web_sensory.conversation_index_source = conversation_index_status # /memory/status 键 conversation_index
+            web_sensory.conversation_index_source = conversation_index_status # /recall/status 键 conversation_index
         if library_access is not None:
             web_sensory._library_access = library_access # /knowledge/access 与 /knowledge/libraries 的 ai_access
         for _name, _runner in (quality_sources or {}).items():
@@ -2634,8 +2612,7 @@ async def _supervise(core_factories, sensory_factories, mailbox) -> None:
       再调、同一信箱对象重传（重建实例 recover 随 run() 重跑，折叠态/在途轮
       由 T0 完成度补齐——kernel 故障 ≠ 摄取停摆）；重建计数 ≤3（初始实例不计），
       超限全员停机（数据神圣方向：无限重启会掩盖系统性故障）；
-    - 感官位（terminal/web serve）死亡（EOF 退场或异常）→ 全员收尾
-      （stdin EOF 是唯一正常退场出口，退场即停机信号）。
+    - 感官位（web serve）死亡（退场或异常）→ 全员收尾（退场即停机信号）。
 
     Ctrl-C 走同一出口：SIGINT → 主协程在 await 点收 CancelledError → finally
     全取消 → asyncio.run 抛 KeyboardInterrupt → main 捕获退出。异常退场的任务
@@ -2658,13 +2635,13 @@ async def _supervise(core_factories, sensory_factories, mailbox) -> None:
             for task in done:
                 slot = next((s for s in slots if s["task"] is task), None)
                 if slot is None:
-                    # 感官位退场（EOF 退场或异常死亡）→ 全员收尾（现状语义）
+                    # 感官位退场（异常死亡或退出）→ 全员收尾（现状语义）
                     if not task.cancelled() and task.exception() is not None:
                         logger.error(
                             "感官任务异常终止（触发全员停机）：{!r}", task.exception()
                         )
                     else:
-                        logger.info("感官任务退场（EOF/收尾），触发全员停机")
+                        logger.info("感官任务退场（收尾），触发全员停机")
                     return
                 # 核心位死亡 → 原地重建（同一信箱对象重传工厂，recover 随 run 重跑）
                 if not task.cancelled() and task.exception() is not None:
@@ -2745,7 +2722,6 @@ async def _backfill_spool(writer) -> int:
 async def _amain() -> None:
     _check_runtime_profile()  # 身份/路径校验先于任何写盘（含日志 sink）
     _preflight_config_versions()  # 配置版本预检：未来版本拒绝启动（同样先于任何写盘）
-    terminal_on = _terminal_enabled()
     _acquire_runtime_lock()  # 生产身份：单写者（与 delivery.py snapshot 互斥）
     setup_logging()
     _load_dotenv()  # .env 自举：先于一切环境变量消费（provider 密钥/感官开关）
@@ -2777,7 +2753,6 @@ async def _amain() -> None:
     except Exception as exc:  # noqa: BLE001 — 笔记面缺席降级，不拦启动
         logger.warning("AI 文档区装配失败（notes_* 工具与 /notes 端点缺席）：{!r}", exc)
     soul_renderer = soul_render_unit.SoulRenderer(_DATA_ROOT / "soul") # 辐条①真灵魂
-    sensory = terminal_unit.TerminalAdapter()  # 终端感官，兼任 renderer（render 面）
     # 内置账本由 HTTP 与 AI 工具共享同一 SQLite 文件；失败只降级账本功能。
     accounting_service = None
     try:
@@ -2823,9 +2798,9 @@ async def _amain() -> None:
     embedding_client = _build_embedding_client(provider_admin)
     storage_settings = storage_config.resolve_storage_config()
     # 对话原文库：与知识库同一 PG 与 embedding 客户端；装配失败只降级
-    # （回忆工具返回未接入文案、/memory/status 不出 conversation_index），不阻断启动。
+    # （回忆工具返回未接入文案、/recall/status 不出 conversation_index），不阻断启动。
     recall_service, recall_indexer = _build_recall_runtime(storage_settings, embedding_client)
-    # 知识面：/files 上传、会话临时件、大文件域与 ingest 投影共用同一 PG 集合面。
+    # 知识面：/knowledge/files 资料、会话临时件、大文件域与 ingest 投影共用同一 PG 集合面。
     from src.knowledge.pg_collections import PgKnowledgeCollections
 
     knowledge_collections = PgKnowledgeCollections(
@@ -3017,7 +2992,7 @@ async def _amain() -> None:
         queue,
         client,
         context_builder,
-        sensory,
+        None, # 无缺省渲染器：渠道消费者缺席时静默丢弃（未启用 web 时仅核心位运行）
         tools=executor, # 接力执行模型的实际工具
         dialogue_tools=dialogue_executor, # 主对话工具：接力控制动作 + 账本 + 对话原文回忆 + 知识检索
         intention_view=intention_view, # 唯一意图视图（工具往返后刷新 + fired 消费）
@@ -3107,7 +3082,7 @@ async def _amain() -> None:
     extension_unit.set_knowledge_libraries_backend(
         _knowledge_libraries_backend(library_service))
     renderer_pairs, multichannel_factories = _wire_multichannel_sensory(
-        writer, queue, brain, sensory, kb=kb, mcp_bridge=mcp_bridge,
+        writer, queue, brain, kb=kb, mcp_bridge=mcp_bridge,
         tts_client=tts_client, asr_client=asr_client, #  直通（避免 web 分支二次装载）
         provider_admin=provider_admin, # /config 管理端点族鸭子面注入（None = 503 缺席）
         speech_admin=speech_admin, # /config/speech 管理端点族鸭子面注入（None = 503 缺席）
@@ -3239,7 +3214,7 @@ async def _amain() -> None:
     # ------------------------------------------------ 常驻任务工厂（监督分级）
     # 核心位（kernel/clock/diary）死亡 → 原地重建：工厂重新实例化（折叠态/在途
     # 轮随实例消亡，recover 在 run() 开头重跑自 T0/快照补齐），同一信箱对象由
-    # _supervise 重传；感官位（terminal/web serve）死亡 → 全员收尾。
+    # _supervise 重传；感官位（web serve）死亡 → 全员收尾。
 
     def kernel_factory(*_mailbox) -> asyncio.Task:
         """kernel 位工厂：认知内核重建点。渲染注册表是实例属性——重建实例按
@@ -3253,7 +3228,7 @@ async def _amain() -> None:
         instance = kernel_unit.Kernel(
             writer, queue,
             _build_chat_client(pa_cells.get("bridge")),  # 缺模型同启动口径（占位 + 状态说明）
-            context_builder, sensory,
+            context_builder, None, # 无缺省渲染器（同启动口径：渠道消费者缺席静默丢弃）
             tools=executor, dialogue_tools=dialogue_executor,
             intention_view=intention_view, # 统一意图视图同素材（注入缝）
             kb_drop=kb.drop_session, # 重建实例同素材（注入缝）
@@ -3322,18 +3297,10 @@ async def _amain() -> None:
         """生图配置热更位：轮询文件指纹，死亡原地重建（指纹从当前态续）。"""
         return asyncio.create_task(_image_watch_loop(image_watcher), name="image_watch")
 
-    def terminal_factory() -> asyncio.Task:
-        return asyncio.create_task(sensory.run(writer, queue), name="terminal")
-
     sensory_factories = list(multichannel_factories)
-    if terminal_on:
-        sensory_factories.insert(0, terminal_factory)
-    else:
-        # 无头模式：终端 stdin 循环不启动（TerminalAdapter 仍作 kernel 缺省渲染面，
-        # 输出落 stdout/日志）；停机经 SIGINT/SIGTERM 或其他感官退场
-        logger.info("无头模式：终端感官关闭（感官组 {} 个）", len(sensory_factories))
-        if not sensory_factories:
-            logger.warning("无头模式且无其他感官启用：仅核心位运行（时钟/日记/灵魂演化），经信号停机")
+    if not sensory_factories:
+        # 未启用 web 感官：仅核心位运行（时钟/日记/灵魂演化/proactive），经 SIGINT/SIGTERM 停机
+        logger.warning("未启用任何感官：仅核心位运行（时钟/日记/灵魂演化），经信号停机")
     diary_index_worker = pa_cells.get("diary_index_worker")
     if diary_index_worker is not None:
         diary_index_worker.start()
@@ -3528,7 +3495,7 @@ def _reindex_conversations_once() -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """装配 10 个顶级单元并启动 kernel 事件循环（终端对话入口）。"""
+    """装配 10 个顶级单元并启动 kernel 事件循环（服务入口）。"""
     args = list(sys.argv[1:] if argv is None else argv)
     if "--ingest-now" in args:
         _ingest_now()  # 手动摄取：锁内两扫 + 生产投影/删除摘除，不跑灵魂演化

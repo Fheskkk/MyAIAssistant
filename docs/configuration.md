@@ -140,12 +140,11 @@ python -m src.common.config_lifecycle init --all
 
 | 变量 | 作用 |
 |---|---|
-| `ASSISTANT_ENABLE_WEB` | 设为 `1` 启用 HTTP/WebSocket 服务（桌面与安卓连接所需） |
+| `ASSISTANT_ENABLE_WEB` | 设为 `1` 启用 HTTP/WebSocket 服务（桌面与安卓连接所需；启动后端时设置） |
 | `ASSISTANT_WEB_HOST` / `ASSISTANT_WEB_PORT` | Web 监听地址与端口，默认 `127.0.0.1:8800` |
 | `ASSISTANT_API_TOKEN` | Web/WS 访问令牌；未设置时只允许本机 loopback 访问 |
 | `ASSISTANT_WEB_CORS_ORIGINS` | 精确 origin 白名单，逗号分隔；桌面端需 `http://tauri.localhost`，安卓端需 `http://localhost` |
 | `ASSISTANT_WEB_DOCS` | 设为 `1` 才注册 `/docs`、`/redoc`、`/openapi.json`（开发排查用；默认关闭，打开后仍要令牌） |
-| `ASSISTANT_HEADLESS` / `ASSISTANT_TERMINAL` | `ASSISTANT_HEADLESS=1` 或 `ASSISTANT_TERMINAL=0` 关闭终端 stdin 感官，systemd/容器/后台运行应设置 |
 | `ASSISTANT_PROFILE` | 运行身份：`dev`（默认）、`test`、`prod` |
 | `ASSISTANT_RUNTIME_DIR` | 统一运行目录；未单独指定时派生 `.env`、`configs/`、`data/`、`logs/`（新装缺省见上一节，旧部署保持原路径） |
 | `ASSISTANT_POSTGRES_DSN` | PostgreSQL 连接串，默认 `postgresql://assistant:assistant@127.0.0.1:55432/assistant` |

@@ -32,7 +32,7 @@
 
 三场景注册表（SCENES， 接口契约）：场景名只注册
 不自动开通——本实现仅接通 promote_to_permanent（知识转长期，复用
-冻结 promote 语义；web /files/{kb_id}/promote 路径改经本流）；config_change /
+冻结 promote 语义；web POST /knowledge/files/{doc_id}/promote 路径改经本流）；config_change /
 dangerous_op 注册占位（无执行器 → propose 返回「场景未开通」，防模板被未验证
 设计撑歪；intention 高危操作经占位面接入）。
 

@@ -56,12 +56,12 @@ python -m src.common.config_lifecycle init --env --dry-run
 python -m src.common.config_lifecycle init --env
 # 用编辑器填写 .env，并在 configs/models.local.yaml 绑定模型与 embedding
 python -m src.common.config_lifecycle check
-ASSISTANT_HEADLESS=1 ASSISTANT_ENABLE_WEB=1 python -m src.main
+ASSISTANT_ENABLE_WEB=1 python -m src.main
 ```
 
-首次启动前，请用编辑器打开 `.env` 填写模型密钥与 `ASSISTANT_API_TOKEN`，并在 `configs/models.local.yaml` 中绑定对话与 embedding 模型（用于记忆检索，默认配置已提供对话绑定，embedding 需要显式绑定，否则后端会拒绝启动）；完成这两项后再启动。写法见[配置说明](docs/configuration.md#模型与密钥)。供桌面端连接时使用 `ASSISTANT_HEADLESS=1 ASSISTANT_ENABLE_WEB=1`（后台运行模式，不读取终端输入）；后端启动后默认监听 `http://127.0.0.1:8800`。只想在终端里直接对话时改运行 `python -m src.main`。
+首次启动前，请用编辑器打开 `.env` 填写模型密钥与 `ASSISTANT_API_TOKEN`，并在 `configs/models.local.yaml` 中绑定对话与 embedding 模型（用于记忆检索，默认配置已提供对话绑定，embedding 需要显式绑定，否则后端会拒绝启动）；完成这两项后再启动。写法见[配置说明](docs/configuration.md#模型与密钥)。后端启动后默认监听 `http://127.0.0.1:8800`，桌面端与安卓端都连接这个地址使用。
 
-仓库也提供 `compose.yaml` 用于容器化启动后端与数据库；使用容器时需要注意后台运行与桌面端跨域设置，具体见[快速开始文档](docs/getting-started.md#使用-docker-compose-启动后端)。
+仓库也提供 `compose.yaml` 用于容器化启动后端与数据库；使用容器时需要注意桌面端跨域设置，具体见[快速开始文档](docs/getting-started.md#使用-docker-compose-启动后端)。
 
 ### 2. 下载客户端并连接
 
@@ -73,7 +73,7 @@ ASSISTANT_HEADLESS=1 ASSISTANT_ENABLE_WEB=1 python -m src.main
 > [!WARNING]
 > 后端没有用户账号登录，默认只监听本机；远程接入需要设置访问令牌，并放在带加密与访问控制的反向代理、VPN 或 SSH 隧道之后。不要把端口直接暴露到公网。
 
-完整的首次配置、运行模式、模板与更新步骤见[快速开始文档](docs/getting-started.md)。
+完整的首次配置、运行方式、模板与更新步骤见[快速开始文档](docs/getting-started.md)。
 
 ## 文档
 

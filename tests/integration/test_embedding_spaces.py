@@ -642,29 +642,29 @@ def test_http_embedding_space_endpoints_secret_free(env, tmp_path):
     adapter.rerank_update_source = env.service.set_rerank
     client = TestClient(adapter.app)
 
-    listed = client.get("/memory/embedding/spaces")
+    listed = client.get("/knowledge/embeddings/spaces")
     assert listed.status_code == 200, listed.text
     assert listed.json()["spaces"] == []
     assert listed.json()["remote_egress"]["notice"]
 
     started = client.post(
-        "/memory/embedding/spaces",
+        "/knowledge/embeddings/spaces",
         json={"provider": "fake", "model": "fake-8", "dimensions": 8, "batch_size": 2},
     )
     assert started.status_code == 200, started.text
     job = started.json()
     assert job["status"] == "queued"
 
-    running = client.get(f"/memory/embedding/jobs/{job['job_id']}")
+    running = client.get(f"/knowledge/embeddings/jobs/{job['job_id']}")
     assert running.status_code == 200
     assert running.json()["status"] == "queued"
 
     env.service.run_job(job["job_id"])
-    finished = client.get(f"/memory/embedding/jobs/{job['job_id']}")
+    finished = client.get(f"/knowledge/embeddings/jobs/{job['job_id']}")
     assert finished.status_code == 200
     assert finished.json()["status"] == "ready"
 
-    switched = client.post(f"/memory/embedding/spaces/{job['space_id']}/switch")
+    switched = client.post(f"/knowledge/embeddings/spaces/{job['space_id']}/switch")
     assert switched.status_code == 200, switched.text
     assert switched.json()["active_space_id"] == job["space_id"]
 
@@ -676,9 +676,9 @@ def test_http_embedding_space_endpoints_secret_free(env, tmp_path):
             "INSERT INTO vector_spaces(space_id, provider, model, dimensions, status, domain) "
             "VALUES ('vspc_conversation_other', 'fake', 'fake-8', 8, 'ready', 'conversation')"
         )
-    other_domain = client.post("/memory/embedding/spaces/vspc_conversation_other/switch")
+    other_domain = client.post("/knowledge/embeddings/spaces/vspc_conversation_other/switch")
     assert other_domain.status_code == 404 and other_domain.json() == {"error": "not_found"}
-    assert client.get("/memory/embedding/spaces").json()["active_space_id"] == job["space_id"]
+    assert client.get("/knowledge/embeddings/spaces").json()["active_space_id"] == job["space_id"]
 
     rerank = client.get("/config/rerank")
     assert rerank.status_code == 200
@@ -687,7 +687,7 @@ def test_http_embedding_space_endpoints_secret_free(env, tmp_path):
     assert off.status_code == 200
     assert off.json()["enabled"] is False
 
-    missing = client.post("/memory/embedding/jobs/does-not-exist/retry")
+    missing = client.post("/knowledge/embeddings/jobs/does-not-exist/retry")
     assert missing.status_code == 404
 
     for response in (listed, started, running, finished, switched, rerank, off):

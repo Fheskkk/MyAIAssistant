@@ -1,6 +1,6 @@
 """kernel/assembly.py ——感官对知识面的装配桥。
 
-adapters 不直接 import tools；web 上传面需要的知识面（/files 三端点的知识语义层）
+adapters 不直接 import tools；web 资料面需要的知识面（/knowledge/files 的知识语义层）
 缺省经 kernel 自装。本模块是 kernel 对 knowledge 的薄中转：把知识面的**静态可达性**
 以函数面供给感官装配——构造决策（何时
 建、建在哪、注入还是自装）仍归调用方（web 装配缝 / 装配根 main），本模块

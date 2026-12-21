@@ -356,7 +356,7 @@ def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]
     既有文案（不新增专门错误形态）。
 
     渠道维度校验（"渠道是感官配置不是人格分裂"）：
-    roles.<role> 写成映射（如 {web: …, terminal: …}）= 渠道维度的人格分裂配置，
+    roles.<role> 写成映射（如 {web: …}）= 渠道维度的人格分裂配置，
     装载即拒绝（RuntimeError， 冻结口径——配置错误装配时尽早暴露）。
     """
     if isinstance(value, dict):

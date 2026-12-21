@@ -10,8 +10,7 @@ knowledge/llm——只做请求校验 + 结果信封。
 端点。保留供运维排查与内部工具使用，不是客户端功能承诺。
 
 A7 命名收口（.agent/docs/notes/design/observability.md）：知识向量空间端点的规范路径是
-`/knowledge/embeddings/*`；`/memory/embedding/*` 保留为 deprecated 兼容面
-（同一实现、同一响应形状），至少一个发布周期。
+`/knowledge/embeddings/*`（唯一的向量空间管理路径）。
 
 向量空间构建的暂停语义（.agent/docs/notes/design/knowledge-libraries-architecture.md §1.5）：
 构建失败于渠道级原因（超时/鉴权/限流/5xx）后空间进入「已暂停」，构建与重试
@@ -66,9 +65,8 @@ def register(app, adapter):
             return error_response('probe_failed')
 
     # ------------------------------------------- 向量空间生命周期 / 构建作业
-    # A7 命名收口：/knowledge/embeddings/* 是规范路径；/memory/embedding/* 保留为
-    # deprecated 兼容面（同一实现、同一响应形状、同一错误码），至少一个发布周期。
-    # 映射与弃用窗口见 .agent/docs/notes/design/observability.md。
+    # A7 命名收口：/knowledge/embeddings/* 是知识向量空间管理的唯一路径。
+    # 设计说明见 .agent/docs/notes/design/observability.md。
     def spaces_body() -> JSONResponse:
         runner = source('embedding_spaces_source')
         if runner is None:
@@ -179,37 +177,6 @@ def register(app, adapter):
 
         成功 = 解除该空间的「已暂停」；失败 = 保持暂停并更新原因（超时/鉴权/限流等）。
         """
-        return probe_body(space_id)
-
-    @app.get('/memory/embedding/spaces', deprecated=True)
-    async def embedding_spaces():
-        """GET /memory/embedding/spaces（**deprecated**，A7 起改用
-        /knowledge/embeddings/spaces；同一实现）。"""
-        return spaces_body()
-
-    @app.post('/memory/embedding/spaces', deprecated=True)
-    async def embedding_build(request: Request):
-        """POST /memory/embedding/spaces（**deprecated**，同上）。"""
-        return await build_body(request)
-
-    @app.get('/memory/embedding/jobs/{job_id}', deprecated=True)
-    async def embedding_job(job_id: str):
-        """GET /memory/embedding/jobs/{job_id}（**deprecated**，同上）。"""
-        return job_body(job_id)
-
-    @app.post('/memory/embedding/spaces/{space_id}/switch', deprecated=True)
-    async def embedding_switch(space_id: str):
-        """POST /memory/embedding/spaces/{space_id}/switch（**deprecated**，同上）。"""
-        return switch_body(space_id)
-
-    @app.post('/memory/embedding/jobs/{job_id}/retry', deprecated=True)
-    async def embedding_retry(job_id: str):
-        """POST /memory/embedding/jobs/{job_id}/retry（**deprecated**，同上）。"""
-        return retry_body(job_id)
-
-    @app.post('/memory/embedding/spaces/{space_id}/probe', deprecated=True)
-    async def embedding_probe(space_id: str):
-        """POST /memory/embedding/spaces/{space_id}/probe（**deprecated**，同上）。"""
         return probe_body(space_id)
 
     # ------------------------------------------- 精排独立开关（不触发重嵌）

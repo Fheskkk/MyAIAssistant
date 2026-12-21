@@ -5,7 +5,7 @@
 - knowledge_session_{sid}      会话临时知识库（session 结束 drop，隔离硬边界）
 - knowledge_file_{kb_id}       大文件专属 collection（file_search 只检它）
 
-MODE_* 三值同样是公开可观测面（POST /files 响应 mode）。
+MODE_* 三值是知识面公开可观测的 mode 取值。
 """
 
 from __future__ import annotations

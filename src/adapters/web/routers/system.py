@@ -34,7 +34,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     # ------------------------------------- /recall/status 对话原文索引状态卡
 
     async def conversation_index_body() -> JSONResponse:
-        """对话原文索引状态卡响应体（新旧路径共用，形状逐字节一致）。"""
+        """对话原文索引状态卡响应体。"""
         body: dict = {}
         # 对话原文库状态含 PG 计数查询：放工作线程，不占事件循环
         index = await asyncio.to_thread(web._conversation_index)
@@ -44,16 +44,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.get("/recall/status")
     async def recall_status() -> JSONResponse:
-        """GET /recall/status（接口契约，A7 起的规范路径）：只读状态卡，只有
+        """GET /recall/status（接口契约）：只读状态卡，只有
         conversation_index 一个键（对话原文索引状态）；数据源缺席或读取失败 =
         键缺席，body 为 {}。不读取任何记忆表——PG 里没有记忆表时照常 200。
         零写入零新事件类型。"""
-        return await conversation_index_body()
-
-    @app.get("/memory/status", deprecated=True)
-    async def memory_status() -> JSONResponse:
-        """GET /memory/status（**deprecated 兼容面**，A7 起）：与 /recall/status
-        同一实现、同一响应形状；旧客户端/脚本保留一个发布周期，之后移除。"""
         return await conversation_index_body()
 
     from src.adapters.web import _soul_admin

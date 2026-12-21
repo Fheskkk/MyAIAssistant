@@ -252,7 +252,7 @@ def test_assets_accept_bearer_header_and_query_token(tmp_path):
 # ------------------------------------------------------------ 旧接口标记
 
 
-def test_legacy_files_routes_are_gone_and_absent_from_openapi(tmp_path):
+def test_legacy_files_routes_are_removed_and_absent_from_openapi(tmp_path):
     client = TestClient(_adapter(tmp_path).app)
 
     # 文档面出厂不注册（ASSISTANT_WEB_DOCS 默认关）：直接读 app 的 schema
@@ -262,9 +262,9 @@ def test_legacy_files_routes_are_gone_and_absent_from_openapi(tmp_path):
     assert "/files/{kb_id}" not in paths
     assert "/files/{kb_id}/promote" not in paths
     assert "/knowledge/files/{doc_id}/promote" in paths
-    # 运行时仍给旧客户端明确下线答复（410），不是 404 也不是第二套实现
+    # 旧入口已整体删除：访问按未知路径 404，不再有 410 兼容声明或第二套实现
     legacy = client.post("/files", headers={"Authorization": "Bearer secret-token"})
-    assert legacy.status_code == 410
-    assert legacy.json()["error"] == "endpoint_gone"
+    assert legacy.status_code == 404
+    assert legacy.json()["error"] == "not_found"
     # 现行客户端主路（全局时间线）不受旧资料面下线影响
     assert not paths["/history"]["get"].get("deprecated")

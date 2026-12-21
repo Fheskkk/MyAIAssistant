@@ -4,9 +4,9 @@
 知识文档面，把结果映射成 HTTP 形状。我不是：业务实现（保护位、软删除、最近
 删除、索引重建都在知识域服务里；caption 与图片魔数嗅探在适配器的图片支路）。
 
-契约见 .agent/docs/notes/design/knowledge-gallery.md。资料入口已收口到 `/knowledge/files*`；
-旧 `/files` 族与旧按库资料 `/knowledge/libraries/{id}/files*` 都只留 410 声明。
-本模块只提供库级与图库端点。删库不可恢复（硬删除 + 原件物理清理），restore 固定 410。
+契约见 .agent/docs/notes/design/knowledge-gallery.md。资料入口统一为 `/knowledge/files*`，
+不提供旧 `/files` 族或按库资料 `/knowledge/libraries/{id}/files*`。
+本模块只提供库级与图库端点。删库不可恢复（硬删除 + 原件物理清理）。
 
 服务缺席（未注入）= 端点族声明式 503，不注册假实现；路由集合恒定，
 `tests/unit/test_web_route_snapshot.py` 逐条守护。
@@ -119,14 +119,6 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             logger.warning("库删除失败（{}）：{!r}", library_id, exc)
             return error_response("catalog_unavailable", "库删除失败")
 
-    @app.post("/knowledge/libraries/{library_id}/restore", include_in_schema=False)
-    async def library_restore(library_id: str) -> JSONResponse:
-        """POST restore（已下线，不进 OpenAPI）：删库不可恢复（产品决定），固定 410。"""
-        return error_response(
-            "endpoint_gone",
-            f"知识库 {library_id} 删除后不可恢复；该接口已下线。",
-        )
-
     # ---------------------------------------------------------------- 索引
 
     @app.get("/knowledge/libraries/{library_id}/index")
@@ -181,38 +173,6 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("重建作业读取失败（{}）：{!r}", job_id, exc)
             return error_response("catalog_unavailable", "重建作业读取失败")
-
-    # ------------------------------------------------- 按库资料（已并入唯一入口）
-    # 旧“按库文件”族不再保留第二套实现：资料上传/列表/详情/删除统一走
-    # /knowledge/files*（用 library_id 指定库）。这四个路由只返回 410，不进 OpenAPI。
-
-    _LIBRARY_FILES_GONE = (
-        "按库资料接口已下线；请改用 /knowledge/files（library_id 指定知识库）。"
-    )
-
-    @app.get("/knowledge/libraries/{library_id}/files", include_in_schema=False)
-    async def library_files_list(library_id: str) -> JSONResponse:
-        return error_response("endpoint_gone", _LIBRARY_FILES_GONE)
-
-    @app.post("/knowledge/libraries/{library_id}/files", include_in_schema=False)
-    async def library_files_upload(library_id: str) -> JSONResponse:
-        return error_response("endpoint_gone", _LIBRARY_FILES_GONE)
-
-    @app.get("/knowledge/libraries/{library_id}/files/{doc_id}",
-             include_in_schema=False)
-    async def library_file_detail(library_id: str, doc_id: str) -> JSONResponse:
-        return error_response(
-            "endpoint_gone",
-            f"按库资料详情已下线；请改用 GET /knowledge/files/{doc_id}。",
-        )
-
-    @app.delete("/knowledge/libraries/{library_id}/files/{doc_id}",
-                include_in_schema=False)
-    async def library_file_delete(library_id: str, doc_id: str) -> JSONResponse:
-        return error_response(
-            "endpoint_gone",
-            f"按库资料删除已下线；请改用 DELETE /knowledge/files/{doc_id}。",
-        )
 
     # ---------------------------------------------------------------- 图库条目
 
