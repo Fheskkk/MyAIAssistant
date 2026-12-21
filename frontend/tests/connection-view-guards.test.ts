@@ -25,7 +25,6 @@ const mockedRequest = vi.mocked(apiRequest)
 function task(id: string, title: string) {
   return {
     task_id: id,
-    session_id: 'ses_bg',
     title,
     state: 'running',
     progress: '正在处理',
@@ -66,7 +65,7 @@ describe('后台任务代次', () => {
 
     const host = document.createElement('div')
     document.body.appendChild(host)
-    createApp({ render: () => h(BackgroundTaskPanel, { sessionId: 'ses_bg' }) }).mount(host)
+    createApp({ render: () => h(BackgroundTaskPanel) }).mount(host)
     await flush()
     expect(mockedRequest).toHaveBeenCalledTimes(1)
 

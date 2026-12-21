@@ -360,7 +360,7 @@ def test_task_routes_accept_query_and_cancel(tmp_path):
 
     created = client.post(
         "/tasks",
-        json={"session_id": "ses_http", "instruction": "整理资料", "title": "整理资料"},
+        json={"instruction": "整理资料", "title": "整理资料"},
     )
     assert created.status_code == 202
     body = created.json()
@@ -368,10 +368,12 @@ def test_task_routes_accept_query_and_cancel(tmp_path):
     task_id = body["task_id"]
     assert task_id.startswith("tsk_")
 
-    listed = client.get("/tasks?session_id=ses_http")
+    listed = client.get("/tasks")
     assert listed.status_code == 200
     assert [item["task_id"] for item in listed.json()["tasks"]] == [task_id]
     assert listed.json()["tasks"][0]["state"] == "queued"
+    # 单时间线：任务公开视图不再暴露 session_id
+    assert "session_id" not in listed.json()["tasks"][0]
 
     detail = client.get(f"/tasks/{task_id}")
     assert detail.status_code == 200

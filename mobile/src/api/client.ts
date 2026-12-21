@@ -60,9 +60,9 @@ export function joinUrl(base: string, path: string): string {
   return new URL(path, rooted).href
 }
 
-/** WS 地址派生：http(s)→ws(s)，附 ?token=（后端 WS 认证走查询参数）。 */
-export function wsUrlFor(base: string, token: string, sessionId: string): string {
-  const url = joinUrl(base, `stream/${encodeURIComponent(sessionId)}`).replace(/^http/i, 'ws')
+/** WS 地址派生：http(s)→ws(s)，单时间线唯一下行路径 `/stream`，附 ?token=（WS 认证走查询参数）。 */
+export function wsUrlFor(base: string, token: string): string {
+  const url = joinUrl(base, 'stream').replace(/^http/i, 'ws')
   if (!token) return url
   const withToken = new URL(url)
   withToken.searchParams.set('token', token)
@@ -255,34 +255,21 @@ export function getServerVersion(base?: string, token?: string): Promise<ServerV
   })
 }
 
-/** 统一历史信封：GET /history?limit=&before=&session_id=（新→旧）。
- *  next_before 为唯一游标；oldest_ts/oldest_id 仅兼容旧服务端。 */
+/** 统一历史信封：GET /history?limit=&before=（新→旧）。next_before 为唯一游标。 */
 export interface GlobalHistoryPage {
   messages?: unknown
   has_more?: boolean
   next_before?: string | null
-  oldest_ts?: string | null
-  oldest_id?: string | null
-  /** 作用域内 message 总数（UI2 增量字段；旧服务端缺席） */
+  /** 时间线 message 总数 */
   total?: number
   /** 本页之上是否还有更新的消息（锚点页/翻页为 true） */
   has_newer?: boolean
 }
 
-/** 跨会话全局时间线：对话窗唯一历史来源（分页游标 = 上页 next_before）。
- *  before 为空时保留 before_ts/before_id 旧参数（兼容窗口）。 */
-export function getGlobalHistory(
-  limit: number,
-  beforeTs = '',
-  beforeId = '',
-  before = '',
-): Promise<GlobalHistoryPage> {
+/** 全局时间线：对话窗唯一历史来源（分页游标 = 上页 next_before）。 */
+export function getGlobalHistory(limit: number, before = ''): Promise<GlobalHistoryPage> {
   let path = `history?limit=${limit}`
-  if (before) {
-    path += `&before=${encodeURIComponent(before)}`
-  } else if (beforeTs) {
-    path += `&before_ts=${encodeURIComponent(beforeTs)}&before_id=${encodeURIComponent(beforeId)}`
-  }
+  if (before) path += `&before=${encodeURIComponent(before)}`
   return apiRequest<GlobalHistoryPage>('GET', path)
 }
 
@@ -298,7 +285,6 @@ export function getHistoryAtAnchor(anchor: string, limit = 50): Promise<GlobalHi
 export interface HistorySearchHit {
   event_id: string
   ts: string
-  session_id?: string
   role?: string
   excerpt: string
   before?: Array<{ event_id?: string; role?: string; content?: string }>
@@ -318,22 +304,14 @@ export async function searchHistory(
   return { items, total: typeof data?.total === 'number' ? data.total : items.length }
 }
 
-/** 分配会话 id：POST /session（零事件零入队；首条消息前固定 sid）。 */
-export async function createSession(): Promise<string> {
-  const data = await apiRequest<{ session_id?: string }>('POST', 'session')
-  const sid = typeof data?.session_id === 'string' ? data.session_id : ''
-  if (!sid) throw new ApiError('http', 201, '会话分配失败：响应缺 session_id')
-  return sid
-}
+/** 全局时间线快照（最新一页）：返回升序消息（API 降序反转；event_id 为合并键）。
+ *  用于 outbox 对账、运行态收口与断线窗口补齐。上限取服务端允许的最大页。 */
+const TIMELINE_SNAPSHOT_LIMIT = 200
 
-/** 单会话快照：统一走 GET /history?session_id=+limit（不再调用 /history/{sid}）。
- *  返回升序消息（API 降序反转；event_id 为合并键）。上限取服务端允许的最大页。 */
-const SESSION_HISTORY_LIMIT = 200
-
-export async function getHistoryRaw(sessionId: string): Promise<unknown> {
+export async function getHistoryRaw(): Promise<unknown> {
   const page = await apiRequest<GlobalHistoryPage>(
     'GET',
-    `history?limit=${SESSION_HISTORY_LIMIT}&session_id=${encodeURIComponent(sessionId)}`,
+    `history?limit=${TIMELINE_SNAPSHOT_LIMIT}`,
   )
   const messages = Array.isArray(page?.messages) ? page.messages : []
   return { messages: messages.slice().reverse() }
@@ -348,7 +326,6 @@ export interface ChatConfirmReceipt {
 }
 
 export interface ChatSubmitResult {
-  session_id?: string
   status?: string
   turn_ref?: string
   duplicate?: boolean
@@ -357,9 +334,8 @@ export interface ChatSubmitResult {
   confirm?: ChatConfirmReceipt
 }
 
-/** 发送消息：POST /chat（先落盘后 202；client_message_id 幂等键）。 */
+/** 发送消息：POST /chat（先落盘后 202；client_message_id 幂等键；单时间线无 session_id）。 */
 export function postChat(payload: {
-  session_id: string
   text: string
   client_message_id: string
 }): Promise<ChatSubmitResult> {
@@ -372,13 +348,11 @@ export function postChat(payload: {
  * action_id 缺省时由服务端生成（此时无法配对，会退回普通交互路径）。
  */
 export function postInteractiveAction(
-  sessionId: string,
   actionId: string,
   accepted: boolean,
 ): Promise<ChatSubmitResult> {
   const value = actionId ? { proposal_id: actionId, accepted } : { accepted }
   return apiRequest<ChatSubmitResult>('POST', 'chat', {
-    session_id: sessionId,
     interactive_action: {
       ...(actionId ? { action_id: actionId } : {}),
       payload: { value },
@@ -388,7 +362,6 @@ export function postInteractiveAction(
 
 /** 图片上传结果：POST /images（multipart，字段名 file）。 */
 export interface ImageUploadResult {
-  session_id?: string
   event_id?: string
   content?: string
   asset_id?: string
@@ -396,13 +369,12 @@ export interface ImageUploadResult {
   degraded?: boolean
 }
 
-/** 图片入站：POST /images（multipart → 转写 → 落账 user message）。 */
-export async function uploadImage(sessionId: string, file: File): Promise<ImageUploadResult> {
+/** 图片入站：POST /images（multipart → 转写 → 落账 user message；单时间线不提交 session_id）。 */
+export async function uploadImage(file: File): Promise<ImageUploadResult> {
   const base = settings.serverBase
   const token = settings.apiToken.trim()
   const url = joinUrl(base, 'images')
   const form = new FormData()
-  if (sessionId) form.append('session_id', sessionId)
   const fallbackName = file.type === 'image/png' ? 'image.png' : 'image.jpg'
   form.append('file', file, file.name || fallbackName)
 
@@ -428,10 +400,7 @@ export async function uploadImage(sessionId: string, file: File): Promise<ImageU
   return (await response.json()) as ImageUploadResult
 }
 
-/** 停止当前轮：POST /chat/stop（终态以 WS run_state 为准）。 */
-export function stopChat(sessionId: string, turnRef?: string): Promise<{ status?: string }> {
-  return apiRequest<{ status?: string }>('POST', 'chat/stop', {
-    session_id: sessionId,
-    ...(turnRef ? { turn_ref: turnRef } : {}),
-  })
+/** 停止当前轮：POST /chat/stop {turn_ref}（终态以 WS run_state 为准；任一连接可停）。 */
+export function stopChat(turnRef: string): Promise<{ status?: string }> {
+  return apiRequest<{ status?: string }>('POST', 'chat/stop', { turn_ref: turnRef })
 }

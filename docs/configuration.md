@@ -71,7 +71,7 @@ roles:
 
 - 全局检索与生成默认值在 `configs/knowledge.yaml` 的 `knowledge.retrieval` / `knowledge.generation`；`knowledge.libraries.<library_id>` 可按知识库覆盖差异键（例如关闭 rerank、限制 top_k、绑定独立生成角色与提示词）。
 - 桌面端对话输入区的知识库范围默认「不限定（AI 自己找）」，只列出已授权 AI 访问的库；选中某个库时显示该库说明并使用该库的检索与生成方案，未选择时使用全局默认并在全部已授权库内检索。AI 访问授权与库说明在桌面端「记忆」页逐库管理，新建知识库默认不授权（新建时可勾选「让 AI 可以读这个库」）。
-- 上传资料时可指定 `library_id`（缺省 `default`）；对话临时件与长期资料由服务端按 `scope` 区分，清理与转长期在同一事务面完成。
+- 上传资料时可指定 `library_id`（缺省 `default`）；上传后的资料都是普通长期资料。历史遗留的会话临时资料（`scope='session'`）在升级时由迁移并入普通资料，不再有会话临时作用域或「转长期」入口。
 - embedding 调用不可用时，检索降级为关键词检索；单个向量空间不可用时同样降级为同一 PostgreSQL 文本的关键词检索。
 - 手动重建对话原文索引：`python -m src.main --reindex-conversations`。
 

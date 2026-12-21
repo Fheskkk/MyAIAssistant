@@ -21,7 +21,7 @@
   （status 已离 pending 即拒绝再执行）、超时（窗口耗尽）= 放弃不执行；
   显式提交但配对不上的 id 视为已消费（不再折进对话环），由适配层回 unknown；
 - 配对确认 → 执行落账：场景注册表查执行器（同步/异步皆容忍），执行结果即
-  落账面（如 promote_to_permanent = KB scope 迁移 permanent 的持久效果）。
+  落账面（如 dangerous_op = intention 领域事件经写边界 append）。
   本模块零 T0 事件写入（规格无新事件类型，注册表零新增行——reports -9）；
   执行的持久效果由执行器（业务端）落账。
 - 观察缝（展示面，不参与裁决）：set_observer(observer) 登记一个回调，提案登记
@@ -30,18 +30,17 @@
   回调只是展示面，任何观察失败都不改变提案状态与执行结果。窗口耗尽时由后台
   计时器主动标 expired 并回调（没有观察者则不起计时器——惰性超时判定照旧）。
 
-三场景注册表（SCENES， 接口契约）：场景名只注册
-不自动开通——本实现仅接通 promote_to_permanent（知识转长期，复用
-冻结 promote 语义；web /files/{kb_id}/promote 路径改经本流）；config_change /
-dangerous_op 注册占位（无执行器 → propose 返回「场景未开通」，防模板被未验证
-设计撑歪；intention 高危操作经占位面接入）。
+确认场景注册表（SCENES）：会话临时资料转长期（promote_to_permanent）随临时
+作用域一起下线——场景名只注销不再登记；dangerous_op 为唯一开通场景（kernel
+构造时注册 intention 高危操作执行器），config_change 保留占位（无执行器 →
+propose 返回「场景未开通」，防模板被未验证设计撑歪）。
 
 双护栏职责矩阵（面）：
   入口 = adapters：验签（入站验证/格式）、信任打标事实源、负空间日志；
   轮内 = kernel：注入检测（guard 只检测不审批）、高危动作确认流（本模块）。
 
-依赖面：零 src.* import（执行器闭包鸭子面注入——kb.promote 由装配根接线，
-本模块不 import knowledge 单元）；标准库 time/uuid/asyncio/inspect。
+依赖面：零 src.* import（执行器闭包鸭子面注入，本模块不 import knowledge
+单元）；标准库 time/uuid/asyncio/inspect。
 模块顶层面全部不可变常量（口径）；确认状态在实例 dict（作用域内状态，
 随实例消亡——进程重启未决提案自然过期，失败方向安全）。
 """
@@ -55,15 +54,16 @@ import uuid
 
 from loguru import logger
 
-# 确认场景注册表（接口契约 SCENES 字面；宪法 4 三场景合一）
+# 确认场景注册表（接口契约 SCENES 字面）。
+# promote_to_permanent 随「会话临时资料」作用域一并下线（不再登记，旧提案 id
+# 一律按 unknown 回执，零执行）。
 SCENES = frozenset({
-    "promote_to_permanent",
     "config_change",
     "dangerous_op",
 })
 
-# 主场景（本实现唯一开通面；executor=/kb= 构造形态的执行器绑定目标）
-_PRIMARY_SCENE = "promote_to_permanent"
+# 主场景（executor= 构造形态的执行器绑定目标）
+_PRIMARY_SCENE = "dangerous_op"
 
 # 确认超时窗口缺省（错误与边界：5 分钟；配置面 = 构造 timeout 形参）
 DEFAULT_CONFIRM_TIMEOUT_SECONDS = 300.0
@@ -135,10 +135,7 @@ class ConfirmFlow:
     """高危动作确认流模板（接口契约；kernel 侧装配缝注入）。
 
     构造形态（鸭子面容忍装配/测试两路）：
-    - kb=：知识面注入——自动接通 promote_to_permanent 缺省执行器（闭包调
-      kb.promote(session_id)， 冻结 promote 语义；零 import knowledge，
-      ）；
-    - executor=：单执行器（绑定主场景；多场景开通用 register_executor）；
+    - executor=：单执行器（绑定主场景 dangerous_op；多场景开通用 register_executor）；
     - executors=：场景 → 执行器映射（显式批量注册）；
     - timeout=：确认超时窗口秒数（缺省 5 分钟；超时 = 放弃不执行）；
     - observer=：展示面观察回调（提案登记与终态各回调一次；None = 零回调
@@ -149,7 +146,7 @@ class ConfirmFlow:
     （纯 dict + time.time 墙钟判定）——propose/confirm 可跨事件循环调用。
     """
 
-    def __init__(self, kb=None, executor=None, executors=None,
+    def __init__(self, executor=None, executors=None,
                  timeout: float = DEFAULT_CONFIRM_TIMEOUT_SECONDS,
                  observer=None) -> None:
         self._executors: dict[str, object] = {}
@@ -157,8 +154,6 @@ class ConfirmFlow:
             self._executors.update(executors)
         if executor is not None and _PRIMARY_SCENE not in self._executors:
             self._executors[_PRIMARY_SCENE] = executor
-        if kb is not None:
-            self._executors.setdefault(_PRIMARY_SCENE, self._make_promote_executor(kb))
         try:
             self._timeout = max(0.0, float(timeout))
         except (TypeError, ValueError):
@@ -167,16 +162,6 @@ class ConfirmFlow:
         # 展示面观察缝（可选；None = 零回调零计时器，语义与既有实现逐字节等价）
         self._observer = observer
         self._timers: dict[str, asyncio.Task] = {}
-
-    @staticmethod
-    def _make_promote_executor(kb):
-        """promote_to_permanent 缺省执行器（kb.promote 鸭子闭包）：提案携带
-        session_id → 临时知识全量迁移长期库。"""
-        def _promote(proposal):
-            prop = proposal if isinstance(proposal, dict) else {}
-            sid = str(prop.get("session_id") or "")
-            return kb.promote(sid)
-        return _promote
 
     # ------------------------------------------------------------- 提议面
 

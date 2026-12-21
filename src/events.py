@@ -16,8 +16,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 # 合法事件类型（演进规则：类型只增不删）。
-# session_started/session_ended 是显式的会话生命周期（started = 写者声明会话起点，
-# ended = 显式结束动作的事实承载）；intention 事件族四类型把待办/日程/长短期目标
+# session_started 是渠道来源声明（单时间线下 web 不再产生，仅历史行/终端来源标记）；
+# 会话结束已随临时资料作用域一并下线（无写入者、无消费者，历史 session_ended 行
+# 读侧按未知事件前向容忍跳过）；intention 事件族四类型把待办/日程/长短期目标
 # 归一为同一实体的三种时间尺度；review_due 是周期评审类型（clock 声明，kernel 消费）。
 # configs/event_registry.yaml 与本集合保持一致。
 EVENT_TYPES: frozenset[str] = frozenset(
@@ -33,7 +34,6 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "context_compressed",
         "soul_rewritten",
         "session_started",
-        "session_ended",
         "intention_created",
         "intention_updated",
         "intention_completed",
@@ -105,7 +105,7 @@ class Event:
     ts: str                  # ISO 8601，固定北京时区 Asia/Shanghai（aware）
     version: int             # schema 版本，当前 1
     type: str                # EVENT_TYPES 之一
-    session_id: str | None   # 所属会话；系统级事件（如夜间提炼）为 None
+    session_id: str | None   # 来源标记（时间线事件 = TIMELINE_SESSION_ID；历史 ses_* 行/系统级 None 均归属同一时间线）
     payload: dict # 类型专属字段（字段级校验归 validate_payload）
     content_hash: str | None = None  # sha256(六字段紧凑 JSON) hex；写入存储时盖章，之前为 None
     prev_hash: str | None = None     # 前一行的 content_hash；首行与未落账事件为 None
@@ -148,7 +148,7 @@ def new_event_id() -> str:
 
 
 def new_session_id() -> str:
-    """会话 ID：`ses_` 前缀。"""
+    """会话 ID：`ses_` 前缀（单时间线下客户端不再持有身份；保留工厂供历史/终端）。"""
     return _prefixed_id("ses_")
 
 
@@ -291,11 +291,9 @@ _REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "reminder": ("fire_at", "text", "context", "intention_ref"),
     "context_compressed": ("kept_until", "summary_ref"),
     "soul_rewritten": ("file", "section", "change_summary", "model"),
-    #  两条目（接口契约）：session 生命周期声明的
-    # 最小事实——started 必携渠道（谁建的会话），ended 必携事由（显式动作
-    # 零误判，；进程重启不产 ended）。
+    # 来源声明的最小事实：session_started 必携渠道（谁写的）；单时间线下 web
+    # 不再产生此事件，保留类型供历史行读取与终端来源标记。
     "session_started": ("channel",),
-    "session_ended": ("reason",),
     # intention 事件族与 review_due。取消用追加 intention_cancelled 事件表达，条目
     # 永不物理删除（守卫）；horizon ∈ {year,month,week,today} 三种时间尺度归一；
     # review_due period 当前只有 week。

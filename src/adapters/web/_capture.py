@@ -7,9 +7,9 @@
 - capture_result（壳 → 服务器）：{"type","request_id","image_b64","metadata"}；
 - capture_error（壳 → 服务器）：{"type","request_id","kind"}，kind ∈ ERROR_KINDS。
 
-「壳在线」= hub 里该会话的下行连接（/stream/{sid}）在场；同壳的 /audio 上行连接
-不在 hub，不计入壳数。回帧在两条既有通道上都收：下行（壳常驻连接，主路径）与上行
-文本白名单；回帧必须来自请求所属会话（request_id 另为不可猜测串）。
+「壳在线」= hub 里有下行连接（/stream）在场；同壳的 /stream/audio 上行连接
+不在 hub，不计入壳数。回帧在两条既有通道上都收：下行（壳常驻连接，主路径）与上
+行文本白名单；request_id 为不可猜测串，按它配对收口。
 
 收口一律结果化（CaptureOutcome，不抛异常）：ok / shell_offline / multi_shell /
 timeout / error(kind)。默认超时 CAPTURE_TIMEOUT_S 是出厂常量，不是配置键。
@@ -60,7 +60,6 @@ class CaptureOutcome:
 
 @dataclass
 class _Pending:
-    sid: str | None
     ws: object
     fut: asyncio.Future = field(repr=False)
 
@@ -90,13 +89,14 @@ class CaptureDispatcher:
 
     async def request(self, session_id: str | None = None, *,
                       timeout_s: float | None = None) -> CaptureOutcome:
-        """向 session_id 的在线壳下发一次截屏请求并等收口（None = 任意会话的壳）。"""
-        conns = self._hub.conns_for(session_id)
+        """向在线壳下发一次截屏请求并等收口（单时间线：下行连接即壳连接）。"""
+        del session_id  # 单时间线：连接不再按会话区分
+        conns = self._hub.connections()
         if not conns:
-            logger.bind(session_id=session_id).info("web capture 请求收口：壳离线（无下行连接）")
+            logger.info("web capture 请求收口：壳离线（无下行连接）")
             return CaptureOutcome(STATUS_OFFLINE)
         if len(conns) > 1:
-            logger.bind(session_id=session_id).warning(
+            logger.warning(
                 "web capture 请求收口：多壳歧义（{} 条下行连接），不下发", len(conns))
             return CaptureOutcome(STATUS_MULTI_SHELL)
         if timeout_s is None or isinstance(timeout_s, bool) or timeout_s <= 0:
@@ -105,21 +105,19 @@ class CaptureDispatcher:
         ws = conns[0]
         rid = f"cap_{uuid.uuid4().hex}"
         fut = asyncio.get_running_loop().create_future()
-        self._pending[rid] = _Pending(session_id, ws, fut)
+        self._pending[rid] = _Pending(ws, fut)
         try:
             frame = json.dumps({"type": FRAME_CAPTURE_REQUEST, "request_id": rid})
             try:
                 async with self._frame_lock():
                     await ws.send_text(frame)
             except Exception as exc:  # noqa: BLE001 — 发送失败 = 壳已断，结果化收口
-                logger.bind(session_id=session_id).warning(
-                    "web capture 请求下发失败，按壳离线收口：{!r}", exc)
+                logger.warning("web capture 请求下发失败，按壳离线收口：{!r}", exc)
                 return CaptureOutcome(STATUS_OFFLINE, request_id=rid)
             try:
                 return await asyncio.wait_for(fut, timeout_s)
             except asyncio.TimeoutError:
-                logger.bind(session_id=session_id).warning(
-                    "web capture 请求超时（{}s）：{}", timeout_s, rid)
+                logger.warning("web capture 请求超时（{}s）：{}", timeout_s, rid)
                 return CaptureOutcome(STATUS_TIMEOUT, request_id=rid)
         finally:
             self._pending.pop(rid, None)  # 收口即清除；迟到帧按未知 request_id 处理
@@ -144,8 +142,7 @@ class CaptureDispatcher:
             return True
 
         pend = self._pending.get(rid)
-        if pend is None or pend.fut.done() or \
-                (pend.sid is not None and pend.sid != session_id):
+        if pend is None or pend.fut.done():
             log.info("web capture 帧忽略（未知或已收口的 request_id）：{}", rid)
             return True
 
@@ -183,7 +180,7 @@ class CaptureDispatcher:
             return _error(rid, "capture_failed")
         return CaptureOutcome(STATUS_OK, request_id=rid, image=image, metadata=metadata)
 
-    def _on_shell_gone(self, session_id: str | None, ws) -> None:
+    def _on_shell_gone(self, ws) -> None:
         """hub 注销通知：该壳连接上的在飞请求全部以离线结果收口。"""
         for rid, pend in list(self._pending.items()):
             if pend.ws is ws and not pend.fut.done():

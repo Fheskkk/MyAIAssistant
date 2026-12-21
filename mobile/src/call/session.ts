@@ -10,7 +10,6 @@ export type CallSessionState = 'idle' | 'connecting' | 'recording'
 export type CallStopReason = 'manual' | 'vad' | 'timeout' | 'cancel'
 
 export interface CallSessionOptions {
-  sessionId: string
   onPartial?: (text: string) => void
   /** 正常收尾且音频达到最短时长：本轮将产生识别结果或空回合通知。 */
   onFinal?: () => void
@@ -43,8 +42,8 @@ export function packUplinkFrame(pcm: Int16Array, sampleRate: number): ArrayBuffe
   return buffer
 }
 
-function uplinkUrl(sessionId: string): string {
-  const url = new URL(joinUrl(settings.serverBase, `stream/${encodeURIComponent(sessionId)}/audio`))
+function uplinkUrl(): string {
+  const url = new URL(joinUrl(settings.serverBase, 'stream/audio'))
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   if (settings.apiToken) url.searchParams.set('token', settings.apiToken)
   return url.href
@@ -196,7 +195,7 @@ export function useCallSession(options: CallSessionOptions): CallSession {
     let current: WebSocket
     try {
       const factory = options.wsFactory ?? ((url: string) => new WebSocket(url))
-      current = factory(uplinkUrl(options.sessionId))
+      current = factory(uplinkUrl())
       socket = current
       current.binaryType = 'arraybuffer'
     } catch {

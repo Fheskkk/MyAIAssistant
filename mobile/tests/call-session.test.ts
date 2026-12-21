@@ -140,17 +140,15 @@ function setup() {
   const player = new FakePlayer()
   const snapshots: CallSnapshot[] = []
   const dependencies: CallDependencies = {
-    ensureSession: async () => 's1',
     createSession: (options) => {
       session = new FakeSession(options)
       return session as unknown as CallSession
     },
-    createDownlink: (_sessionId, handlers) => {
+    createDownlink: (handlers) => {
       downlink.handlers = handlers
       return downlink
     },
     player: player as unknown as PcmPlayer,
-    onSessionReady: () => {},
     onError: () => {},
     onSnapshot: (snapshot) => snapshots.push(snapshot),
     refreshConversation: () => {},

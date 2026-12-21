@@ -74,12 +74,12 @@ class FakeKernel:
         self.accepted = accepted
         self.calls: list[tuple[str, str | None]] = []
 
-    def cancel(self, session_id: str, turn_ref: str | None = None):
-        self.calls.append((session_id, turn_ref))
+    def cancel(self, turn_ref: str | None = None):
+        self.calls.append(turn_ref)
         if not self.accepted:
             return None
-        return {"status": "accepted", "session_id": session_id,
-                "turn_ref": turn_ref or "evt_current", "state": "cancelling"}
+        return {"status": "accepted", "turn_ref": turn_ref or "evt_current",
+                "state": "cancelling"}
 
 
 class FakeUplinkWorker:
@@ -147,7 +147,7 @@ def test_interrupt_cancels_llm_tts_uplink_and_emits_user_activity_last(tmp_path,
     async def scenario():
         adapter = _adapter(tmp_path, tts, kernel)
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         worker = FakeUplinkWorker()
         adapter._uplink_workers[SID] = worker
 
@@ -160,7 +160,7 @@ def test_interrupt_cancels_llm_tts_uplink_and_emits_user_activity_last(tmp_path,
         accepted = await adapter._speech_interrupt(SID, old_id, abort_uplink=True)
 
         assert accepted is True
-        assert kernel.calls == [(SID, None)]  # LLM 在飞流已接受取消
+        assert kernel.calls == [None]  # LLM 在飞流已接受取消
         assert worker.aborted is True        # 上行识别已中止
         assert queue.cancelled is True
         assert queue.generation == old_generation
@@ -181,7 +181,7 @@ def test_interrupt_cancels_llm_tts_uplink_and_emits_user_activity_last(tmp_path,
         # 文本流不回归，但旧 run 的迟到 token 不展示（零伪文本）
         await adapter.render(_render("迟到token"), SID)
         assert all(frame.get("delta") != "迟到token" for frame in ws.frames)
-        await adapter._ingest_chat(SID, "新问题")
+        await adapter._ingest_chat("新问题")
         await adapter.render(_render("新回答"), SID)
         assert ws.frames[-1]["type"] == "chunk"
         assert ws.frames[-1]["delta"] == "新回答"
@@ -214,14 +214,14 @@ def test_interrupt_without_active_speech_still_cancels_llm(tmp_path):
     async def scenario():
         adapter = _adapter(tmp_path, tts, kernel)
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         accepted = await adapter._speech_interrupt(SID, "spk_missing")
         return accepted, ws, adapter
 
     accepted, ws, adapter = asyncio.run(scenario())
 
     assert accepted is True
-    assert kernel.calls == [(SID, None)]
+    assert kernel.calls == [None]
     activity = [frame for frame in ws.frames if frame.get("type") == "user_activity"]
     assert activity and activity[-1]["interrupted_speech_id"] is None
     assert adapter._speech_generation.get(SID) is None  # 未建新代次
@@ -236,7 +236,7 @@ def test_rapid_repeated_interrupts_are_idempotent_for_generation(tmp_path, monke
 
     async def scenario():
         adapter = _adapter(tmp_path, tts, kernel)
-        adapter.hub.register(SID, FakeWS())
+        adapter.hub.register(FakeWS())
         await adapter.render(_render("唯一句。"), SID)
         await _wait_started(tts, "唯一句。")
         queue = adapter._speech_active[SID]
@@ -272,7 +272,7 @@ def test_downlink_interrupt_without_speech_id_hits_current_queue(tmp_path):
     async def scenario():
         adapter = _adapter(tmp_path, tts, kernel)
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         await adapter.render(_render("下行打断句。"), SID)
         await _wait_started(tts, "下行打断句。")
         queue = adapter._speech_active[SID]
@@ -297,7 +297,7 @@ def test_interrupt_reports_llm_unavailable_without_error(tmp_path):
     async def scenario():
         adapter = _adapter(tmp_path, tts, kernel)
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         await adapter.render(_render("旧句。"), SID)
         await _wait_started(tts, "旧句。")
         queue = adapter._speech_active[SID]

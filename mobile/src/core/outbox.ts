@@ -12,8 +12,8 @@ export type OutboxState = 'pending' | 'sending' | 'sent' | 'failed'
 /**
  * 服务器分区键：规范化地址 + 令牌 → 稳定短哈希。
  *
- * 待发队列与“上次会话”按此分区落盘：切换服务器后只会读新分区的数据，
- * 旧队列留在原分区，不会被发到新服务器。令牌不明文进存储键。
+ * 待发队列按此分区落盘：切换服务器后只会读新分区的数据，旧队列留在原分区，
+ * 不会被发到新服务器。令牌不明文进存储键。
  */
 export function serverPartitionId(base: string, token: string): string {
   const input = `${(base ?? '').trim()}\n${(token ?? '').trim()}`
@@ -27,7 +27,6 @@ export function serverPartitionId(base: string, token: string): string {
 
 export interface OutboxEntry {
   clientMessageId: string
-  sessionId: string
   text: string
   createdAt: string
   attempts: number
@@ -51,16 +50,15 @@ export function parseOutbox(raw: string | null): OutboxEntry[] {
     if (!item || typeof item !== 'object') continue
     const row = item as Record<string, unknown>
     const clientMessageId = typeof row.clientMessageId === 'string' ? row.clientMessageId : ''
-    const sessionId = typeof row.sessionId === 'string' ? row.sessionId : ''
     const text = typeof row.text === 'string' ? row.text : ''
-    if (!clientMessageId || !sessionId || !text) continue
+    if (!clientMessageId || !text) continue
     if (seen.has(clientMessageId)) continue
     seen.add(clientMessageId)
     const state = typeof row.state === 'string' && STATES.has(row.state) ? row.state : 'pending'
-    // 进程重启：在飞/已发未确认的条目回到待发送（幂等键保证不重复落账）
+    // 进程重启：在飞/已发未确认的条目回到待发送（幂等键保证不重复落账）。
+    // 旧版条目里的 sessionId 字段被忽略——单时间线待发队列不再分会话。
     out.push({
       clientMessageId,
-      sessionId,
       text,
       createdAt: typeof row.createdAt === 'string' ? row.createdAt : '',
       attempts: typeof row.attempts === 'number' && row.attempts >= 0 ? Math.floor(row.attempts) : 0,

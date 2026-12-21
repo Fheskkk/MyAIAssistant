@@ -22,7 +22,7 @@ from src.storage.errors import DuplicateEventError
 _DEFAULT_DSN = "postgresql://assistant:assistant@127.0.0.1:55432/assistant"
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
-_OUTBOX_TYPES = frozenset({"interactive_action", "command", "reminder", "review_due", "session_ended"})
+_OUTBOX_TYPES = frozenset({"interactive_action", "command", "reminder", "review_due"})
 
 
 def postgres_config(environ=None) -> tuple[str, str] | None:
@@ -179,35 +179,105 @@ class PgEventStore:
             (seq,),
         )
 
-    def history(self, session_id: str) -> list[dict]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT message FROM conversation_messages WHERE session_id = %s ORDER BY seq",
-                (session_id,),
-            ).fetchall()
-        return [row[0] for row in rows]
+    def find_user_message_by_client_id(self, client_message_id: str) -> Event | None:
+        """按客户端幂等键定向查询（POST /chat 重试去重；全局作用域）。
 
-    def find_user_message_by_client_id(self, session_id: str,
-                                       client_message_id: str) -> Event | None:
-        """按移动端幂等键定向查询（POST /chat 重试去重；返回既有事件或 None）。"""
+        单时间线：同一个 client_message_id 在整个服务端只对应一条用户消息
+        （跨设备/重复提交同一事实）。
+        """
         with self._connect() as conn:
             row = conn.execute(
                 f"""
                 SELECT {_EVENT_COLUMNS_QUALIFIED} FROM events
-                WHERE events.session_id = %s AND events.type = 'message'
+                WHERE events.type = 'message'
                   AND events.payload->>'client_message_id' = %s
                 ORDER BY events.seq LIMIT 1
                 """,
-                (session_id, client_message_id),
+                (client_message_id,),
             ).fetchone()
         return _row_event(row) if row is not None else None
 
-    def session_summaries(self) -> list[dict]:
+    def timeline_messages(self, *, limit: int,
+                          before: tuple[str, str] | None = None,
+                          anchor: str | None = None) -> dict:
+        """全局时间线 keyset 分页（GET /history 的存储层查询）。
+
+        只读 type='message' 事件，(ts_text, event_id) 降序；索引 019
+        (type, ts_text, event_id) 支持严格更旧游标与锚点页。返回
+        ``{events, total, has_more, has_newer, anchor_found}``；语义与旧内存
+        分页逐条一致（limit 可为 0；anchor 不在时间线 → anchor_found=False）。
+        """
+        size = max(0, int(limit))
+        columns = (
+            "event_id, ts_text, version, type, session_id, payload, "
+            "content_hash, prev_hash"
+        )
         with self._connect() as conn:
+            total = int(conn.execute(
+                "SELECT count(*) FROM events WHERE type = 'message'"
+            ).fetchone()[0])
+            if anchor:
+                row = conn.execute(
+                    "SELECT ts_text, event_id FROM events "
+                    "WHERE type = 'message' AND event_id = %s",
+                    (anchor,),
+                ).fetchone()
+                if row is None:
+                    return {"events": [], "total": total, "has_more": False,
+                            "has_newer": False, "anchor_found": False}
+                anchor_ts, anchor_id = row[0], row[1]
+                rows = conn.execute(
+                    f"SELECT {columns} FROM events "
+                    "WHERE type = 'message' "
+                    "AND (ts_text, event_id) <= (%s, %s) "
+                    "ORDER BY ts_text DESC, event_id DESC LIMIT %s",
+                    (anchor_ts, anchor_id, size),
+                ).fetchall()
+                newer = int(conn.execute(
+                    "SELECT count(*) FROM events WHERE type = 'message' "
+                    "AND (ts_text, event_id) > (%s, %s)",
+                    (anchor_ts, anchor_id),
+                ).fetchone()[0])
+                return {
+                    "events": [_row_event(row) for row in rows],
+                    "total": total,
+                    "has_more": total > newer + size,
+                    "has_newer": newer > 0,
+                    "anchor_found": True,
+                }
+            if before is not None:
+                cursor_ts, cursor_id = before
+                rows = conn.execute(
+                    f"SELECT {columns} FROM events "
+                    "WHERE type = 'message' "
+                    "AND (ts_text, event_id) < (%s, %s) "
+                    "ORDER BY ts_text DESC, event_id DESC LIMIT %s",
+                    (cursor_ts, cursor_id, size),
+                ).fetchall()
+                remaining = int(conn.execute(
+                    "SELECT count(*) FROM events WHERE type = 'message' "
+                    "AND (ts_text, event_id) < (%s, %s)",
+                    (cursor_ts, cursor_id),
+                ).fetchone()[0])
+                return {
+                    "events": [_row_event(row) for row in rows],
+                    "total": total,
+                    "has_more": remaining > size,
+                    "has_newer": True,
+                    "anchor_found": True,
+                }
             rows = conn.execute(
-                "SELECT session_id, last_ts FROM conversations ORDER BY last_ts, last_seq"
+                f"SELECT {columns} FROM events WHERE type = 'message' "
+                "ORDER BY ts_text DESC, event_id DESC LIMIT %s",
+                (size,),
             ).fetchall()
-        return [{"session_id": row[0], "last_ts": row[1]} for row in rows]
+            return {
+                "events": [_row_event(row) for row in rows],
+                "total": total,
+                "has_more": total > size,
+                "has_newer": False,
+                "anchor_found": True,
+            }
 
     def rebuild_projections(self) -> None:
         with self._connect() as conn:

@@ -62,10 +62,10 @@ describe('useRunControl', () => {
     )
     const control = useRunControl(requestStop as never)
     control.begin('evt_turn')
-    const pending = control.stop('ses_1')
+    const pending = control.stop()
 
     expect(control.phase.value).toBe('stopping')
-    expect(requestStop).toHaveBeenCalledWith({ session_id: 'ses_1', turn_ref: 'evt_turn' })
+    expect(requestStop).toHaveBeenCalledWith({ turn_ref: 'evt_turn' })
     expect(control.phase.value).not.toBe('cancelled')
 
     resolveStop({ status: 'accepted' })
@@ -85,10 +85,14 @@ describe('useRunControl', () => {
 
   it('停止请求失败时回到 running，不显示已停止', async () => {
     const control = useRunControl(vi.fn().mockRejectedValue(new Error('network')) as never)
-    control.begin('')
-    await control.stop('ses_1')
+    control.begin('evt_turn')
+    await control.stop()
     expect(control.phase.value).toBe('running')
     expect(control.stopError.value).toBe('network')
+
+    const idle = useRunControl(vi.fn() as never)
+    idle.begin('')
+    expect(await idle.stop()).toBe(false)
   })
 })
 

@@ -127,14 +127,19 @@ def test_chat_and_task_errors_use_stable_codes(tmp_path):
     client = _client(tmp_path)
 
     _assert_error(
-        client.post("/chat", json={"session_id": "ses_x", "text": "  "}),
+        client.post("/chat", json={"text": "  "}),
         400, "invalid_parameter")
     _assert_error(
         client.post(
             "/chat",
-            json={"session_id": "ses_x", "text": "hi", "library_id": "../x"}),
+            json={"text": "hi", "library_id": "../x"}),
         400, "invalid_library")
     _assert_error(client.post("/tasks", json={"instruction": "x"}), 503, "unavailable")
+    _assert_error(
+        client.post("/chat", json={"session_id": "ses_x", "text": "hi"}),
+        400, "deprecated_parameter")
+    _assert_error(client.get("/history", params={"session_id": "ses_x"}),
+                  400, "deprecated_parameter")
 
 
 def test_task_not_found_and_no_active_run(tmp_path):
@@ -143,20 +148,19 @@ def test_task_not_found_and_no_active_run(tmp_path):
         knowledge_store=_Knowledge())
     adapter.task_service = SimpleNamespace(
         get=lambda task_id: None, list=lambda *args: [])
-    adapter._kernel_ref = SimpleNamespace(cancel=lambda *args, **kwargs: None)
+    adapter._kernel_ref = SimpleNamespace(cancel=lambda turn_ref=None: None)
     client = TestClient(adapter.app)
 
     _assert_error(client.get("/tasks/task_missing"), 404, "task_not_found")
     _assert_error(
-        client.post("/chat/stop", json={"session_id": "ses_x"}),
+        client.post("/chat/stop", json={"turn_ref": "evt_turn_1"}),
         409, "no_active_run")
 
 
 def test_knowledge_and_upload_errors_use_stable_codes(tmp_path):
     adapter = WebAdapter(
         SimpleNamespace(root=tmp_path), asyncio.Queue(),
-        knowledge_store=_Knowledge(),
-        knowledge=_Knowledge())
+        knowledge_store=_Knowledge())
     client = TestClient(adapter.app)
 
     _assert_error(

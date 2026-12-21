@@ -57,6 +57,8 @@ export interface MergeEntryShape {
   awaitingReconcile?: number
   /** 未完成回复标记：被停止/中断时按已展示文字落账的回复。 */
   incomplete?: boolean
+  /** 本地流式完成、尚无 event_id 的回复：只按位置配对升级，不参与时间戳顶替。 */
+  localReply?: boolean
   /** 只存在于本地的部分（/history 不返回）：占位气泡被权威回复原地升级时沿用。 */
   toolCalls?: unknown[]
   citations?: unknown[]
@@ -172,7 +174,8 @@ function expectedReplies<T extends MergeEntryShape>(
 ): Map<T, ServerHistoryMessage | null> {
   const expected = new Map<T, ServerHistoryMessage | null>()
   working.forEach((item, index) => {
-    if (item.eventId || item.awaitingReconcile === undefined) return
+    if (item.eventId) return
+    if (item.awaitingReconcile === undefined && item.localReply !== true) return
     const key = pairedUserKey(working, index)
     if (!key) return
     const userIndex = messages.findIndex(
@@ -268,6 +271,7 @@ export function mergeServerHistory<T extends MergeEntryShape>(
           ...working[index],
           eventId: eventId || undefined,
           content: message.content ?? working[index].content,
+          timestamp: message.ts || working[index].timestamp,
         }
         if (eventId) knownEventIds.add(eventId)
         changed = true

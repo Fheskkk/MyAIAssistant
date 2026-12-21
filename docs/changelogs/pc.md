@@ -2,6 +2,12 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（单一全局时间线）：桌面端不再生成、保存或提交会话编号，启动即连接全局 `WS /stream`，语音上行改走 `/stream/audio`；切换服务器就是切到该服务器的时间线。对话记录改用全局 `GET /history` 的新游标（`before`/`next_before`），不再有按会话筛选的旧游标回退；消息按 `event_id`/`client_message_id` 合并，本地乐观消息与流式回复按位置对账。发送、停止、上传、选库、语音、确认、任务面板都不再带会话编号；停止改用当前回合的 `turn_ref`。形象窗口与主窗口共用同一条广播流，桥接只发「有新消息」通知，不再传会话编号。移除了 `/chat` 旧别名路由与旧会话列表/切换逻辑，保留滚动、草稿、离线发件箱、停止、搜索跳转与形象窗口原有体验。
+* 是否不兼容：是（需与同批服务端一起升级）。必须连接单一时间线版本的服务端；旧服务端与旧会话接口/旧 WS 路径已不兼容，旧版服务端也不能与新版桌面端搭配使用。
+* 用户操作：升级桌面端并同步升级后端；无需手动迁移，历史对话在全局时间线中继续显示。首次连接新后端会按当前服务端重新加载时间线。
+* 测试：`frontend/tests/chat-incomplete-marker.test.ts`、`chat-library-select.test.ts`、`chat-confirm-card.test.ts`、`run-stop-state.test.ts`、`ws-confirm-contract.test.ts`、`connection-generation-http.test.ts`、`connection-profiles.test.ts`、`profile-activity.test.ts`、`normalize.test.ts`、`background-task-panel.test.ts`、`message-search.test.ts`、`voice-create-session-failure.test.ts`、`connection-view-guards.test.ts`、`avatar-action-frame.test.ts`、`model-setup-status.test.ts`；`npm run typecheck`、`npm test -- --run`、`npm run build`。
+
+
 * 变更内容（AI 的笔记页）：侧栏「日常」新增「<助手名> 的笔记」只读页（`/notes`），左侧目录树、右侧 Markdown 正文预览（窄窗为目录/正文二选一）。数据只来自服务端两个只读接口 `GET /notes/tree` 与 `GET /notes/file?path=`，页面没有新建、编辑、删除、恢复或上传入口，只有刷新、重试、复制正文与目录/文件选择；标题取当前助手名，取不到时显示「助手笔记」。Markdown 以先转义再放行安全子集的规则渲染，引用块正常显示。
 * 是否不兼容：否。只新增桌面端只读页面与 `/notes` 路由，不改接口、配置与数据。
 * 用户操作：无需操作。想看 AI 记了什么，点侧栏「日常 → <助手名> 的笔记」。

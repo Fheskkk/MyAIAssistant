@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from src.knowledge.names import PERMANENT_COLLECTION, file_collection, session_collection
+from src.knowledge.names import PERMANENT_COLLECTION, file_collection
 from src.knowledge.pg_collections import PgKnowledgeCollections
 from src.storage import extension as extension_unit
 from src.storage.file_parser import parse
@@ -109,26 +109,6 @@ def test_permanent_collection_roundtrip(collections):
     assert collections.collection_all(PERMANENT_COLLECTION) == []
 
 
-def test_session_isolation_and_promote(collections, storage_env):
-    from src.knowledge.base import KnowledgeBase
-
-    kb = KnowledgeBase(collections)
-    doc = parse("会话临时资料：项目代号是北极星。".encode("utf-8"), "session.txt")
-    kb_id = kb.add(doc, "session:s1")
-
-    session_entries = collections.collection_all(session_collection("s1"))
-    assert session_entries
-    store = PGKnowledgeStore(storage_env["ASSISTANT_POSTGRES_DSN"],
-                             schema=collections.schema)
-    assert all(chunk["doc_id"] != kb_id for chunk in store.iter_chunks())
-
-    moved = kb.promote("s1")
-    assert moved >= 1
-    assert kb.meta(kb_id)["scope"] == "permanent"
-    assert any(chunk["doc_id"] == kb_id for chunk in store.iter_chunks())
-    assert collections.collection_all(session_collection("s1")) == []
-
-
 def test_meta_and_delete_survive_new_instance(collections):
     from src.knowledge.base import KnowledgeBase
 
@@ -145,18 +125,64 @@ def test_meta_and_delete_survive_new_instance(collections):
     assert KnowledgeBase(collections).meta(kb_id) is None
 
 
-def test_drop_session_removes_session_docs(collections, storage_env):
+def test_legacy_session_scope_rows_merge_into_permanent_without_touching_permanent(
+    collections, storage_env
+):
+    """历史 scope='session' 行由迁移 020 归为普通 permanent 资料：不删除任何行、
+    不动已晋升的 permanent 文档，重复应用幂等。"""
+    import psycopg
+
+    dsn = storage_env["ASSISTANT_POSTGRES_DSN"]
+    schema = collections.schema
+    store = PGKnowledgeStore(dsn, schema=schema)
+    # 已晋升的永久文档：迁移不得改动它
     from src.knowledge.base import KnowledgeBase
 
     kb = KnowledgeBase(collections)
-    doc = parse("待清理的会话资料。".encode("utf-8"), "drop.txt")
-    kb_id = kb.add(doc, "session:s2")
-    kb.drop_session("s2")
+    permanent_id = kb.add(
+        parse("已晋升的永久资料。".encode("utf-8"), "kept.txt"), "permanent")
 
-    assert collections.collection_all(session_collection("s2")) == []
-    store = PGKnowledgeStore(storage_env["ASSISTANT_POSTGRES_DSN"],
-                             schema=collections.schema)
-    assert all(chunk["doc_id"] != kb_id for chunk in store.iter_chunks())
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}"')
+        conn.execute(
+            "INSERT INTO knowledge_documents(doc_id, filename, ext, size, sha256,"
+            " status, library_id, scope, session_id, mode)"
+            " VALUES ('kdoc_legacy', 'legacy.txt', 'txt', 6, 'sha_legacy',"
+            " 'ready', 'default', 'session', 's_old', 'indexed')"
+        )
+        conn.execute(
+            "INSERT INTO knowledge_document_versions(doc_id, version, text, chunk_count)"
+            " VALUES ('kdoc_legacy', 1, '遗留资料', 1)"
+        )
+        conn.execute(
+            "INSERT INTO knowledge_chunks(doc_id, version, seq, text, metadata, chunk_id)"
+            " VALUES ('kdoc_legacy', 1, 0, '遗留资料',"
+            " '{\"scope\": \"session:s_old\", \"session_id\": \"s_old\", \"kb_id\": \"kdoc_legacy\"}'::jsonb,"
+            " 'kdoc_legacy#0')"
+        )
+        migration = (REPO_ROOT / "migrations" / "020_knowledge_session_scope_merge.sql").read_text(
+            encoding="utf-8")
+        conn.execute(migration)
+        conn.execute(migration)  # 幂等可重复应用
+
+        row = conn.execute(
+            "SELECT scope, session_id FROM knowledge_documents WHERE doc_id = 'kdoc_legacy'"
+        ).fetchone()
+        kept = conn.execute(
+            "SELECT scope, session_id FROM knowledge_documents WHERE doc_id = %s",
+            (permanent_id,),
+        ).fetchone()
+        meta = conn.execute(
+            "SELECT metadata FROM knowledge_chunks WHERE doc_id = 'kdoc_legacy'"
+        ).fetchone()[0]
+
+    assert row == ("permanent", None)
+    assert kept == ("permanent", None)
+    assert meta.get("scope") == "permanent" and "session_id" not in meta
+    # 迁移后是普通资料：进入 permanent collection 与检索读面
+    entries = collections.collection_all(PERMANENT_COLLECTION)
+    assert {entry["doc_id"] for entry in entries} == {"kdoc_legacy", permanent_id}
+    assert any(chunk["doc_id"] == "kdoc_legacy" for chunk in store.iter_chunks())
 
 
 @pytest.fixture
@@ -226,76 +252,66 @@ def test_file_search_hides_unauthorised_permanent_library(
         or "未检索到" in kb._file_search_text("极光计划机密")
 
 
-def _ingest_session_and_permanent_big_files(kb):
-    """同一个 default 库里的两份大文件：会话附件（scope='session:s1'）与长期资料。
-    会话大文件的文档行同样落在 default 库（library_id='default'）。"""
-    session_text = "极光计划会话附件。" + ("这是会话里刚上传的大文件正文段落。" * 2000)
-    permanent_text = "北辰计划长期资料。" + ("这是长期保存的大文件正文段落。" * 2000)
-    session_id, session_mode = kb.ingest(
-        parse(session_text.encode("utf-8"), "chat_big.txt"),
-        scope="session:s1", filename="chat_big.txt")
-    permanent_id, permanent_mode = kb.ingest(
-        parse(permanent_text.encode("utf-8"), "perm_big.txt"),
-        scope="permanent", filename="perm_big.txt",
+def _ingest_two_permanent_big_files(kb):
+    """同一 PG 里的两份长期大文件（不同逻辑库）：普通资料与受限库资料。"""
+    default_text = "极光计划长期资料。" + ("这是长期保存的大文件正文段落。" * 2000)
+    restricted_text = "北辰计划受限资料。" + ("这是受限库的大文件正文段落。" * 2000)
+    default_id, default_mode = kb.ingest(
+        parse(default_text.encode("utf-8"), "default_big.txt"),
+        scope="permanent", filename="default_big.txt",
         extra_metadata={"library_id": "default"})
-    assert "file_search" in session_mode and "file_search" in permanent_mode
-    return session_id, permanent_id
+    restricted_id, restricted_mode = kb.ingest(
+        parse(restricted_text.encode("utf-8"), "restricted_big.txt"),
+        scope="permanent", filename="restricted_big.txt",
+        extra_metadata={"library_id": "restricted"})
+    assert "file_search" in default_mode and "file_search" in restricted_mode
+    return default_id, restricted_id
 
 
-def test_file_search_keeps_session_attachments_searchable_when_default_library_is_revoked(
+def test_file_search_filters_every_document_by_its_library_authorisation(
     collections, isolated_library_access_slot
 ):
-    """授权开关管的是长期知识库，会话附件（文档 scope='session'）
-    不是库内容。大文件会话附件的文档行虽然落在 default 库里，default 库被撤销授权
-    （或授权对象缺席）时它仍须可检索；同一状态下 default 库里的长期大文件继续隐藏
-    （失败关闭不变）。"""
+    """全部大文件都按文档 library_id 过滤授权（历史会话临时件已归为普通资料，
+    不再有免授权特例）：default 库撤销时两份都隐藏，授权后都恢复。"""
     from src.knowledge.base import KnowledgeBase
 
     extension_unit.set_library_access(_AllowAllAccess())
     kb = KnowledgeBase(collections)
-    session_id, permanent_id = _ingest_session_and_permanent_big_files(kb)
+    default_id, restricted_id = _ingest_two_permanent_big_files(kb)
     # 授权时两份都可检索（不带 kb_id 的降级面同样）
-    assert "极光计划会话附件" in kb._file_search_text("极光计划会话附件", session_id)
-    assert "北辰计划长期资料" in kb._file_search_text("北辰计划长期资料", permanent_id)
-    assert "极光计划会话附件" in kb._file_search_text("极光计划会话附件")
-    assert "北辰计划长期资料" in kb._file_search_text("北辰计划长期资料")
+    assert "极光计划长期资料" in kb._file_search_text("极光计划长期资料", default_id)
+    assert "北辰计划受限资料" in kb._file_search_text("北辰计划受限资料", restricted_id)
+    assert "极光计划长期资料" in kb._file_search_text("极光计划长期资料")
+    assert "北辰计划受限资料" in kb._file_search_text("北辰计划受限资料")
 
-    for access in (_DenyAllAccess(), None):  # default 库被撤销 / 授权对象缺席
+    for access in (_DenyAllAccess(), None):  # 默认库被撤销 / 授权对象缺席
         extension_unit.set_library_access(access)
-        assert "极光计划会话附件" in kb._file_search_text("极光计划会话附件", session_id)
-        assert "极光计划会话附件" in kb._file_search_text("极光计划会话附件")
-        assert "北辰计划长期资料" not in kb._file_search_text("北辰计划长期资料", permanent_id)
-        assert "北辰计划长期资料" not in kb._file_search_text("北辰计划长期资料")
+        assert "极光计划长期资料" not in kb._file_search_text("极光计划长期资料", default_id)
+        assert "北辰计划受限资料" not in kb._file_search_text("北辰计划受限资料", restricted_id)
+        assert "没有已入库" in kb._file_search_text("极光计划长期资料")
 
 
 def test_file_search_lookup_failures_and_unknown_documents_fail_closed(
     collections, isolated_library_access_slot, monkeypatch
 ):
-    """作用域/库查询异常、文档行不存在：对应文档不可检索（失败关闭）；库查询失败
-    只影响需要库判定的长期大文件，不波及不需要它的会话附件。"""
+    """库查询异常、文档行不存在：对应文档不可检索（失败关闭）。"""
     from src.knowledge.base import KnowledgeBase
 
     extension_unit.set_library_access(_AllowAllAccess())
     kb = KnowledgeBase(collections)
-    session_id, permanent_id = _ingest_session_and_permanent_big_files(kb)
+    default_id, restricted_id = _ingest_two_permanent_big_files(kb)
 
     # 文档行不存在（缺行）：不可检索
-    assert "没有已入库" in kb._file_search_text("极光计划会话附件", "kb_does_not_exist")
+    assert "没有已入库" in kb._file_search_text("极光计划长期资料", "kb_does_not_exist")
 
     def boom(_doc_ids):
         raise RuntimeError("查询失败")
 
-    # 库查询失败：长期大文件不可检索，会话附件仍可检索
+    # 库查询失败：大文件一律不可检索（失败关闭）
     with monkeypatch.context() as patch:
         patch.setattr(collections, "library_ids_for", boom)
-        assert "北辰计划长期资料" not in kb._file_search_text("北辰计划长期资料", permanent_id)
-        assert "极光计划会话附件" in kb._file_search_text("极光计划会话附件", session_id)
-
-    # 作用域查询失败：无法判定是不是会话附件，一律不可检索
-    with monkeypatch.context() as patch:
-        patch.setattr(collections, "scopes_for", boom)
-        assert "没有已入库" in kb._file_search_text("极光计划会话附件", session_id)
-        assert "没有已入库" in kb._file_search_text("北辰计划长期资料", permanent_id)
+        assert "没有已入库" in kb._file_search_text("北辰计划受限资料", restricted_id)
+        assert "没有已入库" in kb._file_search_text("极光计划长期资料", default_id)
 
 
 def test_ingest_projection_metadata_update_and_filter_delete(collections):

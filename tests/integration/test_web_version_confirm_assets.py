@@ -45,7 +45,7 @@ def _confirm_flow(executed: list) -> ConfirmFlow:
         return "ok"
 
     return ConfirmFlow(
-        executors={"promote_to_permanent": executor, "dangerous_op": executor},
+        executors={"dangerous_op": executor},
         timeout=0.5,
     )
 
@@ -107,12 +107,13 @@ def test_propose_pushes_confirm_request_and_result_frames(tmp_path):
     flow = _confirm_flow(executed)
     adapter = _adapter(tmp_path, confirm_flow=flow)
     ws = FakeWS()
-    adapter.hub.register("ses_c1", ws)
+    adapter.hub.register(ws)
 
     async def scenario():
         pid = await flow.propose(
-            "promote_to_permanent",
-            {"session_id": "ses_c1", "filename": "笔记.md"},
+            "dangerous_op",
+            {"session_id": "ses_c1", "kind": "intention_created",
+             "payload": {"title": "笔记.md"}},
         )
         confirmed = await flow.confirm(pid, True)
         return pid, confirmed
@@ -132,12 +133,13 @@ def test_propose_pushes_confirm_request_and_result_frames(tmp_path):
     assert result_frame["status"] == "executed"
 
 
-def test_proposal_without_session_is_not_broadcast(tmp_path):
+def test_proposal_without_session_is_still_broadcast_to_all_connections(tmp_path):
+    """单时间线：确认帧广播给全部下行连接（无会话锚点的提案也广播，session_id 为 null）。"""
     executed: list = []
     flow = _confirm_flow(executed)
     adapter = _adapter(tmp_path, confirm_flow=flow)
     ws = FakeWS()
-    adapter.hub.register("ses_other", ws)
+    adapter.hub.register(ws)
 
     async def scenario():
         return await flow.propose("dangerous_op", {"kind": "intention_created"})
@@ -145,7 +147,10 @@ def test_proposal_without_session_is_not_broadcast(tmp_path):
     pid = asyncio.run(scenario())
 
     assert pid.startswith("prop_")
-    assert ws.sent == []   # 无会话锚点：不猜收件人，不广播
+    request_frame = json.loads(ws.sent[0])
+    assert request_frame["type"] == "confirm_request"
+    assert request_frame["session_id"] is None
+    assert request_frame["id"] == pid
 
 
 def test_post_chat_interactive_action_confirms_and_skips_chat_loop(tmp_path):
@@ -160,7 +165,6 @@ def test_post_chat_interactive_action_confirms_and_skips_chat_loop(tmp_path):
 
     pid = asyncio.run(propose())
     response = client.post("/chat", json={
-        "session_id": "ses_c2",
         "interactive_action": {
             "payload": {"value": {"proposal_id": pid, "accepted": True}},
         },
@@ -184,7 +188,6 @@ def test_post_chat_interactive_action_rejects_without_execution(tmp_path):
 
     pid = asyncio.run(propose())
     response = client.post("/chat", json={
-        "session_id": "ses_c3",
         "interactive_action": {"payload": {"value": {"proposal_id": pid,
                                                      "accepted": False}}},
     })
@@ -195,7 +198,6 @@ def test_post_chat_interactive_action_rejects_without_execution(tmp_path):
     assert flow.proposals[pid]["status"] == "rejected"
     # 重复确认：幂等无效，不产生第二次执行
     again = client.post("/chat", json={
-        "session_id": "ses_c3",
         "interactive_action": {"payload": {"value": {"proposal_id": pid,
                                                      "accepted": True}}},
     })
@@ -210,7 +212,6 @@ def test_post_chat_interactive_action_with_unknown_proposal_reports_expired(tmp_
     client = TestClient(adapter.app)
 
     response = client.post("/chat", json={
-        "session_id": "ses_c4",
         "interactive_action": {"payload": {"value": {"proposal_id": "prop_nope",
                                                      "accepted": True}}},
     })
@@ -261,7 +262,7 @@ def test_legacy_files_routes_are_gone_and_absent_from_openapi(tmp_path):
     assert "/files" not in paths
     assert "/files/{kb_id}" not in paths
     assert "/files/{kb_id}/promote" not in paths
-    assert "/knowledge/files/{doc_id}/promote" in paths
+    assert "/knowledge/files/{doc_id}/promote" not in paths
     # 运行时仍给旧客户端明确下线答复（410），不是 404 也不是第二套实现
     legacy = client.post("/files", headers={"Authorization": "Bearer secret-token"})
     assert legacy.status_code == 410

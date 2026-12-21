@@ -99,48 +99,72 @@ def _assistant(session_id: str, text: str):
     return new_event("message", session_id, role="assistant", content=text, channel="web", model="fake")
 
 
-def test_append_projects_sessions_and_history(store):
+def test_append_writes_projections_and_global_timeline_pages(store):
     session_id = "ses_pg"
     user = _user(session_id, "你好")
     assistant = _assistant(session_id, "你好呀")
     asyncio.run(store.append(user))
     asyncio.run(store.append(assistant))
 
-    history = store.history(session_id)
-    assert [item["content"] for item in history] == ["你好", "你好呀"]
-    assert history[0] == {
-        "event_id": user.event_id,
-        "ts": user.ts,
-        "session_id": session_id,
-        "role": "user",
-        "content": "你好",
-        "channel": "web",
-        "model": None,
-        "proactive": False,
-    }
-    assert history[1]["model"] == "fake"
-    assert store.session_summaries() == [{"session_id": session_id, "last_ts": assistant.ts}]
+    # 会话投影仍安全保留（备份/健康/敏感来源面依赖）；新接口读全局时间线
+    projected = _rows(
+        store,
+        "SELECT message FROM conversation_messages ORDER BY seq",
+    )
+    assert [row[0]["content"] for row in projected] == ["你好", "你好呀"]
+    assert "session_id" not in projected[0][0]
     assert _rows(store, "SELECT seq FROM projection_offsets WHERE name = 'conversations'") == [(2,)]
 
+    page = store.timeline_messages(limit=10)
+    assert [event.payload["content"] for event in page["events"]] == ["你好呀", "你好"]
+    assert page["total"] == 2 and page["has_more"] is False and page["has_newer"] is False
 
-def test_find_user_message_by_client_id_queries_events_payload(store):
-    session_id = "ses_pg_client_id"
+
+def test_timeline_messages_keyset_paging_includes_null_and_old_sessions(store):
+    events = [
+        _user("ses_old", "旧会话"),
+        new_event("message", None, role="assistant", content="主动消息",
+                  channel="terminal", model="m", proactive=True),
+        _user("timeline", "时间线一"),
+        _assistant("timeline", "时间线二"),
+    ]
+    for event in events:
+        asyncio.run(store.append(event))
+
+    first = store.timeline_messages(limit=2)
+    assert [e.payload["content"] for e in first["events"]] == ["时间线二", "时间线一"]
+    assert first["total"] == 4 and first["has_more"] is True and first["has_newer"] is False
+    last = first["events"][-1]
+    older = store.timeline_messages(limit=2, before=(last.ts, last.event_id))
+    assert [e.payload["content"] for e in older["events"]] == ["主动消息", "旧会话"]
+    assert older["has_more"] is False and older["has_newer"] is True
+    anchored = store.timeline_messages(limit=2, anchor=first["events"][0].event_id)
+    assert [e.payload["content"] for e in anchored["events"]] == ["时间线二", "时间线一"]
+    assert anchored["has_newer"] is False
+    missing = store.timeline_messages(limit=2, anchor="evt_missing")
+    assert missing["anchor_found"] is False
+    # 019 时间线索引随迁移建立
+    indexes = _rows(
+        store,
+        "SELECT indexname FROM pg_indexes WHERE tablename = 'events'",
+    )
+    assert any(row[0] == "events_timeline_ts_id" for row in indexes)
+
+
+def test_find_user_message_by_client_id_is_global_across_source_markers(store):
     target = new_event(
-        "message", session_id, role="user", content="你好", channel="web",
+        "message", "ses_pg_client_id", role="user", content="你好", channel="web",
         client_message_id="cmid-42",
     )
-    other = _user(session_id, "别的消息")
+    other = _user("timeline", "别的消息")
     asyncio.run(store.append(target))
     asyncio.run(store.append(other))
 
-    found = store.find_user_message_by_client_id(session_id, "cmid-42")
+    found = store.find_user_message_by_client_id("cmid-42")
     assert found is not None
     assert found.event_id == target.event_id
     assert found.payload.get("client_message_id") == "cmid-42"
-    # 投影同步透传幂等键（移动端重连对账读 history 即可确认已送达）
-    assert store.history(session_id)[0]["client_message_id"] == "cmid-42"
-    assert store.find_user_message_by_client_id(session_id, "cmid-missing") is None
-    assert store.find_user_message_by_client_id("ses_other", "cmid-42") is None
+    assert store.find_user_message_by_client_id("cmid-missing") is None
 
 
 def test_outbox_redelivers_after_commit_only_once(store):
@@ -189,16 +213,21 @@ def test_projection_rebuild_matches_incremental_history(store):
     second = _assistant("ses_rebuild", "第二条")
     asyncio.run(store.append(first))
     asyncio.run(store.append(second))
-    before = store.history("ses_rebuild")
+    before = _rows(
+        store,
+        "SELECT event_id, message FROM conversation_messages ORDER BY seq",
+    )
 
     store.rebuild_projections()
 
-    assert store.history("ses_rebuild") == before
-    assert store.session_summaries() == [{"session_id": "ses_rebuild", "last_ts": second.ts}]
+    assert _rows(
+        store,
+        "SELECT event_id, message FROM conversation_messages ORDER BY seq",
+    ) == before
 
 
-def test_web_history_and_sessions_use_projection_not_reader(store, monkeypatch):
-    event = _assistant("ses_web", "来自投影")
+def test_web_history_uses_storage_keyset_query_not_full_event_scan(store, monkeypatch):
+    event = _assistant("ses_web", "来自查询")
     asyncio.run(store.append(event))
     monkeypatch.setenv("ASSISTANT_EVENT_STORE", "postgres")
     monkeypatch.setenv("ASSISTANT_POSTGRES_DSN", store.dsn)
@@ -216,12 +245,13 @@ def test_web_history_and_sessions_use_projection_not_reader(store, monkeypatch):
     adapter = WebAdapter(store, OutboxQueue(store))
     client = TestClient(adapter.app)
 
-    history_response = client.get("/history/ses_web")
-    sessions_response = client.get("/sessions")
-
+    history_response = client.get("/history")
     assert history_response.status_code == 200
-    assert history_response.json()[0]["content"] == "来自投影"
-    assert sessions_response.json() == [{"session_id": "ses_web", "last_ts": event.ts}]
+    body = history_response.json()
+    assert [m["content"] for m in body["messages"]] == ["来自查询"]
+    assert all("session_id" not in m for m in body["messages"])
+    assert client.get("/history/ses_web").status_code == 404
+    assert client.get("/sessions").status_code == 404
 
 
 def test_monitor_eventstream_counts_events_by_day_and_type(store, monkeypatch):

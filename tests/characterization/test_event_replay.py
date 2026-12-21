@@ -11,6 +11,8 @@ import asyncio
 import json
 from datetime import date
 
+import pytest
+
 from src.events import (
     Event,
     compute_content_hash,
@@ -94,14 +96,13 @@ def test_replay_scanner_folds_completed_round_and_reports_dangling(data_root, ma
 
     scan = scan_replay(data_root)
 
-    session_a = scan.folded_states["ses_a"]
-    assert [m.kind for m in session_a.messages] == ["message", "tool", "message"]
-    assert "intention_create" in session_a.messages[1].content
-    assert "已记录" in session_a.messages[1].content
-
-    session_b = scan.folded_states["ses_b"]
-    assert [m.kind for m in session_b.messages] == ["message"]
-    assert "call_1" in session_b.tool_pairs  # 工具配对是流级事实
+    # 单时间线：不同来源标记（ses_a/ses_b）的消息与工具往返折入同一段上下文
+    folded = scan.folded
+    assert [m.kind for m in folded.messages] == ["message", "tool", "message", "message"]
+    assert "intention_create" in folded.messages[1].content
+    assert "已记录" in folded.messages[1].content
+    assert "另一个会话" in folded.messages[3].content
+    assert "call_1" in folded.tool_pairs  # 工具配对是流级事实
 
     assert [event.event_id for _pos, event in scan.dangling] == ["evt_u2"]
     assert scan.tail_position == (date(2026, 1, 2), 5)
@@ -133,3 +134,64 @@ def test_snapshot_roundtrip_preserves_current_intention_ref(data_root, make_even
         ((date(2026, 1, 2), 2), "int_water"),
     ]
     assert since == (date(2026, 1, 2), 2)
+
+
+def test_replay_folds_proactive_null_messages_and_does_not_close_open_round(
+    data_root, make_event
+):
+    """单时间线：主动消息（session_id=None）也折入唯一折叠态；它不是用户轮的回复，
+    不得关闭未决的用户轮。"""
+    events = [
+        make_event("evt_u1", "message", "ses_old", TS1, role="user", content="问题", channel="web"),
+        make_event(
+            "evt_p1", "message", None, TS2,
+            role="assistant", content="主动提醒", model="m", channel="terminal",
+            proactive=True,
+        ),
+    ]
+    asyncio.run(_append_all(data_root, events))
+
+    scan = scan_replay(data_root)
+
+    assert [m.content for m in scan.folded.messages] == ["问题", "主动提醒"]
+    assert [event.event_id for _pos, event in scan.dangling] == ["evt_u1"]
+
+
+def test_snapshot_v4_roundtrip_and_old_snapshot_rebuilds_safely(data_root, make_event, tmp_path):
+    """快照 v4 用单折叠态 + 列表形态未决轮；旧版（v3）快照作废回退全量重建。"""
+    from src.storage import state_store
+
+    events = [
+        make_event("evt_u1", "message", "ses_old", TS1, role="user", content="旧问题", channel="web"),
+        make_event("evt_a1", "message", "ses_old", TS2, role="assistant", content="旧回答", model="m", channel="web"),
+        make_event("evt_u2", "message", "timeline", TS3, role="user", content="悬空问题", channel="web"),
+    ]
+    asyncio.run(_append_all(data_root, events))
+    scan = scan_replay(data_root)
+    snapshot = build_snapshot(scan)
+
+    assert snapshot["snapshot_version"] == state_store.SNAPSHOT_VERSION == 4
+    assert isinstance(snapshot["folded"], dict)
+    assert isinstance(snapshot["open_rounds"], list)
+    scanner, since = hydrate_snapshot(snapshot)
+    assert [m.content for m in scanner.folded.messages] == ["旧问题", "旧回答", "悬空问题"]
+    assert [event.event_id for _pos, event in scanner.open_rounds] == ["evt_u2"]
+    assert since == (date(2026, 1, 2), 3)
+
+    # 旧版 v3 快照（folded_states 字典）被 validate_snapshot 拒绝 → read_snapshot 回退 None
+    old_snapshot = {
+        "snapshot_version": 3,
+        "last_applied": {"date": "2026-01-02", "line": 3, "position_type": "postgres_seq"},
+        "folded_states": {},
+        "open_rounds": {},
+        "reminders": [],
+        "proactive_refs": [],
+        "tail_ts": TS3,
+    }
+    with pytest.raises(ValueError):
+        state_store.validate_snapshot(old_snapshot)
+    # 写盘旧快照后 read_snapshot 返回 None（recover 随之全量重放，安全重建）
+    old_path = state_store.snapshot_path(data_root)
+    old_path.parent.mkdir(parents=True, exist_ok=True)
+    old_path.write_text(json.dumps(old_snapshot), encoding="utf-8")
+    assert state_store.read_snapshot(data_root) is None

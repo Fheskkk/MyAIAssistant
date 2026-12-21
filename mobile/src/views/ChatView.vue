@@ -100,13 +100,13 @@ const statusText = computed(() => {
     case 'open':
       return ''
     default:
-      return chat.currentSid ? '离线' : ''
+      return chat.booted ? '离线' : ''
   }
 })
 
 const statusClass = computed(() => ({
   warn: chat.status === 'reconnecting' || chat.status === 'connecting',
-  offline: chat.status === 'closed' && !!chat.currentSid,
+  offline: chat.status === 'closed' && chat.booted,
 }))
 
 function isAtBottom(): boolean {

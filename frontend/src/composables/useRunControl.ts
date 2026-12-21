@@ -4,11 +4,12 @@ import { connectionEpoch } from '../stores/connectionEpoch'
 /** 运行阶段（前端只据真实事件推进；accepted ≠ stopped）。 */
 export type RunPhase = 'idle' | 'running' | 'stopping' | 'cancelled' | 'completed' | 'failed'
 
-export type StopRequest = (payload: { session_id: string; turn_ref?: string }) => Promise<unknown>
+export type StopRequest = (payload: { turn_ref: string }) => Promise<unknown>
 
 /**
  * 运行停止状态机：
- * - stop() 仅在 running 时发出请求，立即进入 stopping（按钮禁用、显示停止中）；
+ * - stop(turnRef) 仅在 running 且持有 turn_ref 时发出请求，立即进入 stopping
+ *   （按钮禁用、显示停止中）；单时间线下停止按 turn_ref 定位本轮，任一连接可停；
  * - HTTP accepted 后仍保持 stopping——真正终态只能由 run_state(cancelled) 确认；
  * - 请求失败回到 running，不显示「已停止」。
  */
@@ -42,10 +43,10 @@ export function useRunControl(requestStop: StopRequest) {
     phase.value = next
   }
 
-  async function stop(sessionId: string): Promise<boolean> {
-    if (phase.value !== 'running' || !sessionId) return false
-    const payload: { session_id: string; turn_ref?: string } = { session_id: sessionId }
-    if (turnRef.value) payload.turn_ref = turnRef.value
+  async function stop(turnRefOverride = ''): Promise<boolean> {
+    const ref = (turnRefOverride || turnRef.value || '').trim()
+    if (phase.value !== 'running' || !ref) return false
+    const payload: { turn_ref: string } = { turn_ref: ref }
     phase.value = 'stopping'
     stopError.value = ''
     const epoch = connectionEpoch.value

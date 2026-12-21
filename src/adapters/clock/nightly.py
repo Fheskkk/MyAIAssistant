@@ -112,8 +112,8 @@ class NightlyDriver(PeriodicDriver):
                 return
             write_snapshot(root, snapshot)
             la = snapshot["last_applied"]
-            logger.info("夜间快照已落盘（位点 {}/{}，{} 个会话折叠态）",
-                        la["date"], la["line"], len(snapshot["folded_states"]))
+            logger.info("夜间快照已落盘（位点 {}/{}，时间线折叠态 {} 条消息）",
+                        la["date"], la["line"], len(snapshot["folded"]["messages"]))
         except Exception as exc:  # noqa: BLE001 — 顺带产物失败面不设限（不连坐管道）
             logger.warning("夜间快照写失败（顺带产物，不影响灵魂演化）：{!r}", exc)
 

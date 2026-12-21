@@ -1,7 +1,6 @@
 /**
  * 切换档案时上行 WS 与在途上传的取消（与语音播放停止互补）。
  */
-import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../src/composables/useVoiceInput', () => ({
@@ -92,8 +91,6 @@ describe('档案切换清理', () => {
     }))
 
     const uploader = useImageUpload({
-      getSessionId: () => '',
-      onSessionEstablished: () => undefined,
       onAccepted: () => undefined,
     })
     const file = {
@@ -117,13 +114,10 @@ describe('档案切换清理', () => {
   })
 
   it('实时语音录音中切换档案：关闭上行 WS、停止采集且不触发 onFinal', async () => {
-    const sessionId = ref('ses_1')
     const onFinal = vi.fn()
     const session = useVoiceSession({
-      sessionId,
       onFinal,
       vad: 'off',
-      ensureSession: async () => 'ses_1',
     })
 
     const started = await session.start()

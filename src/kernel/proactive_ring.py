@@ -58,14 +58,14 @@ _LATE_REVIEW_NOTE = "（注意：这是一条迟到的提醒——已错过 fire
 
 
 class ProactiveInbox:
-    """最近一条主动消息的只读回流源（A8）。
+    """最近一条主动消息的只读回流源（A8，单时间线全局池）。
 
-    主动消息仍落 `session_id=None` 的系统级会话（不新增会话结构、不复制消息）；
+    主动消息落 `session_id=None` 的系统事件（与时间线同属一段上下文）；
     本类只让「下一条用户消息」在 system 段看到最近一条主动消息，便于接上刚才的话。
 
     - 进程内：`ProactivePublisher.publish` 成功后立即 `note(event)`；
     - 重启后：首次取用时懒扫描一次事件流（与 /continue 的最近摘要同款罕见读旁路）；
-    - 每个会话对同一条主动消息只注入一次（进程内记忆）；注入失败/无事件 = 空串，
+    - 同一条主动消息全局只注入一次（进程内记忆）；注入失败/无事件 = 空串，
       与未接线行为完全一致。
     """
 
@@ -74,8 +74,8 @@ class ProactiveInbox:
         self._max_chars = max(1, int(max_chars))
         self._latest = None
         self._scanned = False
-        self._active: dict[str, str] = {}
-        self._injected: set[tuple[str, str]] = set()
+        self._active: str = ""
+        self._injected: set[str] = set()
 
     def note(self, event: Event) -> None:
         """记录刚发布的主动消息（进程内来源，零扫描）。"""
@@ -108,44 +108,43 @@ class ProactiveInbox:
             self._latest = None
         return self._latest
 
-    def begin_turn(self, session_id) -> None:
-        """用户轮开始：为会话取一次回流提示（同一会话同一条只注入一次）。"""
-        if not session_id:
-            return
+    def begin_turn(self, session_id=None) -> None:
+        """用户轮开始：取一次全局回流提示（同一条主动消息只注入一次）。"""
         event = self._load_latest()
         if event is None:
             return
-        key = (str(session_id), event.event_id)
-        if key in self._injected:
+        if event.event_id in self._injected:
             return
-        self._injected.add(key)
+        self._injected.add(event.event_id)
         content = str((event.payload or {}).get("content") or "").strip()
         if not content:
             return
-        self._active[str(session_id)] = (
+        self._active = (
             "【你最近主动发给用户的话（只读参考，不是用户发言；用户可能正在回应它）】\n"
             + content[: self._max_chars]
         )
 
-    def active_note(self, session_id) -> str:
+    def active_note(self, session_id=None) -> str:
         """本轮 system 段追加文本（轮外/未开始 = 空串）。"""
-        return self._active.get(str(session_id or ""), "")
+        return self._active
 
-    def end_turn(self, session_id) -> None:
+    def end_turn(self, session_id=None) -> None:
         """用户轮结束：清理本轮注入（不影响已记录的「已注入」事实）。"""
-        self._active.pop(str(session_id or ""), None)
+        self._active = ""
 
 
 class ProactivePublisher:
-    """主动消息唯一出口：落账 → 置锚 → 折入系统级会话 → 全渠广播 + 回执。"""
+    """主动消息唯一出口：落账 → 置锚 → 折入唯一时间线折叠态 → 全渠广播 + 回执。"""
 
-    def __init__(self, storage, sink, inbox: ProactiveInbox | None = None) -> None:
+    def __init__(self, storage, sink, inbox: ProactiveInbox | None = None,
+                 folded_session=None) -> None:
         self._storage = storage
         self._sink = sink
         self._inbox = inbox
-        # 主动行为会话的折叠态（proactive 消息 session_id=None
-        # 系统级会话；跨提醒连续——后续审查看得到此前发过什么）
-        self.fold = folded.FoldedSession(session_id=None)
+        # 单时间线：主动消息与主对话共用一段折叠态（kernel 注入同一实例）；
+        # 独立构造（测试）时自建一个空折叠态承接主动消息。
+        self.fold = folded_session if folded_session is not None else \
+            folded.FoldedSession(session_id=None)
 
     async def publish(self, content: str, *, model: str,
                       extra: dict | None = None) -> Event:
@@ -168,7 +167,7 @@ class ProactivePublisher:
         # 锚点对账全渠同语义）；渲染前在位 = self 模式适配器终结 chunk
         # 冲刷时即可取得（无需挂起待补）。
         self._sink.set_anchor(None, event.event_id)
-        self.fold.apply(event)  # 系统级会话连续性（跨提醒历史）
+        self.fold.apply(event)  # 并入唯一时间线折叠态（主动消息与主对话连续）
         await self.render(content, payload.get("intention_ref"))
         return event
 

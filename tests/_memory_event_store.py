@@ -2,7 +2,7 @@
 
 生产事件流唯一权威为 PostgreSQL（``src.storage.pg_event_store``）。
 本模块只存在于 ``tests/``，模拟 ``PgEventStore`` 的顺序追加、幂等去重、按位点读取，
-以及 Web 适配器用到的读面（``history``、``session_summaries``、
+以及 Web 适配器用到的读面（全局时间线分页 ``timeline_messages``、全局幂等键查询
 ``find_user_message_by_client_id``），供不启动 PostgreSQL 的单元测试使用；
 Docker 集成测试不使用本模块。
 """
@@ -95,39 +95,59 @@ class MemoryEventStore:
             if event.session_id == session_id:
                 yield event
 
-    def history(self, session_id: str) -> list[dict[str, Any]]:
-        """某会话全部 message 事件的前端视图，按追加顺序（对应 PG 的 conversation_messages 按 seq）。"""
-        return [
-            message_view(event)
-            for _day, _seq, event in list(self._bucket.records)
-            if event.type == "message" and event.session_id == session_id
+    def timeline_messages(self, *, limit: int,
+                          before: tuple[str, str] | None = None,
+                          anchor: str | None = None) -> dict[str, Any]:
+        """全局时间线 keyset 分页（与 PgEventStore.timeline_messages 同语义）。"""
+        messages = [
+            event for _day, _seq, event in list(self._bucket.records)
+            if event.type == "message"
         ]
+        messages.sort(key=lambda event: (event.ts, event.event_id), reverse=True)
+        total = len(messages)
+        size = max(0, int(limit))
+        if anchor:
+            row = next((e for e in messages if e.event_id == anchor), None)
+            if row is None:
+                return {"events": [], "total": total, "has_more": False,
+                        "has_newer": False, "anchor_found": False}
+            index = messages.index(row)
+            page = messages[index:index + size] if size > 0 else []
+            return {
+                "events": page,
+                "total": total,
+                "has_more": total > index + size,
+                "has_newer": index > 0,
+                "anchor_found": True,
+            }
+        if before is not None:
+            cursor_ts, cursor_id = before
+            remaining = [
+                e for e in messages
+                if e.ts < cursor_ts or (e.ts == cursor_ts and e.event_id < cursor_id)
+            ]
+        else:
+            remaining = messages
+        page = remaining[:size] if size > 0 else []
+        return {
+            "events": page,
+            "total": total,
+            "has_more": len(remaining) > size,
+            "has_newer": before is not None,
+            "anchor_found": True,
+        }
 
     def find_user_message_by_client_id(
-        self, session_id: str, client_message_id: str
+        self, client_message_id: str
     ) -> Event | None:
-        """同会话里第一条携带该 client_message_id 的 message 事件，没有则 None（对应 PG 的定向查询）。"""
+        """全局第一条携带该 client_message_id 的 message 事件，没有则 None（对应 PG 的定向查询）。"""
         for _day, _seq, event in list(self._bucket.records):
             if (
                 event.type == "message"
-                and event.session_id == session_id
                 and event.payload.get("client_message_id") == client_message_id
             ):
                 return event
         return None
-
-    def session_summaries(self) -> list[dict[str, Any]]:
-        latest: dict[str, str] = {}
-        for _day, _seq, event in list(self._bucket.records):
-            if event.type != "message" or not event.session_id:
-                continue
-            known = latest.get(event.session_id)
-            if known is None or event.ts > known:
-                latest[event.session_id] = event.ts
-        return [
-            {"session_id": sid, "last_ts": ts}
-            for sid, ts in sorted(latest.items(), key=lambda pair: pair[1])
-        ]
 
     def close(self) -> None:
         return None

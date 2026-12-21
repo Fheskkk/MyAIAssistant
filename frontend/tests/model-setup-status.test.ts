@@ -43,10 +43,7 @@ vi.mock('../src/ws/stream', async (importOriginal) => {
   return {
     ...actual,
     StreamConnection: class {
-      session: string
-      constructor(session: string) {
-        this.session = session
-      }
+      constructor() {}
       connect(): void {}
       dispose(): void {}
       sendText(): void {}

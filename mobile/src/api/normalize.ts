@@ -1,7 +1,7 @@
 /**
  * api/normalize ——后端响应形态归一（只取移动端最小必需字段）。
  *
- * GET /history：统一信封 {messages:[...]}（新→旧）；会话快照走 session_id 过滤。
+ * GET /history：统一信封 {messages:[...]}（新→旧）；全局时间线快照由调用方按游标读取。
  * 归一层仍容忍裸数组（旧服务端/测试桩），生产路径不再产生该形状。
  * 消息只保留 user/assistant 且有 event_id 的条目（event_id 是去重/合并键）。
  * assets / asset_kind 条件透传：有附件才有键（图片消息 asset_kind="image"，

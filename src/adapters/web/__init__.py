@@ -1,10 +1,10 @@
 """adapters/web/ ——web 感官：FastAPI + WebSocket（POST /chat 先落盘后入队、
-WS 流式 chunk 分发、历史/会话查询读 PG 投影、OpenAPI 契约冻结、配置/模型切换、
- /files 资料上传三端点）。
+WS 流式 chunk 分发、全局时间线查询读 PG 投影、OpenAPI 契约冻结、配置/模型切换、
+/knowledge 资料上传）。
 
  我是：感官（生产者 + 流分发面）——
 把 web 侧用户输入的事实写进档案并投进信箱，把认知环路由到本渠道的 StreamChunk
-逐 delta 推给该会话的全部 WS 连接。我不是：认知（kernel）、不绕 API 直读 data/
+逐 delta 推给全部 WS 连接。我不是：认知（kernel）、不绕 API 直读 data/
 （本包零 open()，读一律经 src.storage.reader 的 CQRS 读路径；前端只许
 走 OpenAPI——/openapi.json 是唯一接口清单， 红线）。
 
@@ -12,33 +12,22 @@ WS 流式 chunk 分发、历史/会话查询读 PG 投影、OpenAPI 契约冻结
 的那一刻起就是事实——处理是异步的，"收到"即返回 202；崩在两步之间事件已躺在
 档案里，重启捞得回来。
 
-session 生命周期声明：/chat 缺省新
-生成会话即落一条 session_started（channel="web"，路由层预生成 sid，恒先于该
-会话首条消息落盘）； POST /session 分配的 id 同属本渠道创建，
-首条 /chat|/audio|/images 携该 id 时同样先落 session_started（恰一次）；其余
-显式透传 ses_ 不重复声明（会话非本渠道所建，跨渠道共享既有能力事件化后不变）。声明落盘不入箱（delivery 留痕先例同口径——_ingest_
-chat 的 台账面只有信箱事实）。会话显式结束（结束动作面）：
-DELETE /sessions/{sid} → session_ended 落盘 + 入队（kernel 消费 → kb_drop
-临时知识失效，——ended 是认知消费对象，与 started 传输面不同）。
+单时间线：一个服务端只有一条全局时间线。web 侧不再生成或接受会话身份，
+message 落盘带 channel="web"，事件表的 session_id 列只记统一来源标记
+TIMELINE_SESSION_ID；没有会话创建/结束接口，也不再产出 session_started /
+session_ended。任一渠道落账的消息都在同一条时间线里。
 
-跨渠道会话共享：message 落盘带 channel="web"，session_id 显式
-透传（web 请求体带 ses_ 即接续既有终端会话）、缺省新生成（ID 规范）——GET
-/history* 读事件流里的全部 message，任一渠道落账的消息同屏可见。
+全局时间线：GET /history = 唯一历史主路径——message 事件按 (ts, event_id)
+降序的只读分页读面（缺省 50 条、上限 200 钳制；before=上页 next_before 的
+不透明严格更旧游标；anchor 定位到某条消息附近）。旧 /history/{sid}、/sessions、
+DELETE /sessions/{sid} 与旧游标参数已删除（传入旧参数返回 400
+deprecated_parameter）；本包零写入零新事件类型，条目复用 _message_view 冻结形态。
 
-全局时间线：GET /history（无参数段）= 唯一历史主路径——跨会话
-message 事件按 (ts, event_id) 降序的只读分页读面（缺省 50 条、上限 200 钳制；
-before=上页 next_before 的不透明严格更旧游标；session_id=可选会话作用域过滤，
-取代客户端对 GET /history/{sid} 的调用）——前端裸开对话即历史；本包零
-写入零新事件类型，条目复用 _message_view 冻结形态。旧 /history/{sid}、
-/sessions、DELETE /sessions/{sid} 保留为 deprecated 兼容/内部面（契约见
-.agent/docs/notes/design/conversation-history.md）。
-
-WS 分发（错误与边界）：render(chunk) 是注册表消费入口——chunk
-附着的 session_id 定位连接（缺席 = 全渠广播，proactive 通知语义）；按会话广播
-（多设备同收）、跨会话隔离、断连即注销（不缓冲不重放——刷新 GET /history 见
-已落账部分）。 flush(session_id) 兼任投递检查点：
-零活动连接显式抛错——kernel 集中回执据此不落 delivery（未送达不是事实，
-）；render 的断连 chunk 丢弃语义不变（两语义层分账）。
+WS 分发（错误与边界）：render(chunk) 是注册表消费入口——所有帧统一广播给全部
+下行 WS 连接（/stream；多设备同收），首次连接前有界缓冲，断连即注销（不重放——
+刷新 GET /history 见已落账部分）。 flush 兼任投递检查点：零活动连接显式抛错——
+kernel 集中回执据此不落 delivery（未送达不是事实）；render 的断连 chunk 丢弃
+语义不变（两语义层分账）。
 
 配置/模型切换：渠道是感官配置不是人格分裂——chat 模型全局统一，
 GET /config 只读报告当前绑定（人格的查询面）；PUT /config = 用户本人在 web 侧
@@ -71,8 +60,7 @@ render 阶段触发——累积后经切句器鸭子面切句（构造 sentence_
 （路径，日志点名原因）；stream=false / 鸭子面缺席 = 全程整段（逐字节等价）。
 同一锁亦包住 chunk/tool_result/emotion/audio 单帧发送，header 与二进制之间零插帧。
 
- 语音入站：POST /audio（multipart：file 必填、
-session_id 可选）——音频原件经 asset_store 落盘（原件保全先于一切）→ 注入的
+ 语音入站：POST /audio（multipart：file 必填）——音频原件经 asset_store 落盘（原件保全先于一切）→ 注入的
 AsrClient 转写（失败/超时/空结果 → "(语音)" 占位，转写失败 ≠ 摄取失败）→
 message（role=user, channel=web, assets=[ast_id]）先落盘（含 spool 降级保全）
 后入队（_ingest_chat 同构纪律）。ASR 客户端以鸭子面注入（构造
@@ -83,7 +71,7 @@ asr_client= 形参，装配根 main 接线；None = 降级缺席，/audio 503 �
 回听）；assets 缺席渲染逐字不变。
 
  图片入站：POST /images（multipart：file
-必填、session_id 可选）——骨架同构 /audio：扩展名白名单（png/jpg/jpeg/webp/gif）+
+必填）——骨架同构 /audio：扩展名白名单（png/jpg/jpeg/webp/gif）+
 魔数嗅探（非图片字节 415）+ 10MB 门槛（413）→ 原件经 asset_store 落盘（保全先于一切，
 ext 取嗅探值）→ 注入的 vision 客户端 VL 转写（transcribe(image, *, mime, prompt)
 同步鸭子面，线程池 + 60s 护栏；失败/超时/空 → 「（图片）」占位，转写失败 ≠ 摄取
@@ -141,10 +129,10 @@ datetime，测试钉时钟）、monitor_log_dir（日志根覆盖，缺省 commo
 proactive_status_source（零参 → {enabled, interval_minutes}，装配根按装配期策略注入；
 缺席 = enabled null 不猜）。
 
- 实时 ASR 上行：WS /stream/{sid}/audio
-（与下行 /stream/{sid} 分离——下行是广播投递面，上行是单客户端采集面，互不影响投递检查点）。
+ 实时 ASR 上行：WS /stream/audio
+（与下行 /stream 分离——下行是广播投递面，上行是单客户端采集面，互不影响投递检查点）。
 帧 = b"MAAS" + u32le 采样率 + PCM16 LE（白名单 16000/48000；非法 → 1003，单帧 >
-params.asr.max_frame_ms → 1009，同会话第二条上行 → 1008；帧协议与流式驱动见
+params.asr.max_frame_ms → 1009，全局已有第二条上行 → 1008；帧协议与流式驱动见
 _asr_uplink）。服务端边收边累积 PCM；ASR 具 transcribe_stream 鸭子方法且
 params.asr.stream 为真 → 累积达 min_audio_ms 在专用线程流式识别，partial 只推下行
 {"type":"asr_partial","session_id","text"} 帧（非收尾元数据帧，零事件）；文本帧
@@ -165,7 +153,7 @@ asr_params= 鸭子面注入（缺键回落 _ASR_PARAM_DEFAULTS）。
 /stream 文本面也认 {"type":"interrupt","speech_id"}（UI 打断入口）。interrupt 命中
 该会话当前轮语音队列 speech_id（= 本轮 audio_chunk header 的 speech_id；flush drain 期间仍
 在册）→ 帧锁内 SpeechTurnQueue.cancel_and_wait() + 清留档缓冲 + 置本轮已打断（后续成句零
-合成）→ 取消在飞 LLM 运行（Kernel.cancel(session_id)）→ 按需中止上行识别
+合成）→ 取消在飞 LLM 运行（Kernel.cancel()）→ 按需中止上行识别
 worker → 下行 {"type":"user_activity","session_id","interrupted_speech_id","generation"}
 （排在已发语音帧之后；取消被接受才下发）。drain 随 cancel 立即返回，emotion 照发。
 不匹配 / 无在播轮且无活动运行 → 忽略 + 日志。旧 run 的迟到 token/音频/资产回执按
@@ -204,17 +192,16 @@ request.client.host）。
 
 OpenAPI 契约冻结：FastAPI 自带 schema 即冻结面（仅在 ASSISTANT_WEB_DOCS=1
 的开发态注册；出厂 docs_url/redoc_url/openapi_url 全为 None，服务端不暴露
-可交互接口清单）——/chat、/history、/config（GET+PUT）；/history/{session_id}、
-/sessions 与 DELETE /sessions/{session_id} 标记 deprecated（兼容/内部面）；
-WS /stream 不进 OpenAPI 属常态。app 对象经 WebAdapter.app 属性暴露
+可交互接口清单）——/chat、/chat/stop、/tasks、/history、/config（GET+PUT）；
+WS /stream 与 /stream/audio 不进 OpenAPI 属常态。app 对象经 WebAdapter.app 属性暴露
 （契约约定的发现形态之一）。
 
  健康探针：GET /healthz 只回 {"status":"ok"}，不查 PostgreSQL/模型、
 不要求 token，但仅回环客户端可访问（非回环一律 404，不宣告存在）——
 供容器/落地探针使用，避免把带鉴权的重查询 /monitor/storage 当探针。
 
- 资料：`/knowledge/files*` 是唯一入口——POST 上传、GET 列表/详情、DELETE 删除、
-POST `{doc_id}/promote` 经确认流转长期。旧 `/files*` 只保留 410 声明，不再注册
+ 资料：`/knowledge/files*` 是唯一入口——POST 上传、GET 列表/详情、DELETE 删除。
+旧 `/files*` 只保留 410 声明，不再注册
 第二套实现。知识面（KnowledgeBase）以鸭子面注入（构造 kb= 形参，装配根 main
 接线；冻结 3 参形态零改动）——适配器不自装知识面（A4：main 是唯一装配根），
 缺席 = 资料面降级 503（依赖方向 adapters→knowledge 只经注入面，web 内不直接构造
@@ -226,11 +213,6 @@ caption-then-embed 支路（_ingest_kb_image）——vision 角色 caption（固
 常量）+ 注入护栏标记后作为条目正文进既有文本管道（分块/嵌入/索引零改动），
 metadata 加法带资产引用（ast_id/来源/尺寸），原图经 GET /assets/{ast_id} 取回；
 caption 失败/空白 = 4xx 拒绝入库零残留，vision 缺席 = 图片类型 503。
-
- 转长期确认流：POST /knowledge/files/{doc_id}/promote
-/promote 不直接迁移——路由只经 kernel 确认流（confirm_flow.propose）登记
-提案并返回 proposal_id，确认（interactive_action 按钮 value 携 proposal_id）
-到达后由确认流执行落账（审批权属于用户确认流；确认流缺席 = 503 不默认放行）。
 
  MCP 管理端点族：GET/POST/PUT/DELETE
 /mcp/servers + POST /mcp/reload——本包零 MCP 语义（adapters → tools
@@ -313,7 +295,8 @@ from src.adapters.web._speech_queue import SpeechTurnQueue
 from src.common import paths as _common_paths
 from src.common.library import valid_library_id
 from src.common.logging import log_speech_call
-from src.events import new_event, new_session_id
+from src.common.timeline import TIMELINE_SESSION_ID
+from src.events import new_event
 from src.storage.assets import image_media_types
 from src.storage.spool import spool_append
 
@@ -501,9 +484,7 @@ _CAPS_ENV_VAR = "ASSISTANT_CHANNEL_CAPABILITIES_YAML"
 _RENDER_BUFFER_S_DEFAULT = 2.0
 _RENDER_BUFFER_FRAMES_DEFAULT = 64
 _FIRST_CONNECT_POLL_S = 0.02    # flush 等首连的轮询粒度
-_SEEN_MAX = 4096                # 「曾注册过」集合上限（超出淘汰最旧 → 退化为未注册过）
-_PENDING_SESSIONS_MAX = 1024    # /session 已分配未声明集合上限（超出丢最旧）
-_PENDING_SESSIONS_TTL_S = 600.0  # 已分配未声明 id 的存活期（超龄即丢，不再补声明）
+_SEEN_MAX = 4096                # （保留常量名：单时间线单桶无需上限淘汰）
 # /monitor/speech 窗口（最近 N 行）
 _SPEECH_MONITOR_LIMIT_DEFAULT = 200
 _SPEECH_MONITOR_LIMIT_MAX = 5000
@@ -746,94 +727,73 @@ def _setup_status_unavailable(reason: str) -> dict:
 
 
 class StreamHub:
-    """WS 连接注册表：session_id → 连接集合（按会话广播、跨会话隔离）。
+    """WS 连接注册表（单时间线：全部连接同属一个桶，广播给所有连接）。
 
-    render 分发按事件归属查表；session_id 缺席（None）= 广播到全部连接
-    （proactive 通知语义，  的 web 半）。断连即注销——
-    曾有连接后全断的会话不留缓冲队列，重连后从零开始收新帧（边界）。
+    所有下行帧（chunk/run_state/确认/语音/形象/用户消息投影）广播给全部连接：
+    多设备共享同一段流，不再按 session_id 分桶过滤。断连即注销。
 
-     首连前有界缓冲：记录「曾注册过」的
-    会话集合；**从未注册过**的会话，render 的文本帧经 buffer() 暂存（≤ max_frames
-    帧，超额丢弃新帧 + 日志），register 时由适配器 take_buffer() 取出未超龄帧按序
-    回放后清空。缓冲只是首连竞态窗的兜底，不是重放机制。
-
-     「曾注册过」集合有界（≤ _SEEN_MAX，超出淘汰最旧——
-    被淘汰的会话退化为「未注册过」，后果只是多一次 ≤ 缓冲期的等待窗）；集合只在
-    内存，跨进程不保持。缓冲在每次 buffer() 入口清掉所有会话的超龄条目（kernel 轮
-    异常未走到 flush 的残留不常驻），flush 结束/超时即清该会话缓冲。
+    首连前有界缓冲：记录「曾注册过连接」的全局事实；**从未注册过**时，文本帧经
+    buffer() 暂存（≤ max_frames 帧，超额丢弃新帧 + 日志），register 时由适配器
+    take_buffer() 取出未超龄帧按序回放后清空。缓冲只是首连竞态窗的兜底，不是
+    重放机制；曾连接后全断不留缓冲，重连从零开始收新帧。
     """
 
     def __init__(self) -> None:
-        self._conns: dict[str | None, set] = {}
+        self._conns: set = set()
         self._unregister_hooks: list = []
-        self._seen: OrderedDict[str, None] = OrderedDict()
-        self._buffers: dict[str, list[tuple[float, str]]] = {}
+        self._ever_registered = False
+        self._buffer: list[tuple[float, str]] = []
 
-    def register(self, session_id: str | None, ws) -> None:
-        self._conns.setdefault(session_id, set()).add(ws)
-        if session_id is not None:
-            self._seen[session_id] = None
-            self._seen.move_to_end(session_id)
-            while len(self._seen) > _SEEN_MAX:
-                self._seen.popitem(last=False)
+    def register(self, ws) -> None:
+        self._conns.add(ws)
+        self._ever_registered = True
 
-    def unregister(self, session_id: str | None, ws) -> None:
-        bucket = self._conns.get(session_id)
-        if bucket is None:
-            return
-        removed = ws in bucket
-        bucket.discard(ws)
-        if not bucket:
-            self._conns.pop(session_id, None)
-        if removed:
+    def unregister(self, ws) -> None:
+        if ws in self._conns:
+            self._conns.discard(ws)
             for hook in self._unregister_hooks:
-                hook(session_id, ws)
+                hook(ws)
 
     def add_unregister_hook(self, hook) -> None:
-        """连接真正离场时回调 hook(session_id, ws)（重复注销不重复回调）。"""
+        """连接真正离场时回调 hook(ws)（重复注销不重复回调）。"""
         self._unregister_hooks.append(hook)
 
-    def conns_for(self, session_id: str | None) -> list:
-        """目标连接：按会话取（隔离半边）；None = 全部连接（广播半边）。"""
-        if session_id is None:
-            return [ws for bucket in self._conns.values() for ws in bucket]
-        return list(self._conns.get(session_id, ()))
+    def connections(self) -> list:
+        """当前全部下行连接。"""
+        return list(self._conns)
 
-    def count(self, session_id: str | None = None) -> int:
-        if session_id is None:
-            return sum(len(bucket) for bucket in self._conns.values())
-        return len(self._conns.get(session_id, ()))
+    def count(self) -> int:
+        return len(self._conns)
 
-    def ever_registered(self, session_id: str | None) -> bool:
-        return session_id is not None and session_id in self._seen
+    def ever_registered(self) -> bool:
+        return self._ever_registered
 
-    def buffer(self, session_id: str, frame: str, *, max_frames: int, max_age_s: float) -> bool:
-        """首连前暂存一帧（先剔除全部会话的超龄帧）；满额 → 丢弃该帧并返回 False。"""
+    def buffer(self, frame: str, *, max_frames: int, max_age_s: float) -> bool:
+        """首连前暂存一帧（先剔除超龄帧）；满额 → 丢弃该帧并返回 False。"""
         now = time.monotonic()
-        for sid in [k for k, v in self._buffers.items()
-                    if k != session_id and (not v or now - v[-1][0] > max_age_s)]:
-            del self._buffers[sid]  # 他会话整体超龄（最新帧已超龄）→ 清残留
-        rows = [r for r in self._buffers.get(session_id, ()) if now - r[0] <= max_age_s]
+        rows = [r for r in self._buffer if now - r[0] <= max_age_s]
         if len(rows) >= max(1, int(max_frames)):
-            self._buffers[session_id] = rows
+            self._buffer = rows
             return False
         rows.append((now, frame))
-        self._buffers[session_id] = rows
+        self._buffer = rows
         return True
 
-    def take_buffer(self, session_id: str | None, max_age_s: float) -> tuple[list[str], int]:
-        """取出并清空该会话缓冲 → (未超龄帧原序, 超龄丢弃数)。"""
-        rows = self._buffers.pop(session_id, None) if session_id is not None else None
+    def take_buffer(self, max_age_s: float) -> tuple[list[str], int]:
+        """取出并清空首连前缓冲 → (未超龄帧原序, 超龄丢弃数)。"""
+        rows = self._buffer
+        self._buffer = []
         if not rows:
             return [], 0
         now = time.monotonic()
         fresh = [frame for t, frame in rows if now - t <= max_age_s]
         return fresh, len(rows) - len(fresh)
 
-    def drop_buffer(self, session_id: str | None) -> int:
-        """丢弃该会话缓冲（首连等待超时）→ 丢弃帧数。"""
-        rows = self._buffers.pop(session_id, None) if session_id is not None else None
-        return len(rows or ())
+    def drop_buffer(self) -> int:
+        """丢弃首连前缓冲（首连等待超时）→ 丢弃帧数。"""
+        dropped = len(self._buffer)
+        self._buffer = []
+        return dropped
 
 
 def _client_label(client, name: str) -> str | None:
@@ -907,9 +867,9 @@ def _wav_duration_seconds(data: bytes) -> float | None:
 class WebAdapter:
     """web 感官（接口契约冻结 3 参：WebAdapter(storage, queue, kernel_ref)）。
 
-    storage：T0 唯一写入口（append(event) 异步面 + root 属性；会话查询面
-    history(session_id) / session_summaries() / find_user_message_by_client_id(
-    session_id, client_message_id)，生产实现 PgEventStore）；
+    storage：T0 唯一写入口（append(event) 异步面 + root 属性；时间线查询面
+    timeline_messages(limit, before, anchor) 与全局 find_user_message_by_client_id(
+    client_message_id)，生产实现 PgEventStore）；
     queue：信箱（与认知环共用）；kernel_ref：装配根注入的认知内核引用（本实现
     仅持有留装配缝——web 感官对 kernel 的用法是信箱事件，不经方法调用）。
      追加 kb/knowledge（鸭子面注入的知识面，同名形参双通道——装配根 main
@@ -932,7 +892,7 @@ class WebAdapter:
     """
 
     def __init__(self, storage, queue, kernel_ref=None, kernel=None,
-                 kb=None, knowledge=None, mcp=None, tts_client=None,
+                 mcp=None, tts_client=None,
                  assets_root=None, asr_client=None,
                  provider_admin=None, speech_admin=None,
                  vision_client=None, chat_vision_probe=None, speech_params=None,
@@ -1001,13 +961,12 @@ class WebAdapter:
         # /audio 端点 503 声明式缺席（可选组件降级哲学），/chat 与 TTS 零连坐。
         self._asr_client = asr_client
         #  实时 ASR 上行参数（AsrParams 鸭子面——stream / max_frame_ms /
-        # min_audio_ms；None = 出厂默认）+ 活动上行会话集合（同会话单路采集）
+        # min_audio_ms；None = 出厂默认）+ 全局单路采集标志（两台设备同时
+        # 说话时后者 1008）
         self._asr_params = asr_params
-        self._uplinks: set[str] = set()
+        self._uplink_active = False
         # 当前上行识别 worker（插话取消可中止在飞识别/LM）
         self._uplink_workers: dict[str, _uplink.StreamWorker] = {}
-        #  /session 已分配未声明的 id → 分配时刻（有界 + TTL）
-        self._pending_sessions: OrderedDict[str, float] = OrderedDict()
         # 图片入站：vision 客户端鸭子面注入（transcribe(image, *, mime,
         # prompt) -> str），None = vision 角色缺席；chat 能力探针 = 零参 callable
         # （装配根按 llm/capabilities 三层判定实现——本包不 import llm），
@@ -1195,11 +1154,6 @@ class WebAdapter:
         # PUT /config 的内存覆盖（查询/切换面；持久化语义归装配面，
         # ——本实现只保证"PUT 后 GET 即见"）
         self._model_override: str | None = None
-        # 知识面：鸭子面（KnowledgeBase 协议：ingest/meta/delete/
-        # search/promote/drop_session），不 import KnowledgeBase 类。
-        # 装配根 main 显式注入；缺席 = /files 资料面 503 声明式缺席——
-        # 适配器不再自装（A4：main 是唯一装配根）。
-        self._kb = kb if kb is not None else knowledge
         # 形象面：companion 配置 + emotion 帧同源
         # 待发位。配置主形态 = 装配根 main 装配期装载注入（companion_config
         # 属性 setter——构造 3 参冻结形态零改动，测试注入不受扰）；缺省
@@ -1350,7 +1304,7 @@ class WebAdapter:
         return bool(supplied) and _token_matches(supplied, token)
 
     async def _check_ws_token(self, ws) -> bool:
-        """WS 认证（/stream/{sid} 与 /stream/{sid}/audio 共用，accept 前执行）：
+        """WS 认证（/stream 与 /stream/audio 共用，accept 前执行）：
         通过 = True；拒绝 = close(4401) 后返回 False——deny-before-accept，
         未进入 accept 后逻辑（浏览器 WS 不能设 Authorization 头，
         认证走 ?token= 查询参数；空查询值 = 缺失，同拒）。
@@ -1836,48 +1790,6 @@ class WebAdapter:
 
     # ------------------------------------------------------- 信箱生产
 
-    def _pending_purge(self, now: float) -> None:
-        while self._pending_sessions:
-            sid, t = next(iter(self._pending_sessions.items()))
-            if now - t <= _PENDING_SESSIONS_TTL_S and \
-                    len(self._pending_sessions) <= _PENDING_SESSIONS_MAX:
-                break
-            self._pending_sessions.popitem(last=False)
-            logger.bind(session_id=sid).debug("web /session 分配 id 超龄/超额未用，丢弃（零事件）")
-
-    def _remember_pending_session(self, sid: str) -> None:
-        """/session 分配 id 记入「已分配未声明」集合（有界 + TTL）。"""
-        now = time.monotonic()
-        self._pending_sessions[sid] = now
-        self._pending_purge(now)
-
-    def _claim_pending_session(self, sid: str) -> bool:
-        """sid 属已分配未声明 → 弹出并返回 True（调用方随即声明）；否则 False。
-        同步弹出：同 id 并发首条也只有一方声明。"""
-        self._pending_purge(time.monotonic())
-        return self._pending_sessions.pop(sid, None) is not None
-
-    async def _declare_session_started(self, sid: str) -> None:
-        """session_started 落账：web 本渠道
-        创建的会话即声明（channel="web"，sid == 会话 id）。调用面已保证只在创建
-        路径调用：路由缺省新生成分支，或 /session 分配 id 的首条消息
-        （经 _claim_pending_session 弹出保证恰一次）；显式透传他渠道
-        会话不进本方法——不重复声明。落盘**不入箱**（
-        生命周期声明不是认知输入，delivery 留痕先例同口径；_ingest_chat 的
-         台账冻结面 = 账内只有信箱事实、一事件恰一 put）；主日志写失败
-        走 spool 降级（spool 也失败原样上抛）。"""
-        event = new_event("session_started", sid, channel="web")
-        try:
-            await self._storage.append(event)
-        except OSError:
-            root = getattr(self._storage, "root", None)
-            if root is None:
-                raise
-            await spool_append(Path(root), event)
-        logger.bind(session_id=sid, event_id=event.event_id).info(
-            "web 会话 session_started 已落账（缺省新会话声明）"
-        )
-
     # ------------------------------------------------- 对话指令面
 
     async def _append_fact(self, event) -> None:
@@ -1922,7 +1834,7 @@ class WebAdapter:
         return inner
 
     async def _ingest_interactive_action(
-            self, session_id: str, action: dict) -> tuple[object, bool, dict | None]:
+            self, action: dict) -> tuple[object, bool, dict | None]:
         """落 interactive_action 事件并进入真实 ConfirmFlow（配对确认）。
 
         - T0 审计行必落（action_id 非空；payload 原样 + value.accepted 归一）；
@@ -1944,7 +1856,8 @@ class WebAdapter:
         )
         payload = self._normalize_action(action)
         event = new_event(
-            "interactive_action", session_id, action_id=action_id, payload=payload
+            "interactive_action", TIMELINE_SESSION_ID,
+            action_id=action_id, payload=payload,
         )
         await self._append_fact(event)
         flow = self._confirm_flow
@@ -1973,7 +1886,7 @@ class WebAdapter:
             status = str(confirmation.get("status") or "")
             proposal_id = str(confirmation.get("proposal_id") or "")
             if not confirmation.get("transition") and proposal_id:
-                await self._emit_confirm_result(session_id, proposal_id, status)
+                await self._emit_confirm_result(proposal_id, status)
             confirmation = {
                 "proposal_id": proposal_id,
                 "status": status,
@@ -2038,13 +1951,14 @@ class WebAdapter:
                 head += "；跳过 " + "，".join(str(row) for row in rows)
         return line + head + "。"
 
-    async def _emit_command_frame(self, session_id: str, event) -> None:
-        """command 结果帧下发（该会话全部下行连接；零连接即丢——结果同时已落 T0）。"""
+    async def _emit_command_frame(self, event) -> None:
+        """command 结果帧下发（全部下行连接；零连接即丢——结果同时已落 T0）。"""
         payload = event.payload if isinstance(event.payload, dict) else {}
+        sid = getattr(event, "session_id", None) or TIMELINE_SESSION_ID
         frame = json.dumps(
             {
                 "type": _FRAME_KIND_COMMAND,
-                "session_id": session_id,
+                "session_id": sid,
                 "name": payload.get("name"),
                 "result_summary": payload.get("result_summary"),
                 "args": payload.get("args"),
@@ -2052,15 +1966,15 @@ class WebAdapter:
             ensure_ascii=False,
         )
         async with self._frame_lock():
-            for ws in self.hub.conns_for(session_id):
+            for ws in self.hub.connections():
                 try:
                     await ws.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
-                    logger.bind(session_id=session_id).debug(
+                    logger.bind(session_id=sid).debug(
                         "command 帧推送失败，注销连接：{}", exc)
-                    self.hub.unregister(session_id, ws)
+                    self.hub.unregister(ws)
 
-    async def _run_slash_command(self, session_id: str, text: str) -> bool:
+    async def _run_slash_command(self, text: str) -> bool:
         """已知斜杠指令分派（True = 已受理；False = 非本指令面，按普通消息处理）。
 
         当前只认 ``/ingest-status``；未识别指令回落普通消息，
@@ -2076,36 +1990,37 @@ class WebAdapter:
         else:
             return False
         event = new_event(
-            "command", session_id, name=name, args=args, result_summary=summary
+            "command", TIMELINE_SESSION_ID, name=name, args=args,
+            result_summary=summary,
         )
         await self._append_fact(event)
-        await self._emit_command_frame(session_id, event)
-        logger.bind(session_id=session_id, command=name).info(
+        await self._emit_command_frame(event)
+        logger.bind(session_id=TIMELINE_SESSION_ID, command=name).info(
             "web 斜杠指令已受理（command 事件已落账，零摄取动作）"
         )
         return True
 
-    async def _ingest_chat(self, session_id, text: str,
+    async def _ingest_chat(self, text: str,
                            library_id: str | None = None,
                            client_message_id: str | None = None):
         """web 输入 → T0 事实：①append 先落盘 → ②put_nowait 入队（顺序不可反，
           的 web 半；渠道是感官配置——channel=web 固定）。
         信箱无界，put_nowait 即刻入列且恰好一次（await put 内部会经 put_nowait
         二次入列面——asyncio.Queue.put 的实现细节）。
-        session 生命周期声明不在本方法：声明挂 /chat 路由的缺省新生成
-        分支（会话创建决策点），保证本方法台账面与冻结口径逐字节一致
-        （显式透传的会话非本渠道所建，不重复声明）。
+        单时间线：事件 source 标记恒为 TIMELINE_SESSION_ID（不再建会话、不再
+        产出 session_started）。
         降级分支：主日志 append 抛 OSError → spool 落盘（仍先于
         入队，扩展口径"先落盘（含 spool）后入队"）+ 置降级态（chat 应答
         带 degraded=true）+ 事件照常入队（降级非停机）；spool 也失败 → OSError
         原样上抛（数据神圣，响应面归 ASGI 层）。
-        幂等键（移动端断线重试行）：携带 client_message_id 时先按
-        (会话, 键) 查既有事实——命中直接返回既有事件（duplicate=True，零新
-        事件零入队）；查重+落盘经同会话串行锁，双端同时重发也不会交错穿透。
+        幂等键（断线重试行）：携带 client_message_id 时先按全局键查既有事实——
+        跨设备/跨会话同键视为同一条用户消息（命中直接返回既有事件，
+        duplicate=True，零新事件零入队）；查重+落盘经全局键串行锁，并发重发
+        也不会交错穿透。
         """
-        sid = str(session_id) if session_id else new_session_id()
-        # 新用户输入 = 新轮起点：插话标记不跨轮
-        self._text_interrupted.pop(sid, None)
+        sid = TIMELINE_SESSION_ID
+        # 新用户输入 = 新轮起点：插话标记不跨轮（单时间线全局清空）
+        self._text_interrupted.clear()
         extra = {"library_id": str(library_id)} if library_id else {}
         if client_message_id:
             extra["client_message_id"] = client_message_id
@@ -2140,10 +2055,10 @@ class WebAdapter:
 
         if not client_message_id:
             return await _append_user_message(), False
-        lock = self._client_id_locks.setdefault(sid, asyncio.Lock())
+        lock = self._client_id_locks.setdefault(client_message_id, asyncio.Lock())
         async with lock:
             existing = await asyncio.to_thread(
-                self._storage.find_user_message_by_client_id, sid, client_message_id
+                self._storage.find_user_message_by_client_id, client_message_id
             )
             if existing is not None:
                 logger.bind(session_id=sid, event_id=existing.event_id).info(
@@ -2294,11 +2209,11 @@ class WebAdapter:
         # 键）——记忆面/检索/压缩的唯一文本面恒带「图像转写」语义与取回提示。
         return _IMAGE_TRANSCRIPT_MARKER + str(text).strip(), True
 
-    async def _ingest_audio(self, session_id, text: str, asset_id: str | None):
+    async def _ingest_audio(self, text: str, asset_id: str | None):
         """/audio 摄取步——资产消息共用落账面的语音形态（asset_kind 缺省）。"""
-        return await self._ingest_asset_message(session_id, text, asset_id)
+        return await self._ingest_asset_message(text, asset_id)
 
-    async def _ingest_asset_message(self, session_id, text: str,
+    async def _ingest_asset_message(self, text: str,
                                     asset_id: str | None,
                                     asset_kind: str | None = None,
                                     transcribed: bool | None = None):
@@ -2309,12 +2224,13 @@ class WebAdapter:
         可变状态——降级态经返回值交付，不占 _ingest_chat 的 _last_degraded 面）：
         ①append 先落盘 → ②put_nowait 入队（顺序不可反，；assets 引用
         复用 message 既有可选字段——契约零变更，kernel 看到的只是一条普通
-        user message）。降级分支（spool 降级）：主日志 append 抛 OSError →
+        user message）。事件 source 标记恒为 TIMELINE_SESSION_ID。
+        降级分支（spool 降级）：主日志 append 抛 OSError →
         spool 落盘（仍先于入队，扩展口径）+ degraded=True 返回 +
         照常入队（降级非停机）；spool 也失败 → OSError 原样上抛（数据神圣）。"""
-        sid = str(session_id) if session_id else new_session_id()
-        # 新用户输入（语音/图片/文本）= 新轮起点：插话标记不跨轮
-        self._text_interrupted.pop(sid, None)
+        sid = TIMELINE_SESSION_ID
+        # 新用户输入（语音/图片/文本）= 新轮起点：插话标记不跨轮（单时间线全局清空）
+        self._text_interrupted.clear()
         extra = {"asset_kind": asset_kind} if asset_kind else {} # ：图片消息标记
         if transcribed is not None:
             extra["transcribed"] = transcribed  # 图片转写落账标记键
@@ -2367,12 +2283,12 @@ class WebAdapter:
         frame = json.dumps({"type": _FRAME_KIND_ASR_PARTIAL, "session_id": sid,
                             "text": text}, ensure_ascii=False)
         async with self._frame_lock():
-            for conn in self.hub.conns_for(sid):
+            for conn in self.hub.connections():
                 try:
                     await conn.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
                     logger.bind(session_id=sid).debug("asr_partial 推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, conn)
+                    self.hub.unregister(conn)
 
     async def _emit_user_message(self, sid: str, event, asset_id: str | None) -> None:
         """实时语音 final 落账后的下行用户消息投影（主窗与 overlay 共 sid 的上屏面）。
@@ -2393,24 +2309,24 @@ class WebAdapter:
             frame_data["assets"] = [asset_id]
         frame = json.dumps(frame_data, ensure_ascii=False)
         async with self._frame_lock():
-            for conn in self.hub.conns_for(sid):
+            for conn in self.hub.connections():
                 try:
                     await conn.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
                     logger.bind(session_id=sid).debug("user_message 推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, conn)
+                    self.hub.unregister(conn)
 
     async def _emit_asr_discarded(self, sid: str) -> None:
         """自动收尾空回合的丢弃通知（UI 立即重新收音；不写日志、不产消息）。"""
         frame = json.dumps({"type": _FRAME_KIND_ASR_DISCARDED, "session_id": sid},
                            ensure_ascii=False)
         async with self._frame_lock():
-            for conn in self.hub.conns_for(sid):
+            for conn in self.hub.connections():
                 try:
                     await conn.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
                     logger.bind(session_id=sid).debug("asr_discarded 推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, conn)
+                    self.hub.unregister(conn)
 
     async def _run_uplink(self, ws, sid: str) -> bool:
         """上行收帧环：二进制帧校验累积（流式时逐帧喂识别线程）；end / 断连 / 满 60s
@@ -2613,11 +2529,9 @@ class WebAdapter:
                 and stat.get("reason") == "empty"):
             log.info("web 上行自动收尾且转写为空，丢弃本轮（零事件零回复）")
             return True
-        if self._claim_pending_session(sid):
-            await self._declare_session_started(sid) # /session 分配 id 首条声明
         # ③ 先落盘后入队：摄取返回 (event, degraded) 元组；
         # degraded 只表示 spool 降级落盘，落盘/入队顺序与下行帧契约不变。
-        event, _degraded = await self._ingest_audio(sid, text, ast_id)
+        event, _degraded = await self._ingest_audio(text, ast_id)
         if event is not None:
             await self._emit_user_message(sid, event, ast_id)
         return False
@@ -2634,7 +2548,7 @@ class WebAdapter:
             register(self._on_run_state)
 
     async def _on_run_state(self, session_id, turn_ref, state, execution_ref=None) -> None:
-        """kernel 终态回调：run_state 帧在本会话所有活连接上广播（不缓冲）。"""
+        """kernel 终态回调：run_state 帧广播给全部活连接（不缓冲）。"""
         sid = str(session_id) if session_id is not None else None
         frame = json.dumps(
             {
@@ -2646,13 +2560,13 @@ class WebAdapter:
             ensure_ascii=False,
         )
         async with self._frame_lock():
-            for ws in self.hub.conns_for(sid):
+            for ws in self.hub.connections():
                 try:
                     await ws.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
                     logger.bind(session_id=sid).debug(
                         "web run_state 推帧失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
     # ------------------------------------------------- 高危动作确认卡
 
@@ -2661,9 +2575,6 @@ class WebAdapter:
         """确认卡正文（用户可读；只读提案摘要，不暴露内部路径/凭证）。"""
         prop = proposal if isinstance(proposal, dict) else {}
         payload = prop.get("payload") if isinstance(prop.get("payload"), dict) else {}
-        if scene == "promote_to_permanent":
-            label = str(prop.get("filename") or prop.get("title") or prop.get("kb_id") or "")
-            return f"把临时资料「{label}」转入长期知识库吗？确认前不会迁移。"
         if scene == "dangerous_op":
             kind = str(prop.get("kind") or "")
             title = str(payload.get("title") or payload.get("intention_id") or "")
@@ -2676,7 +2587,7 @@ class WebAdapter:
         return "这个操作需要你确认后才会执行，确认前不会有任何改动。"
 
     @staticmethod
-    def _confirm_request_frame(sid: str, proposal_id: str, scene: str,
+    def _confirm_request_frame(sid: str | None, proposal_id: str, scene: str,
                                question: str) -> str:
         """confirm_request 帧（字段以 ws_contract 为准）。"""
         return json.dumps(
@@ -2688,7 +2599,7 @@ class WebAdapter:
         )
 
     @staticmethod
-    def _confirm_result_frame(sid: str, proposal_id: str, status: str) -> str:
+    def _confirm_result_frame(sid: str | None, proposal_id: str, status: str) -> str:
         """confirm_result 帧（终态回执；message 与 HTTP 回执同源）。"""
         return json.dumps(
             {"type": _FRAME_KIND_CONFIRM_RESULT, "session_id": sid,
@@ -2702,19 +2613,20 @@ class WebAdapter:
         """确认流观察回调（装配缝 set_observer 注入）：把提案登记/终态转成 WS 帧。
 
         proposed → confirm_request（确认卡数据源：id/question/options），
-        resolved → confirm_result（终态回执）。只推给提案携带的会话；
-        无会话锚点（如 MCP 闸占位提案）= 零帧零日志噪声。推帧走文本帧同一把
-        帧锁（不插队）：从未注册过的会话沿用首连前有界缓冲（超窗即丢），
-        其余零连接即丢（与 asr_partial 同口径，不落档）；发送失败只注销连接。
+        resolved → confirm_result（终态回执）。单时间线：确认帧广播给全部下行
+        连接（任何一端都能点确认，服务端按 proposal_id 幂等）；无会话锚点的
+        提案同样广播（帧 session_id 为 null）。推帧走文本帧同一把帧锁（不插队）：
+        从未注册过连接时沿用首连前有界缓冲（超窗即丢），其余零连接即丢
+        （与 asr_partial 同口径，不落档）；发送失败只注销连接。
 
         终态帧尽力投递：WS 不在线时由 POST /chat 的响应体 `confirm` 兜底
         （客户端点确认的同一个请求一定拿得到终态）。"""
         data = event if isinstance(event, dict) else {}
-        sid = data.get("session_id")
-        sid = str(sid) if isinstance(sid, str) and sid.strip() else None
+        raw_sid = data.get("session_id")
+        sid = str(raw_sid) if isinstance(raw_sid, str) and raw_sid.strip() else None
         proposal_id = str(data.get("proposal_id") or "")
-        if sid is None or not proposal_id:
-            return   # 无会话锚点：不猜收件人（确认仍可经 interactive_action 消费）
+        if not proposal_id:
+            return
         scene = str(data.get("scene") or "")
         resolved = str(data.get("event") or "") == "resolved"
         if resolved:
@@ -2726,9 +2638,9 @@ class WebAdapter:
                 self._confirm_question(scene, data.get("proposal")),
             )
         async with self._frame_lock():
-            conns = self.hub.conns_for(sid)
+            conns = self.hub.connections()
             if not conns and not resolved and self._buffering(sid):
-                self.hub.buffer(sid, frame, max_frames=self.render_buffer_frames,
+                self.hub.buffer(frame, max_frames=self.render_buffer_frames,
                                 max_age_s=self.render_buffer_s)
                 return
             for ws in conns:
@@ -2737,36 +2649,35 @@ class WebAdapter:
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
                     logger.bind(session_id=sid).debug(
                         "web 确认帧推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
-    async def _emit_confirm_result(self, sid: str, proposal_id: str,
-                                   status: str) -> None:
+    async def _emit_confirm_result(self, proposal_id: str, status: str) -> None:
         """补发 confirm_result（无状态跃迁的提交：未知提案/重复确认）。
 
         确认流的观察缝只在真实跃迁时发终态帧；客户端重复提交或提交已失效提案
-        时也必须拿到回执（否则点确认「没反应」）。该会话全部下行连接都收；
+        时也必须拿到回执（否则点确认「没反应」）。全部下行连接都收；
         零连接即丢（同一请求的 HTTP 响应体仍带 `confirm`）。"""
         if status not in ws_contract.CONFIRM_STATUSES:
             return
-        frame = self._confirm_result_frame(sid, proposal_id, status)
+        frame = self._confirm_result_frame(TIMELINE_SESSION_ID, proposal_id, status)
         async with self._frame_lock():
-            for ws in self.hub.conns_for(sid):
+            for ws in self.hub.connections():
                 try:
                     await ws.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
-                    logger.bind(session_id=sid).debug(
+                    logger.bind(session_id=TIMELINE_SESSION_ID).debug(
                         "web 确认回执补发失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
     async def render(self, chunk, session_id: str | None = None,
                      channel: str | None = None) -> None:
-        """注册表消费入口（chunk 按事件 session 路由到对应连接）。
+        """注册表消费入口（单时间线：全部下行连接收到同一段流）。
 
-        会话归属：显式参 > chunk 附着事实（kernel _annotate）；缺席 = 广播全部
-        连接（proactive 通知）。帧 = JSON {type, session_id, delta}；空 delta 与
-        工具调用占位（delta=None）不推帧。发送失败 = 连接已死 → 注销（不缓冲）。
-        非空 delta 同时累积进本轮文本（会话维度）并驱动切句——就绪句即交
-        逐句合成，flush 时残余作末句（文本始终第一交付，累积不影响 chunk 推帧时序）。"""
+        帧 = JSON {type, session_id, delta}；session_id 只是来源标记（客户端
+        不再按它过滤）；空 delta 与工具调用占位（delta=None）不推帧。发送失败 =
+        连接已死 → 注销（不缓冲）。非空 delta 同时累积进本轮文本并驱动切句——
+        就绪句即交逐句合成，flush 时残余作末句（文本始终第一交付，累积不影响
+        chunk 推帧时序）。"""
         sid = _chunk_session(chunk, session_id)
         if sid is not None and self._text_interrupted.get(sid):
             # 插话已接受后旧 run 的迟到 token 不推帧、不累积（零伪文本）
@@ -2794,10 +2705,10 @@ class WebAdapter:
             ensure_ascii=False,
         )
         async with self._frame_lock():
-            conns = self.hub.conns_for(sid)
+            conns = self.hub.connections()
             if not conns and self._buffering(sid):
-                # 从未注册过的会话 → 首连前有界缓冲（注册时回放）
-                if not self.hub.buffer(sid, frame, max_frames=self.render_buffer_frames,
+                # 从未注册过连接 → 首连前有界缓冲（注册时回放）
+                if not self.hub.buffer(frame, max_frames=self.render_buffer_frames,
                                        max_age_s=self.render_buffer_s):
                     logger.bind(session_id=sid).warning(
                         "web 首连前缓冲已满（{} 帧），丢弃新帧（drop）", self.render_buffer_frames)
@@ -2806,7 +2717,7 @@ class WebAdapter:
                     await ws.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢（不缓冲）
                     logger.bind(session_id=sid).debug("web WS 推帧失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
         self._speech_text[sid] = self._speech_text.get(sid, "") + delta
         self._speech_feed(sid)
 
@@ -2851,10 +2762,10 @@ class WebAdapter:
         explicit_avatar_turn = session_id in self._explicit_avatar_turn
         self._explicit_avatar_turn.discard(session_id)  # 轮边界取用即弹（不跨轮串味）
         self._cancel_soft_timer(session_id)  # 先停软 flush 计时器（残余只提交一次）
-        if self.hub.count(session_id) == 0 and self._buffering(session_id):
+        if self.hub.count() == 0 and self._buffering(session_id):
             await self._await_first_connection(session_id) # ：从未注册过 → 等首连
-        if self.hub.count(session_id) == 0:
-            dropped = self.hub.drop_buffer(session_id)
+        if self.hub.count() == 0:
+            dropped = self.hub.drop_buffer()
             if dropped:
                 logger.bind(session_id=session_id).warning(
                     "web 首连前缓冲超时（{}s 内无 WS 注册），丢弃 {} 帧（drop）",
@@ -2869,8 +2780,8 @@ class WebAdapter:
                 "（未送达不是事实，不落 delivery 回执）"
             )
         logger.bind(session_id=session_id).debug("web 渠道投递检查点通过（连接数 {}）",
-                                                 self.hub.count(session_id))
-        self.hub.drop_buffer(session_id) #：flush 结束即清该会话残留缓冲（注册时通常已取空）
+                                                 self.hub.count())
+        self.hub.drop_buffer() #：flush 结束即清该会话残留缓冲（注册时通常已取空）
         self._speech_submit_remainder(session_id)  # 残余作末句（无句末标记的尾巴）
         queue = self._speech_reset(session_id)
         if turn_calls:
@@ -2908,18 +2819,19 @@ class WebAdapter:
     # ------------------------------------------------- 首连前缓冲
 
     def _buffering(self, sid: str | None) -> bool:
-        """首连前缓冲适用：具名会话、从未注册过 WS、缓冲期 > 0（曾连接后全断 = 断连即丢）。"""
-        return sid is not None and self.render_buffer_s > 0 and not self.hub.ever_registered(sid)
+        """首连前缓冲适用：从未注册过 WS、缓冲期 > 0（曾连接后全断 = 断连即丢）。"""
+        del sid  # 单时间线：连接是全局单桶
+        return self.render_buffer_s > 0 and not self.hub.ever_registered()
 
     async def _await_first_connection(self, sid: str) -> None:
         """flush 检查点前等首连（≤ render_buffer_s，轮询——跨事件循环无状态）。"""
         deadline = time.monotonic() + self.render_buffer_s
-        while self.hub.count(sid) == 0 and time.monotonic() < deadline:
+        while self.hub.count() == 0 and time.monotonic() < deadline:
             await asyncio.sleep(_FIRST_CONNECT_POLL_S)
 
     async def _replay_buffer(self, sid: str | None, ws) -> None:
         """WS 注册时回放首连前缓冲（调用方持帧锁）：未超龄帧按序推送后清空。"""
-        frames, expired = self.hub.take_buffer(sid, self.render_buffer_s)
+        frames, expired = self.hub.take_buffer(self.render_buffer_s)
         if expired:
             logger.bind(session_id=sid).warning(
                 "web 首连前缓冲帧超龄（>{}s），丢弃 {} 帧（drop）", self.render_buffer_s, expired)
@@ -2928,7 +2840,7 @@ class WebAdapter:
                 await ws.send_text(frame)
             except Exception as exc:  # noqa: BLE001 — 回放中断连：注销即丢
                 logger.bind(session_id=sid).debug("web 缓冲回放失败，注销连接：{}", exc)
-                self.hub.unregister(sid, ws)
+                self.hub.unregister(ws)
                 return
         if frames:
             logger.bind(session_id=sid).info("web 首连回放缓冲帧 {} 帧", len(frames))
@@ -2976,13 +2888,13 @@ class WebAdapter:
                 ensure_ascii=False,
             )
             async with self._frame_lock():
-                for ws in self.hub.conns_for(sid):
+                for ws in self.hub.connections():
                     try:
                         await ws.send_text(frame)
                     except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢（不缓冲）
                         logger.bind(session_id=sid).warning(
                             "web 资产帧推送失败，注销连接：{!r}", exc)
-                        self.hub.unregister(sid, ws)
+                        self.hub.unregister(ws)
 
     # ------------------------------------------------- 轮末引用帧
 
@@ -2999,7 +2911,7 @@ class WebAdapter:
             {"type": _FRAME_KIND_CITATIONS, "session_id": sid, "citations": payload},
             ensure_ascii=False,
         )
-        conns = self.hub.conns_for(sid)
+        conns = self.hub.connections()
         if not conns:
             logger.bind(session_id=sid).debug("web 引用帧跳过（无活动连接）")
             return
@@ -3010,7 +2922,7 @@ class WebAdapter:
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢（不缓冲）
                     logger.bind(session_id=sid).debug(
                         "web 引用帧推送失败，跳过（连接已断）：{!r}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
     # ------------------------------------------------- 形象动作帧（模型显式调用）
 
@@ -3046,7 +2958,7 @@ class WebAdapter:
         if action in _AVATAR_ACTIONS_WITH_CAPABILITY and capability_id:
             frame["capability_id"] = capability_id
         self._explicit_avatar_turn.add(session_id)
-        conns = self.hub.conns_for(session_id)
+        conns = self.hub.connections()
         if not conns:
             logger.bind(session_id=session_id).warning(
                 "web 形象动作帧跳过（无活动连接——形象是增强面，不连坐对话主干）："
@@ -3064,7 +2976,7 @@ class WebAdapter:
                     logger.bind(session_id=session_id).warning(
                         "web 形象动作帧推送失败，跳过（连接已断）：{!r}", exc
                     )
-                    self.hub.unregister(session_id, ws)
+                    self.hub.unregister(ws)
         logger.bind(session_id=session_id).info(
             "web 形象动作已下发：avatar={} action={} capability={} request_id={}",
             avatar_id, action, capability_id, frame["request_id"],
@@ -3082,7 +2994,7 @@ class WebAdapter:
             {"type": _FRAME_KIND_EMOTION, "session_id": sid, "label": label},
             ensure_ascii=False,
         )
-        conns = self.hub.conns_for(sid)
+        conns = self.hub.connections()
         if not conns:
             logger.bind(session_id=sid).warning(
                 "web emotion 帧跳过（无活动连接——形象是增强面，不连坐对话主干）"
@@ -3096,7 +3008,7 @@ class WebAdapter:
                     logger.bind(session_id=sid).warning(
                         "web emotion 帧推送失败，跳过（连接已断，不连坐对话主干）：{!r}", exc
                     )
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
     # ------------------------------------------------- 轮末 done 帧与音频能力表
 
@@ -3106,7 +3018,7 @@ class WebAdapter:
         信号不随形象增强面缺席而丢）。发射失败（WS 已断/无连接）→ 吞异常
         记日志不连坐（与 emotion 帧同型；复位语义在前端 onDone，丢帧无害）。"""
         frame = json.dumps({"type": _FRAME_KIND_DONE}, ensure_ascii=False)
-        conns = self.hub.conns_for(sid)
+        conns = self.hub.connections()
         if not conns:
             logger.bind(session_id=sid).debug("web done 帧跳过（无活动连接）")
             return
@@ -3118,7 +3030,7 @@ class WebAdapter:
                     logger.bind(session_id=sid).debug(
                         "web done 帧推送失败，跳过（连接已断）：{!r}", exc
                     )
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
     def _caps_audio_enabled(self) -> bool:
         """能力表 web 行 audio 位（消费闸——能力表是消费闸， 消费面对账）。
@@ -3363,22 +3275,22 @@ class WebAdapter:
                  "generation": generation},
                 ensure_ascii=False,
             )
-            for ws in self.hub.conns_for(sid):
+            for ws in self.hub.connections():
                 try:
                     await ws.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
                     log.debug("user_activity 推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
         log.info("web 打断（interrupt）命中：旧轮语音/模型已取消，文本流不受影响")
         return True
 
     def _cancel_active_run(self, sid: str | None) -> dict | None:
-        """取消该会话在飞 LLM 运行（无运行 = None）；异常不连坐语音取消。"""
+        """取消当前在飞的 LLM 运行（单时间线：无运行 = None）；异常不连坐语音取消。"""
         cancel = getattr(self._kernel_ref, "cancel", None)
         if not callable(cancel):
             return None
         try:
-            return cancel(str(sid) if sid else "", None)
+            return cancel()
         except Exception as exc:  # noqa: BLE001 — 取消面故障降级为仅语音取消
             logger.bind(session_id=sid).warning("web 打断取消运行失败：{!r}", exc)
             return None
@@ -3480,12 +3392,12 @@ class WebAdapter:
             ensure_ascii=False,
         )
         async with self._frame_lock():
-            for ws in self.hub.conns_for(sid):
+            for ws in self.hub.connections():
                 try:
                     await ws.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢（不缓冲）
                     logger.bind(session_id=sid).debug("web 音频帧推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
     def _register_round_media(self, sid: str | None, ast_id: str, fmt_value: str,
                               speech_id: str, seq: int) -> None:
@@ -3561,14 +3473,14 @@ class WebAdapter:
         headers = [json.dumps({**base, "part": i} if split else base, ensure_ascii=False)
                    for i in range(len(pieces))]
         async with self._frame_lock():
-            for ws in self.hub.conns_for(sid):
+            for ws in self.hub.connections():
                 try:
                     for header, piece in zip(headers, pieces):
                         await ws.send_text(header)
                         await ws.send_bytes(piece)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢（不缓冲）
                     logger.bind(session_id=sid).debug("web 音频块推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
     async def _emit_audio_done(self, sid: str | None, queue: SpeechTurnQueue,
                                seq: int, ok: bool) -> None:
@@ -3588,12 +3500,12 @@ class WebAdapter:
             ensure_ascii=False,
         )
         async with self._frame_lock():
-            for ws in self.hub.conns_for(sid):
+            for ws in self.hub.connections():
                 try:
                     await ws.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢（不缓冲）
                     logger.bind(session_id=sid).debug("web audio_done 推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
         if not ok:
             logger.bind(session_id=sid).warning(
                 "web 流式音频句被截断（seq={}），不落盘留档", seq)
@@ -3626,12 +3538,12 @@ class WebAdapter:
             ensure_ascii=False,
         )
         async with self._frame_lock():
-            for ws in self.hub.conns_for(sid):
+            for ws in self.hub.connections():
                 try:
                     await ws.send_text(frame)
                 except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢（不缓冲）
                     logger.bind(session_id=sid).debug("web 音频帧推送失败，注销连接：{}", exc)
-                    self.hub.unregister(sid, ws)
+                    self.hub.unregister(ws)
 
     # ------------------------------------------------------- 查询（CQRS 读路径）
 
@@ -3641,10 +3553,11 @@ class WebAdapter:
         return Path(root) if root else None
 
     def _global_timeline_messages(self) -> list:
-        """全部会话的 message 事件，(ts, event_id) 降序（新→旧， 排序冻结
-        面）——经 src.storage.reader 唯一读出口。ts 为统一 +08:00 ISO 串
-        → 字典序即时序；全量收集后内存排序（当前量级
-        千条/日可接受，按事件日倒序短路 = 后续优化位）。"""
+        """全部 message 事件，(ts, event_id) 降序（新→旧，排序冻结面）——经
+        src.storage.reader 唯一读出口（含历史 ses_*、timeline 与 session_id NULL
+        的主动消息）。ts 为统一 +08:00 ISO 串 → 字典序即时序；全量收集后内存排序
+        （keyword 搜索 / 测试替身使用；主历史分页走 _timeline_page 的存储层
+        keyset 查询）。"""
         from src.storage.reader import iter_events  # 局部导入：读路径是查询专属面
 
         root = self._events_root()
@@ -3653,6 +3566,59 @@ class WebAdapter:
         messages = [event for event in iter_events(root) if event.type == "message"]
         messages.sort(key=lambda event: (event.ts, event.event_id), reverse=True)
         return messages
+
+    def _timeline_page(self, *, limit: int,
+                       before: tuple[str, str] | None = None,
+                       anchor: str | None = None) -> dict:
+        """GET /history 的只读分页读面（返回事件对象，由端点映射 MessageView）。
+
+        生产存储（PgEventStore / MemoryEventStore）提供 ``timeline_messages``
+        做 keyset 分页（SQL 按 (ts_text, event_id) 降序，命中 019 索引）；
+        没有该方法的测试替身回落到内存时间线，语义与之逐条一致：
+        - 无 anchor：全时间线降序；before 严格更旧游标；limit 页大小（可为 0）。
+        - anchor：锚点在时间线内 → 从锚点（含）向更旧取 limit 条；不再时间线 →
+          anchor_found=False（端点 404）。
+        返回 ``{events, total, has_more, has_newer, anchor_found}``。
+        """
+        query = getattr(self._storage, "timeline_messages", None)
+        if callable(query):
+            return query(limit=limit, before=before, anchor=anchor)
+        messages = self._global_timeline_messages()
+        total = len(messages)
+        anchor_id = (anchor or "").strip()
+        if anchor_id:
+            index = next(
+                (i for i, event in enumerate(messages) if event.event_id == anchor_id),
+                None,
+            )
+            if index is None:
+                return {"events": [], "total": total, "has_more": False,
+                        "has_newer": False, "anchor_found": False}
+            page = messages[index:index + limit] if limit > 0 else []
+            return {
+                "events": page,
+                "total": total,
+                "has_more": len(messages) > index + limit,
+                "has_newer": index > 0,
+                "anchor_found": True,
+            }
+        if before is not None:
+            cursor_ts, cursor_id = before
+            remaining = [
+                event for event in messages
+                if event.ts < cursor_ts
+                or (event.ts == cursor_ts and event.event_id < cursor_id)
+            ]
+        else:
+            remaining = messages
+        page = remaining[:limit] if limit > 0 else []
+        return {
+            "events": page,
+            "total": total,
+            "has_more": len(remaining) > limit,
+            "has_newer": before is not None,
+            "anchor_found": True,
+        }
 
     def _delivery_media_map(self) -> dict[str, list[dict]]:
         """交付事实只读面：assistant message event_id → 本轮送达资产引用列表。

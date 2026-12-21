@@ -131,7 +131,7 @@ def test_first_stable_sentence_starts_tts_before_full_text(tmp_path):
     async def scenario():
         adapter = _adapter(tmp_path, tts, FakeAssetStore())
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
 
         await adapter.render(_render("第一句。"), SID)
         deadline = asyncio.get_running_loop().time() + 2.0
@@ -163,7 +163,7 @@ def test_text_without_sentence_mark_is_submitted_as_single_long_sentence(tmp_pat
     async def scenario():
         adapter = _adapter(tmp_path, tts, FakeAssetStore())
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         await adapter.render(_render(long_text), SID)
         assert tts.calls == []  # 未成句：不抢跑
         assets = await adapter.flush(SID)
@@ -182,7 +182,7 @@ def test_single_sentence_failure_keeps_text_and_later_audio(tmp_path):
     async def scenario():
         adapter = _adapter(tmp_path, tts, FakeAssetStore())
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         await adapter.render(_render("坏句。"), SID)
         await adapter.render(_render("好句。"), SID)
         assets = await adapter.flush(SID)
@@ -204,7 +204,7 @@ def test_slow_asset_store_does_not_block_realtime_chunks(tmp_path):
     async def scenario():
         adapter = _adapter(tmp_path, tts, store)
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         await adapter.render(_render("第一句。"), SID)
         flush_task = asyncio.create_task(adapter.flush(SID))
 
@@ -235,7 +235,7 @@ def test_asset_store_failure_only_drops_archive_not_playback_or_text(tmp_path):
     async def scenario():
         adapter = _adapter(tmp_path, tts, FakeAssetStore(fail=True))
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         await adapter.render(_render("第一句。"), SID)
         await adapter.render(_render("第二句。"), SID)
         assets = await adapter.flush(SID)
@@ -257,7 +257,7 @@ def test_persisted_assets_can_be_replayed_after_refresh(tmp_path):
     async def scenario():
         adapter = _adapter(tmp_path, tts, store)
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         await adapter.render(_render("第一句。第二句。"), SID)
         assets = await adapter.flush(SID)
         return assets, store
@@ -280,7 +280,7 @@ def test_playback_telemetry_carries_metrics_without_text(tmp_path, monkeypatch):
 
     async def scenario():
         adapter = _adapter(tmp_path, tts, FakeAssetStore())
-        adapter.hub.register(SID, FakeWS())
+        adapter.hub.register(FakeWS())
         await adapter.render(_render("第一句。第二句。"), SID)
         await adapter.flush(SID)
 

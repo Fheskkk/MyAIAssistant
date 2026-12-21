@@ -83,26 +83,23 @@ def test_a8_tool_families_are_single_sourced_and_direct():
 
 # ------------------------------------------------------------- 主动消息回流
 
-def test_proactive_inbox_injects_the_latest_message_once_per_session():
+def test_proactive_inbox_injects_the_latest_message_once_globally():
+    """单时间线：主动消息回流是全局池，同一条主动消息只注入一次（不再按会话各一次）。"""
     inbox = ProactiveInbox(SimpleNamespace(root=None))
     event = new_event("message", None, role="assistant",
                       content="记得下午三点开会", proactive=True)
     inbox.note(event)
 
-    inbox.begin_turn(SID)
-    note = inbox.active_note(SID)
+    inbox.begin_turn()
+    note = inbox.active_note()
     assert "记得下午三点开会" in note
     assert "不是用户发言" in note
 
-    # 同一会话对同一条主动消息只注入一次
-    inbox.end_turn(SID)
-    inbox.begin_turn(SID)
-    assert inbox.active_note(SID) == ""
-
-    # 另一个会话仍可见（各自一次）
-    inbox.begin_turn("ses_other")
-    assert "记得下午三点开会" in inbox.active_note("ses_other")
-    inbox.end_turn("ses_other")
+    # 同一条主动消息全局只注入一次（下一轮不再重复）
+    inbox.end_turn()
+    inbox.begin_turn()
+    assert inbox.active_note() == ""
+    inbox.end_turn()
 
 
 def test_context_builder_appends_proactive_note_to_system_only():

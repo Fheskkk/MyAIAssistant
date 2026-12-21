@@ -670,8 +670,8 @@ class PGKnowledgeStore:
     def permanent_library_ids(self) -> list[str]:
         """ready 且 scope='permanent' 的文档出现过的 library_id（库目录并集来源之一）。
 
-        与 ``iter_chunks`` 同一过滤条件（status='ready' AND scope='permanent'），
-        不含会话临时文件（scope='session'）的 library_id——会话附件不是库。
+        与 ``iter_chunks`` 同一过滤条件（status='ready' AND scope='permanent'）；
+        单时间线下历史会话临时资料已由迁移 020 并入普通长期资料。
         """
         with self._connect() as conn:
             rows = conn.execute(

@@ -74,7 +74,6 @@ class BackgroundTask:
         """Web/前端可见字段（不暴露 instruction 与结果正文——结果走主对话）。"""
         return {
             "task_id": self.task_id,
-            "session_id": self.session_id,
             "title": self.title,
             "state": self.state,
             "progress": self.progress,

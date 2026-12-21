@@ -40,9 +40,7 @@ const streamHandlers = vi.hoisted(() => ({ current: null as Record<string, (...a
 
 const FakeStreamConnection = vi.hoisted(() => {
   return class {
-    session: string
-    constructor(session: string, handlers: Record<string, (...args: unknown[]) => void>) {
-      this.session = session
+    constructor(handlers: Record<string, (...args: unknown[]) => void>) {
       streamHandlers.current = handlers
     }
     connect(): void {}
@@ -156,8 +154,8 @@ function installHistoryServer(): void {
   const realNow = Date.now.bind(Date)
   vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockSkew)
   mocks.apiRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
-    // 会话快照：统一 GET /history?session_id=（A3 起不再有 /history/{sid}）
-    if (path.startsWith('history?') && path.includes('session_id=')) {
+    // 对账快照：GET /history?limit=200（单时间线全局快照）
+    if (path.startsWith('history?') && path.includes('limit=200')) {
       server.calls += 1
       const mode = server.modes.shift() ?? 'ok'
       // 服务端统一历史按 (ts, event_id) 降序返回；persisted 按落账顺序（升序）维护
@@ -169,20 +167,28 @@ function installHistoryServer(): void {
         messages: snapshot,
         has_more: false,
         next_before: null,
-        oldest_ts: '',
-        oldest_id: '',
+        total: snapshot.length,
       }
     }
-    // 全局时间线首页：空历史（本文件只关心会话快照对账）
+    // 时间线首页（GET /history?limit=50）：按已落账内容返回（缺省空历史）
+    if (path.startsWith('history?') && path.includes('limit=50')) {
+      const snapshot = server.persisted.slice().reverse()
+      return {
+        messages: snapshot,
+        has_more: false,
+        next_before: null,
+        total: snapshot.length,
+      }
+    }
     if (path.startsWith('history?')) {
-      return { messages: [], has_more: false, next_before: null, oldest_ts: '', oldest_id: '' }
+      return { messages: [], has_more: false, next_before: null, total: server.persisted.length }
     }
     if (path === 'knowledge/libraries') return { libraries: [] }
     if (method === 'POST' && path === 'chat') {
       const clientMessageId = String((body as { client_message_id?: unknown } | undefined)?.client_message_id ?? '')
       server.clientMessageIds.push(clientMessageId)
       if (server.persistUserOnPost) server.persisted.push(persistedUser(clientMessageId))
-      return { session_id: 'sess_1', turn_ref: 'turn_1' }
+      return { turn_ref: 'turn_1' }
     }
     return {}
   })
@@ -667,7 +673,8 @@ describe('ChatView 停止/中断后的对账', () => {
   // ── 全局时间线窗：窗口自己有游标分页，会话快照是整段会话历史。通用刷新在这里必须
   //    维持原先的「不参与」；对账只认领占位气泡，不往窗口里追加别的消息 ──
 
-  it('全局时间线窗：正常完成的回复不会被之后的刷新或下一次发送重复，也不发起会话快照请求', async () => {
+  it('正常完成的回复不会被之后的刷新或下一次发送重复（快照按 event_id 合并）', async () => {
+    server.persistUserOnPost = true
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -675,10 +682,10 @@ describe('ChatView 停止/中断后的对账', () => {
     streamHandlers.current?.onDone?.()
     await settle()
     // 服务端已落账这一轮的完整回复；本地气泡是流式拼出来的，没有 eventId
-    server.persisted = [{
+    server.persisted.push({
       event_id: 'evt_done', ts: new Date(Date.now() + 60_000).toISOString(), role: 'assistant',
-      content: '刚才说到一半', session_id: 'sess_1',
-    }]
+      content: '刚才说到一半', session_id: 'timeline',
+    })
 
     await laterRefresh() // 回前台
     const textarea = host.querySelector('textarea') as HTMLTextAreaElement
@@ -691,31 +698,38 @@ describe('ChatView 停止/中断后的对账', () => {
     await settle()
 
     expect(assistantMessages(host)).toHaveLength(1)
-    expect(server.calls).toBe(0)
+    expect(host.textContent).toContain('刚才说到一半')
   })
 
-  it('全局时间线窗：对账只认领占位气泡，不把会话里窗口之外的旧消息追加到窗口末尾', async () => {
+  it('刷新只合并比当前窗口最新已落账条目更新的消息：不把更早的历史追加到窗底', async () => {
+    server.persistUserOnPost = true
     const host = mount()
     await flush()
-    await sendAndStream(host)
+    // 窗口先有一页已落账历史（最新一条 evt_now 为当前窗口锚点）
+    server.persisted = [{
+      event_id: 'evt_now', ts: new Date(Date.now() - 1_000).toISOString(), role: 'assistant',
+      content: '窗口里已有的消息', session_id: 'timeline',
+    }]
+    await laterRefresh()
+    expect(host.textContent).toContain('窗口里已有的消息')
 
     server.persisted = [
       {
         event_id: 'evt_old_u', ts: '2020-01-01T00:00:00Z', role: 'user',
-        content: '很久以前的提问', session_id: 'sess_1',
+        content: '很久以前的提问', session_id: 'ses_old',
       },
       {
         event_id: 'evt_old_a', ts: '2020-01-01T00:00:05Z', role: 'assistant',
-        content: '很久以前的回答', session_id: 'sess_1',
+        content: '很久以前的回答', session_id: 'ses_old',
       },
+      ...server.persisted,
       incompleteReply(),
     ]
     stopTurn()
     await settle()
 
     const bubbles = assistantMessages(host)
-    expect(bubbles).toHaveLength(1)
-    expect(bubbles[0].textContent).toContain('刚才说到一半')
+    expect(bubbles.some((b) => b.textContent?.includes('刚才说到一半'))).toBe(true)
     expect(badgeCount(host)).toBe(1)
     expect(host.textContent).not.toContain('很久以前')
   })
@@ -874,10 +888,10 @@ describe('ChatView 消息查找跳转', () => {
 })
 
 /**
- * 无会话首发：先 POST /session 建会话，再带 session_id 发 POST /chat；
- * 建会话失败时消息发不出去，用户必须看到失败提示（不是静默丢消息）。
+ * 单时间线发送：直接 POST /chat（不带 session_id、不先建会话）；
+ * 发送失败时消息不丢，用户看到失败提示并可在原消息上重试。
  */
-describe('ChatView 无会话首发先建会话', () => {
+describe('ChatView 单时间线发送', () => {
   beforeEach(() => {
     installHistoryServer()
   })
@@ -886,8 +900,7 @@ describe('ChatView 无会话首发先建会话', () => {
     return mocks.apiRequest.mock.calls.filter(([method, path]) => method === 'POST' && path === 'chat')
   }
 
-  it('第一条消息带着新建会话的编号发出', async () => {
-    mocks.createSession.mockResolvedValueOnce('sess_new')
+  it('第一条消息直接 POST /chat：不携带 session_id、不先分配会话', async () => {
     const host = mount()
     await flush()
 
@@ -895,19 +908,27 @@ describe('ChatView 无会话首发先建会话', () => {
 
     const posts = chatPosts()
     expect(posts, '应发出一次 POST /chat').toHaveLength(1)
-    expect((posts[0][2] as { session_id?: string }).session_id, 'POST /chat 应带新建会话的编号').toBe('sess_new')
+    const body = posts[0][2] as Record<string, unknown>
+    expect(body.text).toBe('你好')
+    expect(typeof body.client_message_id).toBe('string')
+    expect('session_id' in body).toBe(false)
+    expect(mocks.createSession).not.toHaveBeenCalled()
   })
 
-  it('建会话失败：显示发送失败提示，消息不丢也不发出，思考中状态不卡住', async () => {
-    mocks.createSession.mockRejectedValueOnce(new Error('会话分配失败：服务暂时不可用'))
+  it('发送失败：显示发送失败提示，消息不丢也不丢思考中状态', async () => {
+    const original = mocks.apiRequest.getMockImplementation()
+    mocks.apiRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
+      if (method === 'POST' && path === 'chat') throw new Error('服务暂时不可用')
+      return original!(method, path, body)
+    })
     const host = mount()
     await flush()
 
     await submit(host, '你好')
 
     const banner = host.querySelector('.error-banner[role="alert"]')
-    expect(banner?.textContent ?? '', '应显示发送失败提示').toContain('会话分配失败：服务暂时不可用')
-    expect(chatPosts(), '建会话失败时不应发出 POST /chat').toHaveLength(0)
+    expect(banner?.textContent ?? '', '应显示发送失败提示').toContain('服务暂时不可用')
+    expect(chatPosts(), 'POST /chat 确实尝试过').toHaveLength(1)
     expect(host.querySelectorAll('[data-testid="chat-message"].msg-user'), '用户发的消息仍留在窗里').toHaveLength(1)
     expect(host.querySelector('.thinking-dots'), '发送失败后不应一直显示思考中').toBeNull()
   })

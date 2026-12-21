@@ -46,7 +46,7 @@ export function joinUrl(base: string, path: string): string {
   return new URL(path, rooted).href
 }
 
-/** WS 地址派生：http(s)→ws(s)，路径取 /stream/{sid} 形态。 */
+/** WS 地址派生：http(s)→ws(s)，路径取 /stream 或 /stream/audio。 */
 export function toWsUrl(base: string, path: string): string {
   return joinUrl(base, path).replace(/^http/i, 'ws')
 }
@@ -247,20 +247,9 @@ export async function apiRequest<T>(
   return (await response.json()) as T
 }
 
-/**：POST /session 只分配会话 id（后端零事件零入队）。
- *  无会话首发 = createSession → connectStream → 再 POST /chat|/audio（带 session_id），
- *  消除「入队先于 WS 握手」的首条帧丢失竞态。响应缺 session_id 视为失败。 */
-export async function createSession(): Promise<string> {
-  const data = await apiRequest<{ session_id?: unknown }>('POST', 'session')
-  const sid = typeof data?.session_id === 'string' ? data.session_id : ''
-  if (!sid) throw new ApiError('http', 201, '会话分配失败：响应缺 session_id')
-  return sid
-}
-
 /** 后台任务公开视图（与后端 to_public_dict 对齐；无内部执行体名称）。 */
 export interface BackgroundTaskDto {
   task_id: string
-  session_id: string | null
   title: string
   state: 'queued' | 'running' | 'waiting_for_input' | 'succeeded' | 'failed' | 'cancelled'
   progress: string
@@ -273,10 +262,9 @@ export interface BackgroundTaskDto {
   finished_at: string | null
 }
 
-/** GET /tasks：按会话过滤（缺省全部）。 */
-export async function listTasks(sessionId?: string): Promise<BackgroundTaskDto[]> {
-  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
-  const data = await apiRequest<{ tasks?: BackgroundTaskDto[] }>('GET', `tasks${query}`)
+/** GET /tasks：全部接力任务（单时间线，无会话过滤）。 */
+export async function listTasks(): Promise<BackgroundTaskDto[]> {
+  const data = await apiRequest<{ tasks?: BackgroundTaskDto[] }>('GET', 'tasks')
   return Array.isArray(data?.tasks) ? data.tasks : []
 }
 
@@ -289,13 +277,12 @@ export function getTask(taskId: string): Promise<BackgroundTaskDto> {
 export function createTask(payload: {
   instruction: string
   title?: string
-  session_id?: string | null
   idempotency_key?: string
   scope?: string
   output_format?: string
   acceptance?: string[]
   user_original?: string
-}): Promise<{ task_id: string; session_id: string | null; state: string }> {
+}): Promise<{ task_id: string; state: string }> {
   return apiRequest('POST', 'tasks', payload)
 }
 

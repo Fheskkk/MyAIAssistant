@@ -4,10 +4,10 @@
 本模块只放「协议事实」：帧类型、必填字段、确认终态、关闭码与出站帧校验；
 不放发送逻辑（发送面在 `__init__.py` 与 `_capture.py`，常量一律从本模块引用）。
 
-两类通道：
-- 下行 `/stream/{sid}`：服务端 → 客户端的数据帧（DOWNLINK_FRAME_TYPES）+
+两类通道（单时间线：一个服务端一条全局时间线、全部连接同桶广播）：
+- 下行 `/stream`：服务端 → 客户端的数据帧（DOWNLINK_FRAME_TYPES）+
   壳控制帧 capture_request（SHELL_CONTROL_FRAME_TYPES）；
-- 上行 `/stream/{sid}/audio`：客户端 → 服务端的二进制 PCM 帧与文本控制帧。
+- 上行 `/stream/audio`：客户端 → 服务端的二进制 PCM 帧与文本控制帧（全局单路）。
 
 硬约束：
 - 帧类型只增不改。删除某个类型必须先让两端停止发送/解析并同步契约版本说明；
@@ -151,7 +151,7 @@ UPLINK_AUDIO_END_REASONS = ("manual", "auto")
 
 WS_CLOSE_NORMAL = 1000
 WS_CLOSE_UNSUPPORTED = 1003   # 帧形态/类型不在白名单、下行收到二进制帧
-WS_CLOSE_POLICY = 1008        # 同会话并发第二条上行采集
+WS_CLOSE_POLICY = 1008        # 全局并发第二条上行采集
 WS_CLOSE_TOO_BIG = 1009       # 上行二进制单帧超长
 WS_CLOSE_UNAVAILABLE = 1013   # ASR/资产存储未装配
 WS_CLOSE_UNAUTHORIZED = 4401  # 令牌缺失/错误（deny-before-accept）

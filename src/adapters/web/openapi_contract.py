@@ -49,8 +49,8 @@ API_DESCRIPTION = """\
 `WWW-Authenticate: Bearer`。
 
 ## 分组
-接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除/
-转长期都在 `/knowledge/files*`）。旧 `/files*` 已不在 OpenAPI 中，请求会得到
+接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除
+都在 `/knowledge/files*`）。旧 `/files*` 已不在 OpenAPI 中，请求会得到
 410 `endpoint_gone`。状态码约定：语法/类型错误 422，语义/业务规则错误 400，
 业务冲突 409，组件未装配 503。
 """
@@ -59,7 +59,7 @@ BEARER_SCHEME = "bearerAuth"
 
 # 域标签（名称, 说明）。顺序即静态说明书中的分组顺序。
 TAG_DEFINITIONS: tuple[tuple[str, str], ...] = (
-    ("对话", "发消息、停止、后台任务与会话分配"),
+    ("对话", "发消息、停止与后台任务"),
     ("历史", "全局时间线与消息查找"),
     ("知识库", "知识库实体、资料、图库与索引"),
     ("记忆与检索", "原文索引、召回状态、向量空间与敏感内容治理"),
@@ -80,9 +80,7 @@ TAG_DEFINITIONS: tuple[tuple[str, str], ...] = (
 _TAG_PREFIXES: tuple[tuple[str, str], ...] = (
     ("/knowledge", "知识库"),
     ("/history", "历史"),
-    ("/sessions", "历史"),
     ("/chat", "对话"),
-    ("/session", "对话"),
     ("/tasks", "对话"),
     ("/diary", "日记"),
     ("/accounting", "账本"),

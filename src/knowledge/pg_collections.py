@@ -1,13 +1,15 @@
 """knowledge/pg_collections.py —— KnowledgeBase/IngestIndexer 的 PostgreSQL 集合面。
 
-KnowledgeBase 与 IngestIndexer 经注入的集合面访问三个逻辑 collection
-（permanent / session / file）；本适配器（鸭子面）把 collection 语义映射到
+KnowledgeBase 与 IngestIndexer 经注入的集合面访问两个逻辑 collection
+（permanent / file）；本适配器（鸭子面）把 collection 语义映射到
 共享的 PostgreSQL 知识表：
 
 - ``knowledge_permanent`` → ``knowledge_documents.scope='permanent'``；
-- ``knowledge_session_{sid}`` → ``scope='session' AND session_id=sid``；
 - ``knowledge_file_{kb_id}`` → ``doc_id=kb_id AND mode='file_search'``
   （大文件专属检索域；同一份 chunk 只存一次，不复制双域数据）。
+
+会话临时资料作用域（``knowledge_session_{sid}``）已随单时间线下线，历史
+``scope='session'`` 行由迁移 020 归为普通 permanent 资料。
 
 文档 / 版本 / chunk 使用 ``knowledge_documents`` /
 ``knowledge_document_versions`` / ``knowledge_chunks``，检索与向量索引
@@ -15,8 +17,8 @@ KnowledgeBase 与 IngestIndexer 经注入的集合面访问三个逻辑 collecti
 
 集合面方法：add_documents / update_metadatas / delete_documents /
 collection_all / collection_names / describe / library_ids_for /
-scopes_for / query_collection / delete_collection。``where`` 条件只支持
-等值与 ``$and`` / ``$or``，其余 ``$`` 算子抛 ValueError。
+query_collection / delete_collection。``where`` 条件只支持等值与
+``$and`` / ``$or``，其余 ``$`` 算子抛 ValueError。
 
 本模块不是 HTTP 协议面，也不是检索策略；BM25 查询只服务 ``file_search``
 与 ``KnowledgeBase.search``，主检索链走 ``knowledge.retrieve_pg``。
@@ -35,14 +37,12 @@ from src.common.library import DEFAULT_LIBRARY_ID
 from src.knowledge.names import (
     PERMANENT_COLLECTION,
     _FILE_COLLECTION_PREFIX,
-    session_collection,
 )
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
 from src.retrieval.bm25 import BM25Index
 from src.storage.pg_event_store import apply_migrations
 
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_SESSION_PREFIX = "knowledge_session_"
 _MODE_FILE_SEARCH = "file_search"
 
 
@@ -150,8 +150,6 @@ class PgKnowledgeCollections:
         text = str(name or "")
         if text == PERMANENT_COLLECTION:
             return "permanent", None
-        if text.startswith(_SESSION_PREFIX):
-            return "session", text[len(_SESSION_PREFIX):]
         if text.startswith(_FILE_COLLECTION_PREFIX):
             return "file", text[len(_FILE_COLLECTION_PREFIX):]
         raise ValueError(f"未知知识 collection：{name!r}")
@@ -160,8 +158,6 @@ class PgKnowledgeCollections:
     def _predicate(kind: str, target: str | None) -> tuple[str, list]:
         if kind == "permanent":
             return "d.scope = 'permanent'", []
-        if kind == "session":
-            return "d.scope = 'session' AND d.session_id = %s", [target or ""]
         return "d.doc_id = %s AND d.mode = 'file_search'", [target or ""]
 
     # ------------------------------------------------------------- 写入
@@ -183,7 +179,7 @@ class PgKnowledgeCollections:
             seq = _seq_of(metadata, chunk_id, index)
             groups.setdefault(doc_id, []).append((chunk_id, text, metadata, seq))
 
-        force_scope = kind in ("permanent", "session")
+        force_scope = kind == "permanent"
         with self._connect() as conn:
             with conn.transaction():
                 for doc_id, items in groups.items():
@@ -209,8 +205,6 @@ class PgKnowledgeCollections:
             "ingested" if source == "ingest" else "indexed")
         if kind == "permanent":
             scope, session_id = "permanent", None
-        elif kind == "session":
-            scope, session_id = "session", str(target or "")
         else:
             scope, session_id = None, None
 
@@ -318,10 +312,7 @@ class PgKnowledgeCollections:
                 # library_id 键，必须保持“缺键”，不能被文档行的默认值误命中。
                 merged = dict(metadata or {})
                 merged.setdefault("filename", filename or "")
-                merged.setdefault(
-                    "scope",
-                    "permanent" if scope == "permanent" else f"session:{session_id or ''}",
-                )
+                merged.setdefault("scope", "permanent")
                 if _matches(merged, where):
                     matched.add(str(doc_id))
             if matched:
@@ -354,19 +345,14 @@ class PgKnowledgeCollections:
             ).fetchall()
         out = []
         for (doc_id, version, seq, text, metadata, chunk_id, filename,
-             _library_id, scope, session_id, mode) in rows:
+             _library_id, _scope, _session_id, mode) in rows:
             meta = dict(metadata or {})
             meta.setdefault("source", "knowledge")
-            meta.setdefault(
-                "scope",
-                "permanent" if scope == "permanent" else f"session:{session_id or ''}",
-            )
+            meta.setdefault("scope", "permanent")
             meta.setdefault("filename", filename or "")
             meta.setdefault("chunk_index", int(seq))
             # 不注入 doc.library_id：无库区域的摄取切片依赖“缺键”判定，
             # 补默认值会让库退役/换库对账误判为已归属。
-            if scope == "session" and session_id:
-                meta.setdefault("session_id", session_id)
             out.append({
                 "id": str(chunk_id or f"{doc_id}#{seq}"),
                 "document": str(text),
@@ -379,22 +365,20 @@ class PgKnowledgeCollections:
         return out
 
     def collection_names(self) -> list[str]:
-        """当前存在的逻辑 collection 名（会话/大文件域；file_search 枚举用）。"""
+        """当前存在的逻辑 collection 名（大文件域；file_search 枚举用）。"""
         names: set[str] = set()
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT DISTINCT scope, session_id, doc_id, mode
+                SELECT DISTINCT scope, doc_id, mode
                 FROM knowledge_documents
                 WHERE status = 'ready'
                 """
             ).fetchall()
         permanent = False
-        for scope, session_id, doc_id, mode in rows:
+        for scope, doc_id, mode in rows:
             if scope == "permanent":
                 permanent = True
-            elif scope == "session" and session_id:
-                names.add(session_collection(session_id))
             if mode == _MODE_FILE_SEARCH:
                 names.add(f"{_FILE_COLLECTION_PREFIX}{doc_id}")
         if permanent:
@@ -402,7 +386,7 @@ class PgKnowledgeCollections:
         return sorted(names)
 
     def describe(self, kb_id: str) -> dict | None:
-        """资料元信息（进程重启后仍可经 PG 恢复 /files/{kb_id} 身份）。"""
+        """资料元信息（进程重启后仍可经 PG 恢复 /knowledge/files/{doc_id} 身份）。"""
         key = str(kb_id or "")
         if not key:
             return None
@@ -429,8 +413,7 @@ class PgKnowledgeCollections:
                 "WHERE doc_id = %s ORDER BY version DESC, seq LIMIT 1",
                 (key,),
             ).fetchone()
-        doc_id, filename, scope, session_id, mode, chunks, chars, library_id = row
-        scope_key = "permanent" if scope == "permanent" else f"session:{session_id or ''}"
+        doc_id, filename, _scope, _session_id, mode, chunks, chars, library_id = row
         file_mode = mode == _MODE_FILE_SEARCH
         return {
             "kb_id": str(doc_id),
@@ -438,18 +421,15 @@ class PgKnowledgeCollections:
             "library_id": str(library_id or DEFAULT_LIBRARY_ID),
             "title": str((title_row[0] if title_row else "") or filename or doc_id),
             "filename": str(filename or ""),
-            "scope": scope_key,
+            "scope": "permanent",
             "mode": "indexed+file_search" if file_mode else "indexed",
             "chars": int(chars or 0),
             "chunks": int(chunks or 0),
             "collection": (
                 f"{_FILE_COLLECTION_PREFIX}{doc_id}" if file_mode
-                else ("knowledge_permanent" if scope == "permanent"
-                      else session_collection(str(session_id or "")))
+                else PERMANENT_COLLECTION
             ),
-            "scope_collection": (
-                "knowledge_permanent" if scope == "permanent"
-                else session_collection(str(session_id or ""))),
+            "scope_collection": PERMANENT_COLLECTION,
         }
 
     def library_ids_for(self, doc_ids) -> dict[str, str]:
@@ -470,24 +450,6 @@ class PgKnowledgeCollections:
                 (keys,),
             ).fetchall()
         return {str(doc_id): str(library_id or DEFAULT_LIBRARY_ID) for doc_id, library_id in rows}
-
-    def scopes_for(self, doc_ids) -> dict[str, str]:
-        """``{doc_id: scope}``（``permanent`` / ``session``；``library_ids_for`` 的同级读面）。
-
-        file_search 的授权过滤据此区分会话附件与长期资料：会话大文件的文档行同样
-        落在 default 库（library_id='default'），但它是用户自己刚上传的附件，不是
-        库内容，不受库授权开关约束。未知 doc_id 不出现在返回值里（调用方按"缺行"
-        处理，等同不可检索）。
-        """
-        keys = [str(item) for item in (doc_ids or ()) if str(item or "").strip()]
-        if not keys:
-            return {}
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT doc_id, scope FROM knowledge_documents WHERE doc_id = ANY(%s)",
-                (keys,),
-            ).fetchall()
-        return {str(doc_id): str(scope or "") for doc_id, scope in rows}
 
     def query_collection(self, name: str, query_text: str, k: int = 5,
                          where: dict | None = None) -> list[dict]:
@@ -519,7 +481,7 @@ class PgKnowledgeCollections:
     # ------------------------------------------------------------- 集合手术
 
     def delete_collection(self, name: str) -> None:
-        """删除会话域（含大文件域）或摘除大文件专属检索域。幂等。"""
+        """摘除大文件专属检索域（幂等）；permanent 不支持整体删除。"""
         kind, target = self._kind(name)
         if kind == "permanent":
             raise ValueError("knowledge_permanent 不支持整体删除")
@@ -527,10 +489,3 @@ class PgKnowledgeCollections:
             if kind == "file":
                 self._writes.clear_file_mode(conn, target or "")
                 return
-            rows = conn.execute(
-                "SELECT doc_id FROM knowledge_documents "
-                "WHERE scope = 'session' AND session_id = %s",
-                (target or "",),
-            ).fetchall()
-            with conn.transaction():
-                self._delete_docs(conn, [str(row[0]) for row in rows])

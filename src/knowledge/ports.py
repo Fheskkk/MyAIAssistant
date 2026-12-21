@@ -3,9 +3,9 @@
 两缝（提取器注册表/清洗策略不在此列）：
 - 切块策略 `Chunker`：`chunk(doc) -> list[str]`；默认 `DefaultChunker` 按
   装箱/硬切口径切块（target/hard_max 来自生效配置）。
-- 检索器 `Searcher`：`search(query, k, session_id) -> list[Chunk]`；默认
-  `CollectionSearchPort` 合并 permanent 与会话 collection 的命中，按相似度
-  降序并截断到 k（只读，不凭空建 collection）。
+- 检索器 `Searcher`：`search(query, k) -> list[Chunk]`；默认
+  `CollectionSearchPort` 查 permanent collection 的命中，按相似度降序并
+  截断到 k（只读，不凭空建 collection）。
 知识 chunk 的向量由检索层补嵌（`PgKnowledgeCollections` 的
 reindex 钩子 → `PgKnowledgeRetriever.reindex`），本域零嵌入调用。
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from src.knowledge.chunking import chunk_doc
 from src.knowledge.config import KnowledgeConfig
-from src.knowledge.names import PERMANENT_COLLECTION, session_collection
+from src.knowledge.names import PERMANENT_COLLECTION
 from src.common.chunk import Chunk
 from src.storage import file_parser as _file_parser
 
@@ -34,14 +34,13 @@ class DefaultChunker:
 
 
 class CollectionSearchPort:
-    """检索器默认实现：经知识集合面查询 permanent 与会话 collection。"""
+    """检索器默认实现：经知识集合面查询 permanent collection。"""
 
     def __init__(self, collections) -> None:
         self._collections = collections
 
-    def search(self, query: str, k: int, session_id: str | None = None,
+    def search(self, query: str, k: int,
                filters: dict | None = None) -> list[Chunk]:
-        which = str(session_id or "").strip() or None
         q = str(query or "")
         kk = max(1, int(k))
         # 按 metadata 过滤（如 library_id）只作用于检索查询面；
@@ -50,10 +49,6 @@ class CollectionSearchPort:
         hits = self._collections.query_collection(
             PERMANENT_COLLECTION, q, kk, where=where
         )
-        if which:
-            hits += self._collections.query_collection(
-                session_collection(which), q, kk, where=where
-            )
         hits.sort(key=lambda h: float(h.get("similarity") or 0.0), reverse=True)
         return [
             Chunk(content=hit["document"], metadata=dict(hit.get("metadata") or {}))

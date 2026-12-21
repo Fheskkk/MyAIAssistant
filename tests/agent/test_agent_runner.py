@@ -1194,7 +1194,7 @@ def test_kernel_cancel_with_blank_output_persists_cancelled_with_no_reply(data_r
 
         task = asyncio.create_task(consume())
         await asyncio.wait_for(llm.started.wait(), timeout=2)
-        result = kernel.cancel("ses_stop_blank")
+        result = kernel.cancel(user.event_id)
         assert result is not None and result["status"] == "accepted"
         await asyncio.wait_for(task, timeout=2)
         return chunks, result, seen
@@ -1243,7 +1243,7 @@ def test_kernel_cancel_with_nonblank_text_persists_incomplete_reply_and_folds_se
 
         task = asyncio.create_task(consume())
         await asyncio.wait_for(llm.started.wait(), timeout=2)
-        result = kernel.cancel("ses_stop_k")
+        result = kernel.cancel(user.event_id)
         assert result is not None and result["status"] == "accepted"
         await asyncio.wait_for(task, timeout=2)
         return kernel, user, chunks, result, seen
@@ -1270,7 +1270,7 @@ def test_kernel_cancel_with_nonblank_text_persists_incomplete_reply_and_folds_se
     assert "execution_failed" not in reply.payload
     assert turn_executions[-1].payload["evidence_event_ids"] == [reply.event_id]
     # 折叠态：本轮 assistant 已折入会话历史，回执锚点指向它
-    session = kernel._folded.get("ses_stop_k")
+    session = kernel._folded
     assert session is not None
     assert any(m.event_id == reply.event_id for m in session.messages)
     assert kernel._round_anchors.get("ses_stop_k") == reply.event_id
@@ -1321,7 +1321,7 @@ def test_kernel_interrupted_turn_with_partial_text_persists_incomplete_reply_but
     assert reply.payload["content"] == "我去翻记录。找到了"
     assert reply.payload["incomplete"] is True
     assert turn_executions[-1].payload["evidence_event_ids"] == [reply.event_id]
-    session = kernel._folded.get("ses_interrupt_k")
+    session = kernel._folded
     assert session is not None and any(m.event_id == reply.event_id for m in session.messages)
     assert kernel._round_anchors.get("ses_interrupt_k") == reply.event_id
 
@@ -1725,3 +1725,133 @@ def test_restart_completed_turn_not_replayed(data_root):
         if event.type == "message" and event.payload.get("role") == "assistant"
     ]
     assert len(replies) == 1
+
+
+# ---------------------------------------------------------------- 单时间线（统一上下文）
+
+class _SerialLLM:
+    """两轮串行测试：记录同时进行中的生成数，并保留每轮组装拿到的上下文。"""
+
+    model = "fake-chat"
+
+    def __init__(self) -> None:
+        self.active = 0
+        self.max_active = 0
+        self.contexts: list[list] = []
+        self.first_started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def chat(self, ctx):
+        index = len(self.contexts)
+        self.contexts.append(list(getattr(ctx, "history", []) or []))
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            if index == 0:
+                self.first_started.set()
+                await self.release.wait()
+            yield SimpleNamespace(delta=f"回答{index + 1}", call=None)
+        finally:
+            self.active -= 1
+
+
+def test_rounds_from_different_source_markers_serialize_and_share_one_context(data_root):
+    """一个服务端一条时间线：不同来源标记的轮共用一把轮锁（先到先跑、后到排队）
+    和同一段折叠上下文（第二轮看得到第一轮的回答与用户消息）。"""
+    from src.projections.folded import FoldedSession
+
+    async def scenario():
+        writer = MemoryEventStore(data_root)
+        llm = _SerialLLM()
+        kernel = _kernel(writer, llm, CountingBuilder())
+        first = new_event("message", "ses_historical", role="user",
+                          content="第一问", channel="web")
+        second = new_event("message", "timeline", role="user",
+                           content="第二问", channel="web")
+        await writer.append(first)
+        await writer.append(second)
+
+        t1 = asyncio.create_task(kernel._run_turn(first))
+        await asyncio.wait_for(llm.first_started.wait(), timeout=2)
+        t2 = asyncio.create_task(kernel._run_turn(second))
+        await asyncio.sleep(0.02)
+        # 第一轮仍在生成：第二轮必须排队（同一把全局轮锁）
+        assert len(llm.contexts) == 1
+        assert llm.max_active == 1
+        llm.release.set()
+        await asyncio.wait_for(asyncio.gather(t1, t2), timeout=2)
+        return kernel, llm
+
+    kernel, llm = asyncio.run(scenario())
+
+    assert llm.max_active == 1
+    assert len(llm.contexts) == 2
+    # 第二轮的历史视图包含第一轮的用户消息与回复（跨来源共享同一段上下文）
+    second_history = "\n".join(str(getattr(m, "content", "")) for m in llm.contexts[1])
+    assert "第一问" in second_history and "回答1" in second_history
+    assert [m.content for m in kernel._folded.messages] == [
+        "第一问", "回答1", "第二问", "回答2",
+    ]
+
+
+def test_recover_folds_null_proactive_and_old_sessions_into_one_state(data_root):
+    """崩溃恢复把历史 ses_*、主动消息（session_id=None）与 timeline 事件折入同一个
+    折叠态；主动消息不关闭未决的用户轮。"""
+    async def scenario():
+        writer = MemoryEventStore(data_root)
+        events = [
+            new_event("message", "ses_old", role="user", content="旧会话提问", channel="web"),
+            new_event("message", "ses_old", role="assistant", content="旧会话回答",
+                      model="m", channel="web"),
+            new_event("message", None, role="assistant", content="主动提醒",
+                      model="m", channel="terminal", proactive=True),
+            new_event("message", "timeline", role="user", content="当前悬空提问", channel="web"),
+        ]
+        for event in events:
+            await writer.append(event)
+        queue = asyncio.Queue()
+        kernel = _kernel(writer, ScriptLLM([[_delta("不该被调用")]]), queue=queue)
+        await kernel.recover()
+        return kernel, queue, events
+
+    kernel, queue, events = asyncio.run(scenario())
+
+    assert [m.content for m in kernel._folded.messages] == [
+        "旧会话提问", "旧会话回答", "主动提醒", "当前悬空提问",
+    ]
+    assert kernel._proactive_publisher.fold is kernel._folded
+    # 主动消息（assistant, None）不得关闭未决的用户轮：悬空提问仍重入队
+    assert events[3].event_id in kernel._open_round_events
+    assert queue.qsize() == 1
+
+
+def test_proactive_publish_folds_into_shared_timeline_and_compressor_uses_timeline_marker(data_root):
+    """主动消息并入唯一折叠态；上下文压缩落账用服务端时间线来源标记。"""
+    class RecordingCompressor:
+        def __init__(self) -> None:
+            self.sids: list[str] = []
+
+        def due(self, _session) -> bool:
+            return True
+
+        async def compress(self, sid, _session, _append) -> bool:
+            self.sids.append(sid)
+            return False
+
+    async def scenario():
+        writer = MemoryEventStore(data_root)
+        compressor = RecordingCompressor()
+        kernel = _kernel(writer, ScriptLLM([[_delta("好的")]]), compressor=compressor)
+        published = await kernel.deliver_proactive(
+            "记得喝水", model="fake-chat", decision_ref="evt_decision")
+        user = new_event("message", "timeline", role="user", content="谢谢", channel="web")
+        await writer.append(user)
+        async for _chunk in kernel.handle_message(user):
+            pass
+        return kernel, published, compressor
+
+    kernel, published, compressor = asyncio.run(scenario())
+
+    assert published.session_id is None
+    assert [m.content for m in kernel._folded.messages] == ["记得喝水", "谢谢", "好的"]
+    assert compressor.sids == ["timeline"]

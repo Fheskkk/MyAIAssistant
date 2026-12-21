@@ -30,8 +30,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
     postInteractiveAction: mocks.postInteractiveAction,
     getGlobalHistory: mocks.getGlobalHistory,
     getHistoryRaw: mocks.getHistoryRaw,
-    wsUrlFor: (base: string, _token: string, sessionId: string) =>
-      `${base.replace(/^http/, 'ws')}/stream/${sessionId}`,
+    wsUrlFor: (base: string) => `${base.replace(/^http/, 'ws')}/stream`,
   }
 })
 
@@ -157,7 +156,7 @@ describe('确认卡终态（WS / POST 双通道）', () => {
 
     await store.respondConfirm(true)
 
-    expect(mocks.postInteractiveAction).toHaveBeenCalledWith('s1', 'prop_9', true)
+    expect(mocks.postInteractiveAction).toHaveBeenCalledWith('prop_9', true)
   })
 
   it('POST 返回 executed：按回执落终态，不立即关卡片，重复点按不再发请求', async () => {

@@ -40,10 +40,11 @@ _SOUL_CURSOR_REL = Path("state") / "soul_cursor.json"
 SNAPSHOT_FILE = "session_snapshot.json"
 _SNAPSHOT_REL = Path("data") / "state" / SNAPSHOT_FILE
 
-# 快照 schema 版本（last_applied 显式携带 position_type；版本不符即作废回退全量重放）
-SNAPSHOT_VERSION = 3
+# 快照 schema 版本（v4：单时间线——唯一 folded 折叠态 + 列表形态 open_rounds；
+# 版本不符即作废回退全量重放，安全重建）
+SNAPSHOT_VERSION = 4
 _SNAPSHOT_CONTENT_KEYS = (
-    "last_applied", "folded_states", "open_rounds", "reminders", "proactive_refs",
+    "last_applied", "folded", "open_rounds", "reminders", "proactive_refs",
 )
 _FOLDED_ENTRY_KEYS = ("session_id", "summary", "messages", "tool_pairs")
 
@@ -170,9 +171,10 @@ def read_snapshot(root: Path) -> dict | None:
 def validate_snapshot(data: object) -> None:
     """快照 schema 校验（非法抛 ValueError，合法静默返回）。
 
-    七键口径（schema）：snapshot_version == SNAPSHOT_VERSION + 五内容键 + tail_ts；
-    last_applied 只接受 postgres_seq；folded_states 条目逐条 validate_folded_entry；
-    台账条目为 {seq: [ISO 日, PG seq], event|intention_ref}。
+    单时间线口径（schema v4）：snapshot_version == SNAPSHOT_VERSION + 五内容键 +
+    tail_ts；last_applied 只接受 postgres_seq；folded 为唯一折叠态条目
+    （validate_folded_entry）；open_rounds 为未决轮列表（{seq, event}）；reminders /
+    proactive_refs 为台账条目 {seq: [ISO 日, PG seq], event|intention_ref}。
     """
     if not isinstance(data, dict):
         raise ValueError(f"快照必须是 JSON 对象，实际: {type(data).__name__}")
@@ -187,14 +189,8 @@ def validate_snapshot(data: object) -> None:
     _validate_last_applied(data["last_applied"])
     if not isinstance(data["tail_ts"], str):
         raise ValueError(f"tail_ts 必须是字符串: {data['tail_ts']!r}")
-    folded = data["folded_states"]
-    if not isinstance(folded, dict):
-        raise ValueError(f"folded_states 必须是对象: {type(folded).__name__}")
-    for sid, entry in folded.items():
-        if not isinstance(sid, str):
-            raise ValueError(f"folded_states 键（session_id）必须是字符串: {sid!r}")
-        validate_folded_entry(entry)
-    _validate_round_ledger(data["open_rounds"])
+    validate_folded_entry(data["folded"])
+    _validate_seq_ledger(data["open_rounds"], with_event=True)
     _validate_seq_ledger(data["reminders"], with_event=True)
     _validate_seq_ledger(data["proactive_refs"], with_event=False)
 
@@ -267,17 +263,6 @@ def _validate_seq_ledger(ledger: object, *, with_event: bool) -> None:
             _validate_event_dict(entry.get("event"))
         elif not isinstance(entry.get("intention_ref"), str):
             raise ValueError(f"proactive 台账条目缺 intention_ref 字符串: {entry!r}")
-
-
-def _validate_round_ledger(open_rounds: object) -> None:
-    """open_rounds = {session_id: [{seq, event}, ...]}（值 = 该会话未决轮列表，
-    尾部为当前轮、前部为流中悬空轮——关键 的列表化口径）。"""
-    if not isinstance(open_rounds, dict):
-        raise ValueError(f"open_rounds 必须是对象: {type(open_rounds).__name__}")
-    for sid, rounds in open_rounds.items():
-        if not isinstance(sid, str):
-            raise ValueError(f"open_rounds 键（session_id）必须是字符串: {sid!r}")
-        _validate_seq_ledger(rounds, with_event=True)
 
 
 def validate_folded_entry(data: object) -> None:

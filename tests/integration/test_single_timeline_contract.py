@@ -1,0 +1,131 @@
+"""单时间线横切契约：媒体上传、后台任务、旧会话接口退场与全局语音上行互斥。
+
+只用 tmp_path 合成数据；不依赖 PostgreSQL、网络或真实模型。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from src.adapters.web import WebAdapter, ws_contract
+from src.common.timeline import TIMELINE_SESSION_ID
+from src.kernel.background_tasks import BackgroundTaskService, InMemoryTaskStore
+from src.storage.assets import AssetStore
+from tests._memory_event_store import MemoryEventStore
+
+
+class FakeASR:
+    provider = "fake-asr"
+    model = "fake-asr-model"
+
+    def transcribe(self, _audio: bytes, *, format: str) -> str:
+        del format
+        return "你好"
+
+
+class FakeVision:
+    provider = "fake-vision"
+    model = "fake-vision-model"
+
+    def transcribe(self, _image: bytes, *, mime: str, prompt: str = "") -> str:
+        del mime, prompt
+        return "一张图片"
+
+
+def _adapter(tmp_path) -> tuple[WebAdapter, asyncio.Queue]:
+    root = tmp_path / "data"
+    root.mkdir(exist_ok=True)
+    queue: asyncio.Queue = asyncio.Queue()
+    adapter = WebAdapter(
+        MemoryEventStore(root),
+        queue,
+        assets_root=tmp_path,
+        asset_store=AssetStore(tmp_path / "assets"),
+        asr_client=FakeASR(),
+        vision_client=FakeVision(),
+    )
+    return adapter, queue
+
+
+def test_audio_and_image_uploads_write_timeline_source_marker_without_session_id(tmp_path):
+    adapter, queue = _adapter(tmp_path)
+    client = TestClient(adapter.app)
+
+    audio = client.post(
+        "/audio",
+        files={"file": ("voice.wav", b"RIFF....WAVE", "audio/wav")},
+    )
+    assert audio.status_code == 200, audio.text
+    audio_body = audio.json()
+    assert "session_id" not in audio_body
+    assert audio_body["content"] == "你好"
+    assert audio_body["transcribed"] is True
+    assert audio_body["asset_id"].startswith("ast_")
+
+    image = client.post(
+        "/images",
+        files={"file": ("photo.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16, "image/png")},
+    )
+    assert image.status_code == 200, image.text
+    image_body = image.json()
+    assert "session_id" not in image_body
+    assert image_body["asset_id"].startswith("ast_")
+    assert image_body["transcribed"] is True
+
+    events = [event for event in adapter._storage.iter_events() if event.type == "message"]
+    assert len(events) == 2
+    assert {event.session_id for event in events} == {TIMELINE_SESSION_ID}
+    assert events[0].payload["assets"] == [audio_body["asset_id"]]
+    assert events[1].payload["assets"] == [image_body["asset_id"]]
+    assert events[1].payload["asset_kind"] == "image"
+    assert queue.qsize() == 2
+
+
+def test_tasks_and_chat_contracts_no_longer_carry_session_identity(tmp_path):
+    adapter, queue = _adapter(tmp_path)
+    adapter.task_service = BackgroundTaskService(InMemoryTaskStore(), None)
+    client = TestClient(adapter.app)
+
+    chat = client.post("/chat", json={"text": "你好", "client_message_id": "cmid-1"})
+    assert chat.status_code == 202
+    chat_body = chat.json()
+    assert "session_id" not in chat_body
+    assert chat_body["turn_ref"].startswith("evt_")
+    assert queue.qsize() == 1
+
+    created = client.post("/tasks", json={"instruction": "整理资料", "title": "整理"})
+    assert created.status_code == 202
+    assert "session_id" not in created.json()
+    task_id = created.json()["task_id"]
+    listed = client.get("/tasks", params={"session_id": "ignored-legacy-filter"}).json()
+    assert [task["task_id"] for task in listed["tasks"]] == [task_id]
+    assert "session_id" not in listed["tasks"][0]
+
+
+def test_removed_session_routes_are_not_found(tmp_path):
+    adapter, _queue = _adapter(tmp_path)
+    client = TestClient(adapter.app)
+
+    assert client.post("/session").status_code == 404
+    assert client.get("/history/ses_old").status_code == 404
+    assert client.get("/sessions").status_code == 404
+    assert client.delete("/sessions/ses_old").status_code == 404
+    assert client.post("/knowledge/files/kb_1/promote").status_code == 404
+
+
+def test_audio_uplink_is_globally_exclusive_and_second_connection_closes_1008(tmp_path):
+    adapter, _queue = _adapter(tmp_path)
+    client = TestClient(adapter.app)
+
+    with client.websocket_connect("/stream/audio") as _first:
+        with client.websocket_connect("/stream/audio") as second:
+            with pytest.raises(WebSocketDisconnect) as exc:
+                second.receive_text()
+        assert exc.value.code == ws_contract.WS_CLOSE_POLICY == 1008
+    # 第一条连接断开后名额释放，可以重新建立上行
+    with client.websocket_connect("/stream/audio") as _third:
+        pass

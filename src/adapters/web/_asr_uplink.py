@@ -38,7 +38,7 @@ UPLINK_RATES = (16000, 48000)        # 采样率白名单（前端 16k 主路；
 UPLINK_MAX_AUDIO_S = 60.0            # 单次累积上限（与 /audio 413 时长口径同）→ 超限自动 end
 # 关闭码唯一定义在 ws_contract（契约文档 .agent/docs/notes/design/ws-protocol.md）
 CLOSE_UNSUPPORTED = ws_contract.WS_CLOSE_UNSUPPORTED   # 非法 magic / 采样率 / 帧形态
-CLOSE_POLICY = ws_contract.WS_CLOSE_POLICY             # 同 session 并发第二条上行
+CLOSE_POLICY = ws_contract.WS_CLOSE_POLICY             # 全局并发第二条上行
 CLOSE_TOO_BIG = ws_contract.WS_CLOSE_TOO_BIG           # 单帧时长超 max_frame_ms
 CLOSE_UNAVAILABLE = ws_contract.WS_CLOSE_UNAVAILABLE   # ASR/资产存储未装配（/audio 503 同义）
 

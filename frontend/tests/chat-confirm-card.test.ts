@@ -40,9 +40,7 @@ const streamHandlers = vi.hoisted(() => ({
 
 const FakeStreamConnection = vi.hoisted(() => {
   return class {
-    session: string
-    constructor(session: string, handlers: Record<string, (...args: unknown[]) => void>) {
-      this.session = session
+    constructor(handlers: Record<string, (...args: unknown[]) => void>) {
       streamHandlers.current = handlers
     }
     connect(): void {}

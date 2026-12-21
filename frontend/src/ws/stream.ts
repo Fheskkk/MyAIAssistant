@@ -1,5 +1,5 @@
 /**
- * ws/stream ——WS 流客户端。
+ * ws/stream ——WS 流客户端（单时间线：一条全局下行 /stream，全部连接同帧广播）。
  *
  * - 一律使用全局 WebSocket 构造器（浏览器标准形态；测试以全局替身拦截；
  *   禁第三方 WS 库——亦为 Tauri 兼容要求）。
@@ -575,7 +575,6 @@ export function closeAllStreams(): void {
 }
 
 export class StreamConnection {
-  private readonly sid: string
   private readonly handlers: StreamHandlers
   private ws: WebSocket | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -594,16 +593,11 @@ export class StreamConnection {
   /**孤儿二进制丢弃计数（诊断面） */
   orphanBinaryCount = 0
 
-  constructor(sid: string, handlers: StreamHandlers) {
-    this.sid = sid
+  constructor(handlers: StreamHandlers) {
     this.handlers = handlers
     this.scope = currentProfileScope()
     this.epoch = connectionEpoch.value
     liveStreams.add(this)
-  }
-
-  get session(): string {
-    return this.sid
   }
 
   private scopeIsCurrent(): boolean {
@@ -628,7 +622,7 @@ export class StreamConnection {
     // 编码——禁字符串拼接；token 含 +&= 类字符不破坏 URL）。token 空 → URL 逐字节不动。
     let url: string
     try {
-      url = toWsUrl(currentApiBase(), `stream/${encodeURIComponent(this.sid)}`)
+      url = toWsUrl(currentApiBase(), 'stream')
     } catch {
       // 未配置档案 = 声明式离线，不隐式回落同源。
       this.setStatus('closed')

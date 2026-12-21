@@ -34,11 +34,6 @@
               }
             ],
             "title": "File"
-          },
-          "session_id": {
-            "default": "",
-            "title": "Session Id",
-            "type": "string"
           }
         },
         "title": "Body_audio_ingest_audio_post",
@@ -107,11 +102,6 @@
               }
             ],
             "title": "File"
-          },
-          "session_id": {
-            "default": "",
-            "title": "Session Id",
-            "type": "string"
           }
         },
         "title": "Body_image_ingest_images_post",
@@ -240,6 +230,7 @@
               "conflict",
               "default_avatar_unavailable",
               "default_avatar_unconfigured",
+              "deprecated_parameter",
               "document_indexing",
               "document_not_found",
               "embedding_paused",
@@ -367,7 +358,7 @@
     }
   },
   "info": {
-    "description": "自部署个人 AI 助手的服务端 HTTP 接口契约。\n\n## 鉴权\n除 `GET /healthz`（仅回环可达）外，所有接口都需要 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。\n未配置令牌时，非回环请求返回 503 `token_not_configured`；令牌缺失或错误返回 401 `unauthorized`。\n\n## 错误信封\n所有错误（参数校验、鉴权失败、业务错误、未捕获异常）统一为同一 JSON 结构：\n\n```json\n{\"error\": \"<稳定错误码>\", \"detail\": \"<给用户看的中文提示>\"}\n```\n\n`error` 恒为稳定码（ASCII，`ErrorResponse.error` 的 enum 即全部取值），\n`detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、\n`current_revision`），客户端可从错误体直接读取。\n\n## 请求编号\n\n每个接口响应都带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）；\n错误体同时带同值的 `request_id`，服务端日志也用同一编号。客户端可传合法\n`X-Request-ID`（8–64 字符，仅字母、数字、`.`、`_`、`-`）便于跨系统关联；\n非法值由服务端替换为 `req_<32 位十六进制>`。401 响应带\n`WWW-Authenticate: Bearer`。\n\n## 分组\n接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除/\n转长期都在 `/knowledge/files*`）。旧 `/files*` 已不在 OpenAPI 中，请求会得到\n410 `endpoint_gone`。状态码约定：语法/类型错误 422，语义/业务规则错误 400，\n业务冲突 409，组件未装配 503。\n",
+    "description": "自部署个人 AI 助手的服务端 HTTP 接口契约。\n\n## 鉴权\n除 `GET /healthz`（仅回环可达）外，所有接口都需要 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。\n未配置令牌时，非回环请求返回 503 `token_not_configured`；令牌缺失或错误返回 401 `unauthorized`。\n\n## 错误信封\n所有错误（参数校验、鉴权失败、业务错误、未捕获异常）统一为同一 JSON 结构：\n\n```json\n{\"error\": \"<稳定错误码>\", \"detail\": \"<给用户看的中文提示>\"}\n```\n\n`error` 恒为稳定码（ASCII，`ErrorResponse.error` 的 enum 即全部取值），\n`detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、\n`current_revision`），客户端可从错误体直接读取。\n\n## 请求编号\n\n每个接口响应都带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）；\n错误体同时带同值的 `request_id`，服务端日志也用同一编号。客户端可传合法\n`X-Request-ID`（8–64 字符，仅字母、数字、`.`、`_`、`-`）便于跨系统关联；\n非法值由服务端替换为 `req_<32 位十六进制>`。401 响应带\n`WWW-Authenticate: Bearer`。\n\n## 分组\n接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除\n都在 `/knowledge/files*`）。旧 `/files*` 已不在 OpenAPI 中，请求会得到\n410 `endpoint_gone`。状态码约定：语法/类型错误 422，语义/业务规则错误 400，\n业务冲突 409，组件未装配 503。\n",
     "title": "MyAIAssistant 服务端 API",
     "version": "0.11.0"
   },
@@ -1663,7 +1654,7 @@
     },
     "/audio": {
       "post": {
-        "description": "POST /audio（接口契约）：multipart 上传音频原件 → 服务端\nASR 转写 → 落账普通 user message（携 assets=[ast_id]）→ 入队进对话\n主环。200 → {session_id, event_id, content, asset_id, transcribed}；\n400 缺 file / 格式白名单外 / multipart 损坏；413 超 10MB 或（wav）超\n60s；503 ASR 客户端未装配（roles.asr 缺席/配置坏——声明式缺席）。\n\n处理序（与 _ingest_chat 同构的摄取纪律）：①原件经 asset_store 落盘\n（保全先于一切，落盘失败 OSError 上抛——数据神圣，响应面归 ASGI 层）\n②转写（失败/超时/空结果 → content=\"(语音)\" 占位 + transcribed=false，\n转写失败 ≠ 摄取失败，详情只进 app 日志）③先落盘（含 spool 降级保全，\n降级应答带 degraded=true）后入队。音频字节与转写失败详情\n永不进事件流。拒绝分支（400/413/503）零落账零入队零 asset 残留。",
+        "description": "POST /audio（接口契约）：multipart 上传音频原件 → 服务端\nASR 转写 → 落账普通 user message（携 assets=[ast_id]，来源标记 timeline）→\n入队进对话主环。200 → {event_id, content, asset_id, transcribed}；\n400 缺 file / 格式白名单外 / multipart 损坏；413 超 10MB 或（wav）超\n60s；503 ASR 客户端未装配（roles.asr 缺席/配置坏——声明式缺席）。\n\n单时间线：不再接受/需要 session_id 表单字段，不再创建或声明会话。\n处理序（与 _ingest_chat 同构的摄取纪律）：①原件经 asset_store 落盘\n（保全先于一切，落盘失败 OSError 上抛——数据神圣，响应面归 ASGI 层）\n②转写（失败/超时/空结果 → content=\"(语音)\" 占位 + transcribed=false，\n转写失败 ≠ 摄取失败，详情只进 app 日志）③先落盘（含 spool 降级保全，\n降级应答带 degraded=true）后入队。音频字节与转写失败详情\n永不进事件流。拒绝分支（400/413/503）零落账零入队零 asset 残留。",
         "operationId": "audio_ingest_audio_post",
         "requestBody": {
           "content": {
@@ -1727,7 +1718,7 @@
     },
     "/chat": {
       "post": {
-        "description": "POST /chat {session_id?, text} → 先落盘 → 后入队 → 202（\"收到\"\n即返回，处理是异步的）。缺省 session 新生成（ses_ 前缀）。\n降级态：主日志写失败 → 事件已 spool 保全，响应体带\ndegraded=true（渠道可区分\"已入主日志\"与\"已降级保全\"），\n状态码仍 202——降级保全非失败；正常路径响应体无 degraded 键。\n\n同端点扩展（不新增 HTTP 端点族）：\n- {interactive_action: {...}} → 落 interactive_action T0 事件并\n  进入真实 ConfirmFlow（配对确认；普通文本「是/否」不确认）。\n  确认请求由服务端经 WS confirm_request 帧下发（id=proposal_id /\n  question / options，桌面端确认卡既有解析面），客户端回传\n  {\"payload\": {\"value\": {\"proposal_id\": \"prop_…\",\n  \"accepted\": true|false}}}；响应体带 consumed（是否命中已知\n  提案）。确认后执行、拒绝/超时零执行，重复确认幂等无效；\n- text 以 `/` 开头的已知指令（当前仅 `/ingest-status`）→ 落\n  command 事件（不落 message、不触发摄取/索引/提炼），结果经既有\n  WS 下发 command 帧；未知斜杠前缀按普通消息处理。",
+        "description": "POST /chat {text} → 先落盘 → 后入队 → 202（\"收到\"即返回，处理是\n异步的）。单时间线：事件来源标记恒为服务端常量，请求不再接受\nsession_id（携带 → 400 deprecated_parameter）。降级态：主日志写失败 →\n事件已 spool 保全，响应体带 degraded=true（渠道可区分\"已入主日志\"与\n\"已降级保全\"），状态码仍 202——降级保全非失败；正常路径响应体无\ndegraded 键。响应 = {status, turn_ref}（+ duplicate / degraded）。\n\n同端点扩展（不新增 HTTP 端点族）：\n- {interactive_action: {...}} → 落 interactive_action T0 事件并\n  进入真实 ConfirmFlow（配对确认；普通文本「是/否」不确认）。\n  确认请求由服务端经 WS confirm_request 帧下发（id=proposal_id /\n  question / options，桌面端确认卡既有解析面），客户端回传\n  {\"payload\": {\"value\": {\"proposal_id\": \"prop_…\",\n  \"accepted\": true|false}}}；响应体带 consumed（是否命中已知\n  提案）。确认后执行、拒绝/超时零执行，重复确认幂等无效；\n- text 以 `/` 开头的已知指令（当前仅 `/ingest-status`）→ 落\n  command 事件（不落 message、不触发摄取/索引/提炼），结果经既有\n  WS 下发 command 帧；未知斜杠前缀按普通消息处理。",
         "operationId": "chat_chat_post",
         "requestBody": {
           "content": {
@@ -1794,7 +1785,7 @@
     },
     "/chat/stop": {
       "post": {
-        "description": "POST /chat/stop {session_id, turn_ref?} → 接受停止（信号已置位）。\n\n返回 accepted 仅代表停止请求已被内核接受；真正终态经 WS\n{\"type\":\"run_state\",\"state\":\"cancelled\"} 在 turn_execution 落账后下发。",
+        "description": "POST /chat/stop {turn_ref} → 接受停止（信号已置位）。\n\nturn_ref 必填（来自 POST /chat 响应或 run_state 帧）；任一连接都可以\n停止当前在飞轮。返回 accepted 仅代表停止请求已被内核接受；真正终态经\nWS {\"type\":\"run_state\",\"state\":\"cancelled\"} 在 turn_execution 落账后下发。",
         "operationId": "chat_stop_chat_stop_post",
         "requestBody": {
           "content": {
@@ -5044,7 +5035,7 @@
     },
     "/history": {
       "get": {
-        "description": "GET /history：唯一历史主路径（只读分页）。\n\n口径：type==\"message\" 事件收集（web/terminal 全渠道；tool/系统\n事件不入窗），按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 =\n\"严格更旧\"——(ts < cursor_ts) or (ts == cursor_ts and event_id <\ncursor_id)（event_id 字典序 tiebreak，稳定且实现无关）；缺席游标 = 从\n最新起。信封 {\"messages\", \"has_more\", \"next_before\", \"oldest_ts\",\n\"oldest_id\"}；条目形态 = _message_view（零新字段）。读路径 CQRS：\niter_events 复用、零写入、零新事件类型；全量收集后内存排序（当前量级\n千条/日可接受，按事件日倒序短路 = 后续优化位）。\n\n统一契约（A3）：`before` = 上一页 next_before（不透明串 \"<ts>|<event_id>\"）；\n`session_id` = 可选会话作用域过滤（取代客户端对 GET /history/{sid} 的\n调用）。next_before 仅在 has_more=true 时给出。oldest_ts/oldest_id 与\nbefore_ts/before_id 为兼容窗口字段（旧客户端），新客户端不再读取/发送。\n\nUI2 追加（向旧客户端兼容，纯增量键）：\n- `total`：作用域内（会话过滤后、游标之前）的 message 总数——侧栏总消息数。\n- `anchor`：跳转锚点 event_id。给出时忽略 before/before_ts，返回以锚点为\n  最新端的 limit 条（锚点及其更旧），供「搜索 → 跳到对应消息」定位。\n  锚点不在作用域内 → 404（消息可能属于其他会话或已不存在）。\n- `has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此\n  显形；普通首页恒 false）。\n\n错误与边界：空日志 → 冻结空信封；before/before_ts 非法 → 400（显式拒绝\n不猜）；limit 非数字 → 400、超限钳制 200；session_id 空串 → 400。\nbefore_ts 缺席 = 无游标（before_id 单独出现被忽略）；before 与 before_ts\n同时出现以 before 为准。GET /history/{session_id} 保留为 deprecated\n兼容面（旧客户端），本路由先注册表意精确面优先。",
+        "description": "GET /history：唯一历史主路径（只读分页）。\n\n口径：type==\"message\" 事件收集（web/terminal 全渠道；tool/系统事件不入窗，\n历史 ses_*、来源标记 timeline 与 session_id NULL 的主动消息同属一条时间线），\n按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 = \"严格更旧\"——\n(ts < cursor_ts) or (ts == cursor_ts and event_id < cursor_id)（event_id\n字典序 tiebreak，稳定且实现无关）；缺席游标 = 从最新起。\n\n唯一游标参数 `before` = 上一页 next_before（不透明串 \"<ts>|<event_id>\"）；\n唯一游标字段 `next_before`（仅 has_more=true 时给出）。信封\n{\"messages\", \"has_more\", \"next_before\", \"total\", \"has_newer\"}；消息视图\n不含 session_id。`total` 是整条时间线的 message 总数（与分页无关）。\n\n`anchor`：跳转锚点 event_id。给出时返回以锚点为最新端的 limit 条（锚点\n及其更旧），供「搜索 → 跳到对应消息」定位；锚点不在时间线 → 404。\n`has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此\n显形；普通首页恒 false，before 翻页恒 true）。\n\n错误与边界：空时间线 → 冻结空信封；before 非法 → 400（显式拒绝不猜）；\nlimit 非 ASCII 数字 → 400、超限钳制 200；已下线的旧参数\n`session_id`/`before_ts`/`before_id` 只要传入 → 400 deprecated_parameter。",
         "operationId": "global_history_history_get",
         "parameters": [
           {
@@ -5061,6 +5052,54 @@
                 }
               ],
               "title": "Limit"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "anchor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Anchor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
             }
           },
           {
@@ -5093,54 +5132,6 @@
                 }
               ],
               "title": "Before Id"
-            }
-          },
-          {
-            "in": "query",
-            "name": "before",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Before"
-            }
-          },
-          {
-            "in": "query",
-            "name": "session_id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session Id"
-            }
-          },
-          {
-            "in": "query",
-            "name": "anchor",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Anchor"
             }
           }
         ],
@@ -5197,7 +5188,7 @@
     },
     "/history/search": {
       "get": {
-        "description": "GET /history/search：全局历史关键词查找（只读，覆盖全部历史）。\n\n口径：对 `_global_timeline_messages()`（与 GET /history 同一读面、同一\n降序）逐条做大小写不敏感的内容子串匹配——复用内存时间线，零新表、零\n新索引、零写入（CQRS 读旁路）。`session_id` 给出时先按会话过滤再匹配。\n\n命中返回 `{\"items\": [...], \"total\": n}`，`items` 与时间线同序（新→旧）；\n每条 = `{event_id, ts, session_id, role, excerpt, before, after}`：\n- `event_id` 是跳转锚点（客户端用 `GET /history?anchor=<event_id>` 定位）；\n- `excerpt` = 命中处前 40 / 后 120 字符窗口（越界补省略号）；\n- `before` / `after` = 同一作用域内更旧 / 更新各至多 2 条 message_view\n  （均按时间升序，便于原样渲染为前后文）。\n`total` = 命中总数（未受 limit 影响），供「共 N 条」展示。\n\n错误与边界：`q` 缺席/空白 → 400；`q` 超 200 字符 → 400（显式拒绝不截断）；\n`limit` 非数字 → 400、缺省 20、超 50 钳制；`session_id` 空串 → 400；\n无命中 → 200 + 空 items（不是 404）。本路由须先于 /history/{session_id}\n字面注册（精确段优先）。",
+        "description": "GET /history/search：全局历史关键词查找（只读，覆盖全部历史）。\n\n口径：对 `_global_timeline_messages()`（与 GET /history 同一读面、同一\n降序）逐条做大小写不敏感的内容子串匹配——零新表、零新索引、零写入\n（CQRS 读旁路）。`session_id` 已下线（单时间线没有会话作用域），传入 →\n400 deprecated_parameter。\n\n命中返回 `{\"items\": [...], \"total\": n}`，`items` 与时间线同序（新→旧）；\n每条 = `{event_id, ts, role, excerpt, before, after}`：\n- `event_id` 是跳转锚点（客户端用 `GET /history?anchor=<event_id>` 定位）；\n- `excerpt` = 命中处前 40 / 后 120 字符窗口（越界补省略号）；\n- `before` / `after` = 时间线内更旧 / 更新各至多 2 条 message_view\n  （均按时间升序，便于原样渲染为前后文）。\n`total` = 命中总数（未受 limit 影响），供「共 N 条」展示。\n\n错误与边界：`q` 缺席/空白 → 400；`q` 超 200 字符 → 400（显式拒绝不截断）；\n`limit` 非数字 → 400、缺省 20、超 50 钳制；无命中 → 200 + 空 items\n（不是 404）。",
         "operationId": "history_search_history_search_get",
         "parameters": [
           {
@@ -5302,7 +5293,7 @@
     },
     "/history/voice": {
       "get": {
-        "description": "GET /history/voice：交付事实附带的资产引用映射（只读）。\n\n信封 {\"messages\": {<assistant message event_id>: [asset…]}}；\n条目 = {asset_id, format, group_id, seq}。数据源 = delivery 事件\noptional media_assets（只有成功投递的轮次才有）——刷新后回放用。\n无数据 = 空映射 200；非法条目跳过。既有 /history* 条目字段集零改动。\n路由必须先于 /history/{session_id} 字面注册（精确段优先）。",
+        "description": "GET /history/voice：交付事实附带的资产引用映射（只读）。\n\n信封 {\"messages\": {<assistant message event_id>: [asset…]}}；\n条目 = {asset_id, format, group_id, seq}。数据源 = delivery 事件\noptional media_assets（只有成功投递的轮次才有）——刷新后回放用。\n无数据 = 空映射 200；非法条目跳过。既有 /history* 条目字段集零改动。",
         "operationId": "history_voice_history_voice_get",
         "responses": {
           "200": {
@@ -5340,83 +5331,6 @@
           }
         ],
         "summary": "History Voice",
-        "tags": [
-          "历史"
-        ]
-      }
-    },
-    "/history/{session_id}": {
-      "get": {
-        "deprecated": true,
-        "description": "GET /history/{sid}：**deprecated 兼容面**（旧客户端）。\n\n新客户端统一走 GET /history?session_id={sid} 的同一游标契约；本端点\n只为已安装的旧版桌面/安卓保留，至少一个发布周期后评估移除。\n语义不变：PG 直查会话投影（按落账顺序的 message 视图列表）。",
-        "operationId": "history_history__session_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "session_id",
-            "required": true,
-            "schema": {
-              "title": "Session Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "History",
         "tags": [
           "历史"
         ]
@@ -5469,7 +5383,7 @@
     },
     "/images": {
       "post": {
-        "description": "POST /images（audio 骨架逐行对表）：multipart 上传\n图片原件 → vision 角色 VL 转写 → 落账 user message（assets=[ast_id] +\nasset_kind=\"image\"）→ 入队进对话主环。200 → {session_id, event_id,\ncontent, asset_id, transcribed}；400 缺 file / 扩展名白名单外 / multipart\n损坏；415 字节非已知图片形态（魔数嗅探）；413 超 10MB；503 vision 角色\n缺席 ∧ chat 绑定非视觉（双缺——图片完全无法被理解）或资产存储未装配。\n\n处理序（摄取纪律）：①原件经 asset_store 落盘（ext 取嗅探值）②转写\n（vision 缺席的半面直接占位；失败/超时/空 → 「（图片）」+ transcribed=\nfalse，详情只进 app 日志）③先落盘（含 spool 降级保全）后入队。\n拒绝分支（400/413/415/503）零落账零入队零 asset 残留。",
+        "description": "POST /images（audio 骨架逐行对表）：multipart 上传\n图片原件 → vision 角色 VL 转写 → 落账 user message（assets=[ast_id] +\nasset_kind=\"image\"，来源标记 timeline）→ 入队进对话主环。200 →\n{event_id, content, asset_id, transcribed}；400 缺 file / 扩展名白名单外 /\nmultipart 损坏；415 字节非已知图片形态（魔数嗅探）；413 超 10MB；503\nvision 角色缺席 ∧ chat 绑定非视觉（双缺——图片完全无法被理解）或资产\n存储未装配。单时间线：不再接受/需要 session_id，不再创建或声明会话。\n\n处理序（摄取纪律）：①原件经 asset_store 落盘（ext 取嗅探值）②转写\n（vision 缺席的半面直接占位；失败/超时/空 → 「（图片）」+ transcribed=\nfalse，详情只进 app 日志）③先落盘（含 spool 降级保全）后入队。\n拒绝分支（400/413/415/503）零落账零入队零 asset 残留。",
         "operationId": "image_ingest_images_post",
         "requestBody": {
           "content": {
@@ -6452,82 +6366,6 @@
           }
         ],
         "summary": "Knowledge File Detail",
-        "tags": [
-          "知识库"
-        ]
-      }
-    },
-    "/knowledge/files/{doc_id}/promote": {
-      "post": {
-        "description": "POST /knowledge/files/{doc_id}/promote：会话临时件转长期（只登记提案）。\n\n临时资料转长期不直接迁移——本路由只登记提案（kernel 确认流\nConfirmFlow.propose）并返回 proposal_id；确认（interactive_action 按钮\nvalue 携 proposal_id）到达后由确认流执行落账（KB scope 迁移 permanent）。\n确认前 KB 零迁移。高危动作的失败方向：确认流缺席 = 503（不默认放行）；\n仅会话临时件可转长期（永久件 400）；资料缺席 410。",
-        "operationId": "knowledge_file_promote_knowledge_files__doc_id__promote_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "doc_id",
-            "required": true,
-            "schema": {
-              "title": "Doc Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Knowledge File Promote",
         "tags": [
           "知识库"
         ]
@@ -10993,202 +10831,6 @@
         ]
       }
     },
-    "/session": {
-      "post": {
-        "description": "POST /session：只分配 session_id——零事件零入队；重复调用各自新 id。前端无会话首发：先拿 id → 建 WS → 再 POST\n/chat|/audio。分配的 id 记入有界「已分配未声明」集合，\n首条 /chat|/audio|/images 携该 id 时先落 session_started 再落 message\n（创建点）；分配未用 = 零事件。",
-        "operationId": "session_alloc_session_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Session Alloc",
-        "tags": [
-          "对话"
-        ]
-      }
-    },
-    "/sessions": {
-      "get": {
-        "deprecated": true,
-        "description": "GET /sessions：会话列表（PG 直查投影，按最近一条消息的时间升序）。\n\n**内部/运维接口（OpenAPI deprecated）**：产品是单窗口全局时间线，\n客户端不提供会话列表/切换——桌面端与安卓端都不调用本端点（客户端\n时间线只走 GET /history）。保留供运维排查、诊断脚本与内部工具使用；\n不承诺长期稳定，客户端不得依赖。",
-        "operationId": "sessions_sessions_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Sessions",
-        "tags": [
-          "历史"
-        ]
-      }
-    },
-    "/sessions/{session_id}": {
-      "delete": {
-        "deprecated": true,
-        "description": "DELETE /sessions/{sid}（结束动作面，内部接口；OpenAPI deprecated）：\n显式结束会话 → session_ended 事件落 T0 → 入队（kernel 消费 →\nkb_drop 临时知识失效）。reason 透传：请求携带值原样入\npayload.reason（body JSON 的 reason 键优先，query 形态兜底，均缺省\n用默认事由）；会话存在性不校验——空会话结束（ended 先于任何消息）\n是合法事件序列（错误与边界，kb_drop 幂等承接）；进程重启\n不产 ended（不视为结束）。先落盘后入队；\n降级分支同 _ingest_chat 口径（spool 保全 + degraded 标记）。\n\n客户端面：单窗口产品的客户端不提供「结束会话」按钮，两端均不调用；\n本端点保留为内部/运维面（清理临时知识、脚本化收尾），语义与失败\n方向不变。",
-        "operationId": "end_session_sessions__session_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "session_id",
-            "required": true,
-            "schema": {
-              "title": "Session Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "reason",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Reason",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "anyOf": [
-                  {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Payload"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "End Session",
-        "tags": [
-          "历史"
-        ]
-      }
-    },
     "/soul": {
       "get": {
         "description": "GET /soul（接口契约）：灵魂层只读快照——三文件 MD 原文\n（soul/identity.md、values.md、relationship.md，查询期直读零缓存\n——两次 GET 之间手改文件第二次即反映）+ 状态卡\n（rewrite_count/last_rewrite_ts 由 iter_events 扫 soul_rewritten\n派生——/continue 读旁路同款；零条 → 0/null，soul_cursor 不进本\n端点——派生不了的不伪造）。\n\n缺席形态（冻结）：文件缺席/读取 IO 错 → 该 files 条目整体缺席\n（不伪造空串/占位条目；IO 错留日志，单文件故障不拖垮端点）；全缺席 →\nfiles 空列表。wire path = 部署布局冻结字面（data/soul/...）。零写入面：\n本端点 GET 单方法，灵魂页纯只读。",
@@ -11485,24 +11127,6 @@
     "/tasks": {
       "get": {
         "operationId": "list_tasks_tasks_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "session_id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Session Id"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -11521,16 +11145,6 @@
               }
             },
             "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
           },
           "500": {
             "content": {
@@ -11554,7 +11168,7 @@
         ]
       },
       "post": {
-        "description": "POST /tasks → 接受后台任务（202，任务 id 立即可查询）。\n\n接受事实在 service.create 内先落 background_task 事件，提交成功\n后才返回 202；执行由 TaskSupervisor 异步接管，不阻塞本响应。",
+        "description": "POST /tasks → 接受后台任务（202，任务 id 立即可查询）。\n\n接受事实在 service.create 内先落 background_task 事件，提交成功\n后才返回 202；执行由 TaskSupervisor 异步接管，不阻塞本响应。\n单时间线：任务来源标记为服务端常量，不再接受客户端 session_id。",
         "operationId": "create_task_tasks_post",
         "requestBody": {
           "content": {
@@ -11818,7 +11432,7 @@
   },
   "tags": [
     {
-      "description": "发消息、停止、后台任务与会话分配",
+      "description": "发消息、停止与后台任务",
       "name": "对话"
     },
     {

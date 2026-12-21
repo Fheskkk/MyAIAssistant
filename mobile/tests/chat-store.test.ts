@@ -16,7 +16,6 @@ interface FakeStream {
 }
 
 const mocks = vi.hoisted(() => ({
-  createSession: vi.fn(),
   getGlobalHistory: vi.fn(),
   getHistoryRaw: vi.fn(),
   postChat: vi.fn(),
@@ -24,7 +23,6 @@ const mocks = vi.hoisted(() => ({
   settings: {
     serverBase: 'http://127.0.0.1:8800',
     apiToken: 'token',
-    lastSessionId: '',
   },
   updateSettings: vi.fn(),
   streams: [] as FakeStream[],
@@ -35,13 +33,11 @@ vi.mock('../src/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/api/client')>()
   return {
     ...actual,
-    createSession: mocks.createSession,
     getGlobalHistory: mocks.getGlobalHistory,
     getHistoryRaw: mocks.getHistoryRaw,
     postChat: mocks.postChat,
     stopChat: mocks.stopChat,
-    wsUrlFor: (base: string, _token: string, sessionId: string) =>
-      `${base.replace(/^http/, 'ws')}/stream/${sessionId}`,
+    wsUrlFor: (base: string) => `${base.replace(/^http/, 'ws')}/stream`,
   }
 })
 
@@ -91,10 +87,9 @@ vi.mock('../src/ws/stream', () => ({
   },
 }))
 
-function pendingEntry(clientMessageId = 'cmid-1', sessionId = 's1'): OutboxEntry {
+function pendingEntry(clientMessageId = 'cmid-1'): OutboxEntry {
   return {
     clientMessageId,
-    sessionId,
     text: '你好',
     createdAt: '2026-12-04T09:00:00',
     attempts: 0,
@@ -136,7 +131,6 @@ function persistedIncomplete(content: string, ts: string = nowIso()) {
 /** 发出一条消息并让草稿流出 text。先让发送自带的 +250ms 刷新跑完，
  *  这样之后观察到的快照请求才是收尾（停止）自己发起的那一个。 */
 async function startTurn(text: string): Promise<Store> {
-  mocks.settings.lastSessionId = 's1'
   const store = await loadStore()
   await store.reloadAll()
   store.chat.outbox = [pendingEntry()]
@@ -173,7 +167,7 @@ class WireSocket {
 async function openRealDownlink(handlers: StreamHandlers) {
   const { StreamConnection } = await vi.importActual<typeof import('../src/ws/stream')>('../src/ws/stream')
   const socket = new WireSocket()
-  const downlink = new StreamConnection('ws://127.0.0.1:8800/stream/s1', handlers, {
+  const downlink = new StreamConnection('ws://127.0.0.1:8800/stream', handlers, {
     wsFactory: () => socket as unknown as WebSocket,
   })
   downlink.connect()
@@ -187,7 +181,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   // 清掉上一条用例遗留的 mockImplementationOnce 队列（失败的用例不会消费完它），
   // 否则它会漏进下一条用例，表现成无关的超时
-  for (const fn of [mocks.createSession, mocks.getGlobalHistory, mocks.getHistoryRaw, mocks.postChat, mocks.stopChat]) {
+  for (const fn of [mocks.getGlobalHistory, mocks.getHistoryRaw, mocks.postChat, mocks.stopChat]) {
     fn.mockReset()
   }
   vi.useFakeTimers()
@@ -196,20 +190,14 @@ beforeEach(() => {
   Object.assign(mocks.settings, {
     serverBase: 'http://127.0.0.1:8800',
     apiToken: 'token',
-    lastSessionId: '',
   })
-  mocks.updateSettings.mockImplementation(async (patch: Partial<AppSettings>) => {
-    Object.assign(mocks.settings, patch)
-  })
-  mocks.createSession.mockResolvedValue('s1')
   mocks.getHistoryRaw.mockResolvedValue([])
   mocks.getGlobalHistory.mockResolvedValue({
     messages: [],
     has_more: false,
-    oldest_ts: null,
-    oldest_id: null,
+    next_before: null,
   })
-  mocks.postChat.mockResolvedValue({ session_id: 's1', status: 'accepted', turn_ref: 'turn-1' })
+  mocks.postChat.mockResolvedValue({ status: 'accepted', turn_ref: 'turn-1' })
   mocks.stopChat.mockResolvedValue({ status: 'accepted' })
 })
 
@@ -218,9 +206,8 @@ afterEach(() => {
 })
 
 describe('移动端对话状态机', () => {
-  it('响应丢失后先在历史中对账，已落账则不重复 POST', async () => {
+  it('响应丢失后先在全局历史中对账，已落账则不重复 POST', async () => {
     const { chat, flushOutbox } = await loadStore()
-    chat.currentSid = 's1'
     chat.outbox = [pendingEntry()]
     mocks.postChat.mockRejectedValueOnce(new ApiError('network', 0, '响应丢失'))
 
@@ -238,14 +225,13 @@ describe('移动端对话状态机', () => {
     ])
     await vi.advanceTimersByTimeAsync(2000)
 
-    expect(mocks.getHistoryRaw).toHaveBeenCalledWith('s1')
+    expect(mocks.getHistoryRaw).toHaveBeenCalledWith()
     expect(mocks.postChat).toHaveBeenCalledTimes(1)
     expect(chat.outbox).toEqual([])
   })
 
   it('对账失败仍用原幂等键重发，由服务端去重兜底', async () => {
     const { chat, flushOutbox } = await loadStore()
-    chat.currentSid = 's1'
     chat.outbox = [pendingEntry()]
     mocks.postChat.mockRejectedValueOnce(new ApiError('network', 0, '响应丢失'))
 
@@ -259,8 +245,7 @@ describe('移动端对话状态机', () => {
     expect(chat.outbox[0]).toMatchObject({ state: 'sent', attempts: 1 })
   })
 
-  it('启动恢复最后会话并加载跨会话全局时间线（旧→新）', async () => {
-    mocks.settings.lastSessionId = 's1'
+  it('启动即加载全局时间线（旧→新）并连接唯一 /stream 下行（不依赖本地会话身份）', async () => {
     mocks.getGlobalHistory.mockResolvedValueOnce({
       messages: [
         {
@@ -277,19 +262,19 @@ describe('移动端对话状态机', () => {
         },
       ],
       has_more: true,
-      oldest_ts: '2026-12-04T09:00:01Z',
-      oldest_id: 'evt-1',
+      next_before: 'cursor-1',
     })
     const { chat, reloadAll, transcript } = await loadStore()
 
     await reloadAll()
 
     expect(mocks.getGlobalHistory).toHaveBeenCalledWith(50)
-    expect(chat.currentSid).toBe('s1')
+    expect(chat.timelineCursor).toBe('cursor-1')
     expect(chat.timeline.map((message) => message.eventId)).toEqual(['evt-1', 'evt-2'])
     expect(transcript.value.map((entry) => entry.content)).toEqual(['较早提问', '较新回答'])
     expect(chat.timelineHasMore).toBe(true)
     expect(mocks.streams).toHaveLength(1)
+    expect(mocks.streams[0].url).toBe('ws://127.0.0.1:8800/stream')
   })
 
   it('上滑加载更早消息时保留已有时间线并按游标翻页', async () => {
@@ -303,8 +288,7 @@ describe('移动端对话状态机', () => {
         },
       ],
       has_more: true,
-      oldest_ts: '2026-12-04T09:00:02Z',
-      oldest_id: 'evt-2',
+      next_before: 'cursor-1',
     })
     const { chat, reloadAll, loadOlderTimeline } = await loadStore()
     await reloadAll()
@@ -319,25 +303,19 @@ describe('移动端对话状态机', () => {
         },
       ],
       has_more: false,
-      oldest_ts: '2026-12-04T09:00:01Z',
-      oldest_id: 'evt-1',
+      next_before: null,
     })
 
     const added = await loadOlderTimeline()
 
     expect(added).toBe(true)
-    // 首屏没有 next_before（旧服务端形状）→ 回落 before_ts/before_id 翻页
-    expect(mocks.getGlobalHistory).toHaveBeenLastCalledWith(
-      50,
-      '2026-12-04T09:00:02Z',
-      'evt-2',
-    )
+    // 只用 next_before 不透明游标翻页（无旧游标回落）
+    expect(mocks.getGlobalHistory).toHaveBeenLastCalledWith(50, 'cursor-1')
     expect(chat.timeline.map((message) => message.eventId)).toEqual(['evt-1', 'evt-2'])
     expect(chat.timelineHasMore).toBe(false)
   })
 
   it('done 丢失后，出现本轮之后的 assistant 快照即复位运行态并清理草稿', async () => {
-    mocks.settings.lastSessionId = 's1'
     const { chat, flushOutbox, reloadAll, refreshHistory } = await loadStore()
     await reloadAll()
     chat.outbox = [pendingEntry()]
@@ -406,36 +384,37 @@ describe('移动端对话状态机', () => {
     expect(transcript.value.filter((entry) => entry.role === 'assistant')).toEqual([])
   })
 
-  it('未完成草稿待确认期间切换会话（reloadAll）：草稿不泄漏到新会话', async () => {
-    const { chat, reloadAll } = await startTurn('会话 1 的未完成草稿')
+  it('未完成草稿待确认期间切换服务器（reloadAll）：草稿不泄漏到新连接', async () => {
+    const { chat, reloadAll } = await startTurn('旧服务器的未完成草稿')
 
     mocks.streams[0].handlers.onRunState?.({ turnRef: 'turn-1', state: 'cancelled' })
     expect(chat.pendingIncomplete).toBe(true)
 
-    mocks.settings.lastSessionId = 's2'
+    mocks.settings.serverBase = 'http://other.test:8800'
     await reloadAll()
 
     expect(chat.pendingIncomplete).toBe(false)
     expect(chat.streamingText).toBe('')
-    expect(chat.currentSid).toBe('s2')
+    expect(chat.timeline).toEqual([])
+    expect(mocks.streams).toHaveLength(2)
+    expect(mocks.streams[1].url).toBe('ws://other.test:8800/stream')
   })
 
-  it('通话复用当前会话；仅无会话时创建并恢复既有下行连接', async () => {
-    const { chat, ensureVoiceCallSession } = await loadStore()
-    chat.currentSid = 's1'
-
-    await expect(ensureVoiceCallSession()).resolves.toBe('s1')
-    expect(mocks.createSession).not.toHaveBeenCalled()
-
-    chat.currentSid = ''
-    await expect(ensureVoiceCallSession()).resolves.toBe('s1')
-    expect(mocks.createSession).toHaveBeenCalledTimes(1)
-    expect(mocks.settings.lastSessionId).toBe('s1')
+  it('通话与主时间线共用 /stream 下行（无会话参数）；刷新通话落账面走全局历史', async () => {
+    const store = await loadStore()
+    await store.reloadAll()
     expect(mocks.streams).toHaveLength(1)
+    expect(mocks.streams[0].url).toBe('ws://127.0.0.1:8800/stream')
+
+    mocks.getHistoryRaw.mockClear()
+    mocks.getGlobalHistory.mockClear()
+    store.refreshVoiceCallConversation()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(mocks.getHistoryRaw).toHaveBeenCalledWith()
+    expect(mocks.getGlobalHistory).toHaveBeenCalledWith(50)
   })
 
   it('真实下行帧：chunk 帧让回复文字逐段变长，收尾帧之后由落账的回复换掉草稿', async () => {
-    mocks.settings.lastSessionId = 's1'
     const store = await loadStore()
     await store.reloadAll()
     store.chat.outbox = [pendingEntry()]
@@ -702,8 +681,6 @@ describe('移动端对话状态机：被停止/中断的未完成草稿如何收
     mocks.getGlobalHistory.mockResolvedValue({
       messages: [{ event_id: 'evt-assistant-1', ts: nowIso(), role: 'assistant', content: '完整回答' }, USER_MSG],
       has_more: false,
-      oldest_ts: null,
-      oldest_id: null,
     })
 
     mocks.streams[0].handlers.onRunState?.({ turnRef: 'turn-1', state: 'completed' })
@@ -783,8 +760,6 @@ describe('移动端对话状态机：被停止/中断的未完成草稿如何收
     mocks.getGlobalHistory.mockResolvedValue({
       messages: [{ event_id: 'evt-other', ts: nowIso(), role: 'assistant', content: '别的会话的回复' }, USER_MSG],
       has_more: false,
-      oldest_ts: null,
-      oldest_id: null,
     })
 
     await store.refreshTimeline()
@@ -794,26 +769,25 @@ describe('移动端对话状态机：被停止/中断的未完成草稿如何收
     expect(store.chat.streamingText).toBe('正在流出')
   })
 
-  it('收口刷新在途时切换会话：旧会话的答案不泄漏进新会话，也不补发旧会话的请求', async () => {
-    const store = await startTurn('s1 的半句')
+  it('收口刷新在途时切换服务器：旧服务器的答案不泄漏进新连接，也不补发旧请求', async () => {
+    const store = await startTurn('旧服务器 的半句')
     const inflight = deferred<unknown[]>()
-    mocks.getHistoryRaw.mockImplementation((sid: string) =>
-      sid === 's1' ? inflight.promise : Promise.resolve([]),
-    )
+    mocks.getHistoryRaw.mockImplementation(() => inflight.promise)
     mocks.streams[0].handlers.onRunState?.({ turnRef: 'turn-1', state: 'cancelled' })
-    await vi.advanceTimersByTimeAsync(300) // s1 的收口刷新已在途
+    await vi.advanceTimersByTimeAsync(300) // 旧服务器的收口刷新已在途
 
-    mocks.settings.lastSessionId = 's2'
+    mocks.settings.serverBase = 'http://other.test:8800'
+    mocks.getHistoryRaw.mockResolvedValue([])
     await store.reloadAll()
     mocks.getHistoryRaw.mockClear()
-    inflight.resolve([USER_MSG, persistedIncomplete('s1 的半句')])
+    inflight.resolve([USER_MSG, persistedIncomplete('旧服务器 的半句')])
     await vi.advanceTimersByTimeAsync(50)
 
-    expect(store.chat.currentSid).toBe('s2')
     expect(store.chat.serverMessages).toEqual([])
+    expect(store.chat.timeline).toEqual([])
     expect(store.chat.pendingIncomplete).toBe(false)
     expect(store.chat.streamingText).toBe('')
-    expect(mocks.getHistoryRaw).not.toHaveBeenCalledWith('s1')
+    expect(mocks.getHistoryRaw).not.toHaveBeenCalled()
   })
 
   it('落账的未完成回复不是确认快照的最后一条（他端紧接着追问）：草稿照样收口，不和落账的那条并排成两个气泡', async () => {
@@ -843,8 +817,6 @@ describe('移动端对话状态机：被停止/中断的未完成草稿如何收
     mocks.getGlobalHistory.mockResolvedValue({
       messages: [{ event_id: 'evt-foreign', ts: nowIso(), role: 'assistant', content: '别的会话的接力回复' }, USER_MSG],
       has_more: false,
-      oldest_ts: null,
-      oldest_id: null,
     })
 
     mocks.streams[0].handlers.onRunState?.({ turnRef: 'turn-1', state: 'cancelled' })
@@ -883,8 +855,6 @@ describe('移动端对话状态机：被停止/中断的未完成草稿如何收
     mocks.getGlobalHistory.mockResolvedValue({
       messages: [USER_MSG, olderStopped, OLD_ASSISTANT, OLD_USER], // 新→旧
       has_more: false,
-      oldest_ts: null,
-      oldest_id: null,
     })
 
     mocks.streams[0].handlers.onRunState?.({ turnRef: 'turn-1', state: 'cancelled' })
@@ -1044,8 +1014,6 @@ describe('移动端对话状态机：被停止/中断的未完成草稿如何收
     mocks.getGlobalHistory.mockResolvedValue({
       messages: [failureNotice(), persistedIncomplete('我去翻记录。'), USER_MSG], // 新→旧
       has_more: false,
-      oldest_ts: null,
-      oldest_id: null,
     })
 
     mocks.streams[0].handlers.onRunState?.({ turnRef: 'turn-1', state: 'failed' })

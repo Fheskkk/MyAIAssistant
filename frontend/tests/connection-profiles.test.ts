@@ -224,7 +224,7 @@ describe('档案 CRUD 与切换', () => {
     await flush()
     expect(inflightRequestCount()).toBe(1)
 
-    const stream = new StreamConnection('ses_1', { onDelta: () => undefined })
+    const stream = new StreamConnection({ onDelta: () => undefined })
     stream.connect()
     expect(activeStreamCount()).toBe(1)
     const socket = FakeWebSocket.instances[0]

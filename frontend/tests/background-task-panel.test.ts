@@ -11,11 +11,11 @@ import BackgroundTaskPanel from '../src/components/BackgroundTaskPanel.vue'
 
 const mockedRequest = vi.mocked(apiRequest)
 
-function mountPanel(sessionId = 'ses_bg') {
+function mountPanel() {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const app = createApp({
-    render: () => h(BackgroundTaskPanel, { sessionId }),
+    render: () => h(BackgroundTaskPanel),
   })
   app.mount(host)
   return { host, app }
@@ -28,7 +28,6 @@ async function flush(): Promise<void> {
 function task(id: string, state: string, extra: Record<string, unknown> = {}) {
   return {
     task_id: id,
-    session_id: 'ses_bg',
     title: `任务 ${id}`,
     state,
     progress: state === 'running' ? '正在处理' : '',
@@ -66,7 +65,7 @@ describe('BackgroundTaskPanel', () => {
 
     expect(mockedRequest).toHaveBeenCalledWith(
       'GET',
-      'tasks?session_id=ses_bg',
+      'tasks',
     )
     const text = host.textContent ?? ''
     for (const label of ['排队中', '执行中', '等待输入', '已完成', '失败', '已取消']) {

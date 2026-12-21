@@ -2,21 +2,19 @@
 /**
  * ChatView（与 /chat 别名）——对话视图。
  *
- * 双窗形态：
- * - 裸开（无 ?session）= 跨会话全局时间线单窗：挂载 GET /history 首页（新→旧），
- *   上滚触顶以 oldest_ts/oldest_id 游标取更旧一页 prepend + 滚动锚定：
+ * 单时间线：一个服务端只有一条全局时间线，界面只有一个对话窗口，没有会话列表、
+ * 没有新建对话、没有会话切换，客户端不生成、不保存、不提交 session_id。
+ * - 挂载即连接 WS /stream（全局唯一桶，广播全部帧），并拉 GET /history 首页（新→旧）；
+ * - 上滚触顶以 next_before 游标取更旧一页 prepend + 滚动锚定：
  *   prevTop + (scrollHeight - prevHeight)，视口不跳；锚定后仍处顶阈（短页/顶钳制）
  *   则继续取更旧页，直至离开顶阈或 has_more=false（顶端态复用 history-edge）；
- * - ?session={sid} = 单会话窗：开场回看整段会话历史；上滚时再次请求该会话
- *   历史并在本地按 event_id 去重补齐（后端该端点当前不分页）；
- * - 发送：无会话时先 POST /session 取 id → 切 WS 订阅 → 带 session_id 发 POST /chat →
- *   增量照常追加窗底（不重拉全局历史）；建会话失败 = 发送失败提示。
+ * - 发送直接 POST /chat（body {text} + client_message_id），增量追加窗底。
  *
  * 数据面（全部为现存端点）：
- * - POST /chat 发送（body {session_id, text}）；无会话时先 POST /session 取 id 并首连 WS；
- * - WS /stream/{sid}：chunk 增量渲染、confirm_request/confirm_result
+ * - POST /chat 发送；POST /chat/stop {turn_ref} 停止；
+ * - WS /stream：chunk 增量渲染、confirm_request/confirm_result
  *   确认卡（请求帧开卡，终态回执按 proposal_id 收口）、断线重连沿用既有机制；
- * - GET /history/{sid}：开场回看整段会话历史；上滚重取并在本地去重。
+ * - GET /history：最新页 / 向上翻页 / 锚点定位（消息视图不含 session_id）。
  *
  * UI：双向气泡 + 头像珠（青玉珠/墨玉盘）、渠道徽章、
  * tool-call 内联卡、统一确认卡、斜杠命令弹出（过滤 + 选中回填）、空态建议、
@@ -33,16 +31,15 @@
  *   视觉显隐、DOM 恒在、复制对勾反馈 1.2s）；键盘语义（Enter/Shift+Enter/IME）零漂移。
  *
  * 单窗口连续消息流（UI2）——数据面/端点/滚动面零改动：
- * - 全局窗与单会话窗共用同一套平铺消息流：没有日期分隔、没有会话分组、没有
- *   会话编号、没有「新建对话」入口；历史只在同一窗口往上翻，顶端只有一行轻提示；
- * - 会话归属（ChatEntry.sessionId）仍是数据字段（跨端对账/快照合并用），不再参与展示；
+ * - 全局时间线单窗：没有日期分隔、没有会话分组、没有会话编号、没有「新建对话」
+ *   入口；历史只在同一窗口往上翻，顶端只有一行轻提示；
  * - 搜索跳转：`/?anchor=<event_id>` → 以锚点为页最新端拉一页，定位滚动 + 短暂高亮，
  *   浮钮文案变「回到最新」（清掉锚点参数 → 重拉首页并回底）；
  * - 发送失败：原消息保留并标 sendFailed，操作行给「重试」（同一幂等键，不新插气泡）。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { apiRequest, createSession, currentApiBase, joinUrl } from '../api/client'
+import { apiRequest, currentApiBase, joinUrl } from '../api/client'
 import { normalizeMessageList, normalizeVoiceAssetMap } from '../api/normalize'
 import type { HistoryMessage, VoiceAssetRef } from '../api/normalize'
 // 跨端同步：他端发起/断线窗口的服务端历史增量合并（纯函数，单测覆盖）
@@ -126,10 +123,9 @@ import type {
 } from '../ws/stream'
 import {
   isNewUserMessage,
-  publishCurrentSessionId,
-  shouldReloadGlobalTimeline,
   subscribeOverlayConversationChanged,
 } from '../overlay/conversation-bridge'
+import type { OverlayConversationChange } from '../overlay/conversation-bridge'
 
 interface ToolCallEntry {
   id: string
@@ -176,9 +172,6 @@ interface ChatEntry {
   assets?: string[]
   /**资产种类（"image" → assets 逐条认证图片气泡；缺省 = 语音占位条） */
   assetKind?: string
-  /**历史条目的会话归属（全局窗分组消费面；活流条目（乐观 user/WS assistant）
-   * 与斜杠回显零归属 → 「未知会话」兜底组——，POST 落定后零回填标注） */
-  sessionId?: string
   /**本轮知识引用（citations 帧挂当前 assistant 条目；与正文分离） */
   citations?: CitationDto[]
   /**指令结果回显（command 帧） */
@@ -193,6 +186,9 @@ interface ChatEntry {
   /**停止/中断后等待服务端快照对账的占位气泡（不再流式、不显示光标，但仍是权威
    *  回复原地升级的目标）；值 = 标记时刻的快照序号，见 refreshSessionHistory。 */
   awaitingReconcile?: number
+  /**本地流式完成、尚无 event_id 的回复（正常完成）：只按位置配对（快照里的用户消息
+   *  之后的第一条回复）原地升级，不按时间戳顶替无关消息。 */
+  localReply?: boolean
   /**发送失败标记（用户条）：非空 = 该条没发出去，操作行给「重试」，
    *  值即失败原因（悬停可看完整信息）。重试沿用同一条消息与幂等键。 */
   sendFailed?: string
@@ -243,7 +239,6 @@ const {
 const composing = ref(false)
 const error = ref('')
 const historyError = ref('')
-const sessionId = ref('')
 const streamStatus = ref<StreamStatus>('closed')
 const transcriptEl = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLTextAreaElement | null>(null)
@@ -268,65 +263,45 @@ let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 const SEND_REFocus_DELAY_MS = 32
 let sendRefocusTimer: ReturnType<typeof setTimeout> | null = null
 
-// 统一历史游标（A3）：会话窗与全局窗都走 GET /history + next_before；
-// 单会话窗用 session_id 过滤，不再调用 GET /history/{sid}。
+// 统一历史游标：唯一 wire 参数 before / 唯一字段 next_before（(ts,event_id) 位置游标）
 const HISTORY_PAGE_SIZE = 50
-// 对账快照取该会话最近一页（上限 200）：只用于断线/他端消息补齐，不用于翻页
+// 对账快照取最新一页（上限 200）：断线/他端消息补齐，不用于向上翻页
 const SESSION_SNAPSHOT_LIMIT = 200
 const loadingMore = ref(false)
 const noMore = ref(false)
 
-/** 一页的游标：next 优先（新服务端）；ts/id 仅旧服务端兼容窗口（全局窗）。 */
+/** 一页的游标：next = 上页 next_before（不透明串，原样回传）。 */
 interface HistoryCursor {
   next: string
-  ts: string
-  id: string
 }
 
 function emptyCursor(): HistoryCursor {
-  return { next: '', ts: '', id: '' }
+  return { next: '' }
 }
 
-// 双窗互斥，切窗复位：会话窗游标与全局窗游标各存一份
-const sessionCursor = ref<HistoryCursor>(emptyCursor())
 const globalCursor = ref<HistoryCursor>(emptyCursor())
 
-/** GET /history 统一信封（next_before 为唯一游标；oldest_* 仅兼容旧服务端） */
+/** GET /history 信封（next_before 为唯一游标；null/缺席 = 没有更旧页） */
 interface GlobalHistoryPage {
   messages?: unknown
   has_more?: boolean
   next_before?: string | null
-  oldest_ts?: string | null
-  oldest_id?: string | null
-  /** 作用域内 message 总数（UI2 增量字段；旧服务端缺席 = 不更新侧栏计数） */
+  /** 时间线 message 总数（与分页无关） */
   total?: number
   /** 本页之上是否还有更新的消息（锚点跳转/翻页为 true；首页 false） */
   has_newer?: boolean
 }
 
 function pageCursor(page: GlobalHistoryPage): HistoryCursor {
-  return {
-    next: typeof page.next_before === 'string' ? page.next_before : '',
-    ts: typeof page.oldest_ts === 'string' ? page.oldest_ts : '',
-    id: typeof page.oldest_id === 'string' ? page.oldest_id : '',
-  }
+  return { next: typeof page.next_before === 'string' ? page.next_before : '' }
 }
 
-/** 统一历史路径：会话窗 = session_id 过滤；缺游标 = 第一页。
- *  新服务端发 before；旧服务端（无 next_before）全局窗退回 before_ts/before_id。 */
-function historyPath(limit: number, session: string, cursor?: HistoryCursor): string {
-  const scope = session ? `&session_id=${encodeURIComponent(session)}` : ''
+/** 历史路径：缺游标 = 最新一页；带游标 = 严格更旧一页（before 原样回传）。 */
+function historyPath(limit: number, cursor?: HistoryCursor): string {
   if (cursor?.next) {
-    return `history?limit=${limit}${scope}&before=${encodeURIComponent(cursor.next)}`
+    return `history?limit=${limit}&before=${encodeURIComponent(cursor.next)}`
   }
-  if (!session && cursor?.ts && cursor.id) {
-    return (
-      `history?limit=${limit}` +
-      `&before_ts=${encodeURIComponent(cursor.ts)}` +
-      `&before_id=${encodeURIComponent(cursor.id)}`
-    )
-  }
-  return `history?limit=${limit}${scope}`
+  return `history?limit=${limit}`
 }
 
 let connection: StreamConnection | null = null
@@ -365,12 +340,6 @@ function nextEntryId(): number {
   entrySeq += 1
   return entrySeq
 }
-
-const routeSession = computed(() => {
-  const value = route.query.session
-  const sid = Array.isArray(value) ? value[0] : value
-  return typeof sid === 'string' && sid ? sid : ''
-})
 
 /** 搜索跳转锚点（`/?anchor=<event_id>`）：存在时窗口以该页定位并高亮 */
 const routeAnchor = computed(() => {
@@ -412,8 +381,7 @@ const visibleEntries = computed(() =>
 
 // ── 单窗口连续消息流（UI2）──
 // 全局时间线窗与单会话窗渲染同一套平铺消息流：没有日期分隔、没有会话分组、
-// 没有会话编号——历史只在同一窗口往上翻。会话归属（sessionId）仍是数据面
-// 字段（跨端同步/对账用），但不再参与展示分组。
+// 没有会话编号——历史只在同一窗口往上翻（单时间线：没有会话归属字段）。
 
 /** 搜索跳转过的窗（浮钮文案切换为「回到最新」；回到最新页后复位） */
 const jumpedAway = ref(false)
@@ -436,7 +404,6 @@ const slashCommands = [
   { cmd: '/ingest-status', desc: '查看摄取状态与最近一轮报告', example: '/ingest-status' },
   { cmd: '/model', desc: '切换 Chat 模型（全局生效）', example: '/model p/unit-model' },
   { cmd: '/soul', desc: '查看灵魂层', example: '/soul' },
-  { cmd: '/session', desc: '查看当前 session 信息', example: '/session' },
 ]
 
 const filteredSlashCommands = computed(() =>
@@ -748,16 +715,21 @@ function handleCommand(event: CommandFrameEvent): void {
 function handleDone(): void {
   voiceStreamPending = false //：收尾帧即本轮结束，待上屏标志不跨轮残留
   const last = transcript.value[transcript.value.length - 1]
-  if (last && last.role === 'assistant') last.streaming = false
+  if (last && last.role === 'assistant') {
+    // 本地流式拼出的回复尚无 event_id：标成本地完成回复，快照到达时按位置配对
+    // （用户消息之后的第一条回复）原地升级，避免被当作新消息重复追加。
+    if (!last.eventId) last.localReply = true
+    last.streaming = false
+  }
   // accepted ≠ stopped：取消轮保持「已停止」态，不被 done 帧改写成 completed
   if (runPhase.value === 'running' || runPhase.value === 'stopping') finishRun('completed')
   // 助手回复落账后总分随之变化：重拉一次计数（轻量，失败静默）
   void refreshGlobalTotal()
 }
 
-/** run_state：内核在 turn_execution 落账后下发的真实终态（非收尾元数据帧） */
+/** run_state：内核在 turn_execution 落账后下发的真实终态（非收尾元数据帧）。
+ *  单时间线：不按 session_id 过滤——所有连接看到同一段流。 */
 function handleRunState(event: RunStateEvent): void {
-  if (event.sessionId && sessionId.value && event.sessionId !== sessionId.value) return
   if (event.turnRef && runControlTurnRef.value && event.turnRef !== runControlTurnRef.value) return
   finishRun(event.state, event.turnRef)
   if (event.state === 'completed' || event.state === 'failed' || event.state === 'cancelled') {
@@ -766,12 +738,16 @@ function handleRunState(event: RunStateEvent): void {
     sending.value = false
     const last = transcript.value[transcript.value.length - 1]
     if (last && last.role === 'assistant') {
-      // 被停止/中断的一轮可能已按「未完成回复」落账（incomplete:true）：占位气泡
-      // 不再流式（没有光标，也不会被下一轮误当作流式气泡续写），但标成「待对账」，
-      // 仍是 mergeServerHistory 原地升级的目标。待对账只由权威快照解除：快照里有
-      // 这一轮的回复就原地替换；停止之后才发出的成功快照里仍没有，才收口为普通气泡。
-      if ((event.state === 'cancelled' || event.state === 'failed') && last.streaming && !last.eventId) {
-        last.awaitingReconcile = historyFetchSeq
+      // 被停止/中断的一轮可能已按「未完成回复」落账（incomplete:true）；正常完成的一轮
+      // 也还只有本地流式文本、没有 event_id：占位气泡不再流式（没有光标），标成
+      // 「待对账」，是 mergeServerHistory 原地升级的目标。待对账只由权威快照解除：
+      // 快照里有这一轮回复就原地替换；停止之后才发出的成功快照里仍没有，才收口为普通气泡。
+      if (!last.eventId) {
+        if (event.state === 'cancelled' || event.state === 'failed') {
+          last.awaitingReconcile = historyFetchSeq
+        } else {
+          last.localReply = true
+        }
       }
       last.streaming = false
     }
@@ -780,10 +756,21 @@ function handleRunState(event: RunStateEvent): void {
   if (event.state === 'cancelled' || event.state === 'failed') void requestHistoryRefreshNow()
 }
 
-/** 停止按钮：只发请求；「已停止」由 run_state(cancelled) 确认后显示。 */
+/** 停止按钮：只发请求；「已停止」由 run_state(cancelled) 确认后显示。
+ *  单时间线下按 turn_ref 停止当前轮（任一连接可停）；本窗未记录 turn_ref 时
+ *  取最近一条已落账用户消息的 event_id（它就是该轮的 turn_ref）。 */
+function activeTurnRef(): string {
+  if (runControlTurnRef.value) return runControlTurnRef.value
+  for (let index = transcript.value.length - 1; index >= 0; index -= 1) {
+    const entry = transcript.value[index]
+    if (entry.role === 'user' && entry.eventId) return entry.eventId
+    if (entry.role === 'assistant' && entry.eventId) break
+  }
+  return ''
+}
+
 async function onStopRun(): Promise<void> {
-  if (!sessionId.value) return
-  await stopActiveRun(sessionId.value)
+  await stopActiveRun(activeTurnRef())
 }
 
 /** citations 帧 → 当前 assistant 条目的引用条（与正文分离）。
@@ -809,35 +796,15 @@ function handleStatus(status: StreamStatus): void {
   }
 }
 
-/**  无会话首发（文本/语音共用）：POST /session 拿 id → 赋值 + WS 订阅 → 返回 id，
- *  调用方随后带 session_id 发 /chat|/audio（WS 先于入队，后端首连缓冲兜底握手窗）。
- *  分配失败（网络/服务端错误）→ 抛错，由调用方按各自的发送失败路径提示用户。 */
-async function ensureSession(): Promise<string> {
-  if (sessionId.value) return sessionId.value
-  const sid = await createSession()
-  if (!sessionId.value) {
-    sessionId.value = sid
-    connectStream(sid)
-    publishCurrentSessionId(sid)
-  }
-  return sessionId.value
-}
-
-function connectStream(sid: string): void {
-  if (!sid) return
-  if (connection && connection.session === sid) return
-  if (connection) {
-    clearAudioQueue() // ：切会话停掉上一会话尚在排程的语音（首连不清）
-    voicePlaying.value = false
-    clearAsrPartial() // ：回显不跨会话
-    voiceStreamPending = false
-  }
-  connection?.dispose()
+/** 全局下行连接：单时间线只有一条 `/stream`（全部连接同桶广播）。
+ *  挂载即连接（先于首条 /chat 入队，后端首连缓冲兜底握手窗）；重复调用零动作，
+ *  断线重连由 StreamConnection 自带退避处理。 */
+function connectStream(): void {
+  if (connection) return
   attachQueueEnvelope() // 口型从队列输出节点取（只登记意愿，零播放零创建）
   // handlers 以 withCompanionHooks 包一层——状态联动（speaking/idle/error 驱动 +
   // clean close 复位 idle），六键原样透传，既有回调逻辑零改动
   connection = new StreamConnection(
-    sid,
     withCompanionHooks({
       onDelta: handleStreamDelta,
       onDone: handleDone,
@@ -863,16 +830,8 @@ function connectStream(sid: string): void {
 // ── 语音输入：麦克风 + 录音浮层 + 前端 WAV 编码点亮 POST /audio ──
 
 /** 录音面状态机（采集/计时/编码/上传全在 composable——ChatView 只承接锚点与浮层）。
- *  首条语音无会话与 POST /chat 首发同构：先 ensureSession 建会话 + WS，再 POST /audio
- *  （multipart 带 session_id）；建会话失败 = 浮层错误条「录音未送达」 */
+ *  单时间线：直接 POST /audio（multipart 仅 file），不提交会话身份。 */
 const voice = useVoiceInput({
-  getSessionId: () => sessionId.value,
-  ensureSession, // ：首条语音先建会话 + WS，再 POST /audio（带 session_id）
-  onSessionEstablished: (sid) => {
-    sessionId.value = sid
-    connectStream(sid)
-    publishCurrentSessionId(sid)
-  },
   // 转写消息现身 = POST /audio 200 响应体 server truth 本地追加——
   // content 逐字用响应体（含 transcribed=false 的 "(语音)" 占位直出，前端零臆造零改写），
   // 条目形态与文本流乐观追加同构（sendText 同款）；assistant 回复仍走 chunk 既有面。
@@ -913,8 +872,6 @@ const ASR_STREAM_ENABLED = true
 let voiceStreamPending = false
 
 const voiceSession = useVoiceSession({
-  sessionId,
-  ensureSession, // ：无会话先建会话 + 下行 WS，再开上行
   vad: 'client', // ：说完停顿自动提交 + 播放期开口打断（停止按钮保留兜底）
   onFinal: () => {
     voiceStreamPending = true
@@ -965,16 +922,10 @@ async function onMicClick(): Promise<void> {
 
 // ── 图片上传：图片钮 + 剪贴板粘贴 → POST /images ──
 
-/** 首图无会话与语音面同构（200 回填 session_id → 赋值 + WS 订阅）；200 响应体
- *  server truth 本地追加为 user 图片消息（assets=[asset_id] + assetKind=image——
+/** 单时间线：直接 POST /images（multipart 仅 file）；200 响应体 server truth
+ *  本地追加为 user 图片消息（assets=[asset_id] + assetKind=image——
  *  气泡图走 GET /assets/{ast_id}， 读面 image content-type 复用） */
 const imageUpload = useImageUpload({
-  getSessionId: () => sessionId.value,
-  onSessionEstablished: (sid) => {
-    sessionId.value = sid
-    connectStream(sid)
-    publishCurrentSessionId(sid)
-  },
   onAccepted: (content, assetId) => {
     restoreFollow()
     transcript.value.push({
@@ -1016,8 +967,6 @@ function toEntry(m: HistoryMessage): ChatEntry {
   }
   // 图片消息种类透传（缺省不注入 → 语音占位条）
   if (m.asset_kind && entry.assets) entry.assetKind = m.asset_kind
-  // 会话归属透传（归一层已透传 session_id；空串/缺席不注入 → 分组层归兜底组）
-  if (m.session_id) entry.sessionId = m.session_id
   // 语音资产映射关联键（wire event_id 既有字段；后端只读映射）
   if (m.event_id) entry.eventId = m.event_id
   // 幂等键透传（跨端同步合并键——本地乐观条升级时使用）
@@ -1071,30 +1020,6 @@ async function loadHistoryVoiceAssets(): Promise<void> {
   if (historyVoiceLoaded) applyHistoryVoiceAssets()
 }
 
-async function loadHistory(sid: string): Promise<void> {
-  if (!sid) return
-  historyError.value = ''
-  try {
-    const data = await apiRequest<GlobalHistoryPage>('GET', historyPath(HISTORY_PAGE_SIZE, sid))
-    if (sessionId.value !== sid) return // 会话已切换：迟到快照不回填
-    // API 降序 → 窗内升序呈现（顶部最旧、最新在底）
-    const messages = normalizeMessageList(data).slice().reverse()
-    if (messages.length && transcript.value.length === 0) {
-      transcript.value = messages.map(toEntry)
-      const cursor = pageCursor(data)
-      sessionCursor.value = cursor
-      // 旧服务端没有 next_before：首屏后停止翻页，避免重复页（服务端应先升级）
-      noMore.value = data.has_more !== true || !cursor.next
-      void scrollToBottom()
-      void loadHistoryVoiceAssets()
-    } else if (!messages.length) {
-      noMore.value = true
-    }
-  } catch (e) {
-    historyError.value = e instanceof Error ? e.message : String(e)
-  }
-}
-
 // ── 跨端同步：断线/回前台/他端回合的服务端历史增量合并 ──
 
 /** 并行去抖：同一时刻只允许一个历史快照请求在飞 */
@@ -1114,23 +1039,24 @@ function isHistorySnapshot(data: unknown): boolean {
     && Array.isArray((data as { messages?: unknown }).messages)
 }
 
-/** 待对账的占位气泡：被停止/中断、仍等权威快照认领或确认「没有落账回复」的那条。 */
-function hasAwaitingReconcile(): boolean {
-  return transcript.value.some((entry) => !entry.eventId && entry.awaitingReconcile !== undefined)
+/** 当前窗口已落账条目的最旧排序键 (ts, event_id)（无 event_id = 本地条目，不参与）。
+ *  快照刷新只合并「不早于窗口最旧已落账条目」的消息：比窗口更早的历史属于向上翻页
+ *  （next_before 游标），不追加到窗底。 */
+function oldestKnownKey(): [string, string] | null {
+  let best: [string, string] | null = null
+  for (const entry of transcript.value) {
+    if (!entry.eventId || !entry.timestamp) continue
+    const key: [string, string] = [entry.timestamp, entry.eventId]
+    if (!best || key[0] < best[0] || (key[0] === best[0] && key[1] < best[1])) best = key
+  }
+  return best
 }
 
-/** GET /history/{sid} 快照 → 按 event_id/client_message_id 增量合并（只增不删）。
- *  断线窗口的回复以服务端为准；他端发起回合的用户消息由此上屏。 */
+/** GET /history 最新页快照 → 按 event_id/client_message_id 增量合并（只增不删）。
+ *  单时间线：断线窗口/他端发起的回合以服务端快照补齐；只合并比当前窗口最新
+ *  已落账条目更新的消息，避免把窗口之外更早的历史追加到窗底（向上翻页只由
+ *  next_before 游标承担）。待对账的占位气泡（停止/中断的回复）同样由此认领。 */
 async function refreshSessionHistory(): Promise<void> {
-  const sid = sessionId.value
-  if (!sid) return
-  // 全局时间线窗（没有路由到具体会话）展示的是全局事件流的一段窗口，不是该会话的
-  // 整段历史：它只在有待对账的占位气泡时才取快照（「全局窗 + 已建会话」——裸发后
-  // 未切到 ?session=——停止/中断的回复要由此升级为服务端落账的权威消息），并且只
-  // 认领占位气泡（claimOnly）。否则每一轮之后的刷新都会把已经完成上屏的上一条回复
-  // 当作缺失追加一遍，整段会话快照也会把窗口之外更早的消息追加到末尾。
-  const claimOnly = !routeSession.value
-  if (claimOnly && !hasAwaitingReconcile()) return
   if (historyRefreshInFlight) return
   historyRefreshInFlight = true
   lastHistoryRefreshAt = Date.now()
@@ -1139,17 +1065,31 @@ async function refreshSessionHistory(): Promise<void> {
   try {
     const data = await apiRequest<GlobalHistoryPage>(
       'GET',
-      historyPath(SESSION_SNAPSHOT_LIMIT, sid),
+      historyPath(SESSION_SNAPSHOT_LIMIT),
     )
-    if (sessionId.value !== sid) return // 会话已切换：迟到快照不回填
     if (!isHistorySnapshot(data)) return // 形状不对：不合并，也不收口待对账的气泡
     // API 降序 → 合并面统一升序（与页面上滚加载顺序一致）
     const messages = normalizeMessageList(data).slice().reverse()
+    const known = new Set(
+      transcript.value
+        .map((entry) => entry.eventId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    )
+    const floor = oldestKnownKey()
+    // 保留窗口范围内的已知消息：mergeServerHistory 内部按 event_id 去重，但位置配对
+    // （占位气泡认领本轮回复）需要快照里的用户消息在场。
+    const fresh = messages.filter((message) => {
+      const eventId = message.event_id ?? ''
+      if (!eventId) return false
+      if (!floor) return true
+      if (!message.ts) return false
+      return message.ts > floor[0] || (message.ts === floor[0] && eventId >= floor[1])
+    })
+    void known
     // 序号随合并交给纯函数：待对账气泡标记之后才发出的成功快照里仍没有人认领的，
     // 说明这一轮没有落账回复，就此收口；失败/被跳过/更早发出的快照都不会走到这里。
-    const merged = mergeServerHistory(transcript.value, messages, toEntry, {
+    const merged = mergeServerHistory(transcript.value, fresh, toEntry, {
       snapshotSeq: fetchSeq,
-      claimOnly,
     })
     if (!merged.changed) return
     transcript.value = merged.entries
@@ -1195,53 +1135,12 @@ function requestHistoryRefresh(): void {
   void refreshSessionHistory()
 }
 
-/** 窗口回前台：桌面上长期挂着的会话也按服务端快照补齐他端/断线窗口消息 */
+/** 窗口回前台：长期挂着的窗口也按服务端快照补齐他端/断线窗口消息 */
 function onWindowVisibilityChange(): void {
   if (document.visibilityState === 'visible') requestHistoryRefresh()
 }
 
-async function loadOlder(): Promise<void> {
-  const sid = sessionId.value
-  if (!sid || loadingMore.value || noMore.value || !sessionCursor.value.next) return
-  loadingMore.value = true
-  const el = transcriptEl.value
-  const prevHeight = el?.scrollHeight ?? 0
-  const prevTop = el?.scrollTop ?? 0
-  try {
-    const data = await apiRequest<GlobalHistoryPage>(
-      'GET',
-      historyPath(HISTORY_PAGE_SIZE, sid, sessionCursor.value),
-    )  // 会话窗只用 next_before（旧服务端无该字段 → 首屏即停）
-    if (sessionId.value !== sid) return // 会话已切换：迟到页不回填
-    const known = new Set(
-      transcript.value
-        .map((entry) => entry.eventId)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0),
-    )
-    // API 降序 → 反转后 prepend（窗内升序）；event_id 去重防跨端重复
-    const older = normalizeMessageList(data)
-      .slice()
-      .reverse()
-      .filter((message) => !message.event_id || !known.has(message.event_id))
-    const cursor = pageCursor(data)
-    sessionCursor.value = cursor
-    noMore.value = data.has_more !== true || !cursor.next || older.length === 0
-    if (older.length) {
-      transcript.value = [...older.map(toEntry), ...transcript.value]
-      applyHistoryVoiceAssets()
-      if (!historyVoiceLoaded) void loadHistoryVoiceAssets()
-      // 恢复滚动锚点：视口保持在原位置，不跳到顶部
-      await nextTick()
-      if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
-    }
-  } catch {
-    /* 加载失败保持现状，下次滚动可重试 */
-  } finally {
-    loadingMore.value = false
-  }
-}
-
-// ── 全局时间线：裸开对话 = 跨会话全局时间线单窗 ──
+// ── 全局时间线：唯一对话窗口 ──
 
 /** 触顶阈值（沿既有 history-edge 触发面：scrollTop 低于此值即取更早一页） */
 const SCROLL_TOP_THRESHOLD = 60
@@ -1251,10 +1150,8 @@ async function loadGlobalFirstPage(): Promise<void> {
   try {
     const data = await apiRequest<GlobalHistoryPage>(
       'GET',
-      historyPath(HISTORY_PAGE_SIZE, ''),
+      historyPath(HISTORY_PAGE_SIZE),
     )
-    // 切窗竞态防护：响应落地时已入单会话窗则丢弃（transcript 归属单会话窗）
-    if (routeSession.value) return
     const messages = normalizeMessageList(data)
     // API 降序→ 窗内升序呈现（交互链：顶部最旧、最新在底）
     transcript.value = messages.slice().reverse().map(toEntry)
@@ -1274,7 +1171,7 @@ async function loadGlobalFirstPage(): Promise<void> {
 async function refreshGlobalTotal(): Promise<void> {
   try {
     const data = await apiRequest<GlobalHistoryPage>('GET', 'history?limit=0')
-    if (!routeSession.value) setTimelineTotal(data.total)
+    setTimelineTotal(data.total)
   } catch {
     /* 计数是点缀：失败保持上一次的值，不打扰用户 */
   }
@@ -1319,7 +1216,6 @@ async function jumpToAnchor(anchor: string): Promise<void> {
   clearHighlight()
   highlightEventId.value = ''
   transcript.value = []
-  sessionCursor.value = emptyCursor()
   globalCursor.value = emptyCursor()
   noMore.value = false
   // 跳到旧消息后不在底部：浮钮显形（文案切换为「回到最新」）
@@ -1386,9 +1282,8 @@ async function ensureLatestWindow(): Promise<void> {
 function canLoadOlderGlobal(): boolean {
   const el = transcriptEl.value
   return (
-    !routeSession.value &&
     !noMore.value &&
-    !!(globalCursor.value.next || (globalCursor.value.ts && globalCursor.value.id)) &&
+    !!globalCursor.value.next &&
     !!el &&
     el.scrollTop < SCROLL_TOP_THRESHOLD
   )
@@ -1409,9 +1304,8 @@ async function loadOlderGlobal(): Promise<void> {
     try {
       const data = await apiRequest<GlobalHistoryPage>(
         'GET',
-        historyPath(HISTORY_PAGE_SIZE, '', globalCursor.value),
+        historyPath(HISTORY_PAGE_SIZE, globalCursor.value),
       )
-      if (routeSession.value) return
       const older = normalizeMessageList(data)
       if (!older.length) {
         noMore.value = true
@@ -1450,8 +1344,7 @@ function onTranscriptScroll(): void {
     restoreFollow()
   }
   if (el.scrollTop >= SCROLL_TOP_THRESHOLD) return
-  if (routeSession.value) void loadOlder()
-  else void loadOlderGlobal()
+  void loadOlderGlobal()
 }
 
 /** 「回到底部 / 回到最新」浮钮：文案与行为见上方 onScrollBottomClick。
@@ -1498,9 +1391,8 @@ async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
   void scrollToBottom()
   sending.value = true
   try {
-    const sid = await ensureSession() // 无会话首发先建会话 + WS；失败走下方发送失败提示
+    connectStream() // 保证下行已连（挂载已连；幂等）
     const payload = {
-      session_id: sid,
       text,
       client_message_id: clientMessageId,
       ...(libraryId.value ? { library_id: libraryId.value } : {}),
@@ -1562,14 +1454,12 @@ async function respondCard(entry: ChatEntry, action: string): Promise<void> {
   error.value = ''
   const accepted = !/取消|拒绝|否|no|cancel|reject/i.test(action)
   try {
-    const sid = await ensureSession()
     const proposalId = interactive.proposalId || interactive.confirm_id
     // 有提案 id 时按确认流结构化载荷发送；否则回落为普通交互按钮值。
     const value = proposalId
       ? { proposal_id: proposalId, accepted }
       : action
     const response = await apiRequest<{ confirm?: unknown }>('POST', 'chat', {
-      session_id: sid,
       interactive_action: {
         action_id: interactive.confirm_id,
         payload: { value },
@@ -1659,8 +1549,6 @@ async function handleSlashCommand(text: string): Promise<void> {
   }
   if (cmd === '/soul') {
     void router.push('/soul')
-  } else if (cmd === '/session') {
-    echo(`当前 session：${sessionId.value || '（新会话）'}\n消息数：${transcript.value.length}`)
   } else if (cmd === '/model') {
     echo(arg ? '请用顶栏的模型选择器切换（与「设置 · 模型」同一处生效）。' : '请用顶栏的模型选择器切换对话模型。')
   } else if (cmd === '/continue') {
@@ -1690,8 +1578,8 @@ async function sendCommand(text: string): Promise<void> {
   void scrollToBottom()
   sending.value = true
   try {
-    const sid = await ensureSession()
-    await apiRequest('POST', 'chat', { session_id: sid, text })
+    connectStream()
+    await apiRequest('POST', 'chat', { text })
   } catch (e) {
     awaitingReply.value = false // 没发出去就不会有应答：思考中态随之关闭
     error.value = e instanceof Error ? e.message : String(e)
@@ -1730,7 +1618,7 @@ async function copyContent(entry: ChatEntry): Promise<void> {
 
 // ── 生命周期 ──
 
-/** 双窗共享态复位（切窗/挂载时清转写、连接与两套分页游标——双窗互斥的落点） */
+/** 单窗复位：清转写、连接与分页游标；重新连接全局流并加载最新页。 */
 function resetView(): void {
   connection?.dispose()
   connection = null
@@ -1741,41 +1629,25 @@ function resetView(): void {
   hasAssistantReplied.value = false
   loadingMore.value = false
   noMore.value = false
-  sessionCursor.value = emptyCursor()
   globalCursor.value = emptyCursor()
   playedAssets.clear()
-  // 切窗/新会话复位语音映射快照：本页新落账的 delivery 可能不在旧快照内，
-  // 下次 loadHistory 重新拉一次（只读、小载荷；避免切回旧会话时语音不可回放）。
+  // 复位语音映射快照：本页新落账的 delivery 可能不在旧快照内，重新拉一次。
   historyVoiceAssets.value = {}
   historyVoiceLoaded = false
-  // 切窗复位跟随/等待态（切窗 following 复位 true、浮钮消隐、
-  // 计数归零；等待助手首帧的窗口一并关闭）
+  // 复位跟随/等待态（following 复位 true、浮钮消隐、计数归零）
   restoreFollow()
   awaitingReply.value = false
   resetRun()
 }
 
-function resetForSession(sid: string): void {
-  resetView()
-  sessionId.value = sid
-  // 主窗当前会话同步到会话桥：overlay 语音复用同 sid（上下文连续 + 本窗实时刷新）
-  if (sid) publishCurrentSessionId(sid)
-  if (sid) {
-    connectStream(sid)
-    void loadHistory(sid)
-  }
-}
-
-/** 全局时间线窗：复位后挂载即加载首页；无 sid 不订阅 WS */
+/** 全局时间线窗：复位后挂载即加载首页并连接唯一 `/stream` 下行。 */
 function resetForGlobal(): void {
   resetView()
-  sessionId.value = ''
-  // 会话桥刻意不清空：全局窗没有「当前会话」，但 overlay 语音仍需跨次复用上一轮
-  // sid（保持上下文连续）；仅 /new 显式清空。
+  connectStream()
   void loadGlobalFirstPage()
 }
 
-// ── overlay 回合通知：无 WS 的全局时间线失效重拉 ──
+// ── overlay 回合通知：与主窗同属一条广播流，通知只做轻量对账 ──
 
 /** 合并窗口（ms）：一次语音回合会连发 user / assistant 两条通知 */
 const OVERLAY_REFRESH_DELAY_MS = 250
@@ -1785,16 +1657,14 @@ let overlaySubscriptionActive = true
 /** 「模型未配置」状态订阅的取消函数（挂载订阅、卸载清表）。 */
 let stopSetupStatusWatch: (() => void) | null = null
 
-/** 仅「无 sid 的全局时间线」需要重拉：单会话窗与裸发已建 sid 的形态由本窗 WS
- *  实时消费，重拉会与流式帧重复/闪烁 */
-function onOverlayConversationChanged(): void {
-  if (!shouldReloadGlobalTimeline(routeSession.value, sessionId.value)) return
+/** overlay 与主窗连接同一条 `/stream` 广播流（消息帧已实时到达）；
+ *  通知到达时只做节流的快照对账与总数刷新，不整窗重拉（避免覆盖已加载的更早分页）。 */
+function onOverlayConversationChanged(_change: OverlayConversationChange): void {
   if (overlayRefreshTimer !== null) clearTimeout(overlayRefreshTimer)
   overlayRefreshTimer = setTimeout(() => {
     overlayRefreshTimer = null
-    // 落地前复检：等待期已切窗/已建会话则丢弃
-    if (!shouldReloadGlobalTimeline(routeSession.value, sessionId.value)) return
-    void loadGlobalFirstPage()
+    requestHistoryRefresh()
+    void refreshGlobalTotal()
   }, OVERLAY_REFRESH_DELAY_MS)
 }
 
@@ -1811,13 +1681,12 @@ onMounted(() => {
   stopSetupStatusWatch = startSetupStatusWatch()
   // 搜索跳转：`/?anchor=<event_id>` 挂载即定位（路由参数是唯一真相，可刷新）
   if (routeAnchor.value) {
+    connectStream()
     void jumpToAnchor(routeAnchor.value)
   } else {
-    const sid = routeSession.value
-    if (sid) resetForSession(sid)
-    else resetForGlobal()
+    resetForGlobal()
   }
-  void subscribeOverlayConversationChanged(() => onOverlayConversationChanged()).then((off) => {
+  void subscribeOverlayConversationChanged((change) => onOverlayConversationChanged(change)).then((off) => {
     if (!off) return
     if (!overlaySubscriptionActive) {
       off()
@@ -1837,17 +1706,6 @@ onMounted(() => {
   })
 })
 
-watch(routeSession, (sid, prev) => {
-  if (sid === prev) return
-  // 锚点优先：搜索跳转同时会离开会话窗（?session= → `/?anchor=`）
-  if (routeAnchor.value) {
-    void jumpToAnchor(routeAnchor.value)
-    return
-  }
-  if (sid) resetForSession(sid)
-  else resetForGlobal()
-})
-
 // 搜索跳转锚点变化（同一路由页内从搜索结果进入）：带锚点 = 定位；锚点清空 = 回最新页
 watch(routeAnchor, (anchor, prev) => {
   if (anchor === prev) return
@@ -1859,10 +1717,10 @@ watch(routeAnchor, (anchor, prev) => {
     suppressAnchorReset = false
     return
   }
-  if (!routeSession.value) resetForGlobal()
+  resetForGlobal()
 })
 
-// 切换连接档案 = 旧 WS/语音/在途会话状态全部作废，草稿按新作用域重载。
+// 切换连接档案 = 旧 WS/语音/在途状态全部作废，草稿按新作用域重载。
 watch(connectionEpoch, () => {
   // 换连接档案 = 换后端：上一套库的总条数不能留在侧栏
   setTimelineTotal(null)
@@ -1871,15 +1729,18 @@ watch(connectionEpoch, () => {
   clearAudioQueue()
   clearAsrPartial()
   transcript.value = []
-  sessionId.value = ''
   streamStatus.value = 'closed'
   sending.value = false
   awaitingReply.value = false
   hasAssistantReplied.value = false
   resetRun()
   inputText.value = readScopedState('chatDraft')
-  if (routeSession.value) resetForSession(routeSession.value)
-  else resetForGlobal()
+  if (routeAnchor.value) {
+    connectStream()
+    void jumpToAnchor(routeAnchor.value)
+  } else {
+    resetForGlobal()
+  }
 })
 
 // 草稿按 `profile_id:server_id` 隔离持久化（切换档案后写入新作用域）。
@@ -1916,7 +1777,7 @@ onUnmounted(() => {
   <div class="chat-layout">
     <div class="chat-main">
       <!-- 后台任务面板：真实状态查询/取消；结果由主对话统一交付 -->
-      <BackgroundTaskPanel :session-id="sessionId" />
+      <BackgroundTaskPanel />
 
       <!-- 模型未配置提示条：正常文档流顶部，不遮挡消息与输入框；缺对话模型时
            禁用发送（缺向量/重排/识图只提示，不拦聊天） -->

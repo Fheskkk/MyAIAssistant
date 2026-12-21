@@ -33,10 +33,9 @@ pending_source 另路注入）；web
 03:33 旁路与 --refine-now 手动档同为唯一合法物化点，灵魂演化完成后顺带
 write_snapshot（共享 ReplayScanner 收集恢复态，写失败不连坐管道）；
 kernel.recover 升格"快照水合 + since 增量重放"（无快照时回退全量重放）。
-session 生命周期接线——
-kb_drop=kb.drop_session 注入 kernel（session_ended 消费钩子：临时知识
-collection 随会话显式结束失效；kernel 不 import knowledge 单元，边
-由装配根桥接——kernel/assembly 桥先例同款）。
+单时间线接线——
+kernel 只维护一份折叠上下文与一把回合锁，web 侧所有输入（含语音、图片、
+主动消息与确认流）都写同一条全局时间线；知识库不再有会话临时作用域或清理钩子。
 摄取层三层防线落地——
 ①监督分级：常驻任务改工厂形态进 _supervise，kernel/clock/diary 位死亡原地
 重建（同一信箱对象重传工厂、recover 随 run() 重跑、重建计数 ≤3 超限全员
@@ -49,8 +48,8 @@ DuplicateEventError，回灌记日志后跳过），回灌成功留操作日志
 交回主日志。
 轮内护栏接线——injection_guard
 检测器（build_injection_guard；角色缺席/配置坏 = 降级缺席 + 日志，护栏不破
-对话主路）与确认流模板（ConfirmFlow(kb=kb)——promote_to_permanent 经知识面
-闭包接通，config_change/dangerous_op 注册占位）注入 Kernel（guard/confirm_flow
+对话主路）与确认流模板（ConfirmFlow()——config_change 占位、dangerous_op 接通
+高危操作执行器）注入 Kernel（guard/confirm_flow
 双缝，轮内护栏必经的装配面）。
 统一意图模型接线：IntentionView 只重放 intention_* 事件，启动重建后注入
 Kernel（工具往返后刷新，fired 只按 intention_ref 消费）与 Clock（心跳扫描，
@@ -2490,7 +2489,7 @@ def _load_companion_config():
     return cfg
 
 
-def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridge=None,
+def _wire_multichannel_sensory(writer, queue, brain, sensory, mcp_bridge=None,
                                tts_client=_SPEECH_UNSET, asr_client=_SPEECH_UNSET,
                                provider_admin=None, speech_admin=None,
                                vision_client=None, chat_vision_probe=None,
@@ -2553,7 +2552,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
 
         web_host = _str_env("ASSISTANT_WEB_HOST", "127.0.0.1")
         web_sensory = web_unit.WebAdapter(
-            writer, queue, brain, kb=kb, mcp=mcp_bridge, #  资料面 +  MCP 面
+            writer, queue, brain, mcp=mcp_bridge, #  MCP 面
             tts_client=(
                 _build_speech_tts() if tts_client is _SPEECH_UNSET else tts_client
             ), #  语音出站（None = 降级缺席； 装配根直通优先）
@@ -2975,7 +2974,7 @@ async def _amain() -> None:
         # pending 上传资料直接注入（不依赖模型是否检索）；已授权的知识库由主对话
         # 直调 knowledge_search/knowledge_read 按需检索；A8 零点击召回默认关闭，
         # 开启后只在未选库的轮对已授权库做小 k 检索（未授权库永不检索）。
-        pending_source=lambda event: kb.pending_injections(session_id=event.session_id),
+        pending_source=lambda event: kb.pending_injections(),
         generation_plan_source=_library_plan,
         knowledge_retriever=knowledge_retriever,
         access_gate=library_access, # 选库未授权时不检索、不追加提示词
@@ -2985,10 +2984,10 @@ async def _amain() -> None:
     )
     vision_reject_hook = _vision_reject_hook(vision_marks, pa_cells)
     # 轮内护栏：injection_guard 检测器（角色缺席/
-    # 配置坏 = 降级缺席 + 日志）+ 确认流模板（promote_to_permanent 经知识面
-    # 闭包接通 promote 语义；config_change/dangerous_op 注册占位）。
+    # 配置坏 = 降级缺席 + 日志）+ 确认流模板（dangerous_op 由 kernel 注册执行器；
+    # config_change 占位）。
     guard = _build_guard(provider_admin) # 轮内注入检测（合并兜底；None = 降级放行）
-    confirm_flow = kernel_guardrails_unit.ConfirmFlow(kb=kb)
+    confirm_flow = kernel_guardrails_unit.ConfirmFlow()
     task_client = _build_task_runner_client(provider_admin) # 任务执行环客户端（缺席回落 chat）
     # 上下文压缩器：compress 角色客户端（未绑定经
     # _PA_ROLE_FALLBACKS 回退 chat）→ ContextCompressor 装配根构造一次（共享
@@ -3021,7 +3020,6 @@ async def _amain() -> None:
         tools=executor, # 接力执行模型的实际工具
         dialogue_tools=dialogue_executor, # 主对话工具：接力控制动作 + 账本 + 对话原文回忆 + 知识检索
         intention_view=intention_view, # 唯一意图视图（工具往返后刷新 + fired 消费）
-        kb_drop=kb.drop_session, # session_ended → 临时知识失效（kernel 不 import knowledge）
         guard=guard, # 轮内注入检测（None = 降级放行）
         confirm_flow=confirm_flow, # 高危动作确认流（web promote 经此登记提案； dangerous_op 由 kernel 注册 intention 执行器接通）
         task_llm=task_client, # 受限任务执行环 LLM（None = 回落对话客户端）
@@ -3107,7 +3105,7 @@ async def _amain() -> None:
     extension_unit.set_knowledge_libraries_backend(
         _knowledge_libraries_backend(library_service))
     renderer_pairs, multichannel_factories = _wire_multichannel_sensory(
-        writer, queue, brain, sensory, kb=kb, mcp_bridge=mcp_bridge,
+        writer, queue, brain, sensory, mcp_bridge=mcp_bridge,
         tts_client=tts_client, asr_client=asr_client, #  直通（避免 web 分支二次装载）
         provider_admin=provider_admin, # /config 管理端点族鸭子面注入（None = 503 缺席）
         speech_admin=speech_admin, # /config/speech 管理端点族鸭子面注入（None = 503 缺席）
@@ -3256,7 +3254,6 @@ async def _amain() -> None:
             context_builder, sensory,
             tools=executor, dialogue_tools=dialogue_executor,
             intention_view=intention_view, # 统一意图视图同素材（注入缝）
-            kb_drop=kb.drop_session, # 重建实例同素材（注入缝）
             guard=guard, confirm_flow=confirm_flow, # 轮内护栏同素材（注入缝）
             task_llm=task_client, # 任务执行环客户端同素材（注入缝）
             compressor=compressor, # 压缩器同素材（共享实例）
@@ -3471,7 +3468,7 @@ def _write_snapshot_manual() -> None:
         state_store_unit.write_snapshot(_DATA_ROOT, snapshot)
         la = snapshot["last_applied"]
         print(f"会话快照已落盘（位点 {la['date']}/{la['line']}，"
-              f"{len(snapshot['folded_states'])} 个会话折叠态）")
+              f"时间线折叠态 {len(snapshot['folded']['messages'])} 条消息）")
     except Exception as exc:  # noqa: BLE001 — 顺带产物失败面不设限（不连坐演化管道）
         logger.warning("手动档快照写失败（顺带产物，不影响灵魂演化结果）：{!r}", exc)
 

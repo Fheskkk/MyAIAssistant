@@ -246,31 +246,12 @@ class _FakeKnowledgeStore:
         return dict(self.ingest_result)
 
 
-class _FakeKb:
-    def __init__(self, kb_id="kb_1", mode="indexed"):
-        self.kb_id = kb_id
-        self.mode = mode
-        self.calls: list = []
-        self.info: dict | None = None
-
-    def ingest(self, doc, scope="", session_id=None, filename="", **_kwargs):
-        self.calls.append((scope, session_id, filename))
-        return self.kb_id, self.mode
-
-    def meta(self, kb_id):
-        if self.info is None:
-            return None
-        return {"kb_id": kb_id, **self.info}
-
-
-def _client(tmp_path, *, knowledge_store, kb=None, kernel_ref=None) -> TestClient:
+def _client(tmp_path, *, knowledge_store) -> TestClient:
     adapter = WebAdapter(
         SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
-        kb=kb, knowledge_store=knowledge_store,
+        knowledge_store=knowledge_store,
     )
     adapter.api_token = "secret"
-    if kernel_ref is not None:
-        adapter._kernel_ref = kernel_ref
     return TestClient(adapter.app)
 
 
@@ -345,8 +326,7 @@ def test_upload_route_maps_diary_to_403(tmp_path):
 
 
 def test_legacy_files_routes_are_gone_not_a_second_implementation(tmp_path):
-    kb = _FakeKb()
-    client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore(), kb=kb)
+    client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore())
 
     for method, path, kwargs in (
         ("post", "/files", {"files": {"file": ("note.txt", b"hello", "text/plain")}}),
@@ -357,33 +337,16 @@ def test_legacy_files_routes_are_gone_not_a_second_implementation(tmp_path):
         response = getattr(client, method)(path, headers=AUTH, **kwargs)
         assert response.status_code == 410, (method, path)
         assert response.json()["error"] == "endpoint_gone"
-    assert kb.calls == []  # 旧入口不读知识面、不写任何数据
     assert "/files" not in client.app.openapi()["paths"]
 
 
-def test_promote_moved_to_knowledge_files_and_still_uses_confirm_flow(tmp_path):
-    kb = _FakeKb()
-    kb.info = {"scope": "session:ses_1", "title": "报告", "filename": "a.md"}
-    proposals: list = []
+def test_session_promote_route_is_removed(tmp_path):
+    """单时间线下临时资料作用域与 promote 入口一并下线：路由不存在、不进 OpenAPI。"""
+    client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore())
 
-    class _Flow:
-        async def propose(self, scene, proposal):
-            proposals.append((scene, proposal))
-            return "prop_1"
-
-    client = _client(
-        tmp_path, knowledge_store=_FakeKnowledgeStore(), kb=kb,
-        kernel_ref=SimpleNamespace(confirm_flow=_Flow()),
-    )
-
-    body = client.post("/knowledge/files/kb_1/promote", headers=AUTH).json()
-
-    assert body["proposal_id"] == "prop_1"
-    assert body["doc_id"] == "kb_1" and body["session_id"] == "ses_1"
-    assert body["scene"] == "promote_to_permanent"
-    assert proposals[0][0] == "promote_to_permanent"
-    assert proposals[0][1]["doc_id"] == "kb_1"
-    assert proposals[0][1]["session_id"] == "ses_1"
+    assert "/knowledge/files/{doc_id}/promote" not in client.app.openapi()["paths"]
+    response = client.post("/knowledge/files/kb_1/promote", headers=AUTH)
+    assert response.status_code == 404
 
 
 def test_automatic_collection_write_skips_tombstoned_doc():

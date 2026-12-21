@@ -2,8 +2,7 @@
  * router ——hash 路由（createWebHashHistory——Tauri file:// 兼容
  * + 相对 base 语义稳定：导航只改 hash，页面路径不变，'./' 相对解析全程成立）。
  *  路由表：各设计视图 + 默认重定向 /。
- *  /history/:sessionId 无入口已移除（单窗口产品，历史只走对话窗的全局时间线）。
- * 对话视图增 /chat 别名（会话块点击改入 /chat?session={sid}）。
+ * 单时间线：对话视图只在 /（没有会话窗别名 /chat?session=，也没有 /history/:sid）。
  * 设置中枢五页子路由——/settings 嵌套 children 形态
  * （实现面裁量）：壳组件 SettingsView（页签导航
  * + RouterView）承装 general/appearance/model/speech/mcp 五子页；根路径经空路径
@@ -35,9 +34,7 @@ export function createAppRouter() {
   const router = createRouter({
     history: createWebHashHistory(),
     routes: [
-      // /chat 别名入表（会话块点击目标面 /chat?session={sid}
-      // 须落真实路径，fullPath 保 '/chat' 前缀；同组件双窗形态，query 语义不变）
-      { path: '/', name: 'chat', component: ChatView, alias: '/chat' },
+      { path: '/', name: 'chat', component: ChatView },
       { path: '/memory', name: 'memory', component: MemoryView },
       { path: '/diary', name: 'diary', component: DiaryView },
       // A9b：图库（内置知识库「图库」的主界面；聊天图片需显式「存入图库」才进来）

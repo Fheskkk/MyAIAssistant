@@ -35,10 +35,7 @@ vi.mock('vue-router', () => ({
 
 vi.mock('../src/ws/stream', () => ({
   StreamConnection: class {
-    session: string
-    constructor(session: string) {
-      this.session = session
-    }
+    constructor() {}
     connect(): void {}
     dispose(): void {}
     sendText(): void {}

@@ -147,6 +147,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from src.common.timeline import TIMELINE_SESSION_ID
 from src.events import Event, new_event
 from src.kernel import channel_sink
 from src.kernel import delivery as delivery_unit
@@ -226,7 +227,7 @@ class Kernel:
     """
 
     def __init__(self, storage, queue: asyncio.Queue, llm, context_builder, renderer,
-                 tools=None, kb_drop=None,
+                 tools=None,
                  guard=None, confirm_flow=None, intention_view=None,
                  task_llm=None, compressor=None, vision_reject_hook=None,
                  run_store=None, generation_router=None, dialogue_tools=None,
@@ -278,11 +279,10 @@ class Kernel:
         self._dialogue_tools = dialogue_tools or tools_registry.ToolExecutor(
             storage, whitelist={"dispatch_task", "resolve_delivery"},
         )
-        # session_ended 消费钩子（接口契约）：kb_drop(sid) ——
-        # 临时知识 collection 随会话结束失效的唯一委托缝。None = 钩子缺席，
-        # ended 消费静默跳过（降级面）；kernel 不 import knowledge 单元
-        # ，业务端（KnowledgeBase.drop_session）由装配根 main 接线。
-        self._kb_drop = kb_drop
+        # 单时间线：一个服务端只有一段折叠上下文和一把轮锁（所有轮串行，
+        # 不同设备共享同一段历史；不再按 session_id 分桶）。
+        self._turn_lock = asyncio.Lock()
+        self._folded = folded.FoldedSession(session_id=TIMELINE_SESSION_ID)
         # 轮内注入检测器（接口契约）：鸭子面
         # scan(text) -> "pass" | "flag"（同步/异步皆容忍）；None = 缺席降级放行
         # （护栏不破对话主路）。真实装配 = llm.providers.build_injection_guard()
@@ -321,8 +321,6 @@ class Kernel:
         # 注入资料 verdict 缓存（键含模型名 + 文本 sha256；只收成功 pass/flag，
         # 超时/异常不缓存——下次轮次仍可重试）
         self._guard_verdict_cache: dict[str, str] = {}
-        self._session_locks: dict[str, asyncio.Lock] = {}
-        self._folded: dict[str, folded.FoldedSession] = {}
         # 本进程已消费的事件 id（信箱重复投递去重）：recover 扫描与活跃感官的
         # 投递可能竞态——同一 user 事件既被 recover 重入队、又被感官 put（或
         # 扫描中点的窗口），不去重 = 双倍回答（违反"不丢不重复"）。
@@ -351,7 +349,7 @@ class Kernel:
         # 表零开销（出厂关闭形态）。
         self._post_reply_hooks: list[tuple[str | None, object]] = []
         # 运行读模型 / 停止面：
-        # - _active_runs = (session_id, turn_ref) → RunHandle（停止注册表）；
+        # - _active_runs = turn_ref → RunHandle（停止注册表；单时间线全局）；
         # - _terminal_turns = 本进程确认终态（completed/cancelled 或有回复的
         #   failed）的 turn_ref——重复投递幂等，不重放已确认回复；
         # - _resume_tool_events = 重启时「有工具结果、无 assistant」的轮 → 已有
@@ -359,7 +357,7 @@ class Kernel:
         # - _run_views = 启动期事件派生视图（turn_ref → RunRecord）；
         # - _run_state_hooks = run_state 通知（WS 帧在终态持久化后发送）；
         # - _run_store = 可选持久读模型（PG agent_runs；None = 只用事件派生视图）。
-        self._active_runs: dict[tuple[str, str], RunHandle] = {}
+        self._active_runs: dict[str, RunHandle] = {}
         self._terminal_turns: set[str] = set()
         self._resume_tool_events: dict[str, list[Event]] = {}
         self._run_views: dict[str, object] = {}
@@ -374,7 +372,8 @@ class Kernel:
         # 主动开口唯一出口 = ProactivePublisher：直通提醒、任务执行环、主动性
         # 编排三个生产者都只经它落账与广播。
         self._proactive_publisher = proactive_ring.ProactivePublisher(
-            storage, self._sink, inbox=proactive_inbox)
+            storage, self._sink, inbox=proactive_inbox,
+            folded_session=self._folded)
         # A8 主动消息回流：下一轮用户会话只读注入最近一条 proactive（每会话每条一次）
         self._proactive_inbox = proactive_inbox
         self.task_ring = task_ring_unit.TaskRing(
@@ -393,7 +392,7 @@ class Kernel:
         )
         self.delivery = delivery_unit.DeliveryRing(
             storage, context_builder, self._dialogue_tools, self._sink,
-            self._folded, self._session_locks,
+            self._folded, self._turn_lock,
             self._ctx_history_view,
             self._guard_scan_chunks, self._guard_scan_tool_result,
             lambda: self._llm,
@@ -407,15 +406,6 @@ class Kernel:
     def renderer_registry(self):
         """多渠道渲染注册表（装配根注册渠道 → 消费者的公开面）。"""
         return self._sink.registry
-
-    @property
-    def kb_drop(self):
-        """临时知识失效钩子（session_ended 消费面；None = 静默跳过）。"""
-        return self._kb_drop
-
-    @kb_drop.setter
-    def kb_drop(self, value) -> None:
-        self._kb_drop = value
 
     @property
     def guard(self):
@@ -630,11 +620,9 @@ class Kernel:
             logger.error("认知环处理任务异常终止（停机策略归装配根， 只留痕）：{!r}", exc)
 
     async def _dispatch(self, event: Event) -> None:
-        """取件分派：user 消息走认知环（每会话串行）；interactive_action 折成
-        用户消息视角走同一条舞（kernel 按消息处理）；command
-        走命令面（/continue 摘要衔接，不进对话流）；reminder 走主动行为闭环
-        （——不取用户会话锁，独立 worker 并发）；session_ended 走临时知识
-        失效（——kb_drop 钩子，唯一消费动作，零 LLM 零 T0）；其余类型不入环。"""
+        """取件分派：user 消息走认知环（全局单轮锁串行）；interactive_action 折成
+        用户消息视角走同一条舞（kernel 按消息处理）；reminder 走主动行为闭环
+        （不取轮锁，独立 worker 并发）；其余类型不入环。"""
         if event.event_id in self._handled:  # 重复投递（recover × 活跃感官竞态）跳过
             logger.bind(session_id=event.session_id, event_id=event.event_id).debug(
                 "信箱事件本进程已消费，跳过重复投递"
@@ -675,40 +663,8 @@ class Kernel:
             # 消费——复用 handle_proactive 审查管道，不开第二条主动消息管道）
             await self.handle_proactive(event)
             return
-        if event.type == "session_ended":
-            await self._handle_session_ended(event) # 临时知识失效
-            return
         logger.bind(session_id=event.session_id, event_id=event.event_id).info(
             "信箱事件暂不进入认知循环（type={}，本实现范围外）", event.type
-        )
-
-    async def _handle_session_ended(self, event: Event) -> None:
-        """session_ended 消费：唯一消费动作 =
-        调用注入的 kb_drop 钩子（KnowledgeBase.drop_session——临时知识
-        collection 与待注入态随会话结束失效）。钩子缺席（None）= 静默跳过
-        （降级面，后随对话轮照常）；钩子异常降级留日志（消费面不停摆，与
-        意图视图刷新同款降级口径）。零 LLM 调用、零 T0 写入（不进对话流、
-        不携带/清理其他投影——红线）；不取会话锁（非对话轮）。session 事件
-        不进折叠态、不参与 recover 完成度判定——折叠规则零改动
-        （folded.apply / ReplayScanner 对 session 两类型零分支即天然满足）。"""
-        sid = str(event.session_id or "")
-        hook = self._kb_drop
-        if hook is None:
-            logger.bind(session_id=event.session_id, event_id=event.event_id).info(
-                "session_ended 已消费（kb_drop 钩子缺席，静默跳过临时知识失效）"
-            )
-            return
-        try:
-            result = hook(sid)
-            if inspect.isawaitable(result):
-                await result
-        except Exception as exc:  # noqa: BLE001 — 钩子失败降级（消费面不停摆）
-            logger.bind(session_id=event.session_id, event_id=event.event_id).warning(
-                "kb_drop 钩子调用失败（降级，临时知识未随会话失效）：{!r}", exc
-            )
-            return
-        logger.bind(session_id=event.session_id, event_id=event.event_id).info(
-            "session_ended 已消费：临时知识失效（kb_drop）"
         )
 
     # ------------------------------------------------------- 多渠道渲染路由
@@ -730,17 +686,12 @@ class Kernel:
             return []
 
     async def _run_turn(self, event: Event) -> None:
-        """用户消息视角的一轮（每会话串行锁 + handle_message + 多渠道渲染 +
+        """用户消息视角的一轮（全局单轮锁 + handle_message + 多渠道渲染 +
          集中回执）。interactive_action 折成的伪 user 事件走同一入口
-        （同一条舞）。"""
-        sid = event.session_id or ""
-        lock = self._session_locks.get(sid)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._session_locks[sid] = lock
-        async with lock: # ：同 session 串行；不同 session 各持各锁
-            # A8 主动消息回流：本轮 system 段只读注入最近一条 proactive（每会话每条
-            # 一次）；轮结束清理，工具回传轮在同一轮内保持稳定。
+        （同一条舞）。单时间线下所有轮共用一把锁：先到先跑，后到的排队。"""
+        async with self._turn_lock:
+            # A8 主动消息回流：本轮 system 段只读注入最近一条 proactive（每条
+            # 一次，全局）；轮结束清理，工具回传轮在同一轮内保持稳定。
             if self._proactive_inbox is not None and not self._turn_is_terminal(
                     event.event_id):
                 try:
@@ -841,7 +792,7 @@ class Kernel:
             )
             return
         handle = RunHandle(turn_ref=event.event_id, session_id=event.session_id)
-        self._active_runs[(event.session_id or "", event.event_id)] = handle
+        self._active_runs[event.event_id] = handle
         from src.kernel import executions
         state: str | None = None
         reason: str | None = None
@@ -897,7 +848,7 @@ class Kernel:
             state = "failed"
             raise
         finally:
-            self._active_runs.pop((event.session_id or "", event.event_id), None)
+            self._active_runs.pop(event.event_id, None)
             if state == "cancelled" or handle.reply_event_id or handle.silent:
                 self._terminal_turns.add(event.event_id)
             self._finish_run_record(handle.execution_ref, state or "failed", reason)
@@ -933,18 +884,14 @@ class Kernel:
         if event.type == "interactive_action":
             if await self._confirm_probe_consumes(event):
                 return
-        sid = event.session_id or ""
         # 轮起点清锚：锚点账只属于"进行中的轮"——上轮遗留（流中断轮
         # 等）不得为本轮回执背书；本轮 assistant 落账时重新置位。
         self._round_anchors.pop(event.session_id, None)
-        session = self._folded.get(sid)
-        if session is None:
-            session = folded.FoldedSession(session_id=sid)
-            self._folded[sid] = session
-        # 上下文压缩触发：会话锁内
-        # （_run_turn 的 per-session 串行锁，「会话锁内」由既有结构保证零新锁）、
-        # history_view 派生前——due → compress 同步执行，压缩落账与折叠应用
-        # 先于本轮 ctx 组装 ⇒ 本轮 ctx 恒含摘要（的机械保证）。
+        # 单时间线：唯一折叠态（不再按 session_id 分桶）。
+        session = self._folded
+        # 上下文压缩触发：单轮锁内（_run_turn 全局串行锁保证）、history_view
+        # 派生前——due → compress 同步执行，压缩落账与折叠应用先于本轮 ctx 组装
+        # ⇒ 本轮 ctx 恒含摘要（的机械保证）。压缩事件写服务端时间线来源标记。
         # compressor 缺席（None）= 零压缩行为；
         # fail-open 全包络：due/compress 任一异常 → warning 留痕 +
         # 本轮照常走既有 8_000 截断兜底（兜底层零触碰）；compress False 同义
@@ -953,7 +900,7 @@ class Kernel:
             try:
                 if self._compressor.due(session):
                     landed = await self._compressor.compress(
-                        sid, session, self._storage.append
+                        TIMELINE_SESSION_ID, session, self._storage.append
                     )
                     if not landed:
                         logger.bind(session_id=event.session_id,
@@ -977,7 +924,7 @@ class Kernel:
         # 剔除，影子补回 = 流序归位；均未入真折叠态的收尾面）——result
         # 作为 tool 消息回传 LLM 的通道 = 影子历史（translate 渲染 function
         # calling 协议序列）。真折叠态不动，收尾时一次性按流序落账。
-        shadow = folded.FoldedSession(session_id=sid)
+        shadow = folded.FoldedSession(session_id=TIMELINE_SESSION_ID)
         # 重启续跑：本 user 轮已有工具观察、尚无 assistant 回复 →
         # 把已有往返按流序放回影子，并剔除历史视图里同 call_id 的工具条目
         # （避免同一往返在回传上下文出现两次）；不重新执行工具（副作用不重复）。
@@ -1002,7 +949,7 @@ class Kernel:
         # 注入检测点③（vision 转写文本）：一次扫描轮内复用
         vision_guard_flag = await self._guard_scan_vision_transcript(event)
         turn_state: dict = {"citations": []}
-        turn_state["deliveries"] = await self.delivery.claim_pending(sid)
+        turn_state["deliveries"] = await self.delivery.claim_pending()
 
         def context_factory(tool_events):
             ctx = (
@@ -1128,27 +1075,24 @@ class Kernel:
             except Exception as exc:  # noqa: BLE001 — 通知失败不连坐主环
                 logger.warning("run_state 通知失败（终端事实已持久化）：{!r}", exc)
 
-    def cancel(self, session_id: str, turn_ref: str | None = None) -> dict | None:
+    def cancel(self, turn_ref: str | None = None) -> dict | None:
         """接受停止请求（同步置信号，必要时取消在途模型流）。
 
-        返回 None = 无活动运行（调用方 404/409）；返回 dict = 已接受。
-        终态（cancelled）由运行循环收口并经 run_state 钩子通知。
+        单时间线：按 turn_ref 停止指定轮；turn_ref 缺席 = 停止当前在飞轮。
+        返回 None = 无活动运行（调用方返回 no_active_run）；返回 dict = 已接受。
+        终态（cancelled）由运行循环收口并经 run_state 钩子通知。任一连接
+        都可以停止，不要求发起者身份。
         """
         if turn_ref:
-            handle = self._active_runs.get((session_id or "", turn_ref))
+            handle = self._active_runs.get(turn_ref)
         else:
-            handle = next(
-                (item for (sid, _turn), item in self._active_runs.items()
-                 if sid == (session_id or "")),
-                None,
-            )
+            handle = next(iter(self._active_runs.values()), None)
         if handle is None or handle.terminal:
             return None
         if not handle.cancel("user_stop"):
             return None
         return {
             "status": "accepted",
-            "session_id": session_id,
             "turn_ref": handle.turn_ref,
             "execution_ref": handle.execution_ref,
             "state": "cancelling",
@@ -1502,16 +1446,14 @@ class Kernel:
         scanner, since = self._resume_scanner(root)  # 快照水合或 None（全量回退）
         scan = replay_unit.scan_replay(root, since=since, scanner=scanner)
 
-        # 原地替换（不重绑）：交付面持有同一 dict 引用，重绑会让它继续读旧表。
-        self._folded.clear()
-        self._folded.update(scan.folded_states)
+        # 原地替换（不重绑）：交付面/主动发布面持有同一折叠态引用。
+        self._folded.replace_state(scan.folded)
         # 未决轮身份入 ctx 隔离集（缝合面）：折叠态 fold-at-open 全量保留
-        # 未决轮条目（快照等价锚），ctx 历史按 隔离——未决轮条目对认知环
+        # 未决轮条目（快照等价锚），ctx 历史按隔离——未决轮条目对认知环
         # 不可见，轮完成（收尾/错误落账）出集归位。集合跟"轮状态"走，与重入队
         # 去重（_requeued）无关——已重入队未消费的轮同样保持不可见。
-        for rounds in scan.open_rounds.values():
-            for _, open_event in rounds:
-                self._open_round_events.add(open_event.event_id)
+        for _pos, open_event in scan.open_rounds:
+            self._open_round_events.add(open_event.event_id)
 
         # task_decision 幂等台账预填（扫描只属于启动时刻——运行期增量
         # 归 TaskRing.append_decision；迟到补发判定与运行期短路共用同一键集）。
@@ -1593,8 +1535,8 @@ class Kernel:
             logger.warning("会话快照内容重建失败，按无快照处理（回退全量重放）：{!r}", exc)
             return None, None
         logger.info(
-            "快照恢复：水合 {} 个会话折叠态，自位点 {}/{} 增量重放",
-            len(scanner.folded_states), snapshot["last_applied"]["date"],
+            "快照恢复：水合时间线折叠态（{} 条消息），自位点 {}/{} 增量重放",
+            len(scanner.folded.messages), snapshot["last_applied"]["date"],
             snapshot["last_applied"]["line"],
         )
         return scanner, since
