@@ -111,7 +111,8 @@ def register(app, adapter):
             return error_response('not_found')
         except ValueError as exc:
             code, detail = resolve_code(str(exc), fallback='space_not_ready')
-            return error_response(code, detail, status=400)
+            status = 409 if code in ('space_in_use', 'embedding_space_incompatible') else 400
+            return error_response(code, detail, status=status)
         except Exception:
             return error_response('switch_failed')
 
@@ -150,7 +151,7 @@ def register(app, adapter):
 
     @app.get('/knowledge/embeddings/spaces')
     async def knowledge_embedding_spaces():
-        """GET /knowledge/embeddings/spaces：向量空间清单（规范路径，A7 起）。"""
+        """GET /knowledge/embeddings/spaces：向量空间清单（含默认空间与每个空间的绑定知识库）。"""
         return spaces_body()
 
     @app.post('/knowledge/embeddings/spaces')
@@ -165,7 +166,7 @@ def register(app, adapter):
 
     @app.post('/knowledge/embeddings/spaces/{space_id}/switch')
     async def knowledge_embedding_switch(space_id: str):
-        """POST /knowledge/embeddings/spaces/{space_id}/switch：切换活动空间。"""
+        """POST /knowledge/embeddings/spaces/{space_id}/switch：切换默认空间（被库绑定的旧默认保持 active）。"""
         return switch_body(space_id)
 
     @app.post('/knowledge/embeddings/jobs/{job_id}/retry')

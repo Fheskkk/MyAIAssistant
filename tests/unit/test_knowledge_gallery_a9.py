@@ -283,7 +283,7 @@ class _Libraries:
 
 
 def _service(*, type_="image", assets=None, writes=None, reindex=None,
-             missing=()) -> tuple[GalleryService, _GalleryStore]:
+             missing=(), events=None) -> tuple[GalleryService, _GalleryStore]:
     store = _GalleryStore()
     writer = writes or _Writes()
     writer.store = store  # delete_documents 反映到替身表（级联语义）
@@ -293,6 +293,7 @@ def _service(*, type_="image", assets=None, writes=None, reindex=None,
         asset_store=assets or _AssetStore(),
         reindex=reindex,
         asset_referenced=lambda asset_id: False,
+        events=events,
     )
     return service, store
 
@@ -597,3 +598,91 @@ def test_storage_passes_through_counts():
 
     assert usage["items"] == 1
     assert usage["trash_items"] == 0
+
+
+# ---------------------------------------------------------------- 生命周期事件
+
+
+def test_gallery_ingest_and_reference_emit_document_added():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    assets = _AssetStore(existing=("ast_chat",))
+    service, _store = _service(assets=assets, events=LifecycleEvents(sink=sink))
+
+    item = service.ingest_image(
+        LIB, "IMG_0001.png", _image(), "png", "海边日落", title="海边")
+
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 1
+    payload = added[0].payload
+    assert payload["library_id"] == LIB
+    assert payload["doc_id"] == item["doc_id"]
+    assert payload["modality"] == "image"
+    assert payload["source"] == "gallery"
+    assert payload["filename"] == "IMG_0001.png"
+    assert payload["asset_id"] == item["asset_id"]
+    assert payload["chunk_count"] >= 1
+    assert payload["sha256"]
+
+    referenced = service.reference_asset(
+        LIB, "ast_chat", b"img", "png", "对话里收藏的图", source="chat_favorite")
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 2
+    assert added[1].payload["doc_id"] == referenced["doc_id"]
+    assert added[1].payload["asset_id"] == "ast_chat"
+
+
+def test_gallery_trash_purge_emit_document_removed_with_reasons():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    service, _store = _service(events=LifecycleEvents(sink=sink))
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+
+    service.delete_item(LIB, item["doc_id"])
+    removed = sink.of_type("knowledge_document_removed")
+    assert len(removed) == 1
+    assert removed[0].payload == {
+        "library_id": LIB, "doc_id": item["doc_id"],
+        "reason": "gallery_trashed", "asset_disposition": "kept",
+    }
+
+    service.purge_trash(LIB, confirm="1")
+    removed = sink.of_type("knowledge_document_removed")
+    assert len(removed) == 2
+    assert removed[1].payload["doc_id"] == item["doc_id"]
+    assert removed[1].payload["reason"] == "gallery_purged"
+    assert removed[1].payload["asset_disposition"] == "trashed"
+
+
+def test_gallery_expired_trash_purge_emits_removed_event():
+    from datetime import datetime, timedelta, timezone
+
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    service, store = _service(events=LifecycleEvents(sink=sink))
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    service.delete_item(LIB, item["doc_id"])
+    store.items[item["doc_id"]]["deleted_at"] = (
+        datetime.now(timezone.utc) - timedelta(days=31)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    service.trash(LIB)
+
+    removed = sink.of_type("knowledge_document_removed")
+    assert [event.payload["reason"] for event in removed] == [
+        "gallery_trashed", "gallery_purged"]
+
+
+def test_gallery_event_failure_does_not_break_ingest_or_delete():
+    from src.knowledge.lifecycle_events import LifecycleEvents
+
+    def boom(_event):
+        raise RuntimeError("sink down")
+
+    service, _store = _service(events=LifecycleEvents(sink=boom))
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    assert item["doc_id"]
+    assert service.delete_item(LIB, item["doc_id"])["trash"] is True

@@ -23,6 +23,10 @@ from src.common.library import DIARY_LIBRARY_ID
 from src.knowledge.chunking import chunk_doc
 from src.knowledge.documents import document_id
 from src.knowledge.gallery.store import GalleryStore, new_id, normalize_names
+from src.knowledge.lifecycle_events import (
+    EVENT_DOCUMENT_ADDED,
+    EVENT_DOCUMENT_REMOVED,
+)
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
 from src.storage.file_parser import ParsedDoc
 
@@ -62,7 +66,7 @@ class GalleryService:
 
     def __init__(self, store: GalleryStore, library_service, *, writes=None,
                  asset_store=None, reindex=None, asset_referenced=None,
-                 retention_days: int = TRASH_RETENTION_DAYS) -> None:
+                 retention_days: int = TRASH_RETENTION_DAYS, events=None) -> None:
         self._store = store
         self._libraries = library_service
         self._writes = writes if writes is not None else KnowledgeWrites(
@@ -71,6 +75,21 @@ class GalleryService:
         self._reindex = reindex
         self._asset_referenced = asset_referenced
         self._retention_days = int(retention_days)
+        self._events = events
+
+    def _emit(self, event_type: str, **payload) -> bool:
+        """生命周期事件落账（尽力：失败只记日志，不反转已提交的图库操作）。"""
+        if self._events is None:
+            return False
+        try:
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            return bool(emitter(event_type, **payload))
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
+            logger.warning("图库生命周期事件发射失败（{}）：{!r}",
+                           event_type, exc.__class__.__name__)
+            return False
 
     # ------------------------------------------------------------- 库判定
 
@@ -203,6 +222,12 @@ class GalleryService:
             logger.warning("图库条目入库失败（{}）：{!r}", library_id, exc)
             raise GalleryError(
                 "pg_failed", 503, f"图库条目写入失败：{exc.__class__.__name__}") from exc
+        self._emit(
+            EVENT_DOCUMENT_ADDED,
+            library_id=library_id, doc_id=doc_id, sha256=digest,
+            modality="image", source="gallery", filename=name,
+            chunk_count=len(chunks), asset_id=asset_id,
+        )
         self._trigger_reindex(library_id)
         logger.info("图库条目已入库：{}（库 {}，{} 片）", doc_id, library_id, len(chunks))
         return self.get_item(library_id, doc_id)
@@ -317,6 +342,11 @@ class GalleryService:
                 if not ok:
                     raise GalleryError("item_not_found", 404, f"图库条目不存在：{doc_id}")
                 self._writes.delete_vectors(conn, doc_id)
+        self._emit(
+            EVENT_DOCUMENT_REMOVED,
+            library_id=key, doc_id=doc_id, reason="gallery_trashed",
+            asset_disposition="kept",
+        )
         expires = _now() + timedelta(days=self._retention_days)
         return {
             "deleted": True,
@@ -424,7 +454,7 @@ class GalleryService:
         if str(confirm or "").strip() not in ("1", "true", "yes", key):
             raise GalleryError("confirm_required", 400, "清空最近删除需要 ?confirm=1")
         rows = self._store.trash_rows(key)
-        removed, trashed = self._purge_rows(key, rows)
+        removed, trashed = self._purge_rows(key, rows, reason="gallery_purged")
         return {
             "purged": len(removed),
             "documents_removed": len(removed),
@@ -440,11 +470,13 @@ class GalleryService:
                 expired.append(row)
         if not expired:
             return 0
-        removed, _trashed = self._purge_rows(library_id, expired)
+        removed, _trashed = self._purge_rows(
+            library_id, expired, reason="gallery_purged")
         logger.info("最近删除到期清理：库 {} 清掉 {} 个条目", library_id, len(removed))
         return len(removed)
 
-    def _purge_rows(self, library_id: str, rows: list[dict]) -> tuple[list[str], int]:
+    def _purge_rows(self, library_id: str, rows: list[dict], *,
+                    reason: str = "gallery_purged") -> tuple[list[str], int]:
         doc_ids = [row["doc_id"] for row in rows]
         if not doc_ids:
             return [], 0
@@ -452,6 +484,7 @@ class GalleryService:
             with conn.transaction():
                 self._writes.delete_documents(conn, doc_ids)
         trashed = 0
+        dispositions: dict[str, str] = {}
         if self._asset_store is not None:
             for asset_id in dict.fromkeys(
                     str(row.get("asset_id") or "") for row in rows):
@@ -459,11 +492,26 @@ class GalleryService:
                     continue
                 try:
                     if self._asset_referenced is not None and self._asset_referenced(asset_id):
+                        dispositions[asset_id] = "kept"
                         continue
                     if self._asset_store.delete(asset_id):
                         trashed += 1
+                        dispositions[asset_id] = "trashed"
+                    else:
+                        dispositions[asset_id] = "kept"
                 except Exception as exc:  # noqa: BLE001 — 原件清理失败留日志
+                    dispositions[asset_id] = "failed"
                     logger.warning("图库原件回收失败（{}）：{!r}", asset_id, exc)
+        for row in rows:
+            asset_id = str(row.get("asset_id") or "")
+            disposition = dispositions.get(asset_id) if asset_id else "none"
+            if disposition is None:
+                disposition = "none" if self._asset_store is None else "kept"
+            self._emit(
+                EVENT_DOCUMENT_REMOVED,
+                library_id=library_id, doc_id=str(row["doc_id"]),
+                reason=reason, asset_disposition=disposition,
+            )
         return doc_ids, trashed
 
     # ------------------------------------------------------------- 相册/标签

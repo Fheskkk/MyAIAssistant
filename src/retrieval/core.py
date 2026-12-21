@@ -27,6 +27,11 @@ LEG_VECTOR = "vector"
 SOURCE_FUSED = "fused"
 
 
+def _is_vector_label(label: str) -> bool:
+    """召回列表标签是否属于向量腿（单空间为 ``vector``，多空间为 ``vector:<space_id>``）。"""
+    return label == LEG_VECTOR or label.startswith(LEG_VECTOR + ":")
+
+
 @dataclass
 class Candidate:
     """召回候选（recall 面产物，领域过滤之前）。
@@ -199,6 +204,23 @@ class RetrievalPipeline:
                 legs[name] = self._leg_state[name]
                 continue
             started = time.perf_counter()
+            ranked_lists = getattr(recaller, "ranked_lists", None)
+            if callable(ranked_lists):
+                # 多空间向量腿：一个召回器产出多个按空间分组的排名列表，各组
+                # 分别进入 RRF（按排名融合，不比较跨模型原始分数）。
+                try:
+                    sublists = list(ranked_lists(query, leg_k) or [])
+                except Exception as exc:  # noqa: BLE001 — 单腿失败降级
+                    legs_ms[name] = round((time.perf_counter() - started) * 1000, 2)
+                    logger.warning("检索召回腿 {} 失败，降级（余腿继续）：{}", name, exc)
+                    legs[name] = "error"
+                    continue
+                legs_ms[name] = round((time.perf_counter() - started) * 1000, 2)
+                state = str(getattr(recaller, "last_state", "ok") or "ok")
+                legs[name] = state if state in ("ok", "partial", "error") else "ok"
+                for label, hits in sublists:
+                    ranked.append((str(label), list(hits)))
+                continue
             try:
                 hits = list(recaller.recall(query, leg_k))
             except Exception as exc:  # noqa: BLE001 — 单腿失败降级（全链路降级）
@@ -215,9 +237,10 @@ class RetrievalPipeline:
         fused = rrf_fuse([[hit_key(hit) for hit in hits] for _name, hits in ranked],
                          k=self._rrf_k)
         by_key: dict[str, Candidate] = {}
-        for name, hits in ranked:
+        for leg_label, hits in ranked:
             top = max((float(hit.get("score", 0.0) or 0.0) for hit in hits), default=0.0)
             seen: set[str] = set()
+            base_name = LEG_VECTOR if _is_vector_label(leg_label) else leg_label
             for rank, hit in enumerate(hits, start=1):
                 key = hit_key(hit)
                 if key in seen:
@@ -231,25 +254,27 @@ class RetrievalPipeline:
                         key=key,
                         chunk=Chunk(content=str(hit.get("document") or ""),
                                     metadata=metadata),
-                        score=0.0, source=name,
+                        score=0.0, source=base_name,
                     )
-                elif candidate.source != name:
+                elif candidate.source != base_name:
                     candidate.source = SOURCE_FUSED
-                    if name == LEG_VECTOR:
+                    if base_name == LEG_VECTOR:
                         candidate.chunk = Chunk(
                             content=str(hit.get("document") or ""),
                             metadata={**metadata, **candidate.chunk.metadata},
                         )
-                candidate.ranks[name] = rank
-                candidate.scores[name] = score
-                candidate.normalized[name] = normalize_score(name, score, top)
+                candidate.ranks[leg_label] = rank
+                candidate.scores[leg_label] = score
+                candidate.normalized[leg_label] = normalize_score(
+                    base_name, score, top)
         fusion_ms = round((time.perf_counter() - fusion_started) * 1000, 2)
         candidates: list[Candidate] = []
         for key, score in fused:
             by_key[key].score = score
             candidates.append(by_key[key])
         ok = [name for name in self._legs if legs.get(name) == "ok"]
-        chain_parts = list(ok) + (["rrf"] if len(ok) > 1 else [])
+        fused_lists = len(ranked) > 1
+        chain_parts = list(ok) + (["rrf"] if fused_lists else [])
         rerank = "absent"
         reranked_n = 0
         rerank_ms = 0.0
@@ -272,7 +297,7 @@ class RetrievalPipeline:
         chain = {
             "chain": "+".join(chain_parts) if ok else "none",
             "legs": legs,
-            "fusion": {"method": "rrf", "k": self._rrf_k} if len(ok) > 1 else None,
+            "fusion": {"method": "rrf", "k": self._rrf_k} if fused_lists else None,
             "rerank": rerank,
             "candidates": len(candidates),
         }
@@ -307,7 +332,7 @@ class RetrievalPipeline:
                    "rerank": self._last_phase_timings.get("rerank", 0.0),
                    "recall": recall_ms, "total": total_ms}
         self.last_timings = timings
-        ok = (all(state != "error" for state in chain.get("legs", {}).values())
+        ok = (all(state == "ok" for state in chain.get("legs", {}).values())
               and chain.get("rerank") not in ("error", "cooldown"))
         self._observations.append({"ts": time.time(), "timings": timings, "ok": ok,
                                    "candidates": chain.get("candidates", len(out))})

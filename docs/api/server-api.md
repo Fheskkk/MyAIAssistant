@@ -46,17 +46,17 @@
 | 方法 | 路径 | 说明 | 声明状态码 |
 | --- | --- | --- | --- |
 | GET | `/knowledge/libraries` | 逻辑知识库清单与逐库生效方案。 | 200, 401, 422, 500 |
-| POST | `/knowledge/libraries` | POST /knowledge/libraries：建自建库（文本/图片/混合）。 | 200, 401, 422, 500 |
+| POST | `/knowledge/libraries` | POST /knowledge/libraries：建自建库（文本/图片/混合；可选 embedding_space_id 绑定向量空间）。 | 200, 401, 422, 500 |
 | POST | `/knowledge/files/{doc_id}/promote` | POST /knowledge/files/{doc_id}/promote：会话临时件转长期（只登记提案）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/files` | GET /knowledge/files：资料列表（唯一主路径，游标分页）。 | 200, 401, 422, 500 |
 | POST | `/knowledge/files` | Knowledge Files Upload | 200, 401, 422, 500 |
 | GET | `/knowledge/files/{doc_id}` | Knowledge File Detail | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/files/{doc_id}` | Knowledge File Delete | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}` | GET /knowledge/libraries/{id}：库详情（含 embedding 与 index）。 | 200, 401, 404, 422, 500 |
-| PATCH | `/knowledge/libraries/{library_id}` | PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/libraries/{library_id}` | GET /knowledge/libraries/{id}：库详情（含有效向量空间 embedding 块与逐库索引状态）。 | 200, 401, 404, 422, 500 |
+| PATCH | `/knowledge/libraries/{library_id}` | PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）/向量模型绑定（embedding_space_id，null=回继承默认空间）。 | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}` | DELETE：硬删除（文档/切片/向量/原件一起清理，不可恢复；需 confirm）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index` | Library Index Status | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/index/rebuild` | POST rebuild：只重建该库（202 + 作业；后台线程执行，轮询作业端点）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/index/rebuild` | POST rebuild：只重建该库到它的有效向量空间（202 + 作业）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index/jobs/{job_id}` | Library Index Job | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items` | Library Items List | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/items` | POST items：引用已有资产入图库（对话「收藏」，不复制字节）。 | 200, 401, 404, 422, 500 |
@@ -79,10 +79,10 @@
 | GET | `/knowledge/libraries/{library_id}/trash` | GET trash：最近删除（30 天；进入时惰性清理到期条目）。 | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}/trash` | DELETE trash：清空最近删除（真删文档/切片/向量，原件进资产 trash）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/trash/{doc_id}/restore` | Library Trash Restore | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/embeddings/spaces` | GET /knowledge/embeddings/spaces：向量空间清单（规范路径，A7 起）。 | 200, 401, 500 |
+| GET | `/knowledge/embeddings/spaces` | GET /knowledge/embeddings/spaces：向量空间清单（含默认空间与每个空间的绑定知识库）。 | 200, 401, 500 |
 | POST | `/knowledge/embeddings/spaces` | POST /knowledge/embeddings/spaces：登记/启动向量空间构建作业。 | 200, 401, 500 |
 | GET | `/knowledge/embeddings/jobs/{job_id}` | GET /knowledge/embeddings/jobs/{job_id}：构建作业状态。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/embeddings/spaces/{space_id}/switch` | POST /knowledge/embeddings/spaces/{space_id}/switch：切换活动空间。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/embeddings/spaces/{space_id}/switch` | POST /knowledge/embeddings/spaces/{space_id}/switch：切换默认空间（被库绑定的旧默认保持 active）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/embeddings/jobs/{job_id}/retry` | POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建作业。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/embeddings/spaces/{space_id}/probe` | POST /knowledge/embeddings/spaces/{space_id}/probe：手动检测模型可用性。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/access` | GET /knowledge/access：库级 AI 访问授权视图（见 LibraryAccess.view）。 | 200, 401, 500 |
@@ -304,6 +304,7 @@ AI 自有文档区（只读）。
 | `document_indexing` | 409 | 资料正在建立索引 |
 | `document_not_found` | 404 | 资料不存在 |
 | `embedding_paused` | 400 | 向量空间已暂停，请先检测可用性 |
+| `embedding_space_incompatible` | 409 | 目标向量空间不可用或不兼容 |
 | `embedding_spaces_unavailable` | 503 | 向量空间管理未启用 |
 | `embedding_unavailable` | 503 | 向量空间未就绪 |
 | `empty_file` | 400 | 文件内容为空 |
@@ -352,6 +353,7 @@ AI 自有文档区（只读）。
 | `library_already_archived` | 409 | 该知识库已是删除状态 |
 | `library_archived` | 409 | 该知识库已删除 |
 | `library_builtin_protected` | 403 | 内置库受保护 |
+| `library_embedding_binding_locked` | 409 | 该知识库正在重建索引，暂时不能更换向量模型 |
 | `library_exists` | 409 | 同名知识库已存在 |
 | `library_mismatch` | 409 | 资料不属于该知识库 |
 | `library_not_archived` | 409 | 该知识库不在删除状态 |
@@ -386,6 +388,7 @@ AI 自有文档区（只读）。
 | `retry_failed` | 503 | 作业重试失败 |
 | `sensitive_unavailable` | 503 | 敏感内容治理未启用 |
 | `soul_operations_unavailable` | 503 | 灵魂运维面未启用 |
+| `space_in_use` | 409 | 该向量空间仍被知识库使用 |
 | `space_not_ready` | 400 | 向量空间尚未就绪 |
 | `speech_admin_disabled` | 503 | 语音渠道管理未启用 |
 | `state_unreadable` | 503 | 状态读取失败 |

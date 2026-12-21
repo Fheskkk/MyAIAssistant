@@ -10,7 +10,9 @@
  * - 内置库不可删除；删除 = **硬删除**（文档/切片/向量/库行与原件一起清理，
  *   不可恢复，没有恢复入口）。
  * - 删库与重建都是破坏性/耗时操作，界面强制二次确认。
- * - 逐库 embedding 恒「跟随全局」（不做逐库模型选择）。
+ * - 逐库 embedding：每个库可选「跟随全局」（默认空间）或一个已构建的向量空间；
+ *   保存走 PATCH `embedding_space_id`（null = 回继承），失败保留原值并提示；
+ *   换模型后需要按该库重建索引（日记库由下次保存/夜间对账重建）。
  * - 类型变更要求库内为空（服务端 409 library_type_change_requires_rebuild）。
  */
 import { computed, onMounted, ref } from 'vue'
@@ -18,12 +20,14 @@ import {
   createLibrary,
   deleteLibrary,
   getLibraryIndex,
+  listEmbeddingSpaces,
   listLibraries,
   rebuildLibraryIndex,
   setLibraryAccess,
   updateLibrary,
 } from '../../api/knowledge'
 import type {
+  EmbeddingSpaceInfo,
   KnowledgeLibrary,
   LibraryIndexStatus,
   LibraryStatus,
@@ -46,6 +50,10 @@ const selectedId = ref('')
 /** 逐库索引实时状态（列表里的 index 是列表快照，这里以 /index 为准）。 */
 const indexState = ref<LibraryIndexStatus | null>(null)
 const detailLoading = ref(false)
+/** 可用向量空间清单（逐库 embedding 下拉；读不到时仍显示当前有效空间）。 */
+const spaces = ref<EmbeddingSpaceInfo[]>([])
+const embeddingSaving = ref(false)
+const embeddingChoice = ref('')
 
 const showCreate = ref(false)
 const createName = ref('')
@@ -98,6 +106,49 @@ const needsEmptyForTypeChange = computed(() => {
   return (index.documents || 0) + (index.chunks || 0) > 0
 })
 
+function spaceLabel(space: EmbeddingSpaceInfo): string {
+  const provider = space.provider ? `${space.provider}/` : ''
+  const model = space.model || space.space_id
+  const dims = typeof space.dimensions === 'number' && space.dimensions > 0
+    ? ` · ${space.dimensions} 维` : ''
+  return `${provider}${model}${dims}`
+}
+
+const defaultSpace = computed<EmbeddingSpaceInfo | null>(() => (
+  spaces.value.find((space) => space.is_default === true) || null))
+const defaultSpaceLabel = computed(() => (
+  defaultSpace.value
+    ? `（默认：${defaultSpace.value.model || defaultSpace.value.space_id}）` : ''))
+const spaceOptions = computed<EmbeddingSpaceInfo[]>(() => {
+  const list = spaces.value.filter((space) => (
+    space.status === 'active' || space.status === 'ready'))
+  const emb = selected.value?.embedding
+  if (emb && !emb.inherited && emb.space_id
+      && !list.some((space) => space.space_id === emb.space_id)) {
+    list.push({
+      space_id: emb.space_id,
+      provider: emb.provider ?? null,
+      model: emb.model ?? null,
+      dimensions: emb.dimensions ?? null,
+      status: emb.status || 'active',
+    })
+  }
+  return list
+})
+const embeddingStateText = computed(() => {
+  const emb = selected.value?.embedding
+  if (!emb) return ''
+  if (emb.inherited) {
+    const model = emb.model || ''
+    const dims = typeof emb.dimensions === 'number' && emb.dimensions > 0
+      ? ` · ${emb.dimensions} 维` : ''
+    return model
+      ? `跟随全局（继承默认空间）：${model}${dims}`
+      : '跟随全局（继承默认空间）'
+  }
+  return `单独指定模型（覆盖默认空间）：${emb.display || emb.model || emb.space_id || ''}`
+})
+
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
     const code = String(error.body?.error || '')
@@ -115,6 +166,14 @@ function describeError(error: unknown): string {
       return 'AI 访问授权暂不可用，库本身没问题，稍后可在「AI 开关」上重试'
     }
     if (code === 'unknown_library') return 'AI 授权目录里暂时找不到这个库，稍后可在「AI 开关」上重试'
+    if (code === 'embedding_space_incompatible') {
+      return '目标向量模型不可用或不兼容（需要已构建完成且模型可用的向量空间）'
+    }
+    if (code === 'library_embedding_binding_locked') {
+      return '这个库正在重建索引，等完成后再更换向量模型'
+    }
+    if (code === 'space_in_use') return '这个向量空间仍被知识库使用，不能归档或清理'
+    if (code === 'embedding_unavailable') return '向量空间未就绪，暂时不能更换向量模型'
     return error.message
   }
   return error instanceof Error ? error.message : '操作失败，请稍后重试'
@@ -132,11 +191,30 @@ function formatDate(value: string | null | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
+async function loadSpaces(): Promise<void> {
+  try {
+    const body = await listEmbeddingSpaces()
+    spaces.value = Array.isArray(body?.spaces) ? body.spaces : []
+  } catch {
+    // 空间清单读不到时下拉仍展示当前有效空间，不阻塞库管理。
+  }
+}
+
+function syncEmbeddingChoice(): void {
+  const emb = selected.value?.embedding
+  embeddingChoice.value = emb && !emb.inherited
+    ? String(emb.override || emb.space_id || '')
+    : ''
+}
+
 async function loadLibraries(keepSelection = true): Promise<void> {
   loading.value = true
   const epoch = connectionEpoch.value
   try {
-    const body = await listLibraries({ includeIndex: true })
+    const [body] = await Promise.all([
+      listLibraries({ includeIndex: true }),
+      loadSpaces(),
+    ])
     if (epoch !== connectionEpoch.value) return
     libraries.value = body.libraries || []
     if (!keepSelection || !libraries.value.some((item) => item.library_id === selectedId.value)) {
@@ -144,6 +222,7 @@ async function loadLibraries(keepSelection = true): Promise<void> {
       selectedId.value = first?.library_id || libraries.value[0]?.library_id || ''
     }
     if (selectedId.value) await loadDetail(selectedId.value)
+    syncEmbeddingChoice()
   } catch (error) {
     if (epoch !== connectionEpoch.value) return
     errorText.value = describeError(error)
@@ -175,6 +254,7 @@ async function selectLibrary(libraryId: string): Promise<void> {
   errorText.value = ''
   notice.value = ''
   noticeWarn.value = false
+  syncEmbeddingChoice()
   await loadDetail(libraryId)
 }
 
@@ -266,6 +346,51 @@ async function submitEdit(): Promise<void> {
     }
   } finally {
     saving.value = false
+  }
+}
+
+async function changeEmbedding(event: Event): Promise<void> {
+  const row = selected.value
+  const select = event.target as HTMLSelectElement
+  if (!row) return
+  const emb = row.embedding
+  const previous = emb && !emb.inherited
+    ? String(emb.override || emb.space_id || '')
+    : ''
+  const next = select.value || ''
+  if (next === previous && embeddingChoice.value === previous) return
+  if (embeddingSaving.value) {
+    select.value = embeddingChoice.value
+    return
+  }
+  embeddingSaving.value = true
+  errorText.value = ''
+  try {
+    const updated = await updateLibrary(row.library_id, {
+      embedding_space_id: next === '' ? null : next,
+      expected_revision: row.revision,
+    })
+    embeddingChoice.value = next
+    noticeWarn.value = false
+    if (next === '') {
+      notice.value = `「${updated.name}」已改回跟随全局向量模型`
+    } else {
+      notice.value = `「${updated.name}」已改用 ${updated.embedding?.display || next}`
+    }
+    if (updated.embedding?.requires_rebuild) {
+      notice.value += '；该库还需要重建索引，检索才会用新模型'
+    }
+    await loadLibraries(true)
+  } catch (error) {
+    // 失败保留原值（不假装已切换），把服务端原因提示给用户。
+    embeddingChoice.value = previous
+    select.value = previous
+    errorText.value = describeError(error)
+    if (error instanceof ApiError && error.body?.error === 'library_revision_conflict') {
+      await loadLibraries(true)
+    }
+  } finally {
+    embeddingSaving.value = false
   }
 }
 
@@ -506,6 +631,35 @@ onMounted(() => {
           </div>
         </div>
 
+        <div class="library-embedding" data-testid="library-embedding">
+          <label class="library-field">
+            <span>向量模型</span>
+            <select
+              class="library-input"
+              data-testid="library-embedding-select"
+              :value="embeddingChoice"
+              :disabled="embeddingSaving"
+              @change="changeEmbedding"
+            >
+              <option value="">跟随全局{{ defaultSpaceLabel }}</option>
+              <option v-for="space in spaceOptions" :key="space.space_id" :value="space.space_id">
+                {{ spaceLabel(space) }}
+              </option>
+            </select>
+          </label>
+          <em class="library-hint" data-testid="library-embedding-state">{{ embeddingStateText }}</em>
+          <em v-if="embeddingSaving" class="library-hint">正在保存…</em>
+          <em
+            v-if="selected.embedding?.requires_rebuild"
+            class="library-hint-warn"
+            data-testid="library-embedding-rebuild-hint"
+          >
+            {{ isReadonly
+              ? '换模型后，日记会在下次保存或夜间对账时按新模型重建。'
+              : '该库还没按当前向量模型重建，请用下方「重建索引」重算（只影响这个库）。' }}
+          </em>
+        </div>
+
         <label class="library-switch">
           <input
             type="checkbox"
@@ -720,6 +874,11 @@ onMounted(() => {
 .library-hint-warn {
   color: var(--warn);
   font-style: normal;
+}
+.library-embedding {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .library-index {
   border: 1px solid var(--border-soft);

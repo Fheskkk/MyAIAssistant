@@ -61,11 +61,12 @@ class _Store:
         return int(self.counts.get(library_id, 0))
 
     # 写
-    def insert(self, library_id, name, description, type_, *, source_kind="upload"):
+    def insert(self, library_id, name, description, type_, *, source_kind="upload",
+               embedding_space_id=None):
         row = {
             "library_id": library_id, "name": name, "description": description,
             "type": type_, "builtin": None, "source_kind": source_kind,
-            "embedding_space_id": None, "status": "active", "settings": {},
+            "embedding_space_id": embedding_space_id, "status": "active", "settings": {},
             "revision": 1, "archived_at": None,
             "created_at": "2026-12-18T00:00:00Z",
             "updated_at": "2026-12-18T00:00:00Z",
@@ -179,7 +180,8 @@ def _row(library_id, *, name=None, type_="text", builtin=None, status="active",
 
 def _service(*, store=None, access=None, plans=None, registry=None, pg_ids=None,
              space="vsp_1", reindex=None, asset_store=None,
-             asset_referenced=None) -> LibraryService:
+             asset_referenced=None, embedding_spaces=None,
+             events=None) -> LibraryService:
     return LibraryService(
         store or _Store([_row("default", name="默认知识库", builtin="default"),
                          _row("diary", name="日记", builtin="diary"),
@@ -193,10 +195,57 @@ def _service(*, store=None, access=None, plans=None, registry=None, pg_ids=None,
                                  "model": "text-embedding-3-small",
                                  "dimensions": 1536, "status": "active"})
         if space else (lambda: None),
+        embedding_spaces=embedding_spaces,
         reindex=reindex,
         asset_store=asset_store,
         asset_referenced=asset_referenced,
+        events=events,
     )
+
+
+class _Spaces:
+    """EmbeddingSpaceService 替身：按库行绑定/默认空间解析有效空间。"""
+
+    def __init__(self, store, *, default="vsp_1", spaces=None, bindable=None):
+        self._store = store
+        self.default = default
+        self.data = {
+            (default or "vsp_1"): {
+                "space_id": default or "vsp_1", "provider": "openai",
+                "model": "text-embedding-3-small", "dimensions": 1536,
+                "status": "active", "is_default": True,
+            },
+            "vsp_b": {
+                "space_id": "vsp_b", "provider": "openai",
+                "model": "fake-16", "dimensions": 16,
+                "status": "ready", "is_default": False,
+            },
+        }
+        self.data.update(spaces or {})
+        self.bindable = set(self.data) if bindable is None else set(bindable)
+        self.activated: list = []
+        self.cleanups: list = []
+
+    def effective_space(self, library_id):
+        row = self._store.get(library_id) or {}
+        sid = row.get("embedding_space_id") or self.default
+        if not sid:
+            return None
+        return dict(self.data[sid]) if sid in self.data else None
+
+    def bindable_space(self, space_id):
+        return dict(self.data[space_id]) if space_id in self.bindable else None
+
+    def activate_space(self, space_id):
+        self.activated.append(space_id)
+        info = self.data.get(space_id)
+        if info is not None:
+            info["status"] = "active"
+        return info
+
+    def cleanup_unreferenced_library_vectors(self, library_id, *, keep_space_id=None):
+        self.cleanups.append((library_id, keep_space_id))
+        return 0
 
 
 # ---------------------------------------------------------------- 清单与并集
@@ -477,14 +526,15 @@ def test_rebuild_only_reindexes_its_own_library():
     calls: list = []
     store = _Store([_row("lib_a", name="项目")],
                    counts={"lib_a": {"documents": 1, "chunks": 3, "vectors": 1}})
-    service = _service(store=store, reindex=lambda library_ids=None, full=False:
-                       calls.append((list(library_ids), full)) or
+    service = _service(store=store, reindex=lambda library_ids=None, full=False,
+                       space_id=None:
+                       calls.append((list(library_ids), full, space_id)) or
                        {"chunks": 3, "embedded": 2})
 
     job = service.rebuild("lib_a", "full")
     done = service.run_job(job)
 
-    assert calls == [(["lib_a"], True)]
+    assert calls == [(["lib_a"], True, "vsp_1")]
     assert done["state"] == "ready"
     assert done["processed"] == 2 and done["total"] == 3
 
@@ -829,3 +879,201 @@ def test_libraries_list_fallback_still_reports_description_and_ai_access(tmp_pat
 def test_library_store_is_constructible_with_schema_guard():
     with pytest.raises(ValueError):
         LibraryStore("postgresql://u:p@127.0.0.1:1/db", schema="bad-name;")
+
+
+# ---------------------------------------------------------------- 生命周期事件（A/B）
+
+from src.knowledge.lifecycle_events import EventSink, LifecycleEvents  # noqa: E402
+
+
+def test_create_update_delete_emit_lifecycle_events():
+    sink = EventSink()
+    access = _Access(authorised=("default",))
+    store = _Store([_row("default", name="默认知识库", builtin="default"),
+                    _row("lib_a", name="项目")])
+    store.docs["lib_a"] = [{"doc_id": "kdoc_1", "asset_id": None}]
+    service = _service(store=store, access=access,
+                       events=LifecycleEvents(sink=sink))
+
+    created = service.create_library({"name": "周报", "description": "每周记录"})
+    created_event = sink.of_type("knowledge_library_created")[-1]
+    assert created_event.payload["library_id"] == created["library_id"]
+    assert created_event.payload["name"] == "周报"
+    assert created_event.payload["type"] == "text"
+    assert created_event.payload["builtin"] is None
+    assert created_event.payload["description"] == "每周记录"
+    assert created_event.payload["embedding_space_id"] is None
+
+    service.update_library("lib_a", {"name": "项目改名", "ai_access": True})
+    updated = sink.of_type("knowledge_library_updated")[-1]
+    assert updated.payload["library_id"] == "lib_a"
+    assert updated.payload["changed_keys"] == ["ai_access", "name"]
+    assert updated.payload["before"]["name"] == "项目"
+    assert updated.payload["after"]["name"] == "项目改名"
+    assert updated.payload["before"]["ai_access"] is False
+    assert updated.payload["after"]["ai_access"] is True
+
+    service.delete_library("lib_a", confirm="lib_a")
+    types = sink.types()[-2:]
+    assert types == ["knowledge_document_removed", "knowledge_library_deleted"]
+    removed, deleted = sink.events[-2], sink.events[-1]
+    assert removed.payload == {
+        "library_id": "lib_a", "doc_id": "kdoc_1", "reason": "library_deleted",
+    }
+    assert deleted.payload == {
+        "library_id": "lib_a", "mode": "hard", "documents_removed": 1,
+    }
+
+
+def test_update_embedding_binding_validates_and_emits_changed_keys():
+    sink = EventSink()
+    store = _Store([
+        _row("default", name="默认知识库", builtin="default"),
+        _row("lib_a", name="项目"),
+    ], counts={"lib_a": {"documents": 1, "chunks": 3, "vectors": 0}})
+    spaces = _Spaces(store)
+    service = _service(store=store, embedding_spaces=spaces,
+                       events=LifecycleEvents(sink=sink))
+
+    bound = service.update_library("lib_a", {"embedding_space_id": "vsp_b"})
+    assert bound["embedding"]["inherited"] is False
+    assert bound["embedding"]["override"] == "vsp_b"
+    assert bound["embedding"]["space_id"] == "vsp_b"
+    assert bound["embedding"]["model"] == "fake-16"
+    assert bound["embedding"]["requires_rebuild"] is True
+    assert spaces.activated == ["vsp_b"]
+    event = sink.of_type("knowledge_library_updated")[-1].payload
+    assert event["changed_keys"] == ["embedding_space_id"]
+    assert event["before"]["embedding_space_id"] is None
+    assert event["after"]["embedding_space_id"] == "vsp_b"
+
+    inherited = service.update_library("lib_a", {"embedding_space_id": None})
+    assert inherited["embedding"]["inherited"] is True
+    assert inherited["embedding"]["display"] == "跟随全局"
+    event = sink.of_type("knowledge_library_updated")[-1].payload
+    assert event["changed_keys"] == ["embedding_space_id"]
+    assert event["before"]["embedding_space_id"] == "vsp_b"
+    assert event["after"]["embedding_space_id"] is None
+
+
+def test_embedding_binding_rejects_incompatible_space_and_running_job():
+    store = _Store([_row("lib_a", name="项目")])
+    spaces = _Spaces(store, bindable={"vsp_1"})
+    service = _service(store=store, embedding_spaces=spaces)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("lib_a", {"embedding_space_id": "vsp_b"})
+    assert excinfo.value.code == "embedding_space_incompatible"
+    assert excinfo.value.status == 409
+    assert store.get("lib_a")["embedding_space_id"] is None
+    assert spaces.activated == []
+
+    store.jobs["job_1"] = {
+        "job_id": "job_1", "library_id": "lib_a", "state": "running",
+    }
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("lib_a", {"embedding_space_id": "vsp_1"})
+    assert excinfo.value.code == "library_embedding_binding_locked"
+    assert excinfo.value.status == 409
+
+
+def test_index_status_and_rebuild_use_the_library_effective_space():
+    calls: list = []
+    store = _Store([_row("lib_a", name="项目", revision=1)],
+                   counts={"lib_a": {"documents": 1, "chunks": 3, "vectors": 1}})
+    spaces = _Spaces(store)
+    store.data["lib_a"]["embedding_space_id"] = "vsp_b"
+    service = _service(
+        store=store, embedding_spaces=spaces,
+        reindex=lambda **kwargs: calls.append(kwargs) or {
+            "chunks": 3, "existing": 1, "embedded": 2})
+
+    status = service.index_status("lib_a")
+    assert status["space_id"] == "vsp_b"
+
+    with pytest.raises(LibraryError) as mismatch:
+        service.rebuild("lib_a", "full", space_id="vsp_1")
+    assert mismatch.value.code == "embedding_space_incompatible"
+
+    job = service.rebuild("lib_a", "full", space_id="vsp_b")
+    assert job["space_id"] == "vsp_b"
+    done = service.run_job(job)
+    assert done["state"] == "ready"
+    assert calls == [{"library_ids": ["lib_a"], "full": True, "space_id": "vsp_b"}]
+    assert spaces.cleanups == [("lib_a", "vsp_b")]
+
+
+def test_rebuild_success_emits_event_with_chunk_and_vector_counts():
+    sink = EventSink()
+    store = _Store([_row("lib_a", name="项目")],
+                   counts={"lib_a": {"documents": 1, "chunks": 3, "vectors": 3}})
+    spaces = _Spaces(store)
+    service = _service(
+        store=store, embedding_spaces=spaces, events=LifecycleEvents(sink=sink),
+        reindex=lambda **kwargs: {"chunks": 3, "existing": 1, "embedded": 2})
+
+    done = service.run_job(service.rebuild("lib_a", "full"))
+    assert done["state"] == "ready"
+    event = sink.of_type("knowledge_index_rebuilt")[-1].payload
+    assert event == {
+        "library_id": "lib_a", "space_id": "vsp_1", "mode": "full",
+        "chunks": 3, "vectors": 3,
+    }
+
+
+def test_event_failure_never_breaks_library_operations():
+    def boom(_event):
+        raise RuntimeError("event store down")
+
+    service = _service(events=LifecycleEvents(sink=boom))
+    created = service.create_library({"name": "周报", "type": "text"})
+    assert created["name"] == "周报" and created["library_id"].startswith("lib_")
+    updated = service.update_library("gallery", {"name": "图片库"})
+    assert updated["name"] == "图片库"
+
+
+def test_create_library_can_bind_embedding_space():
+    store = _Store()
+    spaces = _Spaces(store)
+    service = _service(store=store, embedding_spaces=spaces)
+
+    view = service.create_library(
+        {"name": "图片库", "type": "image", "embedding_space_id": "vsp_b"})
+
+    assert view["embedding"]["inherited"] is False
+    assert view["embedding"]["override"] == "vsp_b"
+    assert store.get(view["library_id"])["embedding_space_id"] == "vsp_b"
+    assert "vsp_b" in spaces.activated
+
+
+def test_embedding_binding_and_rebuild_routes(tmp_path):
+    store = _Store([_row("lib_a", name="项目")])
+    spaces = _Spaces(store)
+    calls: list = []
+    service = _service(
+        store=store, embedding_spaces=spaces,
+        reindex=lambda **kwargs: calls.append(kwargs) or {"chunks": 0, "embedded": 0})
+    client = _client(tmp_path, library_service=service)
+
+    ok = client.patch("/knowledge/libraries/lib_a", headers=AUTH,
+                      json={"embedding_space_id": "vsp_b"})
+    assert ok.status_code == 200
+    assert ok.json()["embedding"]["override"] == "vsp_b"
+    assert ok.json()["embedding"]["inherited"] is False
+
+    bad = client.patch("/knowledge/libraries/lib_a", headers=AUTH,
+                       json={"embedding_space_id": "vsp_missing"})
+    assert bad.status_code == 409
+    assert bad.json()["error"] == "embedding_space_incompatible"
+
+    mismatch = client.post(
+        "/knowledge/libraries/lib_a/index/rebuild", headers=AUTH,
+        json={"mode": "full", "space_id": "vsp_1"})
+    assert mismatch.status_code == 409
+    assert mismatch.json()["error"] == "embedding_space_incompatible"
+
+    job = client.post(
+        "/knowledge/libraries/lib_a/index/rebuild", headers=AUTH,
+        json={"mode": "full", "space_id": "vsp_b"})
+    assert job.status_code == 202
+    assert job.json()["space_id"] == "vsp_b"

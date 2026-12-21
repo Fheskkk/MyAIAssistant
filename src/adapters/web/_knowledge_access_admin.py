@@ -64,6 +64,11 @@ def register(app, adapter) -> None:
         access = adapter._library_access
         if access is None:
             return error_response("library_access_unavailable")
+        try:
+            before = await _run(
+                lambda: library_id in (access.authorised_ids() or frozenset()))
+        except Exception:  # noqa: BLE001 — 只用于事件的前值，读不到按未知（不改写事件语义）
+            before = None
 
         try:
             view = await _run(
@@ -79,6 +84,11 @@ def register(app, adapter) -> None:
             )
         except AccessUnavailable:
             return error_response("library_access_unavailable")
+        # 库级 AI 访问变更属于库 update（knowledge_library_updated）：
+        # PATCH /knowledge/libraries 已在自己的更新事件里记账；本端点单独改授权时
+        # 在这里补发（事件失败不反转已写入的授权记录）。
+        if before is not None and before != bool(ai_access):
+            await _emit_update(adapter, library_id, "ai_access", before, bool(ai_access))
         return JSONResponse(view)
 
 
@@ -86,3 +96,20 @@ async def _run(func, *args, **kwargs):
     import asyncio
 
     return await asyncio.to_thread(func, *args, **kwargs)
+
+
+async def _emit_update(adapter, library_id: str, key: str, before, after) -> None:
+    """经装配根注入的生命周期事件发射器落账（同步 emit 放线程池；失败只记日志）。"""
+    emitter = getattr(adapter, "_knowledge_events", None)
+    if emitter is None:
+        return
+    emit = getattr(emitter, "emit", emitter)
+    if not callable(emit):
+        return
+    try:
+        await _run(
+            emit, "knowledge_library_updated", library_id=library_id,
+            changed_keys=[key], before={key: before}, after={key: after},
+        )
+    except Exception:  # noqa: BLE001 — 事件不拖垮授权接口
+        pass

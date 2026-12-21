@@ -347,3 +347,56 @@ events:
     producer: kernel # 唯一写者：kernel/background_tasks.BackgroundTaskService
     side_effects: [task_projection, delivery_render] # PG 读模型更新；终态经主对话统一交付
     idempotency_key: content_hash
+
+  # 知识库/图库生命周期事件族六行（只追加行；不改任何既有行/列）。
+  # 写者 = knowledge（LibraryService / GalleryService / PGKnowledgeStore /
+  # DiaryIndexer 经 knowledge.lifecycle_events.LifecycleEvents 落账）。
+  # payload 只含库/文档标识与安全元数据（不含密钥、正文或绝对路径）；事件写入
+  # 失败只记日志，不反转已提交的业务操作。
+  knowledge_library_created:
+    payload:
+      required: [library_id, name, type]   # type ∈ {text,image,mixed}
+      optional: [builtin, description, embedding_space_id]   # builtin ∈ {default,diary,gallery} 或 null
+    producer: knowledge # 唯一写者：LibraryService.create_library（提交成功后）
+    side_effects: [none] # 审计事实；库表是权威，事件不参与派生写
+    idempotency_key: content_hash
+
+  knowledge_library_updated:
+    payload:
+      required: [library_id, changed_keys]   # changed_keys 本次实际变更键（name/description/type/ai_access/embedding_space_id 等）
+      optional: [before, after]   # 变更键的前后值映射（安全字段）
+    producer: knowledge # 唯一写者：LibraryService.update_library（含 AI 访问/embedding 绑定变更）
+    side_effects: [none]
+    idempotency_key: content_hash
+
+  knowledge_library_deleted:
+    payload:
+      required: [library_id, mode]   # mode 当前恒 hard（硬删除，不可恢复）
+      optional: [documents_removed]
+    producer: knowledge # 唯一写者：LibraryService.delete_library（硬删除提交后；逐文档移除另发 knowledge_document_removed）
+    side_effects: [none]
+    idempotency_key: content_hash
+
+  knowledge_document_added:
+    payload:
+      required: [library_id, doc_id, sha256, modality, source]   # modality ∈ {text,image}；source ∈ upload/gallery/diary/...
+      optional: [filename, chunk_count, asset_id]
+    producer: knowledge # 唯一写者：PGKnowledgeStore.ingest / GalleryService / DiaryIndexer（新文档或新条目提交后）
+    side_effects: [none]
+    idempotency_key: content_hash
+
+  knowledge_document_removed:
+    payload:
+      required: [library_id, doc_id, reason]   # reason ∈ document_deleted/gallery_trashed/gallery_purged/library_deleted/content_empty
+      optional: [asset_disposition]   # purged/kept/trashed/none/failed
+    producer: knowledge # 唯一写者：PGKnowledgeStore.delete / GalleryService / LibraryService / DiaryIndexer
+    side_effects: [none]
+    idempotency_key: content_hash
+
+  knowledge_index_rebuilt:
+    payload:
+      required: [library_id, space_id, mode]   # mode ∈ {missing,full}；space_id 是本次有效空间
+      optional: [chunks, vectors]   # 重建完成后的本库切片数与目标空间向量数
+    producer: knowledge # 唯一写者：LibraryService.run_job（逐库重建作业成功后）
+    side_effects: [none]
+    idempotency_key: content_hash

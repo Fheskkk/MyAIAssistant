@@ -35,6 +35,10 @@ from src.common.library import (
 )
 from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
 from src.knowledge.chunking import chunk_doc, structured_summary
+from src.knowledge.lifecycle_events import (
+    EVENT_DOCUMENT_ADDED,
+    EVENT_DOCUMENT_REMOVED,
+)
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
 from src.storage.file_parser import ParsedDoc, parse
 from src.storage.pg_event_store import apply_migrations
@@ -120,7 +124,7 @@ class PGKnowledgeStore:
     backend = "postgres"
 
     def __init__(self, dsn: str, *, schema: str = "public", asset_store=None,
-                 writes: KnowledgeWrites | None = None) -> None:
+                 writes: KnowledgeWrites | None = None, events=None) -> None:
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
         self.dsn = dsn
@@ -129,7 +133,27 @@ class PGKnowledgeStore:
         # 四表写入的唯一管线（装配根可注入替身；缺省同 dsn/schema）。
         self._writes = writes if writes is not None else KnowledgeWrites(
             dsn, schema=schema)
+        self._events = events
         apply_migrations(dsn, schema)
+
+    def set_events(self, events) -> None:
+        """装配缝：attach 生命周期事件发射器（WebAdapter/装配根注入）。"""
+        self._events = events
+
+    def _emit(self, event_type: str, **payload) -> bool:
+        """生命周期事件落账（尽力：失败只记日志，不反转已提交的资料操作）。"""
+        events = getattr(self, "_events", None)
+        if events is None:
+            return False
+        try:
+            emitter = getattr(events, "emit", events)
+            if not callable(emitter):
+                return False
+            return bool(emitter(event_type, **payload))
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
+            logger.warning("资料生命周期事件发射失败（{}）：{!r}",
+                           event_type, exc.__class__.__name__)
+            return False
 
     def _connect(self):
         import psycopg
@@ -303,6 +327,12 @@ class PGKnowledgeStore:
                 library_id=library,
             )
 
+        self._emit(
+            EVENT_DOCUMENT_ADDED,
+            library_id=library, doc_id=doc_id, sha256=digest,
+            modality="text", source=str(source or "upload"),
+            filename=name, chunk_count=len(chunks), asset_id=asset_id,
+        )
         return {
             "status": "ready",
             "duplicate": False,
@@ -815,25 +845,38 @@ class PGKnowledgeStore:
                 }])
                 self._writes.delete_documents(conn, [doc_id])
         asset_id = row[0]
-        self._purge_asset(asset_id)
+        disposition = self._purge_asset(asset_id)
+        self._emit(
+            EVENT_DOCUMENT_REMOVED,
+            library_id=str(row[1] or DEFAULT_LIBRARY_ID),
+            doc_id=doc_id, reason="document_deleted",
+            asset_disposition=disposition,
+        )
         return True
 
-    def _purge_asset(self, asset_id: str | None) -> None:
-        """删除不再被引用的原件（物理删除；失败只留日志，不反转已提交的删除）。"""
+    def _purge_asset(self, asset_id: str | None) -> str:
+        """删除不再被引用的原件（物理删除；失败只留日志，不反转已提交的删除）。
+
+        返回处置结果（事件 ``asset_disposition``）：purged / trashed / kept /
+        failed / none。
+        """
         if not asset_id or self.asset_store is None:
-            return
+            return "none"
         try:
             # 同一原件可被多个逻辑库的同内容文档/会话事件共享：仍被引用则保留。
             if self._asset_referenced(asset_id):
                 logger.info("知识原件仍被其他文档或事件引用，保留：{}", asset_id)
-                return
+                return "kept"
             purge = getattr(self.asset_store, "purge", None)
             if callable(purge):
                 purge(asset_id)
-            else:  # 旧资产存储只有 delete（移入 trash），保持兼容
-                self.asset_store.delete(asset_id)
+                return "purged"
+            # 旧资产存储只有 delete（移入 trash），保持兼容
+            self.asset_store.delete(asset_id)
+            return "trashed"
         except Exception as exc:  # noqa: BLE001 — DB 已失效语料，原件清理留日志
             logger.warning("知识原件删除失败（{}）：{}", exc.__class__.__name__, asset_id)
+            return "failed"
 
     def asset_referenced(self, asset_id: str) -> bool:
         """原件是否仍被知识文档或对话事件引用（图库清空/回收前判定）。"""

@@ -18,7 +18,11 @@ import { apiRequest } from './client'
 export type LibraryType = 'text' | 'image' | 'mixed'
 export type LibraryStatus = 'active' | 'indexing' | 'error' | 'archived'
 
-/** 向量空间显示块：A9a 恒「跟随全局」（逐库覆盖未开启）。 */
+/**
+ * 向量空间显示块：`space_id` 恒为库的有效空间（绑定空间或默认空间）；
+ * `inherited=true` 表示 `embedding_space_id IS NULL`（跟随全局默认空间），
+ * `override` 是显式绑定的空间 ID，`requires_rebuild` 表示有效空间里还有缺失向量。
+ */
 export interface LibraryEmbedding {
   space_id?: string | null
   provider?: string | null
@@ -27,6 +31,8 @@ export interface LibraryEmbedding {
   status?: string
   inherited: boolean
   display: string
+  override?: string | null
+  requires_rebuild?: boolean
 }
 
 export interface LibraryIndexStatus {
@@ -220,6 +226,7 @@ export function createLibrary(payload: {
   name: string
   description?: string
   type?: LibraryType
+  embedding_space_id?: string | null
 }): Promise<KnowledgeLibrary> {
   return apiRequest<KnowledgeLibrary>('POST', 'knowledge/libraries', payload)
 }
@@ -231,6 +238,8 @@ export function updateLibrary(
     description?: string
     type?: LibraryType
     ai_access?: boolean
+    /** 逐库 embedding：传向量空间 ID 绑定；null = 回到跟随默认空间。 */
+    embedding_space_id?: string | null
     expected_revision?: number
   },
 ): Promise<KnowledgeLibrary> {
@@ -283,6 +292,37 @@ export function deleteLibrary(
 ): Promise<LibraryDeleteResult> {
   return apiRequest<LibraryDeleteResult>(
     'DELETE', `${libraryPath(libraryId)}${query({ confirm })}`)
+}
+
+// ---------------------------------------------------------------- 向量空间
+
+/** `GET /knowledge/embeddings/spaces` 的空间行（只取客户端用到的键）。 */
+export interface EmbeddingSpaceInfo {
+  space_id: string
+  provider?: string | null
+  model?: string | null
+  dimensions?: number | null
+  metric?: string | null
+  status: string
+  chunks?: number
+  is_default?: boolean
+  libraries?: string[]
+  library_count?: number
+  pause?: unknown
+  job?: unknown
+}
+
+export interface EmbeddingSpacesBody {
+  /** 默认空间（旧键 active_space_id 语义相同，仍保留兼容）。 */
+  default_space_id?: string | null
+  active_space_id?: string | null
+  spaces: EmbeddingSpaceInfo[]
+  remote_egress?: { enabled?: boolean; notice?: string }
+}
+
+/** 可用向量空间清单（知识库管理卡的逐库模型下拉用）。 */
+export function listEmbeddingSpaces(): Promise<EmbeddingSpacesBody> {
+  return apiRequest<EmbeddingSpacesBody>('GET', 'knowledge/embeddings/spaces')
 }
 
 // ---------------------------------------------------------------- 逐库索引

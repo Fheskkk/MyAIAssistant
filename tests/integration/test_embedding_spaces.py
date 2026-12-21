@@ -677,7 +677,9 @@ def test_http_embedding_space_endpoints_secret_free(env, tmp_path):
             "VALUES ('vspc_conversation_other', 'fake', 'fake-8', 8, 'ready', 'conversation')"
         )
     other_domain = client.post("/memory/embedding/spaces/vspc_conversation_other/switch")
-    assert other_domain.status_code == 404 and other_domain.json() == {"error": "not_found"}
+    # 统一错误信封（error/detail/request_id）：稳定码仍是 not_found
+    assert other_domain.status_code == 404
+    assert other_domain.json()["error"] == "not_found"
     assert client.get("/memory/embedding/spaces").json()["active_space_id"] == job["space_id"]
 
     rerank = client.get("/config/rerank")
@@ -901,3 +903,386 @@ def test_concurrent_start_build_clicks_start_only_one_job(env):
         ).fetchone()[0]
     assert active == 1
     assert env.fake16.calls == 0, "登记作业本身不得触发 embedding"
+
+
+
+# ------------------------------------------------------------------ 逐库 embedding / 事件
+
+class _LifecycleAccess:
+    """授权面替身：记录写入，与真实 LibraryAccess 的「set 后立即可读」一致。"""
+
+    def __init__(self, authorised=("default",)) -> None:
+        self.authorised: set[str] = set(authorised)
+        self.calls: list = []
+
+    def authorised_ids(self):
+        return frozenset(self.authorised)
+
+    def set_access(self, library_id, ai_access):
+        self.calls.append((library_id, bool(ai_access)))
+        if ai_access:
+            self.authorised.add(library_id)
+        else:
+            self.authorised.discard(library_id)
+        return {}
+
+
+def _multi_retriever(env):
+    """按逐库有效空间检索/补嵌的检索器（真实 EmbeddingSpaceService 解析器）。"""
+    return PgKnowledgeRetriever(
+        env.store, None, None,
+        space_resolver=env.service.effective_space,
+        vector_store_for_space=env.service.store_for_space,
+        space_pause_gate=env.service.pause,
+    )
+
+
+def _library_service(env, *, sink=None, access=None):
+    from src.knowledge.catalog import LibraryService, LibraryStore
+    from src.knowledge.lifecycle_events import LifecycleEvents
+
+    store = LibraryStore(env.dsn, schema=env.schema)
+    access = access if access is not None else _LifecycleAccess()
+    service = LibraryService(
+        store,
+        library_access=access,
+        plans_provider=lambda: {},
+        registry_provider=lambda: {},
+        pg_library_ids=env.store.permanent_library_ids,
+        embedding_spaces=env.service,
+        reindex=_multi_retriever(env).reindex,
+        asset_store=_MemoryAssetStore(),
+        asset_referenced=env.store.asset_referenced,
+        events=LifecycleEvents(sink=sink) if sink is not None else None,
+    )
+    service.ensure_ready()
+    return service, access
+
+
+def test_default_space_marker_bindings_and_archive_protection(env):
+    from src.knowledge.lifecycle_events import EventSink
+    from src.storage.pg_vector_store import SpaceInUseError
+
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    switched = env.service.switch(space_a)
+    assert switched["active_space_id"] == space_a
+    assert switched["default_space_id"] == space_a
+    assert switched["space"]["is_default"] is True
+
+    listed = env.service.list_spaces()
+    assert listed["default_space_id"] == space_a
+    assert listed["active_space_id"] == space_a
+    row_a = next(item for item in listed["spaces"] if item["space_id"] == space_a)
+    assert row_a["is_default"] is True
+    assert row_a["libraries"] == [] and row_a["library_count"] == 0
+
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+    assert space_b != space_a
+
+    sink = EventSink()
+    libs, _access = _library_service(env, sink=sink)
+    lib = libs.create_library(
+        {"name": "图片模型库", "type": "text", "embedding_space_id": space_b})
+    lib_id = lib["library_id"]
+    assert lib["embedding"]["inherited"] is False
+    assert lib["embedding"]["override"] == space_b
+    assert lib["embedding"]["space_id"] == space_b
+    assert lib["embedding"]["model"] == "fake-16"
+    # 绑定 ready 空间时激活为 active（可写）
+    info = env.service.effective_space(lib_id)
+    assert info["space_id"] == space_b and info["status"] == "active"
+    listed = env.service.list_spaces()
+    by_id = {item["space_id"]: item for item in listed["spaces"]}
+    assert by_id[space_b]["libraries"] == [lib_id]
+    assert by_id[space_b]["library_count"] == 1
+    assert by_id[space_a]["is_default"] is True and by_id[space_a]["status"] == "active"
+    created = sink.of_type("knowledge_library_created")[-1].payload
+    assert created["library_id"] == lib_id
+    assert created["embedding_space_id"] == space_b
+
+    # 显式绑定了旧默认空间的库：切默认空间时旧默认保持 active（不归档）
+    keep = libs.create_library(
+        {"name": "用默认空间", "type": "text", "embedding_space_id": space_a})
+    keep_id = keep["library_id"]
+    env.service.switch(space_b)
+    by_id = {item["space_id"]: item for item in env.service.list_spaces()["spaces"]}
+    assert by_id[space_a]["status"] == "active"
+    assert by_id[space_a]["is_default"] is False
+    assert by_id[space_a]["libraries"] == [keep_id]
+    assert by_id[space_b]["status"] == "active"
+    assert by_id[space_b]["is_default"] is True
+
+    # 被库绑定的空间拒绝归档（space_in_use）
+    with pytest.raises(SpaceInUseError) as excinfo:
+        env.service.archive_space(space_a)
+    assert getattr(excinfo.value, "code", None) == "space_in_use"
+    with pytest.raises(SpaceInUseError):
+        env.service.vector_store(space_a).archive_space()
+    assert _space_by_id(env.service, space_a)["status"] == "active"
+
+
+def _space_by_id(service, space_id: str) -> dict:
+    return next(
+        item for item in service.list_spaces()["spaces"] if item["space_id"] == space_id)
+
+
+def test_library_binding_validation_rebuild_and_effective_space_views(env):
+    import psycopg
+
+    from src.knowledge.catalog import LibraryError
+    from src.knowledge.lifecycle_events import EventSink
+
+    first = env.build("fake-8", 8)
+    default_space = first["space_id"]
+    env.service.switch(default_space)
+    second = env.build("fake-16", 16)
+    bound_space = second["space_id"]
+
+    sink = EventSink()
+    libs, _access = _library_service(env, sink=sink)
+    created = libs.create_library({"name": "笔记", "type": "text"})
+    lib_id = created["library_id"]
+    assert created["embedding"]["inherited"] is True
+    assert created["embedding"]["space_id"] == default_space
+    assert created["embedding"]["display"] == "跟随全局"
+    assert created["embedding"]["requires_rebuild"] is False
+
+    updated = libs.update_library(lib_id, {"embedding_space_id": bound_space})
+    assert updated["embedding"]["inherited"] is False
+    assert updated["embedding"]["override"] == bound_space
+    assert updated["embedding"]["space_id"] == bound_space
+    assert updated["embedding"]["display"] == "fake-16 · 16 维"
+    assert updated["embedding"]["requires_rebuild"] is False
+    event = sink.of_type("knowledge_library_updated")[-1].payload
+    assert event["changed_keys"] == ["embedding_space_id"]
+    assert event["before"]["embedding_space_id"] is None
+    assert event["after"]["embedding_space_id"] == bound_space
+
+    # 对话域空间不属于知识域：不可绑定
+    with psycopg.connect(env.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env.schema}", public')
+        conn.execute(
+            "INSERT INTO vector_spaces(space_id, provider, model, dimensions, status, domain) "
+            "VALUES ('vspc_conversation_x', 'fake', 'fake-8', 8, 'ready', 'conversation')")
+    failed = env.build("fake-bad", 8, batch_size=1)
+    assert failed["status"] == "failed"
+    for bad in ("vsp_missing", "vspc_conversation_x", failed["space_id"]):
+        with pytest.raises(LibraryError) as excinfo:
+            libs.update_library(lib_id, {"embedding_space_id": bad})
+        assert excinfo.value.code == "embedding_space_incompatible"
+        assert excinfo.value.status == 409
+    assert libs.get_library(lib_id)["embedding"]["override"] == bound_space
+
+    # 入库后目标空间缺向量：requires_rebuild=True；索引状态按有效空间统计
+    ingested = env.store.ingest(
+        "笔记.txt", "服务器维护定在午夜，请提前通知用户。".encode(), library_id=lib_id)
+    doc_id = ingested["doc_id"]
+    assert env.store.ingest(
+        "笔记.md", "笔记正文。".encode(), library_id=lib_id)["status"] == "ready"
+    doc_ids = {doc_id, env.store.list_documents(library_id=lib_id)[0]["doc_id"]}
+    view = libs.get_library(lib_id)
+    assert view["embedding"]["requires_rebuild"] is True
+    status = libs.index_status(lib_id)
+    assert status["space_id"] == bound_space
+    assert status["vectors"] == 0 and status["chunks"] > 0
+
+    # 重建作业目标空间 = 有效空间；space_id 不一致被拒
+    with pytest.raises(LibraryError) as mismatch:
+        libs.rebuild(lib_id, "full", space_id=default_space)
+    assert mismatch.value.code == "embedding_space_incompatible"
+    job = libs.rebuild(lib_id, "full")
+    assert job["space_id"] == bound_space
+    done = libs.run_job(job)
+    assert done["state"] == "ready"
+    status = libs.index_status(lib_id)
+    assert status["space_id"] == bound_space
+    assert status["vectors"] == status["chunks"] > 0
+    assert libs.get_library(lib_id)["embedding"]["requires_rebuild"] is False
+    assert _vector_doc_ids(env.dsn, env.schema, bound_space) >= doc_ids
+    assert not (doc_ids & _vector_doc_ids(env.dsn, env.schema, default_space))
+    rebuilt = sink.of_type("knowledge_index_rebuilt")[-1].payload
+    assert rebuilt["library_id"] == lib_id
+    assert rebuilt["space_id"] == bound_space
+    assert rebuilt["mode"] == "full"
+    assert rebuilt["vectors"] == rebuilt["chunks"] == status["chunks"]
+
+    # 改回继承默认空间：embedding 块恢复「跟随全局」，默认空间缺向量需重建
+    back = libs.update_library(lib_id, {"embedding_space_id": None})
+    assert back["embedding"]["inherited"] is True
+    assert back["embedding"]["override"] is None
+    assert back["embedding"]["space_id"] == default_space
+    assert back["embedding"]["requires_rebuild"] is True
+    assert sink.of_type("knowledge_library_updated")[-1].payload["changed_keys"] == [
+        "embedding_space_id"]
+
+
+def test_rebuild_full_only_touches_target_space_and_cleanup_old_vectors(env):
+    from src.knowledge.lifecycle_events import EventSink
+
+    first = env.build("fake-8", 8)
+    default_space = first["space_id"]
+    env.service.switch(default_space)
+    second = env.build("fake-16", 16)
+    old_space = second["space_id"]
+
+    sink = EventSink()
+    libs, _access = _library_service(env, sink=sink)
+    lib_x = libs.create_library({"name": "模型库X", "type": "text"})
+    lib_y = libs.create_library({"name": "模型库Y", "type": "text"})
+    x_id, y_id = lib_x["library_id"], lib_y["library_id"]
+    libs.update_library(x_id, {"embedding_space_id": old_space})
+    libs.update_library(y_id, {"embedding_space_id": old_space})
+    doc_x = env.store.ingest(
+        "x.txt", "服务器维护定在午夜，请提前通知用户。".encode(), library_id=x_id)
+    doc_y = env.store.ingest(
+        "y.txt", "季度财务报表在每月五号生成并归档。".encode(), library_id=y_id)
+    other = env.store.ingest(
+        "默认.txt", "独立的默认库资料：与预置文档内容不同。".encode(), library_id="default")
+    retriever = _multi_retriever(env)
+    report = retriever.reindex(library_ids=[x_id, y_id])
+    assert report["space_id"] == old_space
+    assert doc_x["doc_id"] in _vector_doc_ids(env.dsn, env.schema, old_space)
+    assert doc_y["doc_id"] in _vector_doc_ids(env.dsn, env.schema, old_space)
+    assert other["doc_id"] not in _vector_doc_ids(env.dsn, env.schema, old_space)
+
+    # 全量重建 X 只删 X 在目标空间的向量：同空间的 Y 不受影响
+    retriever.reindex(library_ids=[x_id], full=True)
+    assert doc_x["doc_id"] in _vector_doc_ids(env.dsn, env.schema, old_space)
+    assert doc_y["doc_id"] in _vector_doc_ids(env.dsn, env.schema, old_space)
+
+    # X 改回继承默认空间并重建：旧空间仍被 Y 绑定 → 保留 X 的旧向量
+    env.service.switch(default_space)  # 确保默认空间仍是 fake-8
+    libs.update_library(x_id, {"embedding_space_id": None})
+    job = libs.run_job(libs.rebuild(x_id, "full"))
+    assert job["state"] == "ready"
+    assert doc_x["doc_id"] in _vector_doc_ids(env.dsn, env.schema, default_space)
+    assert doc_x["doc_id"] in _vector_doc_ids(env.dsn, env.schema, old_space)
+    # 默认空间重建不影响旧空间里其他库/文档的向量
+    assert doc_y["doc_id"] in _vector_doc_ids(env.dsn, env.schema, old_space)
+
+    # Y 也改回默认空间并重建：旧空间不再被任何库绑定 → 清理 Y 在旧空间的向量
+    libs.update_library(y_id, {"embedding_space_id": None})
+    job = libs.run_job(libs.rebuild(y_id, "full"))
+    assert job["state"] == "ready"
+    assert doc_y["doc_id"] in _vector_doc_ids(env.dsn, env.schema, default_space)
+    assert doc_y["doc_id"] not in _vector_doc_ids(env.dsn, env.schema, old_space)
+
+
+def test_cross_space_retrieval_and_knowledge_search_tool(env):
+    from src.knowledge.lifecycle_events import EventSink
+    from src.main import _knowledge_search_backend
+
+    first = env.build("fake-8", 8)
+    default_space = first["space_id"]
+    env.service.switch(default_space)
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+    sink = EventSink()
+    libs, _access = _library_service(env, sink=sink)
+    text_lib = libs.create_library({"name": "文字库", "type": "text"})
+    image_lib = libs.create_library({"name": "图片库", "type": "text"})
+    text_id, image_id = text_lib["library_id"], image_lib["library_id"]
+    libs.update_library(image_id, {"embedding_space_id": space_b})
+    env.store.ingest(
+        "运行手册.txt", "服务器维护定在午夜，请提前通知用户。".encode(), library_id=text_id)
+    env.store.ingest(
+        "财务日历.txt", "季度财务报表在每月五号生成并归档。".encode(), library_id=image_id)
+    retriever = _multi_retriever(env)
+    retriever.reindex(library_ids=[text_id, image_id])
+
+    # 多库跨空间：每个空间各嵌一次 query（8 维 / 16 维），结果带各自 space_id
+    calls8, calls16 = env.fake8.calls, env.fake16.calls
+    hits = retriever.retrieve("服务器维护", 5, library_ids=[text_id, image_id])
+    assert env.fake8.calls - calls8 == 1
+    assert env.fake16.calls - calls16 == 1
+    by_lib = {hit.metadata["library_id"]: hit for hit in hits}
+    assert set(by_lib) == {text_id, image_id}
+    assert by_lib[text_id].metadata["space_id"] == default_space
+    assert by_lib[image_id].metadata["space_id"] == space_b
+
+    # 单库（聊天选库）只用该库有效空间，不触碰另一个空间
+    calls16 = env.fake16.calls
+    selected = retriever.retrieve("服务器维护", 5, library_ids=[text_id])
+    assert env.fake16.calls == calls16
+    assert selected and all(hit.metadata["library_id"] == text_id for hit in selected)
+
+    class _Access:
+        def is_authorised(self, library_id):
+            return library_id in (text_id, image_id)
+
+        def authorised_ids(self):
+            return frozenset({text_id, image_id})
+
+    backend = _knowledge_search_backend(retriever, _Access())
+    both = backend("服务器维护", 5, None)
+    assert f"库={text_id}" in both and f"库={image_id}" in both
+    single = backend("服务器维护", 5, text_id)
+    assert f"库={text_id}" in single and f"库={image_id}" not in single
+
+
+def test_migration_020_idempotent_and_default_self_heal(env, knowledge_env):
+    import psycopg
+
+    from src.storage.pg_event_store import apply_migrations
+    from src.storage.pg_vector_store import (
+        ensure_default_knowledge_space,
+        load_active_space,
+    )
+
+    dsn, schema, _store = knowledge_env
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    env.service.switch(space_a)
+
+    # 可重复应用：同一迁移 SQL 连跑两次不报错、不改变已是默认的空间
+    sql = (REPO_ROOT / "migrations" / "020_embedding_space_default.sql").read_text(
+        encoding="utf-8")
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}", public')
+        conn.execute(sql)
+        conn.execute(sql)
+        flags = dict(conn.execute(
+            "SELECT space_id, is_default FROM vector_spaces WHERE domain = 'knowledge'"
+        ).fetchall())
+    assert flags[space_a] is True
+
+    # 模拟旧备份（恢复后 is_default 全 false）：读取回退最新 active，自愈补回默认标记
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}", public')
+        conn.execute("UPDATE vector_spaces SET is_default = false")
+    assert load_active_space(dsn, schema=schema)["space_id"] == space_a
+    assert ensure_default_knowledge_space(dsn, schema=schema) == space_a
+    assert ensure_default_knowledge_space(dsn, schema=schema) == space_a  # 幂等
+
+    # 更彻底地模拟旧备份：列不存在（DROP CASCADE 连索引）后重新应用迁移
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}", public')
+        conn.execute("ALTER TABLE vector_spaces DROP COLUMN is_default CASCADE")
+        conn.execute(
+            "DELETE FROM schema_migrations WHERE version = '020_embedding_space_default.sql'")
+    apply_migrations(dsn, schema)
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}", public')
+        healed = conn.execute(
+            "SELECT space_id FROM vector_spaces WHERE domain = 'knowledge' AND is_default"
+        ).fetchall()
+    assert [str(row[0]) for row in healed] == [space_a]
+    assert ensure_default_knowledge_space(dsn, schema=schema) == space_a
+
+    # 知识域默认标记唯一：已有默认时另一个空间不能同时设默认
+    second = env.build("fake-16", 16)
+    violation = None
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}", public')
+        try:
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE vector_spaces SET is_default = true WHERE space_id = %s",
+                    (second["space_id"],))
+        except Exception as exc:  # noqa: BLE001 — 期望唯一约束冲突
+            violation = exc
+    assert violation is not None
+    assert "vector_spaces_default_knowledge" in str(violation) or \
+        "unique" in str(violation).lower()

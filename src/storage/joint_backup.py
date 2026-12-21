@@ -439,6 +439,11 @@ def restore_postgres(dsn: str, schema: str, backup_root: Path, manifest: dict) -
             )
             """
         )
+    # 旧备份没有 vector_spaces.is_default（恢复后全为 false）：恢复完成即自愈补回
+    # 默认空间标记（幂等；启动时 EmbeddingSpaceService 还会再兜底一次）。
+    from src.storage.pg_vector_store import ensure_default_knowledge_space
+
+    ensure_default_knowledge_space(dsn, schema=schema)
 
 
 # ------------------------------------------------------------------ 基线/对账
@@ -496,10 +501,11 @@ def _pg_baseline(conn) -> dict:
             """
         ).fetchall()
     ]
+    # 与 load_active_space 同口径：优先 is_default 默认空间，旧数据/旧备份回退最新 active
     active = conn.execute(
         "SELECT space_id, provider, model, dimensions, status FROM vector_spaces "
         "WHERE status = 'active' AND domain = 'knowledge' "
-        "ORDER BY created_at DESC, space_id DESC LIMIT 1"
+        "ORDER BY is_default DESC, created_at DESC, space_id DESC LIMIT 1"
     ).fetchone()
     active_space = None
     if active is not None:

@@ -38,13 +38,16 @@ import re
 import threading
 import uuid
 
+from loguru import logger
 from psycopg.types.json import Jsonb
 
 from src.storage.pg_event_store import apply_migrations
 from src.storage.pg_vector_store import (
     PgVectorStore,
+    SpaceInUseError,
     VectorSpace,
     chunk_key,
+    ensure_default_knowledge_space,
     load_active_space,
     load_space,
 )
@@ -52,7 +55,7 @@ from src.storage.pg_vector_store import (
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SPACE_KEYS = (
     "space_id", "provider", "model", "dimensions", "metric", "normalization",
-    "preprocess_version", "status", "created_at", "archived_at",
+    "preprocess_version", "status", "created_at", "archived_at", "is_default",
 )
 _JOB_KEYS = (
     "job_id", "space_id", "status", "processed", "total", "batch_size", "error",
@@ -81,6 +84,7 @@ def _space_dict(row) -> dict:
     item["dimensions"] = int(item["dimensions"])
     item["created_at"] = _iso(item.get("created_at"))
     item["archived_at"] = _iso(item.get("archived_at"))
+    item["is_default"] = bool(item.get("is_default"))
     return item
 
 
@@ -202,6 +206,9 @@ class EmbeddingSpaceService:
         # 持有时发上游请求）：并发点击「开始构建」不会各插一条作业。
         self._start_guard = threading.Lock()
         apply_migrations(dsn, schema)
+        # 启动自愈：旧备份（没有 is_default 列）恢复后知识域可能没有默认标记，
+        # 把最新 active 空间补为默认（幂等；已有默认时不改动）。
+        ensure_default_knowledge_space(dsn, schema=schema)
 
     # ------------------------------------------------------------------ 连接
 
@@ -310,12 +317,171 @@ class EmbeddingSpaceService:
     # ------------------------------------------------------------------ 读面
 
     def active_space(self) -> dict | None:
+        """知识域默认空间（is_default active，回退最新 active）。"""
         return load_active_space(self.dsn, schema=self.schema)
+
+    def effective_space(self, library_id: str | None) -> dict | None:
+        """知识库的有效向量空间（唯一解析入口）。
+
+        ``knowledge_libraries.embedding_space_id`` 非空 → 该绑定空间（必须存在且
+        属于 knowledge 域，否则返回 None：失败关闭不回退默认空间）；
+        为空（或缺库行）→ 默认空间。所有读写面（库视图、索引状态、重建、上传/
+        图库/日记补嵌、检索）都只经这里取空间，避免双口径。
+        """
+        library = str(library_id or "").strip()
+        bound = None
+        if library:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT embedding_space_id FROM knowledge_libraries "
+                    "WHERE library_id = %s",
+                    (library,),
+                ).fetchone()
+            if row is not None and row[0]:
+                bound = str(row[0]).strip() or None
+        if bound is None:
+            return self.active_space()
+        info = load_space(self.dsn, schema=self.schema, space_id=bound)
+        if info is None or self._space_domain(bound) != "knowledge":
+            return None
+        return info
+
+    def bindable_space(self, space_id: str) -> dict | None:
+        """绑定前校验（PATCH / 建库用）：不可绑定返回 None。
+
+        条件：空间存在、属于 knowledge 域、状态 active/ready（ready 绑定后激活
+        为 active 可写）、度量恒支持 cosine（当前查询恒用余弦）、embedder 可解析。
+        """
+        sid = str(space_id or "").strip()
+        if not sid:
+            return None
+        info = load_space(self.dsn, schema=self.schema, space_id=sid)
+        if info is None or self._space_domain(sid) != "knowledge":
+            return None
+        if str(info.get("status") or "") not in ("active", "ready"):
+            return None
+        if str(info.get("metric") or "cosine") != "cosine":
+            return None
+        try:
+            if self._resolve_embedder(info) is None:
+                return None
+        except Exception:  # noqa: BLE001 — 模型装配失败 = 不可绑定
+            return None
+        return info
+
+    def activate_space(self, space_id: str) -> dict | None:
+        """把已构建（ready）或已 active 的知识域空间激活为可写（绑定/切换用）。"""
+        sid = str(space_id or "").strip()
+        if not sid:
+            return None
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE vector_spaces SET status = 'active', archived_at = NULL "
+                "WHERE space_id = %s AND domain = 'knowledge' "
+                "AND status IN ('ready', 'active')",
+                (sid,),
+            )
+        return load_space(self.dsn, schema=self.schema, space_id=sid)
+
+    def space_in_use(self, space_id: str) -> bool:
+        """空间是否仍在使用：被任一库显式绑定，或作为默认空间仍有库继承。"""
+        sid = str(space_id or "").strip()
+        if not sid:
+            return False
+        with self._connect() as conn:
+            bound = conn.execute(
+                "SELECT 1 FROM knowledge_libraries "
+                "WHERE embedding_space_id = %s LIMIT 1",
+                (sid,),
+            ).fetchone()
+            if bound is not None:
+                return True
+            row = conn.execute(
+                "SELECT is_default, domain FROM vector_spaces WHERE space_id = %s",
+                (sid,),
+            ).fetchone()
+            if row is not None and bool(row[0]) and str(row[1]) == "knowledge":
+                inheriting = conn.execute(
+                    "SELECT 1 FROM knowledge_libraries "
+                    "WHERE embedding_space_id IS NULL LIMIT 1"
+                ).fetchone()
+                if inheriting is not None:
+                    return True
+        return False
+
+    def archive_space(self, space_id: str) -> dict:
+        """归档空间（只读保留）；仍被知识库绑定的空间拒绝（space_in_use）。"""
+        sid = str(space_id)
+        info = load_space(self.dsn, schema=self.schema, space_id=sid)
+        if info is None or self._space_domain(sid) != "knowledge":
+            raise KeyError(sid)
+        if self.space_in_use(sid):
+            raise SpaceInUseError("space_in_use")
+        self._set_status(sid, "archived")
+        return load_space(self.dsn, schema=self.schema, space_id=sid) or info
+
+    def store_for_space(self, space_id: str) -> PgVectorStore | None:
+        """按空间取缓存 store；embedder 不可用/空间缺失返回 None（检索降级）。"""
+        try:
+            return self.vector_store(str(space_id))
+        except Exception as exc:  # noqa: BLE001 — 检索/补嵌降级（调用方决定是否报错）
+            logger.warning("向量空间 {} 的向量存储不可用：{!r}", space_id, exc)
+            return None
+
+    def embedder_for_space(self, space_id: str):
+        """按空间身份解析 embedder（缺席= None）。"""
+        info = load_space(self.dsn, schema=self.schema, space_id=str(space_id))
+        if info is None:
+            return None
+        try:
+            return self._resolve_embedder(info)
+        except Exception:  # noqa: BLE001 — 模型装配失败按不可用
+            return None
+
+    def cleanup_unreferenced_library_vectors(self, library_id: str, *,
+                                             keep_space_id: str | None = None) -> int:
+        """换模型重建成功后清理旧空间残留：只清「已无库绑定/继承」的空间里该库向量。
+
+        仍被其他库绑定（或仍是默认空间且有库继承）的旧空间保持原样；目标空间
+        ``keep_space_id`` 永远不动。返回清掉的行数。
+        """
+        key = str(library_id or "").strip()
+        if not key:
+            return 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT doc_id FROM knowledge_documents WHERE library_id = %s",
+                (key,),
+            ).fetchall()
+            doc_ids = [str(row[0]) for row in rows]
+            if not doc_ids:
+                return 0
+            spaces = [
+                str(row[0]) for row in conn.execute(
+                    "SELECT space_id FROM vector_spaces WHERE domain = 'knowledge'"
+                ).fetchall()
+            ]
+        deleted = 0
+        for sid in spaces:
+            if keep_space_id is not None and sid == str(keep_space_id):
+                continue
+            if self.space_in_use(sid):
+                continue
+            with self._connect() as conn:
+                result = conn.execute(
+                    "DELETE FROM knowledge_chunk_vectors "
+                    "WHERE space_id = %s AND doc_id = ANY(%s)",
+                    (sid, doc_ids),
+                )
+                deleted += int(result.rowcount or 0)
+        return deleted
 
     def rerank_enabled(self) -> bool:
         return read_rerank_enabled(self.dsn, self.schema)
 
     def list_spaces(self) -> dict:
+        default = self.active_space()
+        default_id = default["space_id"] if default is not None else None
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
@@ -338,6 +504,16 @@ class EmbeddingSpaceService:
             pauses = conn.execute(
                 f"SELECT {', '.join(_PAUSE_KEYS)} FROM vector_space_pauses"
             ).fetchall()
+            bindings: dict[str, list[str]] = {}
+            try:
+                binding_rows = conn.execute(
+                    "SELECT library_id, embedding_space_id FROM knowledge_libraries "
+                    "WHERE embedding_space_id IS NOT NULL ORDER BY library_id"
+                ).fetchall()
+            except Exception:  # noqa: BLE001 — 库表不可读时按无绑定展示
+                binding_rows = []
+            for library_id, space_id in binding_rows:
+                bindings.setdefault(str(space_id), []).append(str(library_id))
         by_space = {_job_dict(row)["space_id"]: _job_dict(row) for row in jobs}
         pause_by_space = {item["space_id"]: item for item in map(_pause_dict, pauses)}
         spaces = []
@@ -347,12 +523,16 @@ class EmbeddingSpaceService:
             item["job"] = by_space.get(item["space_id"])
             # 已暂停 = 停止自动重试，等待手动「检测」（前端据此禁用开始构建并显示原因）
             item["pause"] = pause_by_space.get(item["space_id"])
+            bound = list(bindings.get(item["space_id"], []))
+            item["libraries"] = bound
+            item["library_count"] = len(bound)
+            # 默认空间以 effective 解析结果为准（旧数据无标记时按最新 active 回退）
+            item["is_default"] = bool(item["space_id"] == default_id)
             spaces.append(item)
-        active = next(
-            (item for item in spaces if item["status"] == "active"), None,
-        )
         return {
-            "active_space_id": active["space_id"] if active is not None else None,
+            # active_space_id 保留旧键但语义收窄为「默认空间」；default_space_id 是新键
+            "default_space_id": default_id,
+            "active_space_id": default_id,
             "spaces": spaces,
             "rerank": self.get_rerank(),
             "remote_egress": {"enabled": True, "notice": REMOTE_EGRESS_NOTICE},
@@ -608,10 +788,12 @@ class EmbeddingSpaceService:
                 """
                 UPDATE vector_spaces
                 SET status = %s,
-                    archived_at = CASE WHEN %s = 'archived' THEN now() ELSE NULL END
+                    archived_at = CASE WHEN %s = 'archived' THEN now() ELSE NULL END,
+                    is_default = CASE WHEN %s = 'archived' AND domain = 'knowledge'
+                                      THEN false ELSE is_default END
                 WHERE space_id = %s
                 """,
-                (status, status, space_id),
+                (status, status, status, space_id),
             )
 
     def _spawn(self, job_id: str) -> None:
@@ -866,15 +1048,27 @@ class EmbeddingSpaceService:
     # ------------------------------------------------------------------ 切换
 
     def switch(self, space_id: str) -> dict:
-        """切换 active 空间：先补齐差集并校验，成功后才激活；旧 active 归档。"""
+        """切换**默认空间**：先补齐差集并校验，成功后才设为默认并激活。
+
+        逐库 embedding 后知识域可同时有多个 active 空间：旧默认空间只有没有任何
+        知识库显式绑定时才归档，被绑定的旧默认保持 active（否则绑定库写不进去）；
+        其他 active 空间（被库绑定的）一律保持原状。
+        """
         space_id = str(space_id)
         target = load_space(self.dsn, schema=self.schema, space_id=space_id)
         # 对话域等其他域的空间不归知识库切换管：与不存在的空间同样处理（KeyError → 404），
-        # 否则会归档知识域当前的 active 空间，并把知识 chunk 嵌进别的域的空间。
+        # 否则会归档知识域当前的默认空间，并把知识 chunk 嵌进别的域的空间。
         if target is None or self._space_domain(space_id) != "knowledge":
             raise KeyError(space_id)
         if target["status"] == "active":
-            return {"active_space_id": space_id, "space": target, "embedded": 0}
+            # 已是 active 但尚非默认（例如被库绑定后激活的空间/旧数据）：
+            # 只切默认标记；旧默认按绑定情况保留或归档。
+            with self._connect() as conn:
+                with conn.transaction():
+                    self._promote_default(conn, space_id)
+            item = load_space(self.dsn, schema=self.schema, space_id=space_id)
+            return {"active_space_id": space_id, "default_space_id": space_id,
+                    "space": item, "embedded": 0}
         if target["status"] in ("building", "failed"):
             raise ValueError("space_not_ready")
 
@@ -947,19 +1141,49 @@ class EmbeddingSpaceService:
                         "WHERE space_id = %s AND chunk_key = ANY(%s)",
                         (space_id, stale_keys),
                     )
-                # 只归档知识域的旧空间：其他域（如对话域）的 active 空间由各自模块管理
-                conn.execute(
-                    "UPDATE vector_spaces SET status = 'archived', archived_at = now() "
-                    "WHERE status = 'active' AND space_id <> %s AND domain = 'knowledge'",
-                    (space_id,),
-                )
-                conn.execute(
-                    "UPDATE vector_spaces SET status = 'active', archived_at = NULL "
-                    "WHERE space_id = %s AND domain = 'knowledge'",
-                    (space_id,),
-                )
+                self._promote_default(conn, space_id)
         item = load_space(self.dsn, schema=self.schema, space_id=space_id)
-        return {"active_space_id": space_id, "space": item, "embedded": embedded}
+        return {"active_space_id": space_id, "default_space_id": space_id,
+                "space": item, "embedded": embedded}
+
+    def _promote_default(self, conn, space_id: str) -> None:
+        """在事务内把 space_id 设为知识域默认空间（旧默认按绑定决定去留）。
+
+        旧默认仍是 active 且没有任何知识库显式绑定时才归档；被库绑定的旧默认
+        保持 active（只清 is_default），否则绑定库会写不进只读空间。其他域
+        （如对话域）的默认/active 空间不受影响。
+        """
+        previous = conn.execute(
+            "SELECT space_id, status FROM vector_spaces "
+            "WHERE domain = 'knowledge' AND is_default AND space_id <> %s",
+            (space_id,),
+        ).fetchall()
+        for old_id, old_status in previous:
+            old_sid = str(old_id)
+            bound = conn.execute(
+                "SELECT 1 FROM knowledge_libraries "
+                "WHERE embedding_space_id = %s LIMIT 1",
+                (old_sid,),
+            ).fetchone()
+            if str(old_status) == "active" and bound is None:
+                conn.execute(
+                    "UPDATE vector_spaces SET is_default = false, status = 'archived', "
+                    "archived_at = now() WHERE space_id = %s",
+                    (old_sid,),
+                )
+            else:
+                conn.execute(
+                    "UPDATE vector_spaces SET is_default = false WHERE space_id = %s",
+                    (old_sid,),
+                )
+                if bound is not None and str(old_status) == "active":
+                    logger.info(
+                        "旧默认向量空间 {} 仍被知识库绑定，保持 active", old_sid)
+        conn.execute(
+            "UPDATE vector_spaces SET status = 'active', archived_at = NULL, "
+            "is_default = true WHERE space_id = %s AND domain = 'knowledge'",
+            (space_id,),
+        )
 
     # ------------------------------------------------------------------ 手动检测
 

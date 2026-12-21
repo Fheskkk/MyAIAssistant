@@ -44,6 +44,9 @@ interface SpaceRow {
   metric?: string
   status: string
   chunks?: number
+  is_default?: boolean
+  libraries?: string[]
+  library_count?: number
   batch_size?: number | null
   paused?: boolean
   pause?: SpacePause | boolean | string | null
@@ -68,6 +71,7 @@ interface ProbePayload {
 }
 
 interface SpacesPayload {
+  default_space_id?: string | null
   active_space_id?: string | null
   spaces?: SpaceRow[]
   remote_egress?: { enabled?: boolean; notice?: string }
@@ -117,6 +121,8 @@ const EMBED_ERROR_LABELS: Record<string, string> = {
   dimensions_unavailable: '读不到该模型的向量维度',
   embedder_unavailable: 'embedding 服务不可用（渠道未配置或密钥缺失）',
   space_archived: '这个空间已归档，只能读不能重建',
+  space_in_use: '这个向量空间仍被知识库使用，不能归档或清理',
+  embedding_space_incompatible: '目标向量空间不可用或不兼容',
   space_identity_mismatch: '同名模型的向量维度与已有空间不一致',
   space_paused: '空间已暂停：上游连续失败',
   job_running: '已有构建任务在运行',
@@ -149,12 +155,28 @@ const batchTouched = ref(false)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 
 const spaces = computed<SpaceRow[]>(() => payload.value?.spaces ?? [])
+const defaultSpaceId = computed<string>(() => (
+  payload.value?.default_space_id ?? payload.value?.active_space_id ?? ''))
 const activeSpace = computed<SpaceRow | null>(() => {
-  const id = payload.value?.active_space_id
+  const id = defaultSpaceId.value
   return spaces.value.find((space) => space.space_id === id)
+    ?? spaces.value.find((space) => space.is_default === true)
     ?? spaces.value.find((space) => space.status === 'active')
     ?? null
 })
+
+function isDefaultSpace(space: SpaceRow): boolean {
+  if (space.is_default === true) return true
+  return !!defaultSpaceId.value && space.space_id === defaultSpaceId.value
+}
+
+function libraryBindingText(space: SpaceRow): string {
+  const list = Array.isArray(space.libraries) ? space.libraries : []
+  const count = typeof space.library_count === 'number' ? space.library_count : list.length
+  if (!count) return '未被知识库单独绑定'
+  if (!list.length) return `被 ${count} 个知识库单独绑定`
+  return `被 ${count} 个知识库单独绑定：${list.join('、')}`
+}
 
 /** 渠道/模型候选 = 模型库中已入库的「向量」类模型（模型名不含渠道前缀）。 */
 const vectorModels = computed(() => library.value.filter((model) => model.category === '向量'))
@@ -580,6 +602,7 @@ onUnmounted(() => {
               <span class="mono sr-model">{{ space.model }}</span>
               <span class="hint">{{ space.dimensions }} 维</span>
             </template>
+            <span v-if="isDefaultSpace(space)" class="badge badge-default" data-testid="embedding-default-badge">默认空间</span>
             <span class="hint">已保存 {{ space.chunks ?? 0 }} 个片段向量</span>
             <span class="badge" :data-status="space.status">{{ statusLabel(space.status) }}</span>
             <span v-if="progressLabel(space)" class="progress" role="status">
@@ -590,6 +613,9 @@ onUnmounted(() => {
               class="hint"
               data-testid="embedding-job-cancelled"
             >上次构建已取消</span>
+          </div>
+          <div class="hint sr-libraries" data-testid="embedding-space-libraries">
+            {{ libraryBindingText(space) }}
           </div>
 
           <div v-if="pauseOf(space).paused" class="sr-pause" data-testid="embedding-row-pause">
@@ -823,6 +849,10 @@ onUnmounted(() => {
 .badge[data-status='active'] {
   background: var(--badge-ok-bg);
   color: var(--success);
+}
+.badge-default {
+  background: var(--badge-ok-bg);
+  color: var(--accent-warm, var(--success));
 }
 .badge[data-status='failed'] {
   background: var(--cc-wash);

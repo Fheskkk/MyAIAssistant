@@ -22,6 +22,10 @@ from loguru import logger
 
 from src.diary.chunking import DIARY_CHUNK_PROFILE, chunk_diary
 from src.diary.service import DIARY_LIBRARY_ID
+from src.knowledge.lifecycle_events import (
+    EVENT_DOCUMENT_ADDED,
+    EVENT_DOCUMENT_REMOVED,
+)
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites, VectorRow
 from src.storage.file_parser import parse
 from src.storage.pg_event_store import apply_migrations
@@ -40,7 +44,8 @@ class DiaryIndexer:
 
     def __init__(self, dsn: str, *, schema: str = "public", embedder,
                  space_id: str | None = None, dimensions: int | None = None,
-                 writes: KnowledgeWrites | None = None) -> None:
+                 writes: KnowledgeWrites | None = None, spaces=None,
+                 events=None) -> None:
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
         if embedder is None:
@@ -51,20 +56,72 @@ class DiaryIndexer:
         # 知识四表写入管线（装配根可注入替身；缺省同 dsn/schema）。
         self._writes = writes if writes is not None else KnowledgeWrites(
             dsn, schema=schema)
+        # 逐库 embedding：spaces（EmbeddingSpaceService 鸭子面）在场时每次操作都按
+        # effective_space('diary') 解析目标空间（绑定变更即时生效）；显式
+        # space_id 仍作为测试/固定空间覆盖。
+        self._spaces = spaces
+        self._events = events
+        self._explicit_space_id = str(space_id) if space_id else None
         apply_migrations(dsn, schema)
-        if space_id is None:
+        if self._explicit_space_id is None and spaces is None:
             active = load_active_space(dsn, schema=schema, domain="knowledge")
             if active is None:
                 raise ValueError("无激活的知识向量空间（日记索引缺席）")
             space_id = active["space_id"]
             dimensions = int(active["dimensions"])
-        self.space_id = str(space_id)
-        if dimensions is None:
+        self.space_id = str(space_id) if space_id else ""
+        if dimensions is None and self.space_id:
             space = load_space(dsn, schema=schema, space_id=self.space_id)
             if space is None:
                 raise ValueError(f"向量空间不存在：{self.space_id}")
             dimensions = int(space["dimensions"])
-        self.dimensions = int(dimensions)
+        self.dimensions = int(dimensions) if dimensions is not None else 0
+
+    def _emit(self, event_type: str, **payload) -> bool:
+        """日记资料生命周期事件（尽力：失败只记日志，不反转索引写入）。"""
+        if self._events is None:
+            return False
+        try:
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            return bool(emitter(event_type, **payload))
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮日记索引
+            logger.warning("日记生命周期事件发射失败（{}）：{!r}",
+                           event_type, exc.__class__.__name__)
+            return False
+
+    def _resolve_target(self):
+        """本次写入/对账的目标空间与 embedder：每次按 effective_space('diary') 解析。
+
+        返回 (space_id, dimensions, embedder)。显式 space_id 或未注入空间服务时
+        沿用构造期确定了空间。
+        """
+        if self._spaces is not None and self._explicit_space_id is None:
+            info = self._spaces.effective_space(DIARY_LIBRARY_ID)
+            if not info or not info.get("space_id"):
+                raise ValueError("无激活的知识向量空间（日记索引缺席）")
+            sid = str(info["space_id"])
+            dims = int(info["dimensions"])
+            embedder = None
+            resolver = getattr(self._spaces, "embedder_for_space", None)
+            if callable(resolver):
+                try:
+                    embedder = resolver(sid)
+                except Exception:  # noqa: BLE001 — 解析失败回落注入 embedder
+                    embedder = None
+            if embedder is None:
+                embedder = self.embedder
+                declared = getattr(embedder, "dim", None)
+                if declared is not None and int(declared) != dims:
+                    raise ValueError(
+                        f"向量空间 {sid} 的 embedder 不可用（维度不一致）")
+            self.space_id = sid
+            self.dimensions = dims
+            return sid, dims, embedder
+        if not self.space_id:
+            raise ValueError("无激活的知识向量空间（日记索引缺席）")
+        return self.space_id, self.dimensions, self.embedder
 
     def _connect(self):
         import psycopg
@@ -78,35 +135,55 @@ class DiaryIndexer:
 
     def indexed_sha(self, day: str) -> str | None:
         """当前正文已具备完整 chunk 与当前空间向量时返回 sha，否则 None。"""
+        space_id, _dims, _embedder = self._resolve_target()
         with self._connect() as conn:
             return self._writes.indexed_sha(
-                conn, diary_doc_id(day), self.space_id, DIARY_CHUNK_PROFILE)
+                conn, diary_doc_id(day), space_id, DIARY_CHUNK_PROFILE)
 
     def index(self, day: str, text: str, version: str) -> dict:
         doc_id = diary_doc_id(day)
+        space_id, dimensions, embedder = self._resolve_target()
         # 同版本已就绪：重复导入不重算 embedding、不新增文档版本；索引缺失/失败时照常重建。
         if self.indexed_sha(day) == version:
             return {"status": "unchanged", "error": None}
         if not str(text or "").strip():
             self._remove(doc_id)
+            self._emit(
+                EVENT_DOCUMENT_REMOVED,
+                library_id=DIARY_LIBRARY_ID, doc_id=doc_id,
+                reason="content_empty",
+            )
             return {"status": "empty", "error": None}
         doc = parse(text.encode("utf-8"), f"{day}.md")
         chunks = chunk_diary(doc)
         if not chunks:
             self._remove(doc_id)
+            self._emit(
+                EVENT_DOCUMENT_REMOVED,
+                library_id=DIARY_LIBRARY_ID, doc_id=doc_id,
+                reason="content_empty",
+            )
             return {"status": "empty", "error": None}
-        embeddings = self.embedder.embed(chunks)
+        embeddings = embedder.embed(chunks)
         if len(embeddings) != len(chunks):
             raise ValueError("embedding 数与 chunk 数不一致")
         for vector in embeddings:
-            if len(vector) != self.dimensions:
+            if len(vector) != dimensions:
                 raise ValueError(
-                    f"embedding 维度 {len(vector)} 与空间 {self.space_id} 的 {self.dimensions} 维不一致")
-        new_version = self._write(doc_id, day, text, version, chunks, embeddings)
+                    f"embedding 维度 {len(vector)} 与空间 {space_id} 的 {dimensions} 维不一致")
+        new_version = self._write(
+            doc_id, day, text, version, chunks, embeddings, space_id)
+        self._emit(
+            EVENT_DOCUMENT_ADDED,
+            library_id=DIARY_LIBRARY_ID, doc_id=doc_id, sha256=str(version),
+            modality="text", source="diary", filename=f"{day}.md",
+            chunk_count=len(chunks),
+        )
         return {"status": "ready", "version": new_version,
                 "chunk_count": len(chunks), "error": None}
 
-    def _write(self, doc_id, day, text, version, chunks, embeddings) -> int:
+    def _write(self, doc_id, day, text, version, chunks, embeddings,
+               space_id: str | None = None) -> int:
         body = text.encode("utf-8")
         filename = f"{day}.md"
         header = DocumentHeader(
@@ -132,11 +209,12 @@ class DiaryIndexer:
                 # 不按 space_id 过滤——日记 doc_id 全局唯一，旧向量也可能残留在
                 # 已归档的其他知识域空间里，同样会冒充当前内容，必须一并清理。
                 writes.delete_vectors(conn, doc_id)
-                writes.write_vectors(conn, self.space_id, doc_id, new_version, [
+                target_space = str(space_id or self.space_id)
+                writes.write_vectors(conn, target_space, doc_id, new_version, [
                     VectorRow(seq=seq, text=chunk, embedding=vector, metadata={
                         "doc_id": doc_id, "version": new_version, "seq": seq,
                         "chunk_index": seq, "library_id": DIARY_LIBRARY_ID,
-                        "date": day, "filename": filename, "space_id": self.space_id,
+                        "date": day, "filename": filename, "space_id": target_space,
                         "chunk_profile": DIARY_CHUNK_PROFILE,
                     })
                     for seq, (chunk, vector) in enumerate(zip(chunks, embeddings))

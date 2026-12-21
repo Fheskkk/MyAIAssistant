@@ -604,6 +604,57 @@ describe('EmbeddingSpacesCard', () => {
     expect(cancelled.textContent).not.toContain('25%')
   })
 
+  it('显示默认空间标记与每个空间绑定的知识库', async () => {
+    mockBackend({
+      payload: {
+        ...spacesPayload,
+        default_space_id: 'vsp_a',
+        spaces: [
+          {
+            ...spacesPayload.spaces[0],
+            is_default: true,
+            libraries: ['default', 'notes'],
+            library_count: 2,
+          },
+          {
+            ...spacesPayload.spaces[1],
+            is_default: false,
+            libraries: [],
+            library_count: 0,
+          },
+        ],
+      },
+    })
+    const { host } = mountCard()
+    await flush()
+
+    const rows = host.querySelectorAll('[data-testid="embedding-space-row"]')
+    expect(rows[0].querySelector('[data-testid="embedding-default-badge"]')?.textContent)
+      .toContain('默认空间')
+    const bound = rows[0].querySelector('[data-testid="embedding-space-libraries"]')?.textContent || ''
+    expect(bound).toContain('2 个知识库')
+    expect(bound).toContain('default')
+    expect(bound).toContain('notes')
+    expect(rows[1].querySelector('[data-testid="embedding-default-badge"]')).toBeNull()
+    expect(rows[1].querySelector('[data-testid="embedding-space-libraries"]')?.textContent)
+      .toContain('未被知识库单独绑定')
+  })
+
+  it('default_space_id 与旧键 active_space_id 不一致时以默认空间为准', async () => {
+    mockBackend({
+      payload: {
+        ...spacesPayload,
+        active_space_id: 'vsp_a',
+        default_space_id: 'vsp_d',
+      },
+    })
+    const { host } = mountCard()
+    await flush()
+
+    const activeLine = host.querySelector('[data-testid="embedding-active-model"]')
+    expect(activeLine?.textContent).toContain('fake-24')
+  })
+
   it('后端未提供向量空间管理时声明式降级且仍展示外发提示', async () => {
     mockBackend({ spacesStatus: 503 })
     const { host } = mountCard()

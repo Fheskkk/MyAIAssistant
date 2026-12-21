@@ -279,6 +279,7 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
     assert {name: manifest["pg"]["tables"][name]["rows"] for name in CONVERSATION_TABLES} == {
         "conversation_chunks": 1, "conversation_chunk_vectors": 1,
         "conversation_vector_rejects": 1, "conversation_index_state": 1}
+    assert "is_default" in manifest["pg"]["tables"]["vector_spaces"]["columns"]
     assert manifest["filesystem"]["objects"] == 2  # 图片资产 + 知识原件
     assert manifest["avatars"]["active_id"] == "alpha"
     assert manifest["identity"]["server_id"]
@@ -324,6 +325,11 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
         assert conn.execute(
             "SELECT count(*) FROM knowledge_documents WHERE asset_id IS NOT NULL"
         ).fetchone()[0] == 1
+        # 恢复后自愈：知识域唯一 active 空间被补为默认空间（is_default 列随备份恢复）
+        assert conn.execute(
+            "SELECT is_default FROM vector_spaces "
+            "WHERE space_id = 'space-task19' AND domain = 'knowledge'"
+        ).fetchone()[0] is True
 
     # 对话原文库随联合备份一起恢复：chunk、向量（含 pgvector 文本形态）与位点都回来
     conversation = PgConversationStore(storage_env["ASSISTANT_POSTGRES_DSN"], schema=ctx["schema"])

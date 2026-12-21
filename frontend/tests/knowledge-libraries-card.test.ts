@@ -16,6 +16,7 @@ vi.mock('../src/api/knowledge', async () => {
   return {
     ...actual,
     listLibraries: vi.fn(),
+    listEmbeddingSpaces: vi.fn(),
     getLibraryIndex: vi.fn(),
     createLibrary: vi.fn(),
     updateLibrary: vi.fn(),
@@ -131,7 +132,45 @@ async function flush(): Promise<void> {
   for (let index = 0; index < 12; index += 1) await Promise.resolve()
 }
 
+const EMBEDDING_SPACES = {
+  default_space_id: 'sp_1',
+  active_space_id: 'sp_1',
+  spaces: [
+    {
+      space_id: 'sp_1',
+      provider: 'openai',
+      model: 'bge-large',
+      dimensions: 1536,
+      status: 'active',
+      is_default: true,
+      libraries: [],
+      library_count: 0,
+    },
+    {
+      space_id: 'sp_2',
+      provider: 'openai',
+      model: 'fake-16',
+      dimensions: 16,
+      status: 'ready',
+      is_default: false,
+      libraries: [],
+      library_count: 0,
+    },
+    {
+      space_id: 'sp_3',
+      provider: 'openai',
+      model: 'broken-model',
+      dimensions: 8,
+      status: 'failed',
+      is_default: false,
+      libraries: [],
+      library_count: 0,
+    },
+  ],
+}
+
 function seed(libraries: KnowledgeLibrary[] = [DEFAULT_LIB, DIARY_LIB, NOTES_LIB]): void {
+  api.listEmbeddingSpaces.mockResolvedValue(EMBEDDING_SPACES)
   api.listLibraries.mockResolvedValue({
     default_library_id: 'default',
     libraries,
@@ -531,5 +570,198 @@ describe('知识库管理卡', () => {
     await flush()
 
     expect(host.textContent).toContain('跟随全局')
+  })
+})
+
+
+// ---------------------------------------------------------------- 逐库 embedding 模型
+
+describe('逐库 embedding 模型选择', () => {
+  it('下拉列出「跟随全局」与可用向量空间，继承库默认选中跟随全局', async () => {
+    const { host } = mount()
+    await flush()
+
+    const select = host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement
+    expect(select).not.toBeNull()
+    expect(select.value).toBe('')
+    const labels = [...select.options].map((option) => option.textContent || '')
+    expect(labels[0]).toContain('跟随全局')
+    expect(labels.some((label) => label.includes('fake-16'))).toBe(true)
+    expect(labels.some((label) => label.includes('broken-model'))).toBe(false)
+    expect(host.querySelector('[data-testid="library-embedding-state"]')?.textContent)
+      .toContain('跟随全局（继承默认空间）')
+  })
+
+  it('覆盖库选中绑定的空间并提示单独指定（覆盖默认空间）', async () => {
+    const bound: KnowledgeLibrary = {
+      ...DEFAULT_LIB,
+      embedding: {
+        inherited: false,
+        display: 'fake-16 · 16 维',
+        space_id: 'sp_2',
+        override: 'sp_2',
+        model: 'fake-16',
+        dimensions: 16,
+        status: 'active',
+        requires_rebuild: true,
+      },
+    }
+    seed([bound, DIARY_LIB])
+    const { host } = mount()
+    await flush()
+
+    const select = host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement
+    expect(select.value).toBe('sp_2')
+    expect(host.querySelector('[data-testid="library-embedding-state"]')?.textContent)
+      .toContain('单独指定模型（覆盖默认空间）')
+    expect(host.querySelector('[data-testid="library-embedding-rebuild-hint"]')?.textContent)
+      .toContain('重建索引')
+  })
+
+  it('选择新空间后 PATCH embedding_space_id 并显示需要重建提示', async () => {
+    let current: KnowledgeLibrary[] = [DEFAULT_LIB, DIARY_LIB]
+    const updated: KnowledgeLibrary = {
+      ...DEFAULT_LIB,
+      embedding: {
+        inherited: false,
+        display: 'fake-16 · 16 维',
+        space_id: 'sp_2',
+        override: 'sp_2',
+        model: 'fake-16',
+        dimensions: 16,
+        status: 'active',
+        requires_rebuild: true,
+      },
+    }
+    api.listLibraries.mockImplementation(async () => ({
+      default_library_id: 'default', libraries: current, count: current.length,
+    }))
+    api.updateLibrary.mockImplementation(async () => {
+      current = [updated, DIARY_LIB]
+      return updated
+    })
+    const { host } = mount()
+    await flush()
+
+    const select = host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement
+    select.value = 'sp_2'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    expect(api.updateLibrary).toHaveBeenCalledWith('default', {
+      embedding_space_id: 'sp_2',
+      expected_revision: 4,
+    })
+    const notice = host.querySelector('[data-testid="library-notice"]')?.textContent || ''
+    expect(notice).toContain('已改用')
+    expect(notice).toContain('重建索引')
+    expect(host.querySelector('[data-testid="library-embedding-rebuild-hint"]')?.textContent)
+      .toContain('重建索引')
+    expect((host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement).value)
+      .toBe('sp_2')
+  })
+
+  it('改回「跟随全局」PATCH embedding_space_id=null', async () => {
+    const bound: KnowledgeLibrary = {
+      ...NOTES_LIB,
+      embedding: {
+        inherited: false,
+        display: 'fake-16 · 16 维',
+        space_id: 'sp_2',
+        override: 'sp_2',
+        model: 'fake-16',
+        dimensions: 16,
+        status: 'active',
+        requires_rebuild: false,
+      },
+    }
+    seed([DEFAULT_LIB, bound])
+    api.updateLibrary.mockResolvedValue({
+      ...NOTES_LIB,
+      embedding: { inherited: true, display: '跟随全局', space_id: 'sp_1' },
+    })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="lib_abc"]') as HTMLElement).click()
+    await flush()
+    const select = host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement
+    expect(select.value).toBe('sp_2')
+    select.value = ''
+    select.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    expect(api.updateLibrary).toHaveBeenCalledWith('lib_abc', {
+      embedding_space_id: null,
+      expected_revision: 2,
+    })
+    expect(host.querySelector('[data-testid="library-notice"]')?.textContent)
+      .toContain('改回跟随全局')
+  })
+
+  it('保存失败保留原值并提示原因（不假装已切换）', async () => {
+    api.updateLibrary.mockRejectedValue(new ApiError(
+      'http', 409, '请求失败（HTTP 409）：embedding_space_incompatible',
+      undefined, { error: 'embedding_space_incompatible' }))
+    const { host } = mount()
+    await flush()
+
+    const select = host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement
+    expect(select.value).toBe('')
+    select.value = 'sp_2'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    expect(api.updateLibrary).toHaveBeenCalledTimes(1)
+    expect(select.value).toBe('')
+    expect(host.querySelector('[data-testid="library-embedding-state"]')?.textContent)
+      .toContain('跟随全局')
+    expect(host.textContent).toContain('目标向量模型不可用或不兼容')
+    expect(host.querySelector('[data-testid="library-notice"]')).toBeNull()
+  })
+
+  it('作业进行中改绑定被拒（409）时保留原值并提示稍后重试', async () => {
+    api.updateLibrary.mockRejectedValue(new ApiError(
+      'http', 409, '请求失败（HTTP 409）：library_embedding_binding_locked',
+      undefined, { error: 'library_embedding_binding_locked' }))
+    const { host } = mount()
+    await flush()
+
+    const select = host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement
+    select.value = 'sp_2'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    expect(select.value).toBe('')
+    expect(host.textContent).toContain('正在重建索引，等完成后再更换向量模型')
+  })
+
+  it('日记库换模型提示由下次保存或夜间对账重建', async () => {
+    const diaryBound: KnowledgeLibrary = {
+      ...DIARY_LIB,
+      embedding: {
+        inherited: false,
+        display: 'fake-16 · 16 维',
+        space_id: 'sp_2',
+        override: 'sp_2',
+        model: 'fake-16',
+        dimensions: 16,
+        status: 'active',
+        requires_rebuild: true,
+      },
+    }
+    seed([DEFAULT_LIB, diaryBound])
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="diary"]') as HTMLElement).click()
+    await flush()
+
+    expect(host.querySelector('[data-testid="library-embedding-rebuild-hint"]')?.textContent)
+      .toContain('夜间对账')
   })
 })

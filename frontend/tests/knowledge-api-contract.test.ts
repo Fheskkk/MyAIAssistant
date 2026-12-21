@@ -93,3 +93,28 @@ describe('知识资料 API helper（唯一入口契约）', () => {
     }
   })
 })
+
+
+describe('逐库 embedding API helper', () => {
+  it('listEmbeddingSpaces 读取 GET knowledge/embeddings/spaces', async () => {
+    request.mockResolvedValue({ default_space_id: 'sp_1', spaces: [] })
+
+    await knowledge.listEmbeddingSpaces()
+
+    expect(request).toHaveBeenLastCalledWith('GET', 'knowledge/embeddings/spaces')
+  })
+
+  it('updateLibrary 支持 embedding_space_id（null = 回继承）与乐观锁', async () => {
+    request.mockResolvedValue({ library_id: 'default' })
+
+    await knowledge.updateLibrary('default', {
+      embedding_space_id: null,
+      expected_revision: 3,
+    })
+
+    expect(request).toHaveBeenLastCalledWith(
+      'PATCH', 'knowledge/libraries/default',
+      { embedding_space_id: null, expected_revision: 3 },
+    )
+  })
+})
