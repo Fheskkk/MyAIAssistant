@@ -329,6 +329,46 @@ describe('App tabs and overlays', () => {
     expect(host.querySelector('[data-testid="app-tabbar"]')).toBeTruthy()
     expect(tabButton(host, 'chat').getAttribute('aria-current')).toBe('page')
   })
+
+  it('keeps a single overlay when switching between intentions and other overlays', async () => {
+    const cases: Array<[string, string]> = [
+      ['mock-gallery', 'gallery-view'],
+      ['mock-memory', 'memory-view'],
+      ['mock-knowledge', 'knowledge-view'],
+      ['mock-notes', 'notes-view'],
+      ['mock-settings', 'settings-view'],
+    ]
+    const overlayIds = [
+      'gallery-view', 'memory-view', 'knowledge-view', 'notes-view', 'intentions-view', 'settings-view',
+    ]
+    for (const [buttonId, viewId] of cases) {
+      document.body.innerHTML = ''
+      const host = mount()
+      await flush()
+      tabButton(host, 'mine').click()
+      await flush()
+      ;(host.querySelector('[data-testid="mock-intentions"]') as HTMLElement).click()
+      await flush()
+      expect(host.querySelector('[data-testid="intentions-view"]')).toBeTruthy()
+
+      // 打开其他覆盖层：安排关闭，只剩新打开的那一层
+      ;(host.querySelector(`[data-testid="${buttonId}"]`) as HTMLElement).click()
+      await flush()
+      expect(host.querySelector('[data-testid="intentions-view"]')).toBeNull()
+      expect(host.querySelector(`[data-testid="${viewId}"]`)).toBeTruthy()
+      expect(overlayIds.filter((id) => host.querySelector(`[data-testid="${id}"]`))).toEqual([viewId])
+
+      if (viewId !== 'settings-view') {
+        // 反向：从其他覆盖层切回安排，原覆盖层关闭，仍只有一层（设置层打开时不再切换）
+        ;(host.querySelector('[data-testid="mock-intentions"]') as HTMLElement).click()
+        await flush()
+        expect(host.querySelector('[data-testid="intentions-view"]')).toBeTruthy()
+        expect(host.querySelector(`[data-testid="${viewId}"]`)).toBeNull()
+        expect(overlayIds.filter((id) => host.querySelector(`[data-testid="${id}"]`)))
+          .toEqual(['intentions-view'])
+      }
+    }
+  })
 })
 
 describe('App 冷启动首页与左右滑', () => {

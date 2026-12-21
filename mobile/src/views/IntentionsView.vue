@@ -223,12 +223,8 @@ onUnmounted(() => {
     <p class="intentions-desc">AI 排好的待办与日程，你只查看；要改就在对话里说。</p>
 
     <main class="intentions-body">
-      <div v-if="loading && !loaded" class="intentions-loading" data-testid="intentions-loading">
-        正在读取安排…
-      </div>
-
       <div
-        v-else-if="failed"
+        v-if="failed"
         class="intentions-failure"
         data-testid="intentions-error"
         role="alert"
@@ -238,6 +234,10 @@ onUnmounted(() => {
         <button type="button" data-testid="intentions-retry" :disabled="loading" @click="load">
           {{ loading ? '重试中…' : '重试' }}
         </button>
+      </div>
+
+      <div v-else-if="loading && !loaded" class="intentions-loading" data-testid="intentions-loading">
+        正在读取安排…
       </div>
 
       <div v-else-if="isEmpty" class="intentions-empty" data-testid="intentions-empty">

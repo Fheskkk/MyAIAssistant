@@ -37,6 +37,7 @@ export default defineConfig({
       '/memory': 'http://127.0.0.1:8800',
       '/diary': 'http://127.0.0.1:8800', // 内置日记知识库（/diary 路由族）
       '/notes': 'http://127.0.0.1:8800', // AI 的笔记（只读 /notes/tree、/notes/file）
+      '/intentions': 'http://127.0.0.1:8800', // 安排（只读 /intentions/overview）
       '/soul': 'http://127.0.0.1:8800',
       // 后台监测只读端点族（设置中枢「监测」页进页拉取）
       '/monitor': 'http://127.0.0.1:8800',

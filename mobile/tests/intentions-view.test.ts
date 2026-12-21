@@ -48,6 +48,7 @@ vi.mock('@capacitor/app', () => ({
 }))
 
 import IntentionsView from '../src/views/IntentionsView.vue'
+import { intentionsFailureText } from '../src/api/intentions'
 
 interface FixtureItem {
   id: string
@@ -330,7 +331,7 @@ describe('IntentionsView 只读覆盖层', () => {
     expect(mounted.closes()).toBe(0)
   })
 
-  it('加载失败显示失败文案与重试，不装成空列表；重试成功后恢复', async () => {
+  it('加载失败显示失败文案与重试，不装成空列表；重试中留在失败框显示「重试中…」，成功后恢复', async () => {
     const failure = Object.assign(new Error('无法连接服务（网络错误/超时）——请确认后端可达：http://10.0.0.2:8800'), {
       kind: 'network', status: 0, code: '', detail: '',
     })
@@ -344,7 +345,19 @@ describe('IntentionsView 只读覆盖层', () => {
     expect(host.querySelector('[data-testid="intentions-empty"]')).toBeNull()
     expect(host.querySelector('[data-testid="intentions-section-today"]')).toBeNull()
 
+    const retryPayload = deferred<FixtureOverview>()
+    api.apiRequest.mockImplementationOnce(() => retryPayload.promise)
     byTestId<HTMLButtonElement>(host, 'intentions-retry').click()
+    await flush()
+    // 重试中仍显示失败框（不被加载态替换），按钮禁用并显示「重试中…」
+    expect(byTestId(host, 'intentions-error')).toBeTruthy()
+    expect(host.querySelector('[data-testid="intentions-loading"]')).toBeNull()
+    const retry = byTestId<HTMLButtonElement>(host, 'intentions-retry')
+    expect(retry.disabled).toBe(true)
+    expect(retry.textContent?.trim()).toBe('重试中…')
+    expect(byTestId<HTMLButtonElement>(host, 'intentions-refresh').textContent?.trim()).toBe('刷新中…')
+
+    retryPayload.resolve(overviewPayload())
     await flush()
     expect(host.querySelector('[data-testid="intentions-error"]')).toBeNull()
     expect(sectionRows(host, 'today')).toHaveLength(3)
@@ -458,6 +471,7 @@ describe('IntentionsView 只读覆盖层', () => {
     pending.resolve(overviewPayload())
     await flush()
     expect(errorSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
   })
 
   it('返回箭头与系统返回键都只关闭覆盖层', async () => {
@@ -534,5 +548,56 @@ describe('IntentionsView 只读覆盖层', () => {
     for (const [method] of api.apiRequest.mock.calls) {
       expect(method).toBe('GET')
     }
+  })
+})
+
+describe('intentionsFailureText 错误分级', () => {
+  it('401 auth 引导去设置更新令牌，不暴露英文错误码', () => {
+    expect(intentionsFailureText({
+      kind: 'auth',
+      status: 401,
+      code: 'unauthorized',
+      message: '访问令牌无效或缺失（401），请在设置中更新令牌',
+      detail: '',
+    })).toBe('访问令牌无效或缺失，请到设置中更新令牌。')
+  })
+
+  it('state_unreadable 没有 detail 时按错误码兜底，有 detail 时优先展示服务端说明', () => {
+    expect(intentionsFailureText({
+      kind: 'http',
+      status: 503,
+      code: 'state_unreadable',
+      message: '请求失败（HTTP 503）',
+      detail: '',
+    })).toBe('服务端暂时读不到安排，请稍后重试。')
+    expect(intentionsFailureText({
+      kind: 'http',
+      status: 503,
+      code: 'state_unreadable',
+      message: '请求失败（HTTP 503）：安排状态暂不可用',
+      detail: '安排状态暂不可用',
+    })).toBe('安排状态暂不可用')
+  })
+
+  it('network / server-config 保留 api/client 的原始说明（含服务地址或配置提示）', () => {
+    expect(intentionsFailureText({
+      kind: 'network',
+      status: 0,
+      code: '',
+      message: '无法连接服务（网络错误/超时）——请确认后端可达：http://10.0.0.2:8800',
+      detail: '',
+    })).toBe('无法连接服务（网络错误/超时）——请确认后端可达：http://10.0.0.2:8800')
+    expect(intentionsFailureText({
+      kind: 'server-config',
+      status: 503,
+      code: 'token_not_configured',
+      message: '服务端未配置访问令牌（ASSISTANT_API_TOKEN），请先在服务端 .env 配置',
+      detail: '',
+    })).toBe('服务端未配置访问令牌（ASSISTANT_API_TOKEN），请先在服务端 .env 配置')
+  })
+
+  it('无可展示信息时返回空串，由视图统一失败文案兜底', () => {
+    expect(intentionsFailureText(null)).toBe('')
+    expect(intentionsFailureText({})).toBe('')
   })
 })

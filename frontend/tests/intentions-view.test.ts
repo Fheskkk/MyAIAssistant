@@ -29,6 +29,7 @@ vi.mock('../src/api/client', () => ({
 
 import AppSidebar from '../src/components/AppSidebar.vue'
 import { connectionState } from '../src/stores/connection'
+import { connectionEpoch } from '../src/stores/connectionEpoch'
 import IntentionsView from '../src/views/IntentionsView.vue'
 
 interface FixtureItem {
@@ -199,6 +200,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-12-21T10:00:00+08:00'))
   connectionState.value = 'connected'
+  connectionEpoch.value = 0
 })
 
 afterEach(() => {
@@ -207,6 +209,7 @@ afterEach(() => {
   delete (document as unknown as { visibilityState?: unknown }).visibilityState
   vi.useRealTimers()
   connectionState.value = 'unconfigured'
+  connectionEpoch.value = 0
 })
 
 describe('安排页（只读）', () => {
@@ -304,7 +307,7 @@ describe('安排页（只读）', () => {
     expect(host.querySelector('[data-testid="intentions-error"]')).toBeNull()
   })
 
-  it('加载失败显示失败态与重试，不显示空列表冒充空数据；重试成功后恢复', async () => {
+  it('加载失败显示失败态与重试，不显示空列表冒充空数据；重试中留在失败框显示「重试中…」，成功后恢复', async () => {
     client.apiRequest.mockRejectedValueOnce(
       new Error('无法连接服务（网络错误）——请确认后端可达：http://127.0.0.1:8800'),
     )
@@ -317,11 +320,155 @@ describe('安排页（只读）', () => {
     expect(host.querySelector('[data-testid="intentions-empty"]')).toBeNull()
     expect(host.querySelector('[data-testid="intentions-section-today"]')).toBeNull()
 
+    const retryPayload = deferred<FixtureOverview>()
+    client.apiRequest.mockImplementationOnce(() => retryPayload.promise)
     buttonByTestId(host, 'intentions-retry').click()
+    await flush()
+    // 重试中仍显示失败框（不被骨架屏替换），按钮禁用并显示「重试中…」
+    expect(host.querySelector('[data-testid="intentions-error"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="intentions-loading"]')).toBeNull()
+    const retry = buttonByTestId(host, 'intentions-retry')
+    expect(retry.disabled).toBe(true)
+    expect(retry.textContent?.trim()).toBe('重试中…')
+    expect(buttonByTestId(host, 'intentions-refresh').textContent?.trim()).toBe('刷新中…')
+
+    retryPayload.resolve(overviewPayload())
     await flush()
     expect(host.querySelector('[data-testid="intentions-error"]')).toBeNull()
     expect(sectionRows(host, 'today')).toHaveLength(3)
     expect(client.apiRequest).toHaveBeenCalledTimes(2)
+  })
+
+  it('响应结构异常（顶层非对象 / 缺 sections / 分区非数组 / 条目畸形）进入失败态，不伪装成空数据', async () => {
+    const cases: Array<[string, unknown, string]> = [
+      ['响应为 null', null, '响应不是对象'],
+      ['响应为数组', [], '响应不是对象'],
+      ['缺少 sections', { generated_at: '2026-12-21T10:24:00+08:00', today: '2026-12-21' }, '响应缺少 sections'],
+      ['sections 为 null', { sections: null }, '响应缺少 sections'],
+      ['sections.today 非数组', { sections: { today: null, upcoming: [], done: [] } }, '「今天」分区不是数组'],
+      ['sections.upcoming 非数组', { sections: { today: [], upcoming: 'x', done: [] } }, '「接下来」分区不是数组'],
+      ['sections.done 缺失', { sections: { today: [], upcoming: [] } }, '「已完成」分区不是数组'],
+      ['条目不是对象', { sections: { today: [null], upcoming: [], done: [] } }, '条目不是对象'],
+      ['条目缺少 id', { sections: { today: [{ title: '无编号' }], upcoming: [], done: [] } }, '条目缺少 id'],
+    ]
+    for (const [label, payload, detail] of cases) {
+      client.apiRequest.mockReset()
+      client.apiRequest.mockResolvedValue(payload)
+      for (const app of apps.splice(0)) app.unmount()
+      document.body.innerHTML = ''
+      const host = mount(IntentionsView)
+      await flush()
+      const error = host.querySelector('[data-testid="intentions-error"]')
+      expect(error, `${label} 未进入失败态`).not.toBeNull()
+      expect(error?.textContent, label).toContain('安排读取失败，请确认后端可达后重试。')
+      expect(error?.textContent, label).toContain(detail)
+      expect(host.querySelector('[data-testid="intentions-empty"]'), label).toBeNull()
+      expect(host.querySelector('[data-testid="intentions-section-today"]'), label).toBeNull()
+      expect(host.querySelector('[data-testid="intentions-loading"]'), label).toBeNull()
+    }
+  })
+
+  it('缺 totals/truncated/limit 的合法响应按分区条数与请求值降级，不崩也不显示 0', async () => {
+    client.apiRequest.mockResolvedValue({
+      generated_at: '2026-12-21T10:24:00+08:00',
+      today: '2026-12-21',
+      sections: {
+        today: [item('int_milk', '买牛奶', { due_at: '2026-12-21T18:00:00+08:00' })],
+        upcoming: [],
+        done: [
+          item('int_lamp', '修台灯', { status: 'done', horizon: 'week' }),
+          item('int_cancel', '退订会员', { status: 'cancelled', horizon: 'today' }),
+        ],
+      },
+    })
+    const host = mount(IntentionsView)
+    await flush()
+
+    expect(host.querySelector('[data-testid="intentions-error"]')).toBeNull()
+    expect(sectionRows(host, 'today').map(rowTexts)).toEqual([
+      { time: '18:00', title: '买牛奶', status: '待办', source: '今日' },
+    ])
+    expect(buttonByTestId(host, 'intentions-done-toggle').textContent?.trim()).toContain('已完成（2）')
+  })
+
+  it('切换后端代次：先清空旧后端数据与展开状态，新响应到达前只显示加载态', async () => {
+    const host = mount(IntentionsView)
+    await flush()
+    expect(sectionRows(host, 'today')).toHaveLength(3)
+    buttonByTestId(host, 'intentions-done-toggle').click()
+    await flush()
+
+    const next = deferred<FixtureOverview>()
+    client.apiRequest.mockImplementationOnce(() => next.promise)
+    connectionEpoch.value += 1
+    await flush()
+    expect(client.apiRequest).toHaveBeenCalledTimes(2)
+
+    expect(host.textContent).not.toContain('买牛奶')
+    expect(host.querySelector('[data-testid="intentions-loading"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="intentions-error"]')).toBeNull()
+
+    const fresh = overviewPayload()
+    fresh.sections.today = [item('int_new', '新后端安排')]
+    next.resolve(fresh)
+    await flush()
+    expect(buttonByTestId(host, 'intentions-done-toggle').getAttribute('aria-expanded')).toBe('false')
+    expect(sectionRows(host, 'today').map(rowTexts)).toEqual([
+      { time: '—', title: '新后端安排', status: '待办', source: '今日' },
+    ])
+  })
+
+  it('切换后端代次：旧请求的成功响应被丢弃，新请求生效', async () => {
+    const oldRequest = deferred<FixtureOverview>()
+    client.apiRequest.mockImplementationOnce(() => oldRequest.promise)
+    const host = mount(IntentionsView)
+    await flush()
+
+    const newRequest = deferred<FixtureOverview>()
+    client.apiRequest.mockImplementationOnce(() => newRequest.promise)
+    connectionEpoch.value += 1
+    await flush()
+    expect(client.apiRequest).toHaveBeenCalledTimes(2)
+
+    const stale = overviewPayload()
+    stale.sections.today = [item('int_old', '旧后端条目')]
+    oldRequest.resolve(stale)
+    await flush()
+    expect(host.textContent).not.toContain('旧后端条目')
+    expect(host.querySelector('[data-testid="intentions-loading"]')).toBeTruthy()
+
+    const fresh = overviewPayload()
+    fresh.sections.today = [item('int_new', '新后端条目')]
+    newRequest.resolve(fresh)
+    await flush()
+    expect(sectionRows(host, 'today')[0]?.textContent).toContain('新后端条目')
+    expect(host.textContent).not.toContain('旧后端条目')
+    expect(host.querySelector('[data-testid="intentions-error"]')).toBeNull()
+  })
+
+  it('切换后端代次：旧请求的失败被丢弃，不把新后端页打成失败态', async () => {
+    const oldRequest = deferred<FixtureOverview>()
+    client.apiRequest.mockImplementationOnce(() => oldRequest.promise)
+    const host = mount(IntentionsView)
+    await flush()
+
+    const newRequest = deferred<FixtureOverview>()
+    client.apiRequest.mockImplementationOnce(() => newRequest.promise)
+    connectionEpoch.value += 1
+    await flush()
+
+    oldRequest.reject(new Error('旧后端不可达'))
+    await flush()
+    expect(host.querySelector('[data-testid="intentions-error"]')).toBeNull()
+    expect(host.querySelector('[data-testid="intentions-loading"]')).toBeTruthy()
+
+    const fresh = overviewPayload()
+    fresh.sections.today = [item('int_new', '新后端条目')]
+    newRequest.resolve(fresh)
+    await flush()
+    expect(host.querySelector('[data-testid="intentions-error"]')).toBeNull()
+    expect(sectionRows(host, 'today')[0]?.textContent).toContain('新后端条目')
+    expect(host.textContent).not.toContain('旧后端不可达')
   })
 
   it('已有数据后刷新失败切到失败态，不保留旧列表也不显示空态', async () => {
@@ -435,10 +582,22 @@ describe('安排页（只读）', () => {
     const pending = deferred<FixtureOverview>()
     client.apiRequest.mockImplementationOnce(() => pending.promise)
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const addWindow = vi.spyOn(window, 'addEventListener')
+    const addDocument = vi.spyOn(document, 'addEventListener')
+    const removeWindow = vi.spyOn(window, 'removeEventListener')
+    const removeDocument = vi.spyOn(document, 'removeEventListener')
     const host = mount(IntentionsView)
     await flush()
 
+    const focusListener = addWindow.mock.calls.find(([type]) => type === 'focus')?.[1]
+    const visibilityListener = addDocument.mock.calls.find(([type]) => type === 'visibilitychange')?.[1]
+    expect(typeof focusListener).toBe('function')
+    expect(typeof visibilityListener).toBe('function')
+
     apps.splice(0).forEach((app) => app.unmount())
+    // 卸载时用原回调移除两个监听，不会留悬挂监听持续发请求
+    expect(removeWindow).toHaveBeenCalledWith('focus', focusListener)
+    expect(removeDocument).toHaveBeenCalledWith('visibilitychange', visibilityListener)
     window.dispatchEvent(new Event('focus'))
     document.dispatchEvent(new Event('visibilitychange'))
     await flush()

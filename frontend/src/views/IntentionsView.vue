@@ -8,7 +8,8 @@
  *
  * 刷新策略：进入页面、点「刷新」、窗口重新聚焦 / 页面从后台回到前台时各拉一次；
  * 不轮询、不订阅推送。每次请求带代次与连接代次，旧响应不会覆盖新响应，卸载后
- * 不再写状态。
+ * 不再写状态；切换后端（连接代次变化）时先清空旧后端数据再重新读取，响应结构
+ * 异常由接口层抛错并进入失败态。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -191,7 +192,16 @@ onUnmounted(() => {
 })
 
 watch(connectionEpoch, () => {
-  if (alive) void load()
+  if (!alive) return
+  // 换后端：先丢弃旧后端的在途响应与已显示内容，再按新连接重新读取。
+  generation += 1
+  overview.value = null
+  loaded.value = false
+  failed.value = false
+  errorText.value = ''
+  doneExpanded.value = false
+  loading.value = true
+  void load()
 })
 </script>
 
@@ -217,16 +227,7 @@ watch(connectionEpoch, () => {
     </div>
 
     <div class="intentions-body">
-      <div v-if="loading && !loaded" class="intentions-loading" data-testid="intentions-loading">
-        <div class="loading-skeleton" aria-hidden="true">
-          <div class="loading-skeleton-line"></div>
-          <div class="loading-skeleton-line"></div>
-          <div class="loading-skeleton-line"></div>
-        </div>
-        <span>正在读取安排…</span>
-      </div>
-
-      <div v-else-if="failed" class="page-state" data-testid="intentions-error" role="alert">
+      <div v-if="failed" class="page-state" data-testid="intentions-error" role="alert">
         <strong>安排读取失败，请确认后端可达后重试。</strong>
         <span v-if="errorText" class="intentions-error-detail">{{ errorText }}</span>
         <div class="page-state-actions">
@@ -238,6 +239,15 @@ watch(connectionEpoch, () => {
             @click="load"
           >{{ loading ? '重试中…' : '重试' }}</button>
         </div>
+      </div>
+
+      <div v-else-if="loading && !loaded" class="intentions-loading" data-testid="intentions-loading">
+        <div class="loading-skeleton" aria-hidden="true">
+          <div class="loading-skeleton-line"></div>
+          <div class="loading-skeleton-line"></div>
+          <div class="loading-skeleton-line"></div>
+        </div>
+        <span>正在读取安排…</span>
       </div>
 
       <div v-else-if="isEmpty" class="page-state" data-testid="intentions-empty">
