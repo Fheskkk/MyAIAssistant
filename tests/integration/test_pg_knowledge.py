@@ -13,6 +13,8 @@ import pytest
 
 from src.storage.assets import AssetStore
 from src.knowledge.documents import PGKnowledgeStore
+from src.knowledge.trash.service import TrashService
+from src.knowledge.trash.store import TrashStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -341,9 +343,13 @@ def test_knowledge_files_http_routes_when_store_injected(store: PGKnowledgeStore
 
     events = PgEventStore(
         store.dsn, root=tmp_path, schema=store.schema, message_view=message_view)
+    trash = TrashService(
+        TrashStore(store.dsn, schema=store.schema),
+        asset_store=store.asset_store, data_root=tmp_path,
+    )
     adapter = WebAdapter(
         events, OutboxQueue(events), knowledge_store=store,
-        asset_store=store.asset_store,
+        asset_store=store.asset_store, trash_service=trash,
     )
     client = TestClient(adapter.app)
 
@@ -369,7 +375,9 @@ def test_knowledge_files_http_routes_when_store_injected(store: PGKnowledgeStore
         files={"file": ("bad.docx", b"docx", "application/octet-stream")},
     )
     assert bad.status_code == 415
-    assert bad.json()["status"] == "failed"
+    assert bad.json()["error"] == "unsupported_media"
+    assert bad.json()["error_kind"] == "unsupported"
+    assert "不支持" in bad.json()["detail"]
 
     deleted = client.delete(f"/knowledge/files/{doc_id}")
     assert deleted.status_code == 200
@@ -457,7 +465,7 @@ def test_page_documents_is_stable_after_delete_and_insert(store):
     assert store.delete(first_ids[0]) is True
     _ingest_many(store, "lib_stable", ["稳定-新增.txt"])
 
-    seen = list(first_ids)
+    seen = list(first_ids[1:])
     cursor = first["next_cursor"]
     last_bytes = first["total_bytes"]
     while cursor is not None:
@@ -483,9 +491,13 @@ def test_knowledge_files_route_returns_total_and_cursor(store: PGKnowledgeStore,
 
     events = PgEventStore(
         store.dsn, root=tmp_path, schema=store.schema, message_view=message_view)
+    trash = TrashService(
+        TrashStore(store.dsn, schema=store.schema),
+        asset_store=store.asset_store, data_root=tmp_path,
+    )
     adapter = WebAdapter(
         events, OutboxQueue(events), knowledge_store=store,
-        asset_store=store.asset_store,
+        asset_store=store.asset_store, trash_service=trash,
     )
     client = TestClient(adapter.app)
 
