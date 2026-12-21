@@ -2,6 +2,11 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（知识库说明与目录）：对话输入框上方的知识库下拉默认项由「全部知识库」改为「不限定（AI 自己找）」，选中某个库时在下拉下方补一行该库说明（单行截断，完整内容在悬停标题里），切回「不限定」立即隐藏；下拉仍只列已授权 AI 访问的库。设置 → 知识库的说明输入框（新建与编辑）加一句提示「AI 会读这段判断该不该查这个库」并给两个示例，不额外堆说明文字。新建知识库表单新增「让 AI 可以读这个库」勾选，默认不勾；勾选时建库成功后调用既有 `PUT /knowledge/access/{library_id}`（`{ai_access:true}`，不带 `expected_revision`）置为可读，失败只提示「库已建好、可在 AI 开关上重试」，不回滚建库、不阻塞后续操作。逐库 AI 开关文案改为「AI 可以读这个库 / AI 看不到这个库」，日记库显示当前可读并允许关闭（附一句说明），图库继续保持默认关闭并标注；所有默认值不变。本轮不新增模型库页面，也不改服务端。
+* 是否不兼容：否。只改桌面端文案与新建表单，复用既有 `GET /knowledge/libraries` 的 `description` 与 `PUT /knowledge/access/{id}`；库没有说明时不显示说明行，授权接口失败（503 `library_access_unavailable`、404 `unknown_library`）按可重试处理，不影响建库与资料管理。
+* 用户操作：无需操作。新建知识库时想立刻让 AI 读这个库，勾上「让 AI 可以读这个库」即可；之后也能在库详情或「知识库 AI 访问授权」卡里随时开关。对话里选某个库会显示它的说明，方便确认选得对不对。
+* 影响范围：对话页知识库下拉与说明行（`frontend/src/views/ChatView.vue`）、知识库管理卡的新建表单/说明提示/逐库开关文案（`frontend/src/views/settings/KnowledgeLibrariesCard.vue`）、知识 API 封装新增 `setLibraryAccess`（`frontend/src/api/knowledge.ts`）；知识资料表、索引重建、删库、图库与日记页、授权卡本身行为不变。新增/更新测试覆盖下拉默认文案与授权过滤、说明展示与隐藏、新建默认不勾与勾选后调用授权接口、授权失败提示可重试、开关文案与日记/图库状态、说明提示两处出现。
+
 * 变更内容（知识资料唯一入口与硬删除）：资料管理与知识库删除改按服务端 A2 契约（`/knowledge/files*` 为唯一资料入口）。删除 `listLibraryFiles`/`uploadLibraryFile`/`deleteLibraryFile`/`restoreLibrary` 四个死 helper（旧 `/files*`、`/knowledge/libraries/{id}/files*` 和 `POST /knowledge/libraries/{id}/restore` 已只返回 410 `endpoint_gone`）。知识库删除改为硬删除：`DELETE /knowledge/libraries/{id}?confirm=<库 ID>`，二次确认文案写明「不可恢复，会删除原件并释放空间」；成功后展示服务端返回的 `documents_removed`/`assets_removed`，并刷新库列表与记忆页存储占用。「恢复知识库」按钮与入口移除，历史 `archived` 库也不再显示恢复。删库错误按契约区分：400 `confirm_required`、403 `library_builtin_protected`、404 `library_not_found`（视为已删除并刷新列表）、409 `index_job_running`、503 `catalog_unavailable`。资料删除走 `DELETE /knowledge/files/{doc_id}`（无 confirm）：200 与 404 都从本地列表移除并扣减总数/占用；403 `library_readonly` 提示只读且不重试；503 `pg_failed` 保留条目、可稍后重试。资料表的库选择器排除日记与图库，默认列表不再做客户端本地过滤，统计仍用服务端 `total`/`total_bytes`；记忆页存储占用仍读 `total_bytes`。
 * 是否不兼容：是（需与同批服务端补丁一起升级）。桌面端按硬删除应答读取 `mode:"hard"`/`documents_removed`/`assets_removed`/`restorable:false`；服务端仍是旧软删除应答时，删除成功提示会降级为「已永久删除」而不显示数量。旧 `/files*` 与按库资料端点已在服务端 410，桌面端不再调用。
 * 用户操作：无需操作。删除知识库前会明确提示不可恢复；删除后库内资料与原件一起清理、空间立即释放，无法找回。日记与图库仍从「记忆」页的入口单独维护。

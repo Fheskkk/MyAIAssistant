@@ -237,6 +237,30 @@ export function updateLibrary(
   return apiRequest<KnowledgeLibrary>('PATCH', libraryPath(libraryId), payload)
 }
 
+/** `GET/PUT /knowledge/access` 的授权视图（与知识库 AI 访问授权卡同一形状）。 */
+export interface LibraryAccessView {
+  state: 'ready' | 'pending' | 'unavailable'
+  revision: number
+  libraries: { library_id: string; name: string; ai_access: boolean }[]
+}
+
+/**
+ * 改单个库的 AI 访问授权：`PUT /knowledge/access/{library_id}`，成功返回整份视图。
+ * 不带 `expected_revision`（新建后一次性置位，没有可冲突的旧版本）。
+ * 错误：400 `invalid_content`；404 `unknown_library`；409 版本冲突；
+ * 503 `library_access_unavailable`（授权面不可读写）。
+ */
+export function setLibraryAccess(
+  libraryId: string,
+  aiAccess: boolean,
+): Promise<LibraryAccessView> {
+  return apiRequest<LibraryAccessView>(
+    'PUT',
+    `knowledge/access/${encodeURIComponent(libraryId)}`,
+    { ai_access: aiAccess },
+  )
+}
+
 /** 硬删除结果：`restorable` 恒 false，原件按引用计数物理清理。 */
 export interface LibraryDeleteResult {
   deleted: boolean

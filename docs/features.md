@@ -27,7 +27,7 @@
 - 这个开关管不到设置页「MCP 服务」里添加的外部工具（`mcp__*`）：后台接力任务仍可调用它们，它们能访问什么由各 MCP 服务自己的配置决定。
 - 对话上传的永久资料属于「默认」库；关闭它的 AI 访问后不再注入对话，本会话上传附件不受影响。会话临时件、转长期与清理均在服务端完成。
 
-知识查询使用 `knowledge_search` / `knowledge_read`，回忆过去的对话使用 `conversation_search` / `conversation_read`。
+知识查询使用 `knowledge_search` / `knowledge_read`，不确定资料在哪个库时先用 `knowledge_libraries` 看已授权库目录（名称、说明、类型、文档数），回忆过去的对话使用 `conversation_search` / `conversation_read`。
 
 ### 检索与向量空间
 

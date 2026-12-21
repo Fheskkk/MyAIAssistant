@@ -51,6 +51,7 @@
 
 | 能力 | 工具名 | 定时任务执行体 | 主对话 | 接力任务执行体 | 直调 | 需确认 | 注册时机 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 知识目录 | `knowledge_libraries`（无参数） | ✅ 只读工具轮 | ✅ 直调只读 | ✅ 只读工具轮 | 仅主对话 | 否 | import 即注册 |
 | 知识检索 | `knowledge_search`（`scope=libraries/files`） | ✅ 只读工具轮 | ✅ 直调只读 | ✅ 只读工具轮 | 仅主对话（不经 `dispatch_task`） | 否 | import 即注册 |
 | 知识续读 | `knowledge_read` | ✅ 只读工具轮 | ✅ 直调只读 | ✅ 只读工具轮 | 仅主对话 | 否 | import 即注册 |
 | 大文件检索（遗留兼容名） | `file_search` | ✅ 保留（旧提示词/旧白名单） | ❌ 不提供（同一能力用 `knowledge_search(scope=files)`） | ✅ | 否 | 否 | 按需（大文件入库触发，时机不变） |
@@ -63,8 +64,10 @@
 
 统一口径：
 
-- 知识工具名只有一个来源：`KNOWLEDGE_TOOL_NAMES`（`knowledge_search` /
-  `knowledge_read`）。主对话白名单与定时任务执行体白名单都从它取，**不再各写一份**。
+- 知识工具名只有一个来源：`KNOWLEDGE_TOOL_NAMES`（`knowledge_libraries` /
+  `knowledge_search` / `knowledge_read`）。主对话白名单与定时任务执行体白名单都从它取，
+  **不再各写一份**。`knowledge_libraries` 只列 `ai_access=true` 的库（目录 ≤800 字符，
+  超出按文档数/更新时间截断），目录不常驻 system 段。
 - 两个执行体的差异只剩「是否直调」：主对话把知识工具当作本轮直调（结果回传同一个
   模型继续生成），定时任务执行体把同一批工具当作受限工具轮（只读、预算计一轮）。
 - `file_search` 是已合并的兼容别名，注册时机与工具名不变；只在定时任务执行体保留

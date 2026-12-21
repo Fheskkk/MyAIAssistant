@@ -35,7 +35,8 @@ def isolated_builtin_runtime(monkeypatch):
 
 
 def test_knowledge_tool_names_have_a_single_source():
-    assert families.KNOWLEDGE_TOOL_NAMES == frozenset({"knowledge_search", "knowledge_read"})
+    assert families.KNOWLEDGE_TOOL_NAMES == frozenset({
+        "knowledge_libraries", "knowledge_search", "knowledge_read"})
     # builtin 的常量就是家族源（不是第二份拷贝）
     assert builtin.KNOWLEDGE_TOOL_NAMES is families.KNOWLEDGE_TOOL_NAMES
 

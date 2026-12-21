@@ -4,8 +4,8 @@
 一份。本模块零运行时依赖（不 import 注册表/执行器），kernel 侧的冻结常量可以安全
 引用它。
 
-- `KNOWLEDGE_TOOL_NAMES`：知识检索与续读的正式工具名（`@tool` 在 builtin 注册；
-  检索本体在后端按库授权过滤，未授权库检索不到）。
+- `KNOWLEDGE_TOOL_NAMES`：知识目录、检索与续读的正式工具名（`@tool` 在 builtin
+  注册；目录与检索本体都在后端按库授权过滤，只列/只搜 `ai_access=true` 的库）。
 
 旧 `file_search` 工具名已下线：大文件检索合并为
 `knowledge_search(scope="files")`，不再提供第二个工具名或按需注册面。
@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
-KNOWLEDGE_TOOL_NAMES = frozenset({"knowledge_search", "knowledge_read"})
+KNOWLEDGE_TOOL_NAMES = frozenset({
+    "knowledge_libraries", "knowledge_search", "knowledge_read",
+})
 
 __all__ = ["KNOWLEDGE_TOOL_NAMES"]

@@ -81,12 +81,13 @@ vi.mock('../src/views/AvatarView.vue', () => ({
 }))
 vi.mock('../src/views/MineView.vue', () => ({
   default: {
-    emits: ['open-settings', 'open-about', 'open-gallery', 'open-memory'],
+    emits: ['open-settings', 'open-about', 'open-gallery', 'open-memory', 'open-knowledge'],
     template: `<div data-testid="mine-view">
       <button data-testid="mock-settings" @click="$emit('open-settings')">settings</button>
       <button data-testid="mock-about" @click="$emit('open-about')">about</button>
       <button data-testid="mock-gallery" @click="$emit('open-gallery')">gallery</button>
       <button data-testid="mock-memory" @click="$emit('open-memory')">memory</button>
+      <button data-testid="mock-knowledge" @click="$emit('open-knowledge')">knowledge</button>
     </div>`,
   },
 }))
@@ -109,6 +110,14 @@ vi.mock('../src/views/MemoryView.vue', () => ({
     template: `<div data-testid="memory-view">
       <button data-testid="mock-memory-close" @click="$emit('close')">close</button>
       <button data-testid="mock-memory-gallery" @click="$emit('open-gallery')">gallery</button>
+    </div>`,
+  },
+}))
+vi.mock('../src/views/KnowledgeView.vue', () => ({
+  default: {
+    emits: ['close'],
+    template: `<div data-testid="knowledge-view">
+      <button data-testid="mock-knowledge-close" @click="$emit('close')">close</button>
     </div>`,
   },
 }))
@@ -241,6 +250,21 @@ describe('App tabs and overlays', () => {
     ;(host.querySelector('[data-testid="mock-memory-close"]') as HTMLElement).click()
     await flush()
     expect(host.querySelector('[data-testid="memory-view"]')).toBeNull()
+    expect(tabButton(host, 'mine').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('opens the read-only knowledge overlay from mine and returns to the same tab', async () => {
+    const host = mount()
+    await flush()
+    tabButton(host, 'mine').click()
+    await flush()
+    ;(host.querySelector('[data-testid="mock-knowledge"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="knowledge-view"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="app-tabbar"]')).toBeNull()
+    ;(host.querySelector('[data-testid="mock-knowledge-close"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="knowledge-view"]')).toBeNull()
     expect(tabButton(host, 'mine').getAttribute('aria-current')).toBe('page')
   })
 })

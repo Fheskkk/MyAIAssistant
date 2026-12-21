@@ -2,8 +2,8 @@
 /**
  * 「我的」页：设置、知识库/图库、关于三块。
  *
- * 手机端没有知识库管理页（建库、改设置、按库重建都在电脑端），这里只给说明，
- * 不造一个假的管理界面；图库仍从对话右上角进入，这里作为第二个入口。
+ * 知识库页只读（库列表与 AI 可读状态）；建库、改说明、选库仍在电脑端。
+ * 图库仍从对话右上角进入，这里作为第二个入口。
  */
 import { computed } from 'vue'
 
@@ -15,6 +15,7 @@ const emit = defineEmits<{
   (event: 'open-about'): void
   (event: 'open-gallery'): void
   (event: 'open-memory'): void
+  (event: 'open-knowledge'): void
 }>()
 
 const server = computed(() => settings.serverBase.replace(/^https?:\/\//i, '') || '未连接')
@@ -63,12 +64,18 @@ const initial = computed(() => (brand.ai_name || 'AI').slice(0, 1))
           </span>
           <span class="mine-row-arrow" aria-hidden="true">›</span>
         </button>
-        <div class="mine-row static" data-testid="mine-knowledge">
+        <button
+          class="mine-row"
+          type="button"
+          data-testid="mine-knowledge"
+          @click="emit('open-knowledge')"
+        >
           <span class="mine-row-copy">
             <strong>知识库</strong>
-            <small>知识库存放在服务器，建库、改设置与按库重建在电脑端管理</small>
+            <small>查看库列表与 AI 可读状态；建库、改说明在电脑端</small>
           </span>
-        </div>
+          <span class="mine-row-arrow" aria-hidden="true">›</span>
+        </button>
       </section>
 
       <h2 class="mine-group">应用</h2>

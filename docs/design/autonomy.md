@@ -16,6 +16,7 @@
 | --- | --- | --- | --- | --- |
 | `conversation_search/read` | 只读 | 直调 | 白名单 | 对话原文回忆 |
 | `knowledge_search/read` | 只读 | 直调 | 白名单 | 只在已授权库内检索 |
+| `knowledge_libraries` | 只读 | 直调 | 白名单 | 只列 `ai_access=true` 的库；目录不常驻 system 段 |
 | `read_file` / `list_files` | 只读 | **直调（A8 新增）** | 白名单 | 物理白名单根 + 库授权 allow-list，失败关闭 |
 | `intention_list` | 只读 | **直调（A8 新增）** | 白名单 | 只重放 `intention_*` 事件 |
 | `intention_create`（today/week） | 写 | **直调（A8 新增）** | 白名单 | 低风险意图，直接落账 |

@@ -1,7 +1,7 @@
 """tools/builtin.py ——内置工具实现。
 
 包含 intention 工具族五件、read_file/list_files、web_search、claude_code，以及
-知识检索/续读（knowledge_search / knowledge_read）。
+知识库目录（knowledge_libraries）与知识检索/续读（knowledge_search / knowledge_read）。
 
 我是：注册进 REGISTRY 的工具实现本体——描述与实现同文件（防漂移：@tool 装饰点与实现语法同文件）。我不是：注册表与执行边界（registry.py——
 白名单判定、8K 截断、异常降级、tool_result 落盘都在边界，工具本体只管干活）。
@@ -735,6 +735,37 @@ async def claude_code(task: str) -> str:
     return output
 
 
+# ============================================================ knowledge_libraries
+#
+# 知识库目录工具（只读、无参数）：只返回 AI 访问已开启的库（名称/说明/类型/
+# 文档数/更新时间），总长由后端控制在 800 字符内（超出按文档数与更新时间截断）。
+# 目录不常驻 system 段：模型不确定资料在哪个库时按需调用，再用库标识检索。
+# 授权过滤在后端完成（知识库实体面按 LibraryAccess 判定 ai_access）。
+
+
+@tool(
+    name="knowledge_libraries",
+    description=(
+        "查看你已获授权访问的知识库目录：库标识、名称、说明、类型、文档数与更新时间。"
+        "只返回 AI 访问已开启的库（未授权库既不显示也不提示存在）；无参数；只读。"
+        "不确定资料在哪个库时先调用本工具，再用返回的库标识作为 library_id 调用 "
+        "knowledge_search；目录较长时只列文档较多/最近更新的库，并说明还有多少个未显示。"
+    ),
+    parameters={"type": "object", "properties": {}},
+)
+def knowledge_libraries() -> str:
+    """只读知识库目录：后端缺席/失败 = 可解释降级文案，循环不中断。"""
+    backend = _extension.knowledge_libraries_backend()
+    if backend is None:
+        logger.warning("knowledge_libraries 后端缺席（知识库目录未装配），降级说明文案")
+        return "（知识库目录未接入：当前无法列出知识库；请基于已知信息回答，不要编造库名与说明。）"
+    try:
+        return str(backend())
+    except Exception as exc:  # noqa: BLE001 — 目录读取失败 = 可解释降级（不炸轮）
+        logger.warning("knowledge_libraries 后端失败（降级说明）：{!r}", exc)
+        return f"（知识库目录读取失败：{exc.__class__.__name__}；请勿编造库名与说明。）"
+
+
 # ============================================================ knowledge_search
 #
 # 知识域检索工具（唯一检索入口）。可选 library_id 限定逻辑知识库；不传 = 只在
@@ -795,7 +826,9 @@ def _knowledge_search(query: str, k: int, library_id: str | None, *,
         "query（检索词或自然语言问题，必填）；scope（检索域：libraries=长期知识库"
         "资料，默认；files=已上传的大文件资料）；k（返回条数 1–10，默认 5）；"
         "library_id（可选，限定某个逻辑知识库；不传 = 在全部已授权库内检索）；"
-        "doc_id（可选，scope=files 时只看这一份大文件）。未授权的库不会被检索到，"
+        "doc_id（可选，scope=files 时只看这一份大文件）。不确定资料在哪个库时，先调用 "
+        "knowledge_libraries 查看知识库目录，再用返回的库标识作为 library_id 检索；"
+        "不指定库时在全部已授权库中查找。未授权的库不会被检索到，"
         "也不会退化为检索全部库。命中头行带 库=文件= 位置=doc_id#seq，可交给 "
         "knowledge_read 续读该文档前后的内容。本地白名单目录里的文件用 "
         "read_file/list_files 读取，不要用本工具。"

@@ -19,6 +19,7 @@ vi.mock('../src/api/knowledge', async () => {
     getLibraryIndex: vi.fn(),
     createLibrary: vi.fn(),
     updateLibrary: vi.fn(),
+    setLibraryAccess: vi.fn(),
     deleteLibrary: vi.fn(),
     rebuildLibraryIndex: vi.fn(),
   }
@@ -55,7 +56,8 @@ const DIARY_LIB: KnowledgeLibrary = {
   builtin: 'diary',
   source_kind: 'diary',
   status: 'active',
-  ai_access: false,
+  // 内置日记库默认授权（后端 access 默认：图库以外都授权）；可手动关闭。
+  ai_access: true,
   revision: 1,
   index: {
     state: 'partial',
@@ -64,6 +66,26 @@ const DIARY_LIB: KnowledgeLibrary = {
     chunks: 40,
     vectors: 30,
     missing_vectors: 10,
+  },
+}
+
+const GALLERY_LIB: KnowledgeLibrary = {
+  library_id: 'gallery',
+  name: '图库',
+  type: 'image',
+  builtin: 'gallery',
+  source_kind: 'gallery',
+  status: 'active',
+  // 图库默认保持关闭（不改默认值）。
+  ai_access: false,
+  revision: 1,
+  index: {
+    state: 'ready',
+    documents: 6,
+    failed_documents: 0,
+    chunks: 6,
+    vectors: 6,
+    missing_vectors: 0,
   },
 }
 
@@ -147,7 +169,8 @@ describe('知识库管理卡', () => {
     expect(host.textContent).toContain('日记')
     expect(host.textContent).toContain('读书笔记')
     expect(host.textContent).toContain('已就绪')
-    expect(host.textContent).toContain('AI 可读')
+    expect(host.textContent).toContain('AI 可以读')
+    expect(host.textContent).toContain('AI 看不到')
   })
 
   it('内置库不可删除、日记库只读（无编辑入口、无重建入口）', async () => {
@@ -214,6 +237,153 @@ describe('知识库管理卡', () => {
       name: '新库', description: '放论文', type: 'text',
     })
     expect(host.querySelector('[data-testid="library-notice"]')?.textContent).toContain('已创建')
+  })
+
+  it('新建默认不勾「让 AI 可以读这个库」：不勾就不碰 AI 访问接口', async () => {
+    api.createLibrary.mockResolvedValue({ ...NOTES_LIB, library_id: 'lib_new', name: '新库' })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="library-create-open"]') as HTMLButtonElement).click()
+    await flush()
+    const access = host.querySelector('[data-testid="library-create-ai-access"]') as HTMLInputElement
+    expect(access).not.toBeNull()
+    expect(access.checked).toBe(false)
+    expect(host.querySelector('[data-testid="library-create-form"]')?.textContent)
+      .toContain('让 AI 可以读这个库')
+
+    const inputs = host.querySelectorAll('[data-testid="library-create-form"] input')
+    ;(inputs[0] as HTMLInputElement).value = '新库'
+    ;(inputs[0] as HTMLInputElement).dispatchEvent(new Event('input'))
+    ;(host.querySelector('[data-testid="library-create-submit"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+
+    expect(api.setLibraryAccess).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-testid="library-notice"]')?.textContent).toContain('已创建')
+  })
+
+  it('勾选「让 AI 可以读这个库」：建库成功后用 AI 访问接口置为可读', async () => {
+    api.createLibrary.mockResolvedValue({ ...NOTES_LIB, library_id: 'lib_new', name: '新库' })
+    api.setLibraryAccess.mockResolvedValue({
+      state: 'ready', revision: 1,
+      libraries: [{ library_id: 'lib_new', name: '新库', ai_access: true }],
+    })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="library-create-open"]') as HTMLButtonElement).click()
+    await flush()
+    const inputs = host.querySelectorAll('[data-testid="library-create-form"] input')
+    ;(inputs[0] as HTMLInputElement).value = '新库'
+    ;(inputs[0] as HTMLInputElement).dispatchEvent(new Event('input'))
+    const access = host.querySelector('[data-testid="library-create-ai-access"]') as HTMLInputElement
+    access.checked = true
+    access.dispatchEvent(new Event('change'))
+    ;(host.querySelector('[data-testid="library-create-submit"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+
+    expect(api.createLibrary).toHaveBeenCalledTimes(1)
+    expect(api.setLibraryAccess).toHaveBeenCalledWith('lib_new', true)
+    expect(host.querySelector('[data-testid="library-notice"]')?.textContent)
+      .toContain('AI 可以读这个库')
+  })
+
+  it('勾选后授权失败：库照样建好，提示可重试且不阻塞建库', async () => {
+    api.createLibrary.mockResolvedValue({ ...NOTES_LIB, library_id: 'lib_new', name: '新库' })
+    api.setLibraryAccess.mockRejectedValue(new ApiError(
+      'http', 503, '请求失败（HTTP 503）：library_access_unavailable',
+      undefined, { error: 'library_access_unavailable' }))
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="library-create-open"]') as HTMLButtonElement).click()
+    await flush()
+    const inputs = host.querySelectorAll('[data-testid="library-create-form"] input')
+    ;(inputs[0] as HTMLInputElement).value = '新库'
+    ;(inputs[0] as HTMLInputElement).dispatchEvent(new Event('input'))
+    const access = host.querySelector('[data-testid="library-create-ai-access"]') as HTMLInputElement
+    access.checked = true
+    access.dispatchEvent(new Event('change'))
+    ;(host.querySelector('[data-testid="library-create-submit"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+
+    // 建库没有回滚：表单关闭、库列表照常刷新、提示写明可在这里重试。
+    expect(host.querySelector('[data-testid="library-create-form"]')).toBeNull()
+    const notice = host.querySelector('[data-testid="library-notice"]')?.textContent || ''
+    expect(notice).toContain('已创建知识库「新库」')
+    expect(notice).toContain('没能开启 AI 访问')
+    expect(notice).toContain('AI 开关上重试')
+    // 用告警色，避免看成完全成功
+    expect(host.querySelector('[data-testid="library-notice"]')?.classList.contains('warn')).toBe(true)
+    expect(host.querySelector('[data-testid="library-ai-access"]')).not.toBeNull()
+  })
+
+  it('逐库 AI 开关文案写明「AI 可以读 / AI 看不到」', async () => {
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="default"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="library-ai-access-label"]')?.textContent)
+      .toContain('AI 可以读这个库')
+
+    ;(host.querySelector('[data-library-id="lib_abc"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="library-ai-access-label"]')?.textContent)
+      .toContain('AI 看不到这个库')
+  })
+
+  it('日记库显示当前可读并允许关闭；图库保持关闭', async () => {
+    api.updateLibrary.mockResolvedValue({ ...DIARY_LIB, ai_access: false })
+    seed([DEFAULT_LIB, DIARY_LIB, GALLERY_LIB])
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-library-id="diary"]') as HTMLElement).click()
+    await flush()
+    const diaryToggle = host.querySelector('[data-testid="library-ai-access"]') as HTMLInputElement
+    expect(diaryToggle.checked).toBe(true)
+    expect(host.querySelector('[data-testid="library-ai-access-label"]')?.textContent)
+      .toContain('AI 可以读这个库')
+    expect(host.querySelector('[data-testid="library-diary-access-hint"]')?.textContent)
+      .toContain('关掉这个开关')
+    diaryToggle.checked = false
+    diaryToggle.dispatchEvent(new Event('change'))
+    await flush()
+    expect(api.updateLibrary).toHaveBeenCalledWith('diary', { ai_access: false })
+
+    ;(host.querySelector('[data-library-id="gallery"]') as HTMLElement).click()
+    await flush()
+    const galleryToggle = host.querySelector('[data-testid="library-ai-access"]') as HTMLInputElement
+    expect(galleryToggle.checked).toBe(false)
+    expect(host.querySelector('[data-testid="library-ai-access-label"]')?.textContent)
+      .toContain('AI 看不到这个库')
+    expect(host.querySelector('[data-testid="library-gallery-access-hint"]')?.textContent)
+      .toContain('图库默认关闭')
+    expect(api.updateLibrary).toHaveBeenCalledTimes(1)
+  })
+
+  it('说明输入框提示 AI 会读这段，并给两个示例（新建与编辑）', async () => {
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="library-create-open"]') as HTMLButtonElement).click()
+    await flush()
+    const createHint = host.querySelector('[data-testid="library-create-form"]')?.textContent || ''
+    expect(createHint).toContain('AI 会读这段判断该不该查这个库')
+    expect(createHint).toContain('读书笔记与论文摘录')
+    expect(createHint).toContain('工作周报与会议记录')
+
+    ;(host.querySelector('[data-library-id="default"]') as HTMLElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="library-edit"]') as HTMLButtonElement).click()
+    await flush()
+    const editHint = host.querySelector('[data-testid="library-edit-form"]')?.textContent || ''
+    expect(editHint).toContain('AI 会读这段判断该不该查这个库')
+    expect(editHint).toContain('读书笔记与论文摘录')
   })
 
   it('删除库要二次确认，文案写明不可恢复；成功后展示移除/清理数量并通知刷新', async () => {

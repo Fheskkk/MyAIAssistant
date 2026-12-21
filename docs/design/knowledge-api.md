@@ -142,13 +142,18 @@ restorable:false}`。
 | 现状 | 现在 |
 |---|---|
 | `knowledge_search(query, k, library_id)` | 唯一检索工具；增加 `scope`：`libraries`（默认）/ `files`；`files` 可用 `doc_id` 限定单个大文件 |
+| `knowledge_libraries()` | 知识库目录（只读、无参数）：只列 `ai_access=true` 的库，字段 `library_id`、名称、说明、类型、文档数、更新时间；≤800 字符，超出按「文档数多 → 更新时间新」截断并注明「还有 N 个未显示」；说明为空显示「（未填写）」，无库只回一句空结果 |
 | `file_search(query, kb_id)` | **已下线**：不再注册工具名、不再有按需激活槽；旧提示词/旧白名单调用会走未知工具拒绝面 |
 | 两个工具可能命中同一份大文件 | 同一能力只有 `knowledge_search(scope="files")` 一个入口 |
 
 职责边界：
 
 - `read_file` / `list_files`：本地白名单目录内的文件（授权子树），不做语义检索。
-- `knowledge_search(scope=libraries)`：已授权知识库资料的语义检索。
+- `knowledge_libraries`：已授权库的目录（只读投影，目录不进 system 段，只在调用时返回）；
+  与 `knowledge_search` 同一授权口径，未授权库既不列出也不提示存在。
+- `knowledge_search(scope=libraries)`：已授权知识库资料的语义检索；不确定库时先用
+  `knowledge_libraries` 看目录，再用返回的库标识作为 `library_id`；不指定库时在全部
+  已授权库内查找。
 - `knowledge_search(scope=files)`：已入库大文件的定位检索（可限定单文件）。
 - `knowledge_read`：按 `doc_id#seq` 续读文档当前版本的相邻片段。
 
