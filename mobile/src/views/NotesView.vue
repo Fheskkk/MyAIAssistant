@@ -131,11 +131,9 @@ function formatBytes(value: number | null): string {
 /** 服务端 mtime 已是北京时间（+08:00），这里只格式化，不做时区换算。 */
 function formatShortTime(value: string | null): string {
   if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const pad = (part: number): string => String(part).padStart(2, '0')
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
-    + `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value)
+  if (!match) return ''
+  return `${match[2]}-${match[3]} ${match[4]}:${match[5]}`
 }
 
 async function loadTree(): Promise<void> {

@@ -89,7 +89,14 @@ async function readErrorDetail(response: Response): Promise<{ code: string; text
 /** 非 2xx 统一分级（401/503 token_not_configured/其余 http）。 */
 async function assertOk(response: Response): Promise<void> {
   if (response.status === 401) {
-    throw new ApiError('auth', 401, '访问令牌无效或缺失（401），请在设置中更新令牌')
+    const detail = await readErrorDetail(response)
+    throw new ApiError(
+      'auth',
+      401,
+      '访问令牌无效或缺失（401），请在设置中更新令牌',
+      detail.code,
+      detail.text,
+    )
   }
   if (!response.ok) {
     const detail = await readErrorDetail(response)
@@ -98,6 +105,8 @@ async function assertOk(response: Response): Promise<void> {
         'server-config',
         503,
         '服务端未配置访问令牌（ASSISTANT_API_TOKEN），请先在服务端 .env 配置',
+        detail.code,
+        detail.text,
       )
     }
     if (response.status === 503 && detail.code === 'model_not_configured') {

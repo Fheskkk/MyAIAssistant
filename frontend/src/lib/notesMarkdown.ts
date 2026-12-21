@@ -75,7 +75,7 @@ function renderInline(escaped: string): string {
 const FENCE_RE = /^\s{0,3}```/
 const HEADING_RE = /^(#{1,6})\s+(.*)$/
 const HR_RE = /^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/
-const QUOTE_RE = /^\s{0,3}>/
+const QUOTE_RE = /^\s{0,3}&gt;/
 const LIST_RE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/
 const FENCE_END_RE = /^\s{0,3}```\s*$/
 
@@ -150,7 +150,7 @@ export function renderNotesMarkdown(markdown: string): string {
     if (QUOTE_RE.test(line)) {
       const quote: string[] = []
       while (index < lines.length && QUOTE_RE.test(lines[index])) {
-        quote.push(renderInline(lines[index].replace(/^\s{0,3}>\s?/, '')))
+        quote.push(renderInline(lines[index].replace(/^\s{0,3}&gt;\s?/, '')))
         index += 1
       }
       out.push(`<blockquote><p>${quote.join('<br>')}</p></blockquote>`)

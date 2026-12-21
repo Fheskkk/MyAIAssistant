@@ -125,7 +125,7 @@ export function renderNotesMarkdown(source: string | null | undefined): string {
       index += 1
       continue
     }
-    const quoted = /^ {0,3}>\s?(.*)$/.exec(raw)
+    const quoted = /^ {0,3}&gt;\s?(.*)$/.exec(raw)
     if (quoted) {
       flushParagraph()
       flushList()
