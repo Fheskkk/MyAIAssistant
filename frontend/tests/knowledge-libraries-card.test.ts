@@ -386,14 +386,11 @@ describe('知识库管理卡', () => {
     expect(editHint).toContain('读书笔记与论文摘录')
   })
 
-  it('删除库要二次确认，文案写明不可恢复；成功后展示移除/清理数量并通知刷新', async () => {
+  it('删除库要二次确认，文案写明移入最近删除；成功后展示保留天数/资料数并通知刷新', async () => {
     api.deleteLibrary.mockResolvedValue({
-      deleted: true,
-      mode: 'hard',
-      library_id: 'lib_abc',
-      documents_removed: 7,
-      assets_removed: 5,
-      restorable: false,
+      deleted: true, trash: true, mode: 'trash', restorable: true,
+      item_type: 'library', library_id: 'lib_abc', name: '读书笔记',
+      document_count: 7, retention_days: 30, expires_at: '2027-01-19T12:00:00Z',
     })
     const changed = vi.fn()
     const { host } = mount({ onChanged: changed })
@@ -405,22 +402,29 @@ describe('知识库管理卡', () => {
     await flush()
 
     expect(api.deleteLibrary).not.toHaveBeenCalled()
-    expect(host.textContent).toContain('不可恢复，会删除原件并释放空间')
-    ;(host.querySelector('[data-testid="library-delete-confirm"]') as HTMLButtonElement).click()
+    expect(host.textContent).toContain('移入最近删除')
+    expect(host.textContent).toContain('保留期内可恢复')
+    expect(host.textContent).not.toContain('不可恢复，会删除原件')
+    const confirm = host.querySelector('[data-testid="library-delete-confirm"]') as HTMLButtonElement
+    expect(confirm.textContent).toContain('移入最近删除')
+    confirm.click()
     await flush()
 
     expect(api.deleteLibrary).toHaveBeenCalledWith('lib_abc')
     const notice = host.querySelector('[data-testid="library-notice"]')?.textContent || ''
-    expect(notice).toContain('移除 7 份资料')
-    expect(notice).toContain('清理 5 个原件')
-    expect(notice).toContain('不可恢复')
-    // 删库后记忆页要刷新资料列表与存储占用。
+    expect(notice).toContain('移入最近删除')
+    expect(notice).toContain('7 份资料')
+    expect(notice).toContain('30 天')
+    expect(notice).toContain('恢复')
+    expect(notice).not.toContain('不可恢复')
+    // 删库后记忆页要刷新资料列表、最近删除与存储占用。
     expect(changed).toHaveBeenCalled()
   })
 
   it.each([
     [400, 'confirm_required', '删库需要显式确认'],
     [409, 'index_job_running', '正在重建索引'],
+    [409, 'library_directory_managed', '目录同步的知识库由源目录管理'],
     [503, 'catalog_unavailable', '知识库目录暂不可用'],
   ])('删库 %i %s 给出明确提示且保留库', async (status, code, message) => {
     api.deleteLibrary.mockRejectedValue(new ApiError(

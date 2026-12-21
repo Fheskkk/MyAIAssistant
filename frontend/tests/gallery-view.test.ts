@@ -346,8 +346,11 @@ describe('图库主界面', () => {
     expect(api.restoreTrashItem).toHaveBeenCalledWith('gallery', 'kdoc_a')
   })
 
-  it('清空最近删除需要二次确认', async () => {
-    api.purgeTrash.mockResolvedValue({ purged: 1, documents_removed: 1, assets_trashed: 1 })
+  it('清空最近删除需要二次确认，并提示永久删除与释放空间', async () => {
+    api.purgeTrash.mockResolvedValue({
+      purged: 1, documents_removed: 1, libraries_removed: 0,
+      assets_purged: 1, files_removed: 1, bytes_freed: 2048,
+    })
     const { host } = mount()
     await flush()
 
@@ -363,6 +366,10 @@ describe('图库主界面', () => {
     purge.click()
     await flush()
     expect(api.purgeTrash).toHaveBeenCalledWith('gallery')
+    const notice = host.querySelector('[data-testid="gallery-notice"]')?.textContent || ''
+    expect(notice).toContain('永久删除')
+    expect(notice).toContain('释放')
+    expect(host.textContent).toContain('永久删除')
   })
 
   it('详情抽屉保存备注、相册与标签', async () => {

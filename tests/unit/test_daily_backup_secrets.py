@@ -37,6 +37,21 @@ def test_python_mirror_excludes_runtime_secret_file_and_lock(tmp_path):
     assert backup.is_excluded(("configs", "secrets.local.yaml"))
 
 
+def test_daily_backup_includes_knowledge_trash_directory(tmp_path):
+    """最近删除原件已从 assets 挪进 knowledge_trash/：日常镜像必须一起备份。"""
+    backup = _backup_module()
+
+    assert "knowledge_trash" in backup.DIR_SOURCES
+    root = tmp_path / "data"
+    target = root / "knowledge_trash" / "default"
+    target.mkdir(parents=True)
+    (target / "notes.md").write_text("待恢复原件", encoding="utf-8")
+
+    planned = {plan.name: plan.src for plan in backup.plan_sources(root)}
+
+    assert planned["knowledge_trash"] == root / "knowledge_trash"
+
+
 def test_rsync_command_has_exact_secret_excludes(monkeypatch, tmp_path):
     backup = _backup_module()
     source = tmp_path / "configs"

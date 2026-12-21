@@ -14,12 +14,18 @@
  *   ?limit=1 读 total_bytes，三者都是过滤后全库口径，不遍历已加载条目累加；
  * - 刷新或筛选变化一律回到第一页重新取，避免累积页里残留已删除条目。
  *
- * 删除口径（同文档 §4，硬删除）：
- * - 唯一入口 DELETE /knowledge/files/{doc_id}（无 confirm），删前二次确认并写明
- *   「不可恢复、会删除原件并释放空间」；
+ * 删除口径（同文档 §4，统一最近删除）：
+ * - 唯一入口 DELETE /knowledge/files/{doc_id}（无 confirm），删前二次确认；删除 =
+ *   移入最近删除（原件进 data/knowledge_trash/<库>/，保留期内可恢复），清空或到期才永久删除；
  * - 200 → 本地立即移除该 doc，并按服务端重算 total / total_bytes（失败则保留本地扣除）；
- *   404 视为已删除，同样移除；403 library_readonly 不重试；503 pg_failed 保留条目可重试；
+ *   404 视为已删除，同样移除；403 library_readonly / 409 library_directory_managed 不重试；
+ *   503 pg_failed 保留条目可重试；
  * - 日记库资料只读，不提供删除入口。
+ *
+ * 最近删除覆盖层：GET /knowledge/trash 列出所有用户库的已删资料、图库照片与自建库；
+ * POST /knowledge/trash/{doc_id}/restore 恢复资料/照片；POST
+ * /knowledge/libraries/{library_id}/trash/restore 恢复整库；DELETE /knowledge/trash?confirm=1
+ * 清空（永久删除原件并释放空间，二次确认）。
  *
  * 任一来源失败或字段缺席 = 对应数字显示「状态不可用」，不用 0 冒充。
  * 手机端不建库、不改库设置、不做按库重建；知识库管理仍在电脑端。
@@ -33,8 +39,13 @@ import {
   deleteKnowledgeFile,
   knowledgeFailure,
   listKnowledgeFiles,
+  listKnowledgeTrash,
+  purgeKnowledgeTrash,
+  restoreKnowledgeLibrary,
+  restoreKnowledgeTrashItem,
   type KnowledgeDocumentRow,
   type KnowledgeFailure,
+  type KnowledgeTrashItem,
 } from '../api/knowledge'
 
 const emit = defineEmits<{
@@ -104,6 +115,22 @@ const deleteIssue = ref<{
 
 /** 列表请求代次：筛选变化/刷新会让旧请求的结果作废（防止乱序覆盖）。 */
 let filesRequestId = 0
+
+// ── 最近删除（统一回收站覆盖层） ──
+const showTrash = ref(false)
+const trashItems = ref<KnowledgeTrashItem[]>([])
+const trashNextCursor = ref<string | null>(null)
+const trashRetentionDays = ref(30)
+const trashLoading = ref(false)
+const trashLoadingMore = ref(false)
+const trashError = ref('')
+const trashNotice = ref('')
+/** 正在恢复的条目键（trash_id）；空串 = 无。 */
+const trashBusy = ref('')
+/** 清空最近删除的二次确认态。 */
+const pendingPurgeTrash = ref(false)
+const purgingTrash = ref(false)
+let trashRequestId = 0
 
 function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -334,7 +361,7 @@ function canDelete(doc: KnowledgeDocumentRow): boolean {
   return !READONLY_LIBRARIES.includes(String(doc.library_id || 'default'))
 }
 
-/** 删除前二次确认：文案固定写明不可恢复与释放空间。 */
+/** 删除前二次确认：文案写明移入最近删除、保留期内可恢复。 */
 function askDelete(doc: KnowledgeDocumentRow): void {
   if (!canDelete(doc) || deleting.value) return
   deleteIssue.value = null
@@ -388,7 +415,7 @@ async function syncCounters(): Promise<void> {
 }
 
 /**
- * 执行硬删除：200 / 404 → 移除；403 只读 → 不重试；503 及其他 → 保留条目可重试。
+ * 执行删除（移入最近删除）：200 / 404 → 移除；403/409 不重试；503 及其他 → 保留条目可重试。
  * 其余（410 旧入口）提示升级，不给重试。
  */
 async function performDelete(doc: KnowledgeDocumentRow): Promise<void> {
@@ -397,9 +424,12 @@ async function performDelete(doc: KnowledgeDocumentRow): Promise<void> {
   pendingDelete.value = null
   deleteIssue.value = null
   try {
-    await deleteKnowledgeFile(doc.doc_id)
+    const result = await deleteKnowledgeFile(doc.doc_id)
+    const days = Number.isFinite(Number(result?.retention_days))
+      && Number(result?.retention_days) > 0 ? Number(result?.retention_days) : 30
     removeLocal(doc)
-    deleteNotice.value = `已删除「${docLabel(doc)}」：原件与索引已清理，不可恢复。`
+    deleteNotice.value = `已将「${docLabel(doc)}」移入最近删除：${days} 天内可恢复，`
+      + '清空或到期后才会永久删除并释放空间。'
     void syncCounters()
   } catch (error) {
     const kind = knowledgeFailure(error)
@@ -407,7 +437,8 @@ async function performDelete(doc: KnowledgeDocumentRow): Promise<void> {
       removeLocal(doc)
       deleteNotice.value = `「${docLabel(doc)}」已不存在，已从列表移除。`
       void syncCounters()
-    } else if (kind === 'library_readonly' || kind === 'endpoint_gone') {
+    } else if (kind === 'library_readonly' || kind === 'directory_managed'
+      || kind === 'endpoint_gone') {
       deleteIssue.value = {
         doc,
         kind,
@@ -474,6 +505,160 @@ async function showMore(): Promise<void> {
   } finally {
     if (requestId === filesRequestId) loadingMore.value = false
   }
+}
+
+// ── 最近删除（统一回收站） ──
+
+function trashTitle(item: KnowledgeTrashItem): string {
+  if (item.item_type === 'library') {
+    return item.filename || item.library_name || item.library_id
+  }
+  return item.filename || item.doc_id || item.trash_id
+}
+
+function trashTypeLabel(item: KnowledgeTrashItem): string {
+  if (item.item_type === 'library') return '知识库'
+  if (item.item_type === 'gallery') return '图库照片'
+  return '资料文件'
+}
+
+function trashDays(item: KnowledgeTrashItem): number {
+  const value = Number(item.days_remaining)
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
+function describeTrashError(error: unknown): string {
+  const code = error && typeof error === 'object'
+    ? String((error as { code?: unknown }).code || '')
+    : ''
+  if (code === 'library_name_conflict') {
+    return '已有同名知识库，请先在电脑端给在用的同名库改名后再恢复（数据仍在最近删除里）。'
+  }
+  if (code === 'document_not_found' || code === 'item_not_found'
+    || code === 'not_found') {
+    return '这条最近删除记录已不存在（可能已恢复或已到期清理）。'
+  }
+  if (code === 'confirm_required') return '清空最近删除需要显式确认，请重试。'
+  if (error instanceof Error && error.message) return error.message
+  return '操作失败，请稍后重试'
+}
+
+async function loadTrashFirst(): Promise<void> {
+  const requestId = ++trashRequestId
+  trashLoading.value = true
+  trashLoadingMore.value = false
+  trashError.value = ''
+  trashItems.value = []
+  trashNextCursor.value = null
+  try {
+    const page = await listKnowledgeTrash({ limit: KNOWLEDGE_PAGE_SIZE })
+    if (requestId !== trashRequestId) return
+    trashItems.value = page.items
+    trashNextCursor.value = page.next_cursor
+    trashRetentionDays.value = page.retention_days
+    if (page.purged_expired > 0) {
+      trashNotice.value = `已自动清理 ${page.purged_expired} 条到期条目并释放空间`
+    }
+  } catch (error) {
+    if (requestId !== trashRequestId) return
+    trashError.value = describeTrashError(error)
+  } finally {
+    if (requestId === trashRequestId) trashLoading.value = false
+  }
+}
+
+async function loadMoreTrash(): Promise<void> {
+  const cursor = trashNextCursor.value
+  if (!cursor || trashLoading.value || trashLoadingMore.value) return
+  const requestId = trashRequestId
+  trashLoadingMore.value = true
+  try {
+    const page = await listKnowledgeTrash({
+      limit: KNOWLEDGE_PAGE_SIZE,
+      cursor,
+    })
+    if (requestId !== trashRequestId) return
+    const seen = new Set(trashItems.value.map((item) => item.trash_id))
+    trashItems.value = [
+      ...trashItems.value,
+      ...page.items.filter((item) => !seen.has(item.trash_id)),
+    ]
+    trashNextCursor.value = page.next_cursor
+  } catch (error) {
+    if (requestId === trashRequestId) trashError.value = describeTrashError(error)
+  } finally {
+    if (requestId === trashRequestId) trashLoadingMore.value = false
+  }
+}
+
+function openTrash(): void {
+  showTrash.value = true
+  pendingPurgeTrash.value = false
+  trashNotice.value = ''
+  trashError.value = ''
+  void loadTrashFirst()
+}
+
+function closeTrash(): void {
+  if (purgingTrash.value) return
+  showTrash.value = false
+  pendingPurgeTrash.value = false
+}
+
+async function restoreTrashItem(item: KnowledgeTrashItem): Promise<void> {
+  if (trashBusy.value || purgingTrash.value) return
+  trashBusy.value = item.trash_id
+  trashError.value = ''
+  trashNotice.value = ''
+  try {
+    if (item.item_type === 'library') {
+      const result = await restoreKnowledgeLibrary(item.library_id)
+      trashNotice.value = `已恢复知识库「${result.name || trashTitle(item)}」`
+        + (result.documents_restored > 0 ? `（${result.documents_restored} 份资料）` : '')
+    } else {
+      if (!item.doc_id) throw new Error('缺少资料标识')
+      await restoreKnowledgeTrashItem(item.doc_id)
+      trashNotice.value = `已恢复「${trashTitle(item)}」到「${item.library_name || item.library_id}」`
+    }
+    trashItems.value = trashItems.value.filter((row) => row.trash_id !== item.trash_id)
+    void resetFiles()
+    void loadLibraries()
+  } catch (error) {
+    trashError.value = describeTrashError(error)
+  } finally {
+    trashBusy.value = ''
+  }
+}
+
+async function purgeTrashConfirm(): Promise<void> {
+  if (!pendingPurgeTrash.value) {
+    pendingPurgeTrash.value = true
+    return
+  }
+  if (purgingTrash.value) return
+  purgingTrash.value = true
+  trashError.value = ''
+  trashNotice.value = ''
+  try {
+    const result = await purgeKnowledgeTrash()
+    const libs = Number(result.libraries_removed || 0)
+    trashNotice.value = `已永久删除 ${result.documents_removed} 份资料`
+      + (libs > 0 ? `、${libs} 个知识库` : '')
+      + `，释放 ${formatBytes(result.bytes_freed)}`
+    trashItems.value = []
+    trashNextCursor.value = null
+    pendingPurgeTrash.value = false
+    void resetFiles()
+    void loadLibraries()
+  } catch (error) {
+    trashError.value = describeTrashError(error)
+  } finally {
+    purgingTrash.value = false
+  }
+}
+
+function cancelPurgeTrash(): void {
+  pendingPurgeTrash.value = false
 }
 
 function openGallery(): void {
@@ -593,6 +778,11 @@ onMounted(() => {
           <strong>图库</strong>
           <small>收藏与导入的图片单独管理，不混进资料列表</small>
           <span>进入图库 →</span>
+        </button>
+        <button class="memory-entry" type="button" data-testid="memory-trash-entry" @click="openTrash">
+          <strong>最近删除</strong>
+          <small>已删的资料、图库照片与知识库，保留期内可恢复</small>
+          <span>查看最近删除 →</span>
         </button>
         <div class="memory-entry static" data-testid="memory-diary-entry">
           <strong>日记</strong>
@@ -722,11 +912,115 @@ onMounted(() => {
       </section>
 
       <p class="memory-note">
-        手机端可删除资料（不可恢复），但不建库、不改库设置、不上传资料；这些仍在电脑端。
+        手机端可删除资料（移入最近删除，保留期内可恢复），也可在「最近删除」里恢复或清空；
+        不建库、不改库设置、不上传资料，这些仍在电脑端。
       </p>
     </main>
 
-    <!-- 删除资料二次确认：硬删除，文案写明不可恢复与释放空间 -->
+    <!-- 最近删除覆盖层：统一回收站（资料 / 图库照片 / 自建库） -->
+    <div
+      v-if="showTrash"
+      class="trash-overlay"
+      role="dialog"
+      aria-label="最近删除"
+      data-testid="memory-trash-overlay"
+      data-no-swipe
+    >
+      <header class="memory-header">
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label="返回"
+          data-testid="memory-trash-close"
+          @click="closeTrash"
+        >←</button>
+        <span class="memory-title">最近删除</span>
+        <button
+          class="memory-refresh"
+          type="button"
+          data-testid="memory-trash-refresh"
+          :disabled="trashLoading"
+          @click="loadTrashFirst"
+        >{{ trashLoading ? '刷新中…' : '刷新' }}</button>
+      </header>
+      <main class="trash-body">
+        <p class="memory-desc">
+          删掉的资料、图库照片与自建知识库会在这里保留 {{ trashRetentionDays }} 天；恢复后回到原库，
+          到期或清空后永久删除原件并释放空间。
+        </p>
+        <div class="trash-actions">
+          <button
+            type="button"
+            class="trash-purge"
+            :class="{ danger: pendingPurgeTrash }"
+            data-testid="memory-trash-purge"
+            :disabled="purgingTrash || trashLoading || !trashItems.length"
+            @click="purgeTrashConfirm"
+          >
+            {{ purgingTrash ? '清空中…' : pendingPurgeTrash ? '确认清空（永久删除）' : '清空最近删除' }}
+          </button>
+          <button
+            v-if="pendingPurgeTrash"
+            type="button"
+            class="trash-cancel"
+            data-testid="memory-trash-purge-cancel"
+            :disabled="purgingTrash"
+            @click="cancelPurgeTrash"
+          >取消</button>
+        </div>
+        <p v-if="pendingPurgeTrash" class="trash-warn" data-testid="memory-trash-purge-note">
+          将永久删除最近删除里的全部原件、切片与向量并释放空间，不可恢复。
+        </p>
+        <p v-if="trashNotice" class="files-note" data-testid="memory-trash-notice">{{ trashNotice }}</p>
+        <p v-if="trashError" class="files-warn" data-testid="memory-trash-error">{{ trashError }}</p>
+        <p v-if="trashLoading && !trashItems.length" class="files-hint">正在读取最近删除…</p>
+        <p v-else-if="!trashItems.length" class="files-hint" data-testid="memory-trash-empty">
+          最近删除是空的。
+        </p>
+        <template v-else>
+          <ul class="file-list">
+            <li
+              v-for="item in trashItems"
+              :key="item.trash_id"
+              class="file-row"
+              data-testid="memory-trash-item"
+              :data-item-type="item.item_type"
+            >
+              <div class="file-main">
+                <span class="file-name" :title="trashTitle(item)">{{ trashTitle(item) }}</span>
+                <span class="file-meta">
+                  {{ item.library_name || item.library_id }} · {{ trashTypeLabel(item) }}
+                  · {{ item.item_type === 'library' && item.document_count
+                    ? `${item.document_count} 份资料` : formatBytes(item.size) }}
+                  · 剩余 {{ trashDays(item) }} 天
+                </span>
+              </div>
+              <button
+                type="button"
+                class="file-delete trash-restore"
+                data-testid="memory-trash-restore"
+                :disabled="trashBusy === item.trash_id || purgingTrash"
+                @click="restoreTrashItem(item)"
+              >
+                {{ trashBusy === item.trash_id
+                  ? '恢复中…'
+                  : item.item_type === 'library' ? '恢复整库' : '恢复' }}
+              </button>
+            </li>
+          </ul>
+          <button
+            v-if="trashNextCursor"
+            type="button"
+            class="files-more"
+            data-testid="memory-trash-more"
+            :disabled="trashLoadingMore"
+            @click="loadMoreTrash"
+          >{{ trashLoadingMore ? '加载中…' : '显示更多' }}</button>
+        </template>
+      </main>
+    </div>
+
+    <!-- 删除资料二次确认：移入最近删除，保留期内可恢复 -->
     <div
       v-if="pendingDelete"
       class="memory-dialog-backdrop"
@@ -744,7 +1038,8 @@ onMounted(() => {
           {{ pendingDelete.filename || pendingDelete.doc_id }}
         </p>
         <p class="dialog-copy">
-          不可恢复：会删除原件、切片与向量并释放空间，列表与检索里都不会再出现。
+          会移入最近删除（保留期内可恢复），列表与检索里不再出现；
+          清空或到期后才会永久删除原件、切片与向量并释放空间。
         </p>
         <div class="dialog-actions">
           <button
@@ -1226,5 +1521,65 @@ onMounted(() => {
   font-size: 11.5px;
   line-height: 1.6;
   color: var(--text-faint);
+}
+
+/* 最近删除覆盖层（在记忆页之上、删除确认框之下） */
+.trash-overlay {
+  position: fixed;
+  inset: 0;
+  /* 在记忆页内容之上、删除确认弹窗（76）之下 */
+  z-index: 74;
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--safe-top);
+  background:
+    radial-gradient(110% 46% at 100% 0%, rgba(236, 127, 107, 0.10), transparent 62%),
+    linear-gradient(180deg, var(--plum-deep), var(--bg));
+}
+
+.trash-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 12px calc(20px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.trash-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.trash-purge,
+.trash-cancel {
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  color: var(--warn);
+  font-size: 12.5px;
+}
+
+.trash-purge.danger {
+  border-color: rgba(240, 129, 150, 0.55);
+  color: var(--danger);
+  background: rgba(240, 129, 150, 0.10);
+}
+
+.trash-purge:disabled,
+.trash-cancel:disabled {
+  opacity: 0.5;
+}
+
+.trash-warn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--warn);
+}
+
+.trash-restore {
+  color: var(--accent-warm);
 }
 </style>

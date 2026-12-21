@@ -51,10 +51,11 @@
 | GET | `/knowledge/files` | GET /knowledge/files：资料列表（唯一主路径，游标分页）。 | 200, 401, 422, 500 |
 | POST | `/knowledge/files` | Knowledge Files Upload | 200, 401, 422, 500 |
 | GET | `/knowledge/files/{doc_id}` | Knowledge File Detail | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/files/{doc_id}` | Knowledge File Delete | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/files/{doc_id}` | DELETE /knowledge/files/{doc_id}：移入「最近删除」（可恢复，保留 N 天）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}` | GET /knowledge/libraries/{id}：库详情（含 embedding 与 index）。 | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}` | PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）。 | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/libraries/{library_id}` | DELETE：硬删除（文档/切片/向量/原件一起清理，不可恢复；需 confirm）。 | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/libraries/{library_id}` | DELETE：把自建库整体移入最近删除（可恢复，保留 N 天；需 confirm=<id>）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/trash/restore` | POST .../trash/restore：把已删除的自建库从最近删除整库恢复。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index` | Library Index Status | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/index/rebuild` | POST rebuild：只重建该库（202 + 作业；后台线程执行，轮询作业端点）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index/jobs/{job_id}` | Library Index Job | 200, 401, 404, 422, 500 |
@@ -76,9 +77,12 @@
 | POST | `/knowledge/libraries/{library_id}/tags` | Library Tag Create | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}/tags/{tag_id}` | Library Tag Update | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}/tags/{tag_id}` | Library Tag Delete | 200, 401, 404, 422, 500 |
-| GET | `/knowledge/libraries/{library_id}/trash` | GET trash：最近删除（30 天；进入时惰性清理到期条目）。 | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/libraries/{library_id}/trash` | DELETE trash：清空最近删除（真删文档/切片/向量，原件进资产 trash）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/trash/{doc_id}/restore` | Library Trash Restore | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/libraries/{library_id}/trash` | GET trash：图库最近删除（统一回收站；保留 N 天；进入时惰性清理到期条目）。 | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/libraries/{library_id}/trash` | DELETE trash：清空图库最近删除（永久删除文档/切片/向量与原件，释放空间）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/trash/{doc_id}/restore` | POST trash/{doc_id}/restore：恢复图库最近删除里的条目（补索引）。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/trash` | GET /knowledge/trash：统一最近删除（资料 / 图库 / 自建库）。 | 200, 401, 422, 500 |
+| DELETE | `/knowledge/trash` | DELETE /knowledge/trash：清空最近删除（永久删除原件并释放空间）。 | 200, 401, 422, 500 |
+| POST | `/knowledge/trash/{doc_id}/restore` | POST /knowledge/trash/{doc_id}/restore：恢复最近删除里的资料或图库条目。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/embeddings/spaces` | GET /knowledge/embeddings/spaces：向量空间清单（规范路径，A7 起）。 | 200, 401, 500 |
 | POST | `/knowledge/embeddings/spaces` | POST /knowledge/embeddings/spaces：登记/启动向量空间构建作业。 | 200, 401, 500 |
 | GET | `/knowledge/embeddings/jobs/{job_id}` | GET /knowledge/embeddings/jobs/{job_id}：构建作业状态。 | 200, 401, 404, 422, 500 |
@@ -352,8 +356,10 @@ AI 自有文档区（只读）。
 | `library_already_archived` | 409 | 该知识库已是删除状态 |
 | `library_archived` | 409 | 该知识库已删除 |
 | `library_builtin_protected` | 403 | 内置库受保护 |
+| `library_directory_managed` | 409 | 目录同步的知识库不支持删除 |
 | `library_exists` | 409 | 同名知识库已存在 |
 | `library_mismatch` | 409 | 资料不属于该知识库 |
+| `library_name_conflict` | 409 | 已有同名知识库，无法恢复 |
 | `library_not_archived` | 409 | 该知识库不在删除状态 |
 | `library_not_found` | 404 | 知识库不存在 |
 | `library_readonly` | 403 | 该知识库为只读 |

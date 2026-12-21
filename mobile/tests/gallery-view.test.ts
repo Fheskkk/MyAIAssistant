@@ -120,7 +120,10 @@ beforeEach(() => {
     retention_days: 30,
     purged_expired: 0,
   })
-  api.purgeGalleryTrash.mockResolvedValue({ purged: 1, documents_removed: 1, assets_trashed: 1 })
+  api.purgeGalleryTrash.mockResolvedValue({
+    purged: 1, documents_removed: 1, libraries_removed: 0,
+    assets_purged: 1, files_removed: 1, bytes_freed: 2048,
+  })
 })
 
 describe('GalleryView', () => {
@@ -181,5 +184,7 @@ describe('GalleryView', () => {
     await flush()
 
     expect(api.purgeGalleryTrash).toHaveBeenCalledTimes(1)
+    expect(gallery.notice).toContain('永久删除')
+    expect(gallery.notice).toContain('释放')
   })
 })

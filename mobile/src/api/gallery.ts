@@ -303,11 +303,14 @@ export function restoreGalleryItem(
   )
 }
 
-/** 清空最近删除：真删文档/切片/向量，原件按引用计数移交资产回收。 */
+/** 清空最近删除：永久删除文档/切片/向量与回收目录原件并释放空间。 */
 export function purgeGalleryTrash(libraryId = GALLERY_LIBRARY): Promise<{
   purged: number
   documents_removed: number
-  assets_trashed: number
+  libraries_removed?: number
+  assets_purged: number
+  files_removed: number
+  bytes_freed: number
 }> {
   return apiRequest(
     'DELETE', `${libraryPath(libraryId)}/trash${query({ confirm: 1 })}`)

@@ -1,14 +1,15 @@
 /**
- * api/knowledge —— 知识库/图库端点封装（资料唯一入口 `/knowledge/files*`）。
+ * api/knowledge —— 知识库/图库/最近删除端点封装（资料唯一入口 `/knowledge/files*`）。
  *
  * 分工：
- * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、硬删除、索引状态/重建）。
- * - 资料：`/knowledge/files*`（上传、列表、详情、删除、`{doc_id}/promote` 转长期）。
+ * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、删除进最近删除、恢复、索引状态/重建）。
+ * - 资料：`/knowledge/files*`（上传、列表、详情、删除进最近删除、`{doc_id}/promote` 转长期）。
  * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
+ * - 统一最近删除：`/knowledge/trash`（查询/恢复/清空，覆盖资料、图库照片与自建库）。
  *
- * 已下线（410 `endpoint_gone`，本模块不再封装）：旧 `/files*`、
- * `/knowledge/libraries/{id}/files*`、`POST /knowledge/libraries/{id}/restore`。
- * 删除是硬删除：删库不可恢复，删资料不进回收站。
+ * 删除统一进「最近删除」：保留期由服务端 `knowledge.trash.retention_days` 决定，
+ * 到期或清空才永久删除原件并释放空间。已下线（410 `endpoint_gone`，本模块不再封装）：
+ * 旧 `/files*`、`/knowledge/libraries/{id}/files*`、旧 `POST /knowledge/libraries/{id}/restore`。
  *
  * 约定：错误体是扁平 `{error, detail}`，`apiRequest` 已抛 `ApiError`，界面上层只
  * 需要把 `message` 呈给用户；409 的 `current_revision` 等附加键从 `error.body` 读。
@@ -144,6 +145,46 @@ export interface TrashPage extends GalleryPage {
   purged_expired: number
 }
 
+/** 统一「最近删除」条目类型：资料文件 / 图库照片 / 整个自建知识库。 */
+export type TrashItemType = 'document' | 'gallery' | 'library'
+
+/** 统一最近删除条目（`GET /knowledge/trash` 的 items[]）。 */
+export interface UnifiedTrashItem {
+  trash_id: string
+  item_type: TrashItemType
+  doc_id: string | null
+  library_id: string
+  library_name: string
+  filename: string
+  size: number
+  asset_id?: string | null
+  trash_path?: string | null
+  deleted_at: string | null
+  expires_at: string | null
+  retention_days: number
+  days_remaining: number
+  /** 库条目包含的资料数；文件/图库条目恒为 1。 */
+  document_count?: number
+}
+
+export interface UnifiedTrashPage {
+  items: UnifiedTrashItem[]
+  next_cursor?: string | null
+  count: number
+  retention_days: number
+  purged_expired: number
+}
+
+/** 清空最近删除的结果：永久删除并释放空间（bytes_freed 为回收目录释放的字节数）。 */
+export interface TrashPurgeResult {
+  purged: number
+  documents_removed: number
+  libraries_removed?: number
+  assets_purged: number
+  files_removed: number
+  bytes_freed: number
+}
+
 /** 资料条目（`/knowledge/files` 的 `Document` 形状，服务端分页）。 */
 export interface LibraryFile {
   doc_id: string
@@ -261,21 +302,27 @@ export function setLibraryAccess(
   )
 }
 
-/** 硬删除结果：`restorable` 恒 false，原件按引用计数物理清理。 */
+/** 删自建库结果：整库移入最近删除（可恢复，保留 N 天）。 */
 export interface LibraryDeleteResult {
   deleted: boolean
-  mode: 'hard'
+  trash?: boolean
+  mode: 'trash'
+  restorable: boolean
+  item_type?: 'library'
   library_id: string
-  documents_removed: number
-  assets_removed: number
-  restorable: false
+  name?: string
+  document_count?: number
+  retention_days?: number
+  expires_at?: string
 }
 
 /**
- * 硬删除知识库：文档/切片/向量/库行与不再被引用的原件一起清理，**不可恢复**。
+ * 把自建知识库整体移入最近删除（库名、说明、类型、AI 授权、资料与原件都保留，
+ * 保留期内可用 `restoreLibraryFromTrash` 恢复；到期或清空才永久删除）。
  * `confirm` 必须在 query 且等于库 ID（缺省即用库 ID）。
  * 错误：400 `confirm_required`；403 `library_builtin_protected`；404
- * `library_not_found`；409 `index_job_running`；503 `catalog_unavailable`。
+ * `library_not_found`；409 `index_job_running` / `library_directory_managed`；
+ * 503 `catalog_unavailable`。
  */
 export function deleteLibrary(
   libraryId: string,
@@ -283,6 +330,25 @@ export function deleteLibrary(
 ): Promise<LibraryDeleteResult> {
   return apiRequest<LibraryDeleteResult>(
     'DELETE', `${libraryPath(libraryId)}${query({ confirm })}`)
+}
+
+export interface LibraryRestoreResult {
+  restored: boolean
+  item_type?: 'library'
+  library_id: string
+  name?: string
+  ai_access?: boolean
+  documents_restored?: number
+  library?: KnowledgeLibrary | null
+}
+
+/**
+ * 从最近删除整库恢复：`POST /knowledge/libraries/{id}/trash/restore`。
+ * 与在用库重名返回 409 `library_name_conflict`（数据留在最近删除里不丢）。
+ */
+export function restoreLibraryFromTrash(libraryId: string): Promise<LibraryRestoreResult> {
+  return apiRequest<LibraryRestoreResult>(
+    'POST', `${libraryPath(libraryId)}/trash/restore`)
 }
 
 // ---------------------------------------------------------------- 逐库索引
@@ -332,16 +398,24 @@ export function listKnowledgeFiles(options?: {
   )
 }
 
-/** 删资料结果（硬删除，不进回收站）。 */
+/** 删资料结果：移入最近删除（可恢复，保留 N 天）。 */
 export interface KnowledgeFileDeleteResult {
   deleted: boolean
+  trash?: boolean
+  doc_id?: string
+  library_id?: string
+  item_type?: TrashItemType | string
+  retention_days?: number
+  expires_at?: string
   status: string
 }
 
 /**
- * 删除资料：`DELETE /knowledge/files/{doc_id}`（无 confirm）。
- * 200 `{deleted, status:"ok"}`；404 视为已删除；403 `library_readonly`（日记）
- * 不重试；503 `pg_failed` 时资料仍在，可稍后重试。
+ * 删除资料：`DELETE /knowledge/files/{doc_id}`（无 confirm，移入最近删除）。
+ * 200 `{deleted:true, trash:true, doc_id, retention_days, expires_at, status:"ok"}`；
+ * 404 视为已删除；403 `library_readonly`（日记）不重试；409
+ * `library_directory_managed`（目录同步资料不可删）；503 `pg_failed` 时资料仍在，
+ * 可稍后重试。清空或到期才会永久删除原件并释放空间。
  */
 export function deleteKnowledgeFile(docId: string): Promise<KnowledgeFileDeleteResult> {
   return apiRequest<KnowledgeFileDeleteResult>(
@@ -527,10 +601,48 @@ export function restoreTrashItem(
     'POST', `${libraryPath(libraryId)}/trash/${encodeURIComponent(docId)}/restore`)
 }
 
-/** 清空最近删除（真删文档/切片/向量；原件按引用计数移交资产回收站）。 */
-export function purgeTrash(
-  libraryId: string,
-): Promise<{ purged: number; documents_removed: number; assets_trashed: number }> {
-  return apiRequest<{ purged: number; documents_removed: number; assets_trashed: number }>(
+/** 清空图库最近删除（永久删除文档/切片/向量与回收目录原件，释放空间）。 */
+export function purgeTrash(libraryId: string): Promise<TrashPurgeResult> {
+  return apiRequest<TrashPurgeResult>(
     'DELETE', `${libraryPath(libraryId)}/trash${query({ confirm: 1 })}`)
+}
+
+// ---------------------------------------------------------------- 统一最近删除（所有用户库）
+
+/** `GET /knowledge/trash`：跨库最近删除（资料 / 图库照片 / 自建库；可分页、可按库筛选）。 */
+export function listKnowledgeTrash(options?: {
+  library_id?: string | null
+  limit?: number
+  cursor?: string | null
+}): Promise<UnifiedTrashPage> {
+  return apiRequest<UnifiedTrashPage>(
+    'GET',
+    `knowledge/trash${query({
+      library_id: options?.library_id,
+      limit: options?.limit,
+      cursor: options?.cursor,
+    })}`,
+  )
+}
+
+/** `POST /knowledge/trash/{doc_id}/restore`：恢复最近删除里的资料或图库条目。 */
+export function restoreKnowledgeTrashItem(docId: string): Promise<{
+  restored: boolean
+  item_type?: TrashItemType | string
+  doc_id: string
+  library_id: string
+  title?: string
+}> {
+  return apiRequest(
+    'POST', `knowledge/trash/${encodeURIComponent(docId)}/restore`)
+}
+
+/** `DELETE /knowledge/trash?confirm=1[&library_id=]`：永久删除并释放空间（可只清空某库）。 */
+export function purgeKnowledgeTrash(options?: {
+  library_id?: string | null
+}): Promise<TrashPurgeResult> {
+  return apiRequest<TrashPurgeResult>(
+    'DELETE',
+    `knowledge/trash${query({ confirm: 1, library_id: options?.library_id })}`,
+  )
 }

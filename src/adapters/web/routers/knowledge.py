@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 
 from src.adapters.web import _MAX_UPLOAD_BYTES, valid_library_id
 from src.adapters.web.errors import code_for_status, error_response, resolve_code
+from src.knowledge.trash import TrashError
 
 _LEGACY_FILES_DETAIL = (
     "旧 /files 资料入口已下线；请改用 /knowledge/files（上传/列表/详情/删除）"
@@ -292,19 +293,29 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         @app.delete("/knowledge/files/{doc_id}")
         async def knowledge_file_delete(doc_id: str) -> JSONResponse:
-            from src.knowledge.documents import ReadOnlyLibraryError
+            """DELETE /knowledge/files/{doc_id}：移入「最近删除」（可恢复，保留 N 天）。
 
+            成功返回 `{deleted:true, trash:true, doc_id, library_id, item_type,
+            retention_days, expires_at, status:"ok"}`；原件从 assets 挪进
+            `data/knowledge_trash/<library_id>/`（共享资产只复制）。日记库 403
+            `library_readonly`；目录同步资料 409 `library_directory_managed`；
+            图库条目同样走回收站（不再硬删绕过）；不存在/已在回收站 404。
+            """
+            trash = getattr(web, "_trash_service", None)
+            if trash is None:
+                return error_response("unavailable", "知识回收站未装配，暂时无法删除资料")
             try:
-                deleted = await asyncio.to_thread(knowledge.delete, doc_id)
-            except ReadOnlyLibraryError as exc:
-                # 内置日记库在资料面只读：删了也会被夜间对账重建，必须 403。
-                logger.info("拒绝从资料面删除内置库文档：{}", doc_id)
+                result = await asyncio.to_thread(trash.trash_document, doc_id)
+            except TrashError as exc:
+                extra = dict(exc.extra or {})
+                if exc.code == "library_readonly":
+                    # 内置日记库在资料面只读：删了也会被夜间对账重建，必须 403。
+                    logger.info("拒绝从资料面删除内置库文档：{}", doc_id)
+                    extra.setdefault("library_readonly", True)
                 return error_response(
-                    "library_readonly", str(exc), extra={"library_readonly": True})
+                    exc.code, exc.detail, status=exc.status, extra=extra or None)
             except Exception as exc:  # noqa: BLE001 — 删除失败带说明
                 logger.warning("知识资料删除失败：{}", exc.__class__.__name__)
                 return error_response(
                     "pg_failed", f"知识资料删除失败：{exc.__class__.__name__}")
-            if not deleted:
-                return error_response("not_found", f"知识资料不存在或已删除：{doc_id}")
-            return JSONResponse({"deleted": doc_id, "status": "ok"})
+            return JSONResponse(result)

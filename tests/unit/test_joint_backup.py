@@ -66,7 +66,7 @@ def test_data_dirs_include_soul_and_diary_version_history(tmp_path):
     数据根里存在才复制进包，缺席就是空结果，不报错。"""
     from src.storage.joint_backup import _DATA_DIRS, _copy_tree
 
-    assert {"soul_versions", "diary_versions"} <= set(_DATA_DIRS)
+    assert {"soul_versions", "diary_versions", "knowledge_trash"} <= set(_DATA_DIRS)
 
     data_root = tmp_path / "data"
     (data_root / "soul_versions").mkdir(parents=True)

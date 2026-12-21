@@ -92,8 +92,12 @@ function listPage(path: string): Record<string, unknown> {
 }
 
 type Overrides = Partial<Record<
-  'recall' | 'libraries' | 'files' | 'usage' | 'gallery' | 'access' | 'libraryIndex', unknown
+  'recall' | 'libraries' | 'files' | 'usage' | 'gallery' | 'access' | 'libraryIndex' | 'trash', unknown
 >>
+
+const EMPTY_TRASH = {
+  items: [], next_cursor: null, count: 0, retention_days: 30, purged_expired: 0,
+}
 
 /** 后端假面：按路径前缀分发（含知识库管理卡与授权卡的请求）。 */
 function mockBackend(overrides: Overrides = {}): void {
@@ -137,6 +141,10 @@ function mockBackend(overrides: Overrides = {}): void {
       return overrides.files ?? listPage(path)
     }
     if (path === 'knowledge/access') return ACCESS_VIEW
+    if (path.startsWith('knowledge/trash')) {
+      if (overrides.trash instanceof Error) throw overrides.trash
+      return overrides.trash ?? EMPTY_TRASH
+    }
     if (method === 'DELETE') return { deleted: 'ok', status: 'ok' }
     return {}
   })
@@ -290,6 +298,12 @@ describe('记忆页资料表与入口', () => {
     expect(table?.textContent).not.toContain('2026-12-01.md')
     expect(host.querySelector('[data-testid="gallery-entry"]')).not.toBeNull()
     expect(host.querySelector('[data-testid="diary-entry"]')).not.toBeNull()
+    // 统一「最近删除」区域：进入时读取 /knowledge/trash 并显示空态与保留期文案。
+    expect(host.querySelector('[data-testid="knowledge-trash-card"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="trash-empty"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="trash-retention"]')?.textContent).toContain('30 天')
+    expect(mockedRequest.mock.calls.some((call) => String(call[1]).startsWith('knowledge/trash')))
+      .toBe(true)
   })
 
   it('资料列表读取失败时表格显示可重试失败态，数字卡不受影响', async () => {

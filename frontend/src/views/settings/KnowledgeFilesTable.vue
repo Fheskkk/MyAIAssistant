@@ -12,9 +12,11 @@
  * - 总数用 `total`、占用用 `total_bytes`、失败数用 `status=failed` 的 `total`（都是全量口径）；
  * - 上传 / 删除 / 重建后回到第一页并刷新；不再有全量拉取路径。
  *
- * 删除：`DELETE /knowledge/files/{doc_id}`（硬删除，无 confirm）。200 与 404 都从
- * 本地列表移除（404 = 已经不存在）；403 `library_readonly` 不重试；503
- * `pg_failed` 时条目保留、可稍后重试。不使用已下线的 `/knowledge/libraries/{id}/files*`。
+ * 删除：`DELETE /knowledge/files/{doc_id}`（无 confirm，移入「最近删除」，保留期内
+ * 可恢复；到期或清空才永久删除并释放空间）。200 与 404 都从本地列表移除
+ * （404 = 已经不存在）；403 `library_readonly` 不重试；409 `library_directory_managed`
+ * 提示目录同步资料不可删；503 `pg_failed` 时条目保留、可稍后重试。不使用已下线的
+ * `/knowledge/libraries/{id}/files*`。
  *
  * 更新时间：`Document` 目前不带 `updated_at`（服务端只有入库时间），本列按
  * 「不可用」降级显示「—」，不拿 `created_at` 冒充；字段补上后自动显示。
@@ -91,6 +93,7 @@ const listError = ref('')
 const moreError = ref('')
 const uploading = ref(false)
 const actionError = ref('')
+const deleteNotice = ref('')
 const pendingDelete = ref<string | null>(null)
 const deleting = ref<string | null>(null)
 const summaryDoc = ref<KnowledgeDocumentDetail | null>(null)
@@ -337,6 +340,7 @@ async function openSummary(docId: string): Promise<void> {
 function requestDelete(docId: string): void {
   pendingDelete.value = docId
   actionError.value = ''
+  deleteNotice.value = ''
 }
 
 function cancelDelete(): void {
@@ -359,8 +363,12 @@ function removeDocument(docId: string): void {
 
 function describeDeleteError(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 403 || String(error.body?.error || '') === 'library_readonly') {
+    const code = String(error.body?.error || '')
+    if (error.status === 403 || code === 'library_readonly') {
       return '这条资料在只读库（日记）里，不能在这里删除'
+    }
+    if (code === 'library_directory_managed') {
+      return '目录同步来的资料由源目录管理，不能移入最近删除（请改源目录里的文件）'
     }
     if (error.status === 503) {
       return '暂时无法删除：资料还在，请稍后重试'
@@ -375,10 +383,15 @@ async function confirmDelete(): Promise<void> {
   if (!docId) return
   deleting.value = docId
   actionError.value = ''
+  deleteNotice.value = ''
+  const target = documents.value.find((doc) => doc.doc_id === docId)
   try {
-    await deleteKnowledgeFile(docId)
+    const result = await deleteKnowledgeFile(docId)
+    const days = Number(result?.retention_days ?? 30)
     pendingDelete.value = null
     removeDocument(docId)
+    deleteNotice.value = `已把「${target?.filename || docId}」移入最近删除，`
+      + `${Number.isFinite(days) && days > 0 ? days : 30} 天内可恢复；清空或到期后才会永久删除。`
     emit('changed')
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
@@ -504,6 +517,9 @@ defineExpose({
     </div>
 
     <ErrorBanner :message="actionError" />
+    <div v-if="deleteNotice" class="files-notice" data-testid="knowledge-delete-notice">
+      {{ deleteNotice }}
+    </div>
 
     <div v-if="listError" class="files-failure" data-testid="knowledge-files-failure">
       <span>知识资料读取失败：{{ listError }}</span>
@@ -566,6 +582,7 @@ defineExpose({
                 <div class="row-actions">
                   <button type="button" class="btn-sm" @click="openSummary(doc.doc_id)">详情</button>
                   <template v-if="pendingDelete === doc.doc_id">
+                    <span class="delete-confirm-hint">移入最近删除，保留期内可恢复</span>
                     <button
                       type="button"
                       class="btn-sm"
@@ -573,7 +590,7 @@ defineExpose({
                       :disabled="deleting === doc.doc_id"
                       @click="confirmDelete"
                     >
-                      {{ deleting === doc.doc_id ? '删除中…' : '确认删除' }}
+                      {{ deleting === doc.doc_id ? '移入中…' : '移入最近删除' }}
                     </button>
                     <button type="button" class="btn-sm" @click="cancelDelete">取消</button>
                   </template>
@@ -787,6 +804,16 @@ defineExpose({
 }
 .files-foot-note {
   margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.files-notice {
+  font-size: 12px;
+  color: var(--success);
+  margin-bottom: 6px;
+}
+.delete-confirm-hint {
+  flex-basis: 100%;
   font-size: 11px;
   color: var(--text-dim);
 }

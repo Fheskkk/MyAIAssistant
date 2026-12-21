@@ -2503,6 +2503,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
                                summary_refiner=None,
                                setup_status_source=None,
                                library_service=None, gallery_service=None,
+                               trash_service=None,
                                notes_service=None, intention_view=None):
     """web 感官装配（生命周期为工厂形态）。
 
@@ -2578,6 +2579,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
             setup_status_source=setup_status_source, # 首次安装配置状态（None = 不探测）
             library_service=library_service, # A9a 库实体面（None = 端点 503）
             gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
+            trash_service=trash_service, # 统一最近删除回收站（None = 端点 503）
             notes_service=notes_service, # AI 文档区只读面（None = /notes 不注册）
             intention_view=intention_view, # 待办/日程只读总览（None = 503 缺席）
         )
@@ -3072,12 +3074,25 @@ async def _amain() -> None:
 
     library_service = None
     gallery_service = None
+    trash_service = None
     try:
         from src.knowledge.catalog import LibraryService, LibraryStore
         from src.knowledge.gallery import GalleryService, GalleryStore
+        from src.knowledge.trash import TrashService, TrashStore
 
         knowledge_store = knowledge_retriever.knowledge_store
         library_store = LibraryStore(knowledge_store.dsn, schema=knowledge_store.schema)
+        # 统一最近删除回收站：资料/图库/自建库删除进 data/knowledge_trash/<library_id>/，
+        # 保留天数读 knowledge.trash.retention_days；恢复后按库补索引。
+        trash_service = TrashService(
+            TrashStore(knowledge_store.dsn, schema=knowledge_store.schema),
+            asset_store=asset_store,
+            data_root=_DATA_ROOT,
+            retention_days=knowledge_unit.load_trash_config().retention_days,
+            library_access=library_access,
+            reindex=lambda library_id: knowledge_retriever.reindex(
+                library_ids=[library_id]),
+        )
         library_service = LibraryService(
             library_store,
             library_access=library_access,  # ai_access 仍由授权面唯一裁定
@@ -3086,8 +3101,7 @@ async def _amain() -> None:
             pg_library_ids=knowledge_store.permanent_library_ids,
             embedding_view=_embedding_view,  # 逐库 embedding 恒「跟随全局」
             reindex=knowledge_retriever.reindex,
-            asset_store=asset_store,  # 删库不可恢复：原件物理清理
-            asset_referenced=knowledge_store.asset_referenced,
+            trash_service=trash_service,  # 删自建库 = 整库移入最近删除（可恢复）
         )
         logger.info("知识库实体初始化：{}", library_service.ensure_ready())
         gallery_service = GalleryService(
@@ -3096,12 +3110,13 @@ async def _amain() -> None:
             asset_store=asset_store,  # 原件只存 asset_id 引用，不复制字节
             reindex=lambda library_id: knowledge_retriever.reindex(
                 library_ids=[library_id]),
-            asset_referenced=knowledge_store.asset_referenced,
+            trash_service=trash_service,  # 图库最近删除走统一回收站
         )
     except Exception as exc:  # noqa: BLE001 — 实体面缺席不拦启动
         logger.warning("知识库实体面装配失败（A9a 端点按 503 缺席）：{!r}", exc)
         library_service = None
         gallery_service = None
+        trash_service = None
     # knowledge_libraries 工具后端：库实体面缺席时也让槽位有明确降级文案
     # （只列 ai_access=true 的库，授权口径仍在 LibraryAccess）。
     extension_unit.set_knowledge_libraries_backend(
@@ -3128,6 +3143,7 @@ async def _amain() -> None:
         setup_status_source=_setup_status_source(provider_admin), # 首次安装配置状态（/config/setup-status）
         library_service=library_service, # A9a 库实体面（None = 端点 503）
         gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
+        trash_service=trash_service, # 统一最近删除回收站（None = 端点 503）
         notes_service=notes_store, # AI 文档区只读面（None = 两个 GET 不注册）
         intention_view=intention_view, # 待办/日程只读总览（复用唯一活投影）
     )

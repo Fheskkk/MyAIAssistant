@@ -19,11 +19,13 @@ from pathlib import Path
 
 import pytest
 
-from src.knowledge.catalog import LibraryService, LibraryStore
+from src.knowledge.catalog import LibraryError, LibraryService, LibraryStore
 from src.knowledge.documents import PGKnowledgeStore
-from src.knowledge.gallery import GalleryService, GalleryStore
+from src.knowledge.gallery import GalleryError, GalleryService, GalleryStore
 from src.knowledge.retrieve_pg import PgKnowledgeRetriever
+from src.knowledge.trash import TrashService, TrashStore
 from src.storage.assets import AssetStore
+from src.storage.pg_event_store import apply_migrations
 from src.storage.pg_vector_store import PgVectorStore, VectorSpace
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -103,7 +105,8 @@ def schema(postgres_dsn):
 
 @pytest.fixture
 def env(postgres_dsn, schema, tmp_path):
-    assets = AssetStore(tmp_path / "assets-data")
+    data_root = tmp_path / "assets-data"
+    assets = AssetStore(data_root)
     store = PGKnowledgeStore(postgres_dsn, schema=schema, asset_store=assets)
     library_store = LibraryStore(postgres_dsn, schema=schema)
     space = VectorSpace(
@@ -115,6 +118,12 @@ def env(postgres_dsn, schema, tmp_path):
     retriever = PgKnowledgeRetriever(
         store, vector_store=vector_store, embedder=embedder)
     access = _Access()
+    trash = TrashService(
+        TrashStore(postgres_dsn, schema=schema),
+        asset_store=assets, data_root=data_root, retention_days=30,
+        library_access=access,
+        reindex=lambda library_id: retriever.reindex(library_ids=[library_id]),
+    )
     libraries = LibraryService(
         library_store,
         library_access=access,
@@ -126,8 +135,7 @@ def env(postgres_dsn, schema, tmp_path):
             "model": "fake-8", "dimensions": 8, "status": "active",
         },
         reindex=lambda **kwargs: retriever.reindex(**kwargs),
-        asset_store=assets,
-        asset_referenced=store.asset_referenced,
+        trash_service=trash,
     )
     libraries.ensure_ready()
     gallery = GalleryService(
@@ -135,12 +143,14 @@ def env(postgres_dsn, schema, tmp_path):
         libraries,
         asset_store=assets,
         reindex=lambda library_id: retriever.reindex(library_ids=[library_id]),
-        asset_referenced=store.asset_referenced,
+        trash_service=trash,
     )
     return {
         "store": store, "libraries": libraries, "gallery": gallery,
         "vector_store": vector_store, "retriever": retriever,
         "library_store": library_store, "schema": schema,
+        "trash": trash, "assets": assets, "access": access,
+        "data_root": data_root, "tmp_path": tmp_path,
     }
 
 
@@ -182,22 +192,58 @@ def test_migration_seeds_builtins_and_backfills_legacy_libraries(env):
     assert rows["legacy_lib"]["name"] == "legacy_lib"
 
 
-def test_library_crud_hard_delete_is_not_restorable(env):
+def test_library_crud_trash_restore_and_purge(env):
     service = env["libraries"]
     created = service.create_library({"name": "周报", "type": "text"})
     library_id = created["library_id"]
     assert created["ai_access"] is False
+    env["access"].set_access(library_id, True)
 
     renamed = service.update_library(library_id, {"name": "周报与复盘"})
     assert renamed["name"] == "周报与复盘"
     assert renamed["revision"] == 2
 
+    # 删除 = 整库移入最近删除（可恢复）：库行归档、读面隐藏、写墓碑、关闭 AI 访问。
     deleted = service.delete_library(library_id, confirm=library_id)
-    assert deleted["mode"] == "hard" and deleted["restorable"] is False
-    assert library_id not in [row["library_id"] for row in service.list_libraries()["libraries"]]
-    assert env["library_store"].get(library_id) is None
+    assert deleted["mode"] == "trash" and deleted["restorable"] is True
+    assert deleted["trash"] is True and deleted["retention_days"] == 30
+    assert deleted["item_type"] == "library"
+    assert library_id not in [
+        row["library_id"] for row in service.list_libraries()["libraries"]]
+    with pytest.raises(LibraryError):
+        service.get_library(library_id)
+    assert env["library_store"].get(library_id)["status"] == "archived"
+    assert library_id not in env["access"].authorised
+    with env["store"]._connect() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
+            (library_id,),
+        ).fetchone() is not None
+    page = env["trash"].list_items(library_id=library_id)
+    assert page["count"] == 1
+    assert page["items"][0]["item_type"] == "library"
+    assert page["items"][0]["filename"] == "周报与复盘"
 
-    # 删除事实写墓碑：自动写入路径据此拒绝复活。
+    # 恢复整库：库名、说明、类型、AI 授权与资料回来，墓碑清除。
+    restored = service.restore_library(library_id)
+    assert restored["restored"] is True
+    assert restored["library"]["name"] == "周报与复盘"
+    assert restored["library"]["status"] == "active"
+    assert restored["ai_access"] is True
+    assert library_id in env["access"].authorised
+    assert library_id in [
+        row["library_id"] for row in service.list_libraries()["libraries"]]
+    with env["store"]._connect() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
+            (library_id,),
+        ).fetchone() is None
+
+    # 再次删除后清空：库行/文档/原件彻底清理，墓碑保留。
+    service.delete_library(library_id, confirm=library_id)
+    purged = env["trash"].purge_trash(confirm="1", library_id=library_id)
+    assert purged["purged"] == 1 and purged["libraries_removed"] == 1
+    assert env["library_store"].get(library_id) is None
     with env["store"]._connect() as conn:
         assert conn.execute(
             "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
@@ -205,9 +251,26 @@ def test_library_crud_hard_delete_is_not_restorable(env):
         ).fetchone() is not None
 
 
-def test_builtin_library_is_protected(env):
-    from src.knowledge.catalog import LibraryError
+def test_library_restore_name_conflict_returns_409(env):
+    service = env["libraries"]
+    first = service.create_library({"name": "项目"})
+    service.delete_library(first["library_id"], confirm=first["library_id"])
+    second = service.create_library({"name": "项目"})  # 回收期可建同名新库
+    assert second["library_id"] != first["library_id"]
 
+    with pytest.raises(LibraryError) as excinfo:
+        service.restore_library(first["library_id"])
+
+    assert excinfo.value.code == "library_name_conflict"
+    assert excinfo.value.status == 409
+    # 数据仍在最近删除里，不丢。
+    assert env["trash"].list_items(library_id=first["library_id"])["count"] == 1
+    service.update_library(second["library_id"], {"name": "新项目"})
+    restored = service.restore_library(first["library_id"])
+    assert restored["restored"] is True
+
+
+def test_builtin_library_is_protected(env):
     with pytest.raises(LibraryError) as excinfo:
         env["libraries"].delete_library("gallery", confirm="gallery")
     assert excinfo.value.code == "library_builtin_protected"
@@ -215,13 +278,15 @@ def test_builtin_library_is_protected(env):
 
 def test_gallery_ingest_search_trash_restore_and_purge(env):
     gallery = env["gallery"]
+    assets = env["assets"]
 
     item = gallery.ingest_image(
         "gallery", "IMG_0001.png", PNG, "png", "海边日落，橙色天空",
         note="青岛旅行", tags="海,旅行", width=1280, height=960,
     )
     assert item["modality"] == "image"
-    assert item["asset_id"].startswith("ast_")
+    asset_id = item["asset_id"]
+    assert asset_id.startswith("ast_")
     assert {tag["name"] for tag in item["tags"]} == {"海", "旅行"}
 
     hit = gallery.search("gallery", "青岛")
@@ -231,19 +296,239 @@ def test_gallery_ingest_search_trash_restore_and_purge(env):
     assert env["store"].list_documents() == []
 
     deleted = gallery.delete_item("gallery", item["doc_id"])
-    assert deleted["retention_days"] == 30
+    assert deleted["retention_days"] == 30 and deleted["trash"] is True
+    # 原件挪进统一回收目录 data/knowledge_trash/gallery/ 并保留原文件名
+    trash_file = env["data_root"] / "knowledge_trash" / "gallery" / "IMG_0001.png"
+    assert trash_file.read_bytes() == PNG
+    assert assets.find(asset_id) is None
+    assert gallery.list_items("gallery")["count"] == 0
 
     page = gallery.trash("gallery")
     assert [row["doc_id"] for row in page["items"]] == [item["doc_id"]]
+    assert page["items"][0]["expires_at"]
+    assert page["items"][0]["days_remaining"] >= 0
 
-    gallery.restore("gallery", item["doc_id"])
-    assert gallery.get_item("gallery", item["doc_id"])["deleted_at"] is None
+    restored = gallery.restore("gallery", item["doc_id"])
+    assert restored["item"]["deleted_at"] is None
+    assert assets.load(asset_id) == (PNG, "png")
+    assert not trash_file.exists()
+    with env["store"]._connect() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_document_tombstones WHERE doc_id = %s",
+            (item["doc_id"],),
+        ).fetchone() is None
 
     gallery.delete_item("gallery", item["doc_id"])
     purged = gallery.purge_trash("gallery", confirm="1")
-    assert purged["purged"] == 1
-    with pytest.raises(Exception):
+    assert purged["purged"] == 1 and purged["documents_removed"] == 1
+    assert purged["bytes_freed"] == len(PNG)
+    assert not trash_file.exists()
+    assert assets.find(asset_id) is None
+    with pytest.raises(GalleryError):
         gallery.get_item("gallery", item["doc_id"])
+    # 清空后保留墓碑：重建索引/目录同步/旧备份对账不得复活。
+    with env["store"]._connect() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_document_tombstones WHERE doc_id = %s",
+            (item["doc_id"],),
+        ).fetchone() is not None
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_documents WHERE doc_id = %s",
+            (item["doc_id"],),
+        ).fetchone() is None
+
+
+def test_document_trash_restore_purge_and_shared_asset_safety(env):
+    store = env["store"]
+    assets = env["assets"]
+    trash = env["trash"]
+    service = env["libraries"]
+
+    alpha = service.create_library({"name": "Alpha"})
+    beta = service.create_library({"name": "Beta"})
+    text = "共享原件用于验证多知识库引用保护。".encode("utf-8")
+    first = store.ingest("shared.md", text, library_id=alpha["library_id"])
+    second = store.ingest("shared.md", text, library_id=beta["library_id"])
+    assert first["status"] == second["status"] == "ready"
+    asset_id = first["asset_id"]
+    assert second["asset_id"] == asset_id
+    assert env["retriever"].reindex()["embedded"] >= 2
+    env["retriever"].reindex()
+
+    result = trash.trash_document(first["doc_id"])
+    assert result["trash"] is True and result["item_type"] == "document"
+    assert result["expires_at"].endswith("Z")
+
+    # 共享资产：别的库仍在用 → 只复制进回收目录，原件留在 assets。
+    assert assets.find(asset_id) is not None
+    trash_dir = env["data_root"] / "knowledge_trash" / alpha["library_id"]
+    assert (trash_dir / "shared.md").read_bytes() == text
+    # 读面（列表/详情/检索/索引计数）不再返回回收站里的内容。
+    assert first["doc_id"] not in [
+        row["doc_id"] for row in store.page_documents(alpha["library_id"])["items"]]
+    assert store.get(first["doc_id"]) is None
+    assert all(row["doc_id"] != first["doc_id"] for row in store.iter_chunks())
+    assert service.index_status(alpha["library_id"])["documents"] == 0
+    with store._connect() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_document_tombstones WHERE doc_id = %s",
+            (first["doc_id"],),
+        ).fetchone() is not None
+        assert conn.execute(
+            "SELECT count(*) FROM knowledge_chunk_vectors WHERE doc_id = %s",
+            (first["doc_id"],),
+        ).fetchone()[0] == 0
+
+    page = trash.list_items(library_id=alpha["library_id"])
+    assert [row["doc_id"] for row in page["items"]] == [first["doc_id"]]
+    assert page["items"][0]["filename"] == "shared.md"
+    assert page["items"][0]["days_remaining"] >= 29
+
+    restored = trash.restore_document(first["doc_id"])
+    assert restored["restored"] is True
+    assert store.get(first["doc_id"]) is not None
+    assert first["doc_id"] in [
+        row["doc_id"] for row in store.page_documents(alpha["library_id"])["items"]]
+    assert not (trash_dir / "shared.md").exists()
+    # 恢复流程已按库触发补索引：切片回到检索读面，该文档向量重新存在。
+    assert first["doc_id"] in {row["doc_id"] for row in store.iter_chunks()}
+    report = env["retriever"].reindex(library_ids=[alpha["library_id"]])
+    assert report["chunks"] >= 1 and report["existing"] >= 1
+
+    # 清空：共享资产仍被 Beta 引用 → 原件保留；该文档彻底删除、墓碑保留。
+    trash.trash_document(first["doc_id"])
+    stats = trash.purge_trash(confirm="1", library_id=alpha["library_id"])
+    assert stats["purged"] == 1 and stats["documents_removed"] == 1
+    assert assets.find(asset_id) is not None
+    assert store.get(second["doc_id"]) is not None
+    with store._connect() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_document_tombstones WHERE doc_id = %s",
+            (first["doc_id"],),
+        ).fetchone() is not None
+
+
+def test_trash_tombstone_blocks_sync_and_explicit_reupload_restores(env):
+    store = env["store"]
+    trash = env["trash"]
+
+    first = store.ingest("note.txt", "唯一内容用于墓碑测试。".encode(), library_id="default")
+    doc_id = first["doc_id"]
+    trash.trash_document(doc_id)
+
+    # 自动写入路径（目录同步 / 集合 upsert）查墓碑：命中跳过，不复活。
+    from src.knowledge.names import PERMANENT_COLLECTION
+    from src.knowledge.pg_collections import PgKnowledgeCollections
+
+    collections = PgKnowledgeCollections(store.dsn, schema=env["schema"])
+    collections.add_documents(
+        PERMANENT_COLLECTION,
+        [f"{doc_id}#0"], ["唯一内容用于墓碑测试。"],
+        [{"kb_id": doc_id, "filename": "note.txt", "library_id": "default",
+          "path": "note.txt", "source": "ingest"}],
+    )
+    assert store.get(doc_id) is None  # 墓碑拦下自动写入，回收站里的资料不被复活
+
+    # 显式重新上传同一内容 = 用户动作：先恢复回收站条目再按重复上传返回。
+    again = store.ingest("note-again.txt", "唯一内容用于墓碑测试。".encode(),
+                         library_id="default")
+    assert again["status"] == "ready" and again["duplicate"] is True
+    assert again["doc_id"] == doc_id
+    assert store.get(doc_id) is not None
+    assert trash.list_items()["count"] == 0
+
+
+def test_migrated_legacy_gallery_trash_is_seen_by_gallery_and_restorable(
+        postgres_dsn, tmp_path):
+    """迁移 018：旧图库 deleted_at 数据进入统一回收站，原图库界面仍能看到并恢复。"""
+    import psycopg
+
+    schema = f"a9a_legacy_{uuid.uuid4().hex[:10]}"
+    old_asset = "ast_" + "a" * 32
+    try:
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+            conn.execute(f'SET search_path TO "{schema}"')
+            for path in sorted((REPO_ROOT / "migrations").glob("*.sql")):
+                if path.name == "018_knowledge_trash.sql":
+                    continue
+                if path.name in ("005_pgvector.sql", "014_conversation_recall.sql"):
+                    conn.execute(f'SET search_path TO "{schema}", public')
+                conn.execute(path.read_text(encoding="utf-8"))
+                conn.execute(f'SET search_path TO "{schema}"')
+                conn.execute(
+                    "INSERT INTO schema_migrations(version) VALUES (%s)",
+                    (path.name,))
+            # 旧图库软删除行：文档 status='deleted'、gallery_items.deleted_at 非空。
+            conn.execute(
+                """
+                INSERT INTO knowledge_documents(
+                    doc_id, filename, content_type, ext, size, sha256, asset_id,
+                    status, library_id, modality
+                ) VALUES ('kdoc_old', 'old.png', NULL, 'png', 4, 'sha_old',
+                          %s, 'deleted', 'gallery', 'image')
+                """,
+                (old_asset,),
+            )
+            conn.execute(
+                """
+                INSERT INTO knowledge_gallery_items(
+                    doc_id, library_id, asset_id, title, deleted_at
+                ) VALUES ('kdoc_old', 'gallery', %s, '旧照片',
+                          now() - interval '2 days')
+                """,
+                (old_asset,),
+            )
+        apply_migrations(postgres_dsn, schema)
+        apply_migrations(postgres_dsn, schema)  # 幂等：重复应用零变更
+
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'SET search_path TO "{schema}"')
+            rows = conn.execute(
+                "SELECT item_type, library_id, doc_id, filename, deleted_at, expires_at "
+                "FROM knowledge_trash_items"
+            ).fetchall()
+            assert len(rows) == 1
+            assert rows[0][0] == "gallery" and rows[0][1] == "gallery"
+            assert rows[0][2] == "kdoc_old" and rows[0][3] == "old.png"
+            assert rows[0][4] is not None and rows[0][5] > rows[0][4]
+            legacy = conn.execute(
+                "SELECT deleted_at FROM knowledge_gallery_items WHERE doc_id = 'kdoc_old'"
+            ).fetchone()
+            assert legacy[0] is None  # 旧的软删除标记已清空，统一表是唯一回收来源
+            tomb = conn.execute(
+                "SELECT reason FROM knowledge_document_tombstones WHERE doc_id = 'kdoc_old'"
+            ).fetchone()
+            assert tomb is not None
+
+        assets = AssetStore(tmp_path / "legacy-data")
+        assets.save(b"\x89PNG\r\n\x1a\nold", "png", asset_id=old_asset)
+        store = PGKnowledgeStore(postgres_dsn, schema=schema, asset_store=assets)
+        library_store = LibraryStore(postgres_dsn, schema=schema)
+        access = _Access()
+        trash = TrashService(
+            TrashStore(postgres_dsn, schema=schema), asset_store=assets,
+            data_root=tmp_path / "legacy-data", library_access=access)
+        libraries = LibraryService(
+            library_store, library_access=access, plans_provider=lambda: {},
+            registry_provider=lambda: {}, pg_library_ids=lambda: [],
+            trash_service=trash)
+        libraries.ensure_ready()
+        gallery = GalleryService(
+            GalleryStore(postgres_dsn, schema=schema), libraries,
+            asset_store=assets, trash_service=trash)
+
+        page = gallery.trash("gallery")
+        assert [row["doc_id"] for row in page["items"]] == ["kdoc_old"]
+        assert page["items"][0]["filename"] == "old.png"
+        restored = gallery.restore("gallery", "kdoc_old")
+        assert restored["item"]["doc_id"] == "kdoc_old"
+        assert assets.find(old_asset) is not None  # 旧数据原件一直在 assets，不丢
+        with pytest.raises(GalleryError):
+            gallery.restore("gallery", "kdoc_old")
+    finally:
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
 
 
 def test_album_delete_only_unfiles_items(env):

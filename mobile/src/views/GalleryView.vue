@@ -204,7 +204,7 @@ async function runConfirm(): Promise<void> {
 function askDeleteItem(docId: string): void {
   askConfirm({
     title: '移入最近删除？',
-    message: '照片会进入「最近删除」，保留 30 天，期间可以恢复。',
+    message: `照片会进入「最近删除」，保留 ${gallery.retentionDays} 天，期间可以恢复；到期或清空后才会永久删除并释放空间。`,
     label: '移入最近删除',
     action: async () => {
       const result = await deleteItem(docId)
@@ -222,7 +222,7 @@ function askBatchDelete(): void {
   if (!docIds.length) return
   askConfirm({
     title: `删除 ${docIds.length} 张照片？`,
-    message: '照片会进入「最近删除」，保留 30 天，期间可以恢复。',
+    message: `照片会进入「最近删除」，保留 ${gallery.retentionDays} 天，期间可以恢复；到期或清空后才会永久删除并释放空间。`,
     label: '删除',
     action: async () => {
       await runBatch({ action: 'delete', docIds })
@@ -309,8 +309,8 @@ function askRemoveTag(tagId: string, name: string): void {
 function askPurgeTrash(): void {
   askConfirm({
     title: '清空最近删除？',
-    message: `照片、索引与原件都会被真正删除，无法恢复（保留期 ${gallery.retentionDays} 天）。`,
-    label: '清空',
+    message: `照片、索引与回收目录里的原件会被永久删除并释放空间，无法恢复（只清空已到期或已删除的照片，保留期 ${gallery.retentionDays} 天）。`,
+    label: '清空并释放空间',
     action: async () => {
       const result = await purgeTrash()
       if (!result.ok) actionError.value = result.error
@@ -513,12 +513,12 @@ onUnmounted(() => {
 
       <template v-else>
         <p class="trash-hint">
-          删掉的照片在这里保留 {{ gallery.retentionDays }} 天，可以恢复；到期或清空后无法找回。
+          删掉的照片在这里保留 {{ gallery.retentionDays }} 天，原件存放在回收目录，可以恢复；到期或清空后会永久删除原件并释放空间，无法找回。
         </p>
         <p v-if="gallery.trashLoading && !trashItems.length" class="gallery-placeholder">正在加载…</p>
         <div v-else-if="!trashItems.length" class="gallery-empty">
           <div class="empty-icon">🗑</div>
-          <p>最近删除是空的。删掉的照片会在这里保留 30 天，可随时恢复。</p>
+          <p>最近删除是空的。删掉的照片会在这里保留 {{ gallery.retentionDays }} 天，可随时恢复。</p>
         </div>
         <div v-else class="gallery-grid">
           <div v-for="item in trashItems" :key="item.doc_id" class="gallery-card trash-card">

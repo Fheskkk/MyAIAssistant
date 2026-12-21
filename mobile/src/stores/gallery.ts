@@ -35,6 +35,7 @@ import {
   MAX_IMAGE_TEXT,
   UNSUPPORTED_MEDIA_TEXT,
   formatBatchOutcome,
+  formatBytes,
   itemLabel,
   validateImportFile,
 } from '../gallery/format'
@@ -373,7 +374,7 @@ export async function deleteItem(docId: string): Promise<SaveResult> {
   try {
     await trashGalleryItem(docId)
     gallery.items = gallery.items.filter((item) => item.doc_id !== docId)
-    gallery.notice = '已移入最近删除，30 天内可以恢复'
+    gallery.notice = `已移入最近删除，${Number(gallery.retentionDays || 30)} 天内可以恢复`
     gallery.failures = []
     void refreshMeta()
     return { ok: true, error: '' }
@@ -481,7 +482,8 @@ export async function purgeTrash(): Promise<SaveResult> {
     const result = await purgeGalleryTrash()
     gallery.trashItems = []
     gallery.trashCursor = null
-    gallery.notice = `最近删除已清空（${Number(result.purged || 0)} 张，无法恢复）`
+    gallery.notice = `最近删除已清空：永久删除 ${Number(result.documents_removed
+      ?? result.purged ?? 0)} 张照片，释放 ${formatBytes(Number(result.bytes_freed || 0))}`
     gallery.failures = []
     await refreshMeta()
     return { ok: true, error: '' }

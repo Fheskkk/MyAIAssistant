@@ -1,11 +1,13 @@
 /**
- * 知识资料 API 契约（A2：唯一资料入口 + 硬删除）。
+ * 知识资料 API 契约（唯一资料入口 + 统一最近删除）。
  *
  * - 列表只走 `GET /knowledge/files`，`library_id` / `q` / `status` / `limit` /
  *   `cursor` 原样交服务端（默认不带 `library_id`，由服务端排除日记与图库）；
- * - 删资料 `DELETE /knowledge/files/{doc_id}`，无 `confirm`，200 `{deleted,status}`；
- * - 410 `endpoint_gone`、403 `library_readonly`、404、503 `pg_failed` 分类；
- * - 客户端不再调用旧 `/files*`、`/knowledge/libraries/{id}/files*`、库恢复。
+ * - 删资料 `DELETE /knowledge/files/{doc_id}`，无 `confirm`，200 移入最近删除字段；
+ * - 410 `endpoint_gone`、403 `library_readonly`、409 `library_directory_managed`、404、503 分类；
+ * - 统一最近删除：`GET /knowledge/trash`、`POST /knowledge/trash/{doc_id}/restore`、
+ *   `POST /knowledge/libraries/{library_id}/trash/restore`、`DELETE /knowledge/trash?confirm=1`；
+ * - 客户端不再调用旧 `/files*`、`/knowledge/libraries/{id}/files*`、旧库恢复。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -22,6 +24,10 @@ import {
   knowledgeFailure,
   knowledgeFailureText,
   listKnowledgeFiles,
+  listKnowledgeTrash,
+  purgeKnowledgeTrash,
+  restoreKnowledgeLibrary,
+  restoreKnowledgeTrashItem,
 } from '../src/api/knowledge'
 
 const fetchMock = vi.fn()
@@ -142,13 +148,20 @@ describe('listKnowledgeFiles（唯一入口 /knowledge/files）', () => {
   })
 })
 
-describe('deleteKnowledgeFile（硬删除，无 confirm）', () => {
-  it('DELETE /knowledge/files/{doc_id}：doc_id 编码进路径，不带 confirm', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ deleted: true, status: 'ok' }, 200))
+describe('deleteKnowledgeFile（移入最近删除，无 confirm）', () => {
+  it('DELETE /knowledge/files/{doc_id}：doc_id 编码进路径，不带 confirm，返回保留期字段', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      deleted: true, trash: true, doc_id: 'kb/001', library_id: 'default',
+      item_type: 'document', retention_days: 30,
+      expires_at: '2027-01-19T12:00:00Z', status: 'ok',
+    }, 200))
 
     const result = await deleteKnowledgeFile('kb/001')
 
-    expect(result).toEqual({ deleted: true, status: 'ok' })
+    expect(result).toEqual({
+      deleted: true, retention_days: 30,
+      expires_at: '2027-01-19T12:00:00Z', status: 'ok',
+    })
     const url = lastUrl()
     expect(url.pathname).toBe('/knowledge/files/kb%2F001')
     expect(url.search).toBe('')
@@ -156,15 +169,17 @@ describe('deleteKnowledgeFile（硬删除，无 confirm）', () => {
     expect(lastInit().body).toBeUndefined()
   })
 
-  it('200 缺 status 时按 ok 兜底，deleted 缺失视为已删除', async () => {
+  it('200 缺 status 时按 ok 兜底，deleted 缺失视为已删除，保留期缺省为 null', async () => {
     fetchMock.mockResolvedValue(jsonResponse({}, 200))
 
-    await expect(deleteKnowledgeFile('d1')).resolves.toEqual({ deleted: true, status: 'ok' })
+    await expect(deleteKnowledgeFile('d1')).resolves.toEqual({
+      deleted: true, retention_days: null, expires_at: null, status: 'ok',
+    })
   })
 
   it('404：分类为已不存在（调用方按已删除处理）', async () => {
     fetchMock.mockResolvedValue(jsonResponse(
-      { error: 'not_found', detail: '资料不存在' },
+      { error: 'document_not_found', detail: '资料不存在' },
       404,
     ))
 
@@ -183,6 +198,18 @@ describe('deleteKnowledgeFile（硬删除，无 confirm）', () => {
     const error = await failure(deleteKnowledgeFile('diary-1'))
 
     expect(error.kind).toBe('library_readonly')
+  })
+
+  it('409 library_directory_managed：分类为目录同步资料，不可重试', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(
+      { error: 'library_directory_managed', detail: '目录同步的资料由源目录管理' },
+      409,
+    ))
+
+    const error = await failure(deleteKnowledgeFile('dir-1'))
+
+    expect(error.kind).toBe('directory_managed')
+    expect(knowledgeFailureText(error)).toContain('目录同步')
   })
 
   it('503 pg_failed：分类为服务端暂时不可用（保留条目可重试）', async () => {
@@ -205,6 +232,98 @@ describe('deleteKnowledgeFile（硬删除，无 confirm）', () => {
   })
 })
 
+describe('统一最近删除 API', () => {
+  it('listKnowledgeTrash 走 GET /knowledge/trash，规范化条目并保留分页/保留期字段', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      items: [
+        {
+          trash_id: 'tr_1', item_type: 'document', doc_id: 'kdoc_1',
+          library_id: 'default', library_name: '默认知识库', filename: 'a.md',
+          size: 12, deleted_at: '2026-12-20T12:00:00Z',
+          expires_at: '2027-01-19T12:00:00Z', retention_days: 30,
+          days_remaining: 29,
+        },
+        {
+          trash_id: 'tr_2', item_type: 'library', doc_id: null,
+          library_id: 'lib_old', library_name: '旧项目', filename: '旧项目',
+          size: 2048, deleted_at: '2026-12-19T12:00:00Z',
+          expires_at: '2027-01-18T12:00:00Z', retention_days: 30,
+          days_remaining: 28, document_count: 4,
+        },
+      ],
+      next_cursor: 'cur_2', count: 2, retention_days: 30, purged_expired: 1,
+    }, 200))
+
+    const page = await listKnowledgeTrash({ limit: 20, cursor: 'cur_1' })
+
+    const url = lastUrl()
+    expect(url.pathname).toBe('/knowledge/trash')
+    expect(url.searchParams.get('limit')).toBe('20')
+    expect(url.searchParams.get('cursor')).toBe('cur_1')
+    expect(page.items).toHaveLength(2)
+    expect(page.items[0]).toMatchObject({
+      item_type: 'document', doc_id: 'kdoc_1', days_remaining: 29,
+      library_name: '默认知识库',
+    })
+    expect(page.items[1]).toMatchObject({
+      item_type: 'library', doc_id: null, document_count: 4,
+    })
+    expect(page.next_cursor).toBe('cur_2')
+    expect(page.retention_days).toBe(30)
+    expect(page.purged_expired).toBe(1)
+  })
+
+  it('restoreKnowledgeTrashItem / restoreKnowledgeLibrary 走各自恢复端点', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      restored: true, item_type: 'document', doc_id: 'kdoc_1', library_id: 'default',
+    }, 200))
+    await expect(restoreKnowledgeTrashItem('kdoc_1')).resolves.toMatchObject({
+      restored: true, doc_id: 'kdoc_1', library_id: 'default',
+    })
+    expect(lastUrl().pathname).toBe('/knowledge/trash/kdoc_1/restore')
+    expect(lastInit().method).toBe('POST')
+
+    fetchMock.mockResolvedValue(jsonResponse({
+      restored: true, item_type: 'library', library_id: 'lib_abc',
+      name: '周报', documents_restored: 3,
+    }, 200))
+    await expect(restoreKnowledgeLibrary('lib_abc')).resolves.toMatchObject({
+      restored: true, library_id: 'lib_abc', name: '周报',
+    })
+    expect(lastUrl().pathname).toBe('/knowledge/libraries/lib_abc/trash/restore')
+    expect(lastInit().method).toBe('POST')
+  })
+
+  it('restoreKnowledgeLibrary 409 library_name_conflict 保留错误码与中文 detail', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(
+      { error: 'library_name_conflict', detail: '已有同名知识库「周报」' }, 409))
+
+    const error = await failure(restoreKnowledgeLibrary('lib_abc'))
+
+    expect(error.status).toBe(409)
+    expect(error.code).toBe('library_name_conflict')
+    expect(error.message).toContain('已有同名知识库')
+  })
+
+  it('purgeKnowledgeTrash 走 DELETE /knowledge/trash?confirm=1 并返回释放空间统计', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      purged: 2, documents_removed: 3, libraries_removed: 1,
+      assets_purged: 1, files_removed: 2, bytes_freed: 4096,
+    }, 200))
+
+    const result = await purgeKnowledgeTrash()
+
+    const url = lastUrl()
+    expect(url.pathname).toBe('/knowledge/trash')
+    expect(url.searchParams.get('confirm')).toBe('1')
+    expect(lastInit().method).toBe('DELETE')
+    expect(result).toEqual({
+      purged: 2, documents_removed: 3, libraries_removed: 1,
+      assets_purged: 1, files_removed: 2, bytes_freed: 4096,
+    })
+  })
+})
+
 describe('错误分类', () => {
   it('未知错误归 unknown，网络错误保留原始提示', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
@@ -218,6 +337,8 @@ describe('错误分类', () => {
   it('裸 status/code 对象也能分类（不依赖 instanceof ApiError）', () => {
     expect(knowledgeFailure({ status: 410, code: '' })).toBe('endpoint_gone')
     expect(knowledgeFailure({ status: 0, code: 'library_readonly' })).toBe('library_readonly')
+    expect(knowledgeFailure({ status: 409, code: 'library_directory_managed' }))
+      .toBe('directory_managed')
     expect(knowledgeFailure({ status: 404, code: '' })).toBe('not_found')
     expect(knowledgeFailure({ status: 503, code: '' })).toBe('pg_failed')
     // 503 里的配置类错误不算数据库故障

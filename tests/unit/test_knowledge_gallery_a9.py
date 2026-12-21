@@ -14,6 +14,7 @@ import pytest
 
 from src.knowledge.gallery import GalleryError, GalleryService
 from src.knowledge.gallery.store import new_id, normalize_names
+from src.knowledge.trash import TrashError
 
 LIB = "gallery"
 
@@ -192,6 +193,7 @@ class _GalleryStore:
         self.items[kwargs["doc_id"]] = {
             **kwargs,
             "deleted_at": None,
+            "modality": "image",
             "created_at": "2026-12-18T00:00:00Z",
             "updated_at": "2026-12-18T00:00:00Z",
             "filename": kwargs["title"] or "IMG.png",
@@ -201,9 +203,11 @@ class _GalleryStore:
     def set_item_tags(self, conn, doc_id, tag_ids):
         self.item_tags[doc_id] = list(tag_ids)
 
-    def get_item(self, library_id, doc_id):
+    def get_item(self, library_id, doc_id, *, include_deleted=False):
         item = self.items.get(doc_id)
         if item is None:
+            return None
+        if item.get("status") == "deleted" and not include_deleted:
             return None
         return self._view(item)
 
@@ -211,7 +215,8 @@ class _GalleryStore:
                    limit=50, before=None, deleted=False):
         rows = []
         for item in self.items.values():
-            if bool(item["deleted_at"]) is not bool(deleted):
+            is_deleted = item.get("status") == "deleted"
+            if is_deleted is not bool(deleted):
                 continue
             if album_id and item["album_id"] != album_id:
                 continue
@@ -234,7 +239,7 @@ class _GalleryStore:
 
     def soft_delete(self, conn, library_id, doc_id):
         item = self.items.get(doc_id)
-        if item is None or item["deleted_at"]:
+        if item is None or item.get("status") == "deleted":
             return False
         item["deleted_at"] = "2026-12-18T00:00:00Z"
         item["status"] = "deleted"
@@ -242,18 +247,11 @@ class _GalleryStore:
 
     def restore_item(self, conn, library_id, doc_id):
         item = self.items.get(doc_id)
-        if item is None or not item["deleted_at"]:
+        if item is None or item.get("status") != "deleted":
             return False
         item["deleted_at"] = None
         item["status"] = "ready"
         return True
-
-    def trash_rows(self, library_id):
-        return [
-            {"doc_id": item["doc_id"], "asset_id": item["asset_id"],
-             "deleted_at": item["deleted_at"]}
-            for item in self.items.values() if item["deleted_at"]
-        ]
 
     def storage(self, library_id):
         live = [item for item in self.items.values() if not item["deleted_at"]]
@@ -282,8 +280,105 @@ class _Libraries:
         return {"library_id": library_id, "type": self.type, "status": "active"}
 
 
+class _Trash:
+    """统一回收站服务替身：模拟图库条目的进回收站/列表/恢复/清空调用。"""
+
+    def __init__(self, store, *, error=None) -> None:
+        self.store = store
+        self.error = error
+        self.calls: list = []
+        self.entries: dict[str, dict] = {}
+
+    def trash_document(self, doc_id, *, expected_library_id=None,
+                       expected_item_type=None):
+        self.calls.append(
+            ("trash_document", doc_id, expected_library_id, expected_item_type))
+        if self.error is not None:
+            raise self.error
+        item = self.store.items.get(doc_id)
+        if (item is None or item.get("status") == "deleted"
+                or (expected_library_id and item["library_id"] != expected_library_id)
+                or (expected_item_type == "gallery"
+                    and item.get("modality") != "image")):
+            raise TrashError("document_not_found", 404, "条目不存在")
+        item["status"] = "deleted"
+        item["deleted_at"] = "2026-12-20T12:00:00Z"
+        self.entries[doc_id] = {
+            "deleted_at": "2026-12-20T12:00:00Z",
+            "expires_at": "2027-01-19T12:00:00Z",
+            "days_remaining": 30,
+            "retention_days": 30,
+        }
+        return {
+            "deleted": True, "trash": True, "doc_id": doc_id,
+            "library_id": item["library_id"], "item_type": "gallery",
+            "retention_days": 30, "expires_at": "2027-01-19T12:00:00Z",
+            "status": "ok",
+        }
+
+    def list_items(self, *, library_id=None, limit=50, cursor=None):
+        self.calls.append(("list_items", library_id, limit, cursor))
+        if self.error is not None:
+            raise self.error
+        items = []
+        for doc_id, overlay in self.entries.items():
+            item = self.store.items.get(doc_id)
+            if item is None or (library_id and item["library_id"] != library_id):
+                continue
+            items.append({
+                "trash_id": f"tr_{doc_id}", "item_type": "gallery",
+                "doc_id": doc_id, "library_id": item["library_id"],
+                "library_name": "图库", "filename": item["filename"],
+                "size": item.get("size", 0), "asset_id": item["asset_id"],
+                **overlay,
+            })
+        return {
+            "items": items[:limit], "next_cursor": None, "count": len(items[:limit]),
+            "retention_days": 30, "purged_expired": 0,
+        }
+
+    def restore_document(self, doc_id, *, expected_library_id=None,
+                         expected_item_type=None):
+        self.calls.append(
+            ("restore_document", doc_id, expected_library_id, expected_item_type))
+        if self.error is not None:
+            raise self.error
+        if doc_id not in self.entries:
+            raise TrashError("document_not_found", 404, "最近删除里没有该条目")
+        item = self.store.items[doc_id]
+        if expected_library_id and item["library_id"] != expected_library_id:
+            raise TrashError("document_not_found", 404, "最近删除里没有该条目")
+        self.entries.pop(doc_id, None)
+        item["status"] = "ready"
+        item["deleted_at"] = None
+        return {"restored": True, "item_type": "gallery", "doc_id": doc_id,
+                "library_id": item["library_id"]}
+
+    def purge_trash(self, *, confirm=None, library_id=None):
+        self.calls.append(("purge_trash", confirm, library_id))
+        token = str(confirm if confirm is not None else "").strip()
+        if token not in ("1", "true", "yes") and not (
+                library_id and token == str(library_id)):
+            raise TrashError("confirm_required", 400, "清空最近删除需要 ?confirm=1")
+        if self.error is not None:
+            raise self.error
+        removed = [
+            doc_id for doc_id in list(self.entries)
+            if doc_id in self.store.items
+            and self.store.items[doc_id]["library_id"] == library_id
+        ]
+        for doc_id in removed:
+            self.entries.pop(doc_id, None)
+            self.store.items.pop(doc_id, None)
+        return {
+            "purged": len(removed), "documents_removed": len(removed),
+            "libraries_removed": 0, "assets_purged": 0,
+            "files_removed": len(removed), "bytes_freed": 3 * len(removed),
+        }
+
+
 def _service(*, type_="image", assets=None, writes=None, reindex=None,
-             missing=()) -> tuple[GalleryService, _GalleryStore]:
+             missing=(), trash_service=None) -> tuple[GalleryService, _GalleryStore]:
     store = _GalleryStore()
     writer = writes or _Writes()
     writer.store = store  # delete_documents 反映到替身表（级联语义）
@@ -292,7 +387,7 @@ def _service(*, type_="image", assets=None, writes=None, reindex=None,
         writes=writer,
         asset_store=assets or _AssetStore(),
         reindex=reindex,
-        asset_referenced=lambda asset_id: False,
+        trash_service=trash_service if trash_service is not None else _Trash(store),
     )
     return service, store
 
@@ -460,44 +555,63 @@ def test_tag_delete_untags_items():
     assert store.item_tags[item["doc_id"]] == []
 
 
-# ---------------------------------------------------------------- 最近删除
+# ---------------------------------------------------------------- 最近删除（统一回收站委托）
 
 
-def test_delete_item_moves_to_trash_and_drops_vectors():
-    writes = _Writes()
-    service, store = _service(writes=writes)
+def test_delete_item_delegates_to_unified_trash():
+    service, store = _service()
+    trash = service._trash
     item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
 
     result = service.delete_item(LIB, item["doc_id"])
 
     assert result["trash"] is True and result["retention_days"] == 30
     assert result["expires_at"].endswith("Z")
-    assert ("delete_vectors", item["doc_id"]) in writes.calls
-    assert store.items[item["doc_id"]]["deleted_at"]
+    assert ("trash_document", item["doc_id"], LIB, "gallery") in trash.calls
     assert store.items[item["doc_id"]]["status"] == "deleted"
+    with pytest.raises(GalleryError) as hidden:
+        service.get_item(LIB, item["doc_id"])
+    assert hidden.value.code == "item_not_found"
 
 
-def test_trash_lists_expired_retention_and_purges_only_expired():
+def test_delete_item_maps_missing_and_rejected_cases():
+    service, _store = _service()
+    with pytest.raises(GalleryError) as missing:
+        service.delete_item(LIB, "kdoc_missing")
+    assert missing.value.code == "item_not_found"
+
+    text_service, _ = _service(type_="text")
+    with pytest.raises(GalleryError) as mismatch:
+        text_service.delete_item(LIB, "kdoc_1")
+    assert mismatch.value.code == "library_type_mismatch"
+
+    diaryService, _ = _service()
+    with pytest.raises(GalleryError) as readonly:
+        diaryService.delete_item("diary", "kdoc_1")
+    assert readonly.value.code == "library_readonly" and readonly.value.status == 403
+
+
+def test_trash_lists_unified_items_with_expiry_overlay():
+    service, _store = _service()
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫", note="青岛")
+    service.delete_item(LIB, item["doc_id"])
+    trash = service._trash
+    trash.calls.clear()
+
+    page = service.trash(LIB, limit=20, cursor=None)
+
+    assert trash.calls == [("list_items", LIB, 20, None)]
+    assert page["retention_days"] == 30 and page["purged_expired"] == 0
+    entry = page["items"][0]
+    assert entry["doc_id"] == item["doc_id"]
+    assert entry["deleted_at"] == "2026-12-20T12:00:00Z"
+    assert entry["expires_at"] == "2027-01-19T12:00:00Z"
+    assert entry["days_remaining"] == 30 and entry["retention_days"] == 30
+    assert entry["note"] == "青岛" and entry["modality"] == "image"
+
+
+def test_restore_delegates_to_unified_trash_and_returns_live_item():
     service, store = _service()
-    fresh = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
-    old = service.ingest_image(LIB, "b.png", _image(b"b"), "png", "一只狗")
-    service.delete_item(LIB, fresh["doc_id"])
-    service.delete_item(LIB, old["doc_id"])
-    store.items[old["doc_id"]]["deleted_at"] = (
-        datetime.now(timezone.utc) - timedelta(days=31)
-    ).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    page = service.trash(LIB)
-
-    assert page["retention_days"] == 30
-    assert page["purged_expired"] == 1
-    assert [item["doc_id"] for item in page["items"]] == [fresh["doc_id"]]
-    assert old["doc_id"] not in store.items
-
-
-def test_restore_returns_item_and_reindexes_library():
-    calls: list = []
-    service, store = _service(reindex=lambda library_id: calls.append(library_id))
     item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
     service.delete_item(LIB, item["doc_id"])
 
@@ -505,7 +619,9 @@ def test_restore_returns_item_and_reindexes_library():
 
     assert restored["restored"] is True
     assert restored["item"]["deleted_at"] is None
-    assert calls[-1] == LIB
+    assert restored["item"]["status"] == "ready"
+    assert ("restore_document", item["doc_id"], LIB, "gallery") in service._trash.calls
+    assert store.items[item["doc_id"]]["status"] == "ready"
 
 
 def test_restore_rejects_item_not_in_trash():
@@ -515,13 +631,11 @@ def test_restore_rejects_item_not_in_trash():
     with pytest.raises(GalleryError) as excinfo:
         service.restore(LIB, item["doc_id"])
 
-    assert excinfo.value.code == "item_not_found"
+    assert excinfo.value.code == "item_not_found" and excinfo.value.status == 404
 
 
-def test_purge_trash_requires_confirm_and_deletes_documents():
-    writes = _Writes()
-    assets = _AssetStore()
-    service, store = _service(writes=writes, assets=assets)
+def test_purge_trash_requires_confirm_and_delegates_true_delete():
+    service, store = _service()
     item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
     service.delete_item(LIB, item["doc_id"])
 
@@ -531,25 +645,23 @@ def test_purge_trash_requires_confirm_and_deletes_documents():
 
     result = service.purge_trash(LIB, confirm="1")
 
-    assert result["purged"] == 1
-    assert ("delete_documents", (item["doc_id"],)) in writes.calls
+    assert result["purged"] == 1 and result["documents_removed"] == 1
+    assert result["bytes_freed"] == 3
+    assert "assets_purged" in result and "files_removed" in result
     assert item["doc_id"] not in store.items
-    assert assets.deleted  # 原件移交资产 trash（不是物理删除）
+    assert ("purge_trash", "1", LIB) in service._trash.calls
 
 
-def test_purge_keeps_assets_still_referenced():
-    store_assets = _AssetStore()
-    service = GalleryService(
-        _GalleryStore(), _Libraries(), writes=_Writes(),
-        asset_store=store_assets, asset_referenced=lambda asset_id: True,
-    )
+def test_delete_item_reports_unavailable_without_trash_service():
+    store = _GalleryStore()
+    service = GalleryService(store, _Libraries(), writes=_Writes(),
+                             asset_store=_AssetStore(), trash_service=None)
     item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
-    service.delete_item(LIB, item["doc_id"])
 
-    result = service.purge_trash(LIB, confirm="1")
+    with pytest.raises(GalleryError) as excinfo:
+        service.delete_item(LIB, item["doc_id"])
 
-    assert result["assets_trashed"] == 0
-    assert store_assets.deleted == []
+    assert excinfo.value.code == "unavailable" and excinfo.value.status == 503
 
 
 # ---------------------------------------------------------------- 批量与检索

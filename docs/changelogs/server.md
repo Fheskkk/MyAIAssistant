@@ -2,6 +2,19 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（统一「最近删除」回收站）：
+  * 知识资料、图库照片与自建知识库删除统一进入「最近删除」（默认保留 30 天，由 `configs/knowledge.yaml` 的 `knowledge.trash.retention_days` 配置，正整数）；原件挪进 `data/knowledge_trash/<library_id>/` 并保留原文件名（同库重名自动加序号；仍被其他文档或对话引用的共享原件只复制一份），恢复时挪回资产目录并触发按库补索引。
+  * `DELETE /knowledge/files/{doc_id}` 改为移入最近删除，返回 `{deleted:true, trash:true, doc_id, library_id, item_type, retention_days, expires_at, status:"ok"}`；日记仍 403 `library_readonly`，目录同步资料 409 `library_directory_managed`（不误删源目录文件）；传入图库条目的 `doc_id` 同样进回收站，不再硬删绕过。
+  * 新增统一最近删除接口：`GET /knowledge/trash`（可按 `library_id` 过滤、键集游标分页，含所属库、文件名、大小、删除时间、到期时间、剩余天数、条目类型 `document`/`gallery`/`library`）、`POST /knowledge/trash/{doc_id}/restore`、`DELETE /knowledge/trash?confirm=1`（可带 `library_id`，永久删除回收目录原件与不再被引用的资产并释放空间，返回 `{purged, documents_removed, libraries_removed, assets_purged, files_removed, bytes_freed}`）。
+  * `DELETE /knowledge/libraries/{library_id}?confirm=<id>` 改为整库移入最近删除（返回 `mode:"trash"`、`restorable:true`、`item_type:"library"`、`document_count`、`retention_days`、`expires_at`；删除时关闭 AI 授权并记录，恢复整库时还原）；已删除库不出现在库列表/详情/索引状态里；恢复整库走新路径 `POST /knowledge/libraries/{library_id}/trash/restore`，与在用库重名返回 409 `library_name_conflict`（数据留在最近删除里不丢）；旧 `POST /knowledge/libraries/{library_id}/restore` 已移除（404）；库名唯一索引改为只约束未删除（`status <> 'archived'`）的非内置库。
+  * 图库最近删除端点（`GET/DELETE /knowledge/libraries/{id}/trash`、`POST .../trash/{doc_id}/restore`）保留并接入统一机制；清空改为永久删除并返回 `{purged, documents_removed, libraries_removed, assets_purged, files_removed, bytes_freed}`；图库文档删除/清空也写墓碑（修复清空后重建索引可能复活的问题）。
+  * 删除进回收站写文档/库墓碑，恢复清墓碑，清空/到期保留墓碑；读面（资料列表/详情/检索/图库列表/库列表/索引统计）不返回回收站内容；到期与手动清空真正删除原件并物理清理不再被引用的资产（不再用 `AssetStore.delete` 丢进资产 trash 占空间）。
+  * 迁移 `migrations/018_knowledge_trash.sql`（幂等）：新增 `knowledge_trash_items` / `knowledge_trash_files`；把旧图库 `knowledge_gallery_items.deleted_at` 非空数据搬迁进统一回收站并补写墓碑，随后清空旧标记（统一表成为唯一回收状态来源）。
+  * 备份：`scripts/backup.py` 日常镜像源与 `src/storage/joint_backup.py` 的 `_DATA_DIRS` 追加 `knowledge_trash`，`_TABLES` 追加两张回收站表；资产对账忽略回收站文档；不升级备份格式版本。
+  * 新增错误码 `library_name_conflict`(409)、`library_directory_managed`(409)；`docs/api/openapi.json` 与 `docs/api/server-api.md` 已重新生成。
+* 是否不兼容：是（删除与恢复语义变化）：删资料/图库照片/自建库不再当场硬删，改为进最近删除（保留期内可恢复）；`DELETE /knowledge/files/{doc_id}` 与删库响应字段变化，`DELETE .../trash` 清空响应改用 `assets_purged` / `files_removed` / `bytes_freed`；旧固定 410 的 `POST /knowledge/libraries/{id}/restore` 路径已移除（404）。旧数据库由 `018` 迁移自动搬迁，原图库最近删除数据保留。
+* 用户操作：升级后重启后端即自动应用 `018` 迁移；需要调整保留天数可在 `configs/knowledge.yaml` 或 `knowledge.local.yaml` 修改 `knowledge.trash.retention_days`；客户端同步升级后可看到统一「最近删除」入口与新文案。
+
 * 变更内容（AI 文档区「AI 的笔记」，服务端）：
   * 新增 AI 私有 Markdown 文档树：落盘 `data/notes/`，**文件系统即唯一权威**（不建索引、不写 PostgreSQL、不发事件）；回收站 `data/notes_trash/`（30 天）与原子写临时区 `data/notes_tmp/` 都在文档根之外。
   * AI 工具新增 7 个 `notes_*`：`notes_list` / `notes_read` / `notes_write`（`create|replace|append`）/ `notes_mkdir` / `notes_move` / `notes_delete`（目录需 `recursive`，子树 > 50 项要求分批）/ `notes_restore`。主对话可读可写；派发任务体与定时/自主执行环**只读**（`notes_list`/`notes_read`），接力任务同样只读。
