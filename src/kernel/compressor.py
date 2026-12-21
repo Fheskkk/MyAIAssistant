@@ -7,7 +7,7 @@
 零改动复用），也不是存储层——写经注入的 append 可调用（事件存储 append
 同款鸭子面，写边界校验/哈希链/唯一约束全量生效）。
 
-触发形态 = 方案 A 对话时同步：kernel.handle_message 会话锁内、
+触发形态 = 方案 A 对话时同步：kernel.handle_message 全局回合锁内、
 history_view 派生前 due → compress（落点）——压缩先于本轮 ctx 组装
 ⇒ 本轮 ctx 恒含摘要（的机械保证）。压缩零删除：摘要 = T0
 append-only 事件（summary_ref 即摘要正文），原始消息永不删改、重放可还原。

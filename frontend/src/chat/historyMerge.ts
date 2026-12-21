@@ -16,15 +16,16 @@
  *    待对账的（awaitingReconcile：不再流式，但仍是权威回复原地升级的
  *    目标）；候选不止一个时认领「时间戳不晚于该消息的最近一个」，待对账
  *    的气泡不作为插入锚点。
- *    待对账的气泡优先按位置认领，与时间戳无关（客户端与服务端时钟差几秒，时间戳
- *    规则就会漏认或错配）：它正前方的本地用户条目（event_id 或 client_message_id）
- *    在快照里对得上时，认领那条用户消息之后、下一条用户消息之前（位置 = 快照里的先后，
- *    即服务端落账顺序）、尚未在窗里的 assistant 消息：主动消息（proactive）不算回复，
- *    优先取带 incomplete 的第一条（被停止/中断落账的回复；排在它前面的接力投递等不顶替
- *    它），没有 incomplete 的才取第一条。配对未知——前面没有
- *    带键的用户条目、快照里没有那条用户消息、或中间隔着本地才有的 assistant 气泡
- *    （前面的用户消息属于更早的回合，不可信）——才回退到上面的时间戳规则。流式中的
- *    气泡一直走时间戳规则。
+ *    待对账气泡与本地已完成回复（localReply）优先按位置认领，与时间戳无关（客户端与
+ *    服务端时钟差几秒，时间戳规则就会漏认或错配）：它正前方的本地用户条目（event_id
+ *    或 client_message_id）在快照里对得上时，认领那条用户消息之后、下一条用户消息之前
+ *    （位置 = 快照里的先后，即服务端落账顺序）、尚未在窗里的 assistant 消息：主动消息
+ *    （proactive）不算回复，优先取带 incomplete 的第一条（被停止/中断落账的回复；
+ *    排在它前面的接力投递等不顶替它），没有 incomplete 的才取第一条。配对未知时依次
+ *    回退到按快照位置：无键本地用户按内容/角色在快照里找到对应 user 后取其后第一条
+ *    回复；前面最近的已落账本地条目（event_id/client_message_id）在快照里定位后取其后
+ *    尚未认领的 assistant；都没有时取快照最后一条 user 之后的回复。仍无法配对才回退到
+ *    上面的时间戳规则（localReply 同样纳入时间戳目标）。流式中的气泡一直走时间戳规则。
  *    原地升级时沿用占位气泡上只存在于本地的部分（工具调用卡、知识引用：/history
  *    没有它们）。
  *    紧跟在被认领回复之后的失败提示（execution_failed：后面某一轮模型调用失败、前面几轮
@@ -57,6 +58,8 @@ export interface MergeEntryShape {
   awaitingReconcile?: number
   /** 未完成回复标记：被停止/中断时按已展示文字落账的回复。 */
   incomplete?: boolean
+  /** 本地流式完成、尚无 event_id 的回复：只按位置配对升级，不参与时间戳顶替。 */
+  localReply?: boolean
   /** 只存在于本地的部分（/history 不返回）：占位气泡被权威回复原地升级时沿用。 */
   toolCalls?: unknown[]
   citations?: unknown[]
@@ -81,9 +84,11 @@ function tsValue(ts: string | undefined): number {
   return Number.isNaN(parsed) ? Number.NaN : parsed
 }
 
-/** 可被权威回复原地升级的占位气泡：无 eventId，且仍在流式或待对账。 */
+/** 可被权威回复原地升级的占位气泡：无 eventId，且仍在流式、待对账或本地已完成回复。 */
 function isReconcileTarget(item: MergeEntryShape): boolean {
-  return !item.eventId && (item.streaming === true || item.awaitingReconcile !== undefined)
+  return !item.eventId && (
+    item.streaming === true || item.awaitingReconcile !== undefined || item.localReply === true
+  )
 }
 
 /** 本地条目在快照里的配对键：event_id 或 client_message_id（缺哪个就是空串）。 */
@@ -121,13 +126,14 @@ function pairedUserKey(working: MergeEntryShape[], index: number): PairingKey | 
  * 用户消息之后、下一条用户消息之前这一段里，这一轮的回复（没有 = null）。候选是尚未在窗里、
  * 不是主动消息（proactive：提醒之类，不是回复）的 assistant 消息。被停止/中断的回合落账的
  * 回复带 incomplete，所以优先取段内第一条带 incomplete 的：排在它前面的别的 assistant 消息
- * （用户的回合在等会话锁期间落账的接力投递等）不顶替它。段内没有 incomplete 的才取第一条
+ * （用户的回合在等全局回合锁期间落账的接力投递等）不顶替它。段内没有 incomplete 的才取第一条
  * 候选（停止与正常收尾赛跑、失败提示）。
  */
 function firstReplyAfter(
   messages: ServerHistoryMessage[],
   userIndex: number,
   knownEventIds: Set<string>,
+  claimed: Set<ServerHistoryMessage> = new Set(),
 ): ServerHistoryMessage | null {
   let first: ServerHistoryMessage | null = null
   for (let cursor = userIndex + 1; cursor < messages.length; cursor += 1) {
@@ -135,10 +141,56 @@ function firstReplyAfter(
     if (message.role === 'user') break
     if (message.role !== 'assistant' || message.proactive === true) continue
     if (message.event_id && knownEventIds.has(message.event_id)) continue
+    if (claimed.has(message)) continue
     if (message.incomplete === true) return message
     if (!first) first = message
   }
   return first
+}
+
+/** 快照里紧接在 anchorIndex 之后、尚未跨过下一条用户消息的未认领 assistant 回复。
+ *  遇到下一条 user 即停止（不跨用户去认领更早回合/旧回复）；主动消息与已知消息跳过。 */
+function firstUnclaimedAssistantAfter(
+  messages: ServerHistoryMessage[],
+  anchorIndex: number,
+  knownEventIds: Set<string>,
+  claimed: Set<ServerHistoryMessage>,
+): ServerHistoryMessage | null {
+  for (let cursor = anchorIndex + 1; cursor < messages.length; cursor += 1) {
+    const message = messages[cursor]
+    if (message.role === 'user') break
+    if (message.role !== 'assistant' || message.proactive === true) continue
+    if (message.event_id && knownEventIds.has(message.event_id)) continue
+    if (claimed.has(message)) continue
+    return message
+  }
+  return null
+}
+
+/** 占位气泡之前最近一条本地用户消息是否带配对键（event_id/client_message_id）。 */
+function precedingUserHasKey<T extends MergeEntryShape>(working: T[], index: number): boolean {
+  const user = nearestPrecedingUser(working, index)
+  return user !== null && pairingKeyOf(user) !== null
+}
+
+/** 本地占位气泡前方最近的用户条目（跨过已落账历史 assistant；遇到本地 assistant 即停）。 */
+function nearestPrecedingUser<T extends MergeEntryShape>(working: T[], index: number): T | null {
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const item = working[cursor]
+    if (item.role === 'user') return item
+    if (item.role === 'assistant' && !item.eventId) return null
+  }
+  return null
+}
+
+/** 占位气泡与更早的已落账条目之间是否隔着本地才有的 assistant 气泡（配对不可信）。 */
+function hasLocalAssistantBarrier<T extends MergeEntryShape>(working: T[], index: number): boolean {
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const item = working[cursor]
+    if (item.role === 'assistant' && !item.eventId) return true
+    if (item.role === 'user') return false
+  }
+  return false
 }
 
 /**
@@ -171,15 +223,125 @@ function expectedReplies<T extends MergeEntryShape>(
   knownEventIds: Set<string>,
 ): Map<T, ServerHistoryMessage | null> {
   const expected = new Map<T, ServerHistoryMessage | null>()
+  const claimed = new Set<ServerHistoryMessage>()
+  const claim = (item: T, reply: ServerHistoryMessage | null): void => {
+    expected.set(item, reply)
+    if (reply) claimed.add(reply)
+  }
   working.forEach((item, index) => {
-    if (item.eventId || item.awaitingReconcile === undefined) return
+    if (item.eventId) return
+    if (item.awaitingReconcile === undefined && item.localReply !== true) return
     const key = pairedUserKey(working, index)
-    if (!key) return
-    const userIndex = messages.findIndex(
-      (message) => message.role === 'user' && isSameMessage(key, message),
-    )
-    if (userIndex < 0) return
-    expected.set(item, firstReplyAfter(messages, userIndex, knownEventIds))
+    if (key) {
+      const userIndex = messages.findIndex(
+        (message) => message.role === 'user' && isSameMessage(key, message),
+      )
+      if (userIndex >= 0) {
+        const reply = firstReplyAfter(messages, userIndex, knownEventIds, claimed)
+        if (reply !== null) {
+          claim(item, reply)
+          return
+        }
+        // 该用户之后先出现他端新用户（firstReplyAfter 遇 user 停止）返回 null：
+        // 已完成回复（localReply）不能就此认领 null，继续走快照位置兜底；
+        // 只有待对账气泡才保留「这一轮没有回复」的 null 结论。
+        if (!(item.localReply === true && item.awaitingReconcile === undefined)) {
+          claim(item, null)
+          return
+        }
+      }
+      // 带键用户不在快照里或无直接回复：继续尝试按内容/位置配对，最后回退时间戳规则
+    }
+    const barrier = hasLocalAssistantBarrier(working, index)
+    // 最近的已落账本地条目作为快照位置锚点（跨过本地才有的占位条目；
+    // 中间隔着本地 assistant 气泡时配对不可信，不按位置猜）
+    let anchorIndex = -1
+    if (!barrier) {
+      for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+        const anchorKey = pairingKeyOf(working[cursor])
+        if (!anchorKey) continue
+        const found = messages.findIndex((message) => isSameMessage(anchorKey, message))
+        if (found >= 0) {
+          anchorIndex = found
+          break
+        }
+      }
+    }
+    // 无键本地用户：按角色+内容在快照里定位对应的用户消息（取锚点之后最后一条匹配）
+    const localUser = nearestPrecedingUser(working, index)
+    if (localUser && localUser.content) {
+      let userIndex = -1
+      for (let cursor = messages.length - 1; cursor > anchorIndex; cursor -= 1) {
+        const message = messages[cursor]
+        if (message.role !== 'user') continue
+        if (message.event_id && knownEventIds.has(message.event_id)) continue
+        if ((message.content ?? '') === localUser.content) {
+          userIndex = cursor
+          break
+        }
+      }
+      if (userIndex >= 0) {
+        const reply = firstReplyAfter(messages, userIndex, knownEventIds, claimed)
+        if (reply !== null) {
+          claim(item, reply)
+          return
+        }
+        if (!(item.localReply === true && item.awaitingReconcile === undefined)) {
+          claim(item, null)
+          return
+        }
+      }
+    }
+    if (anchorIndex >= 0) {
+      // 锚点之后不能跨过下一条用户消息认领旧回复；先看紧邻的 assistant，
+      // 没有则取锚点之后最后一条未认领用户消息的回复（他端新回合）。
+      const direct = firstUnclaimedAssistantAfter(
+        messages, anchorIndex, knownEventIds, claimed)
+      if (direct !== null) {
+        claim(item, direct)
+        return
+      }
+      let lastUserAfterAnchor = -1
+      for (let cursor = messages.length - 1; cursor > anchorIndex; cursor -= 1) {
+        const message = messages[cursor]
+        if (message.role !== 'user') continue
+        if (message.event_id && knownEventIds.has(message.event_id)) continue
+        lastUserAfterAnchor = cursor
+        break
+      }
+      if (lastUserAfterAnchor >= 0) {
+        const reply = firstReplyAfter(
+          messages, lastUserAfterAnchor, knownEventIds, claimed)
+        if (reply !== null) {
+          claim(item, reply)
+          return
+        }
+      }
+      if (item.awaitingReconcile !== undefined) expected.set(item, null)
+      return
+    }
+    // 无任何本地锚点（如全新窗口只看到他端流式）：认领快照最后一条用户消息的回复
+    if (!barrier) {
+      let lastUserIndex = -1
+      for (let cursor = messages.length - 1; cursor >= 0; cursor -= 1) {
+        if (messages[cursor].role === 'user') {
+          lastUserIndex = cursor
+          break
+        }
+      }
+      if (lastUserIndex >= 0) {
+        const reply = firstReplyAfter(messages, lastUserIndex, knownEventIds, claimed)
+        if (reply !== null) {
+          claim(item, reply)
+          return
+        }
+        if (!(item.localReply === true && item.awaitingReconcile === undefined)) {
+          claim(item, null)
+          return
+        }
+      }
+    }
+    // 快照里连用户消息都没有：不写入 expected，交给时间戳规则兜底
   })
   return expected
 }
@@ -206,6 +368,10 @@ function reconcileTargetIndex<T extends MergeEntryShape>(
   for (let index = working.length - 1; index >= 0; index -= 1) {
     const item = working[index]
     if (!isReconcileTarget(item) || expected.has(item)) continue
+    // 已完成本地回复前面有带键用户、但该用户不在本快照里时，快照里的无关 assistant
+    // 消息不能按时间戳顶替它（正常完成路径的既有回归）。
+    if (item.localReply === true && item.awaitingReconcile === undefined
+        && precedingUserHasKey(working, index)) continue
     const itemTs = tsValue(item.timestamp)
     if (!Number.isNaN(itemTs) && itemTs <= entryTs) return index
   }
@@ -232,7 +398,7 @@ export interface MergeOptions {
   /** 这份快照的序号（见 MergeEntryShape.awaitingReconcile）；没给 = 不收口任何气泡。 */
   snapshotSeq?: number
   /** 只认领占位气泡：不追加、不插入快照里的其他消息，也不配对乐观条目。给不负责
-   *  整段会话合并的窗口（全局时间线窗）用——会话快照是整段历史，整段合并会把窗口
+   *  整段全局时间线合并的窗口用——全局快照是整段历史，整段合并会把窗口
    *  之外更早的消息追加到末尾。 */
   claimOnly?: boolean
 }
@@ -268,6 +434,26 @@ export function mergeServerHistory<T extends MergeEntryShape>(
           ...working[index],
           eventId: eventId || undefined,
           content: message.content ?? working[index].content,
+          timestamp: message.ts || working[index].timestamp,
+        }
+        if (eventId) knownEventIds.add(eventId)
+        changed = true
+        continue
+      }
+    }
+    // 无键本地用户条目（如旧上传路径或只含本地内容的用户气泡）：按角色+内容
+    // 在快照里配对升级，避免与随后按位置认领回复的 localReply 各占一个气泡。
+    if (message.role === 'user' && !claimOnly) {
+      const index = working.findIndex(
+        (entry) => !entry.eventId && !entry.clientMessageId && entry.role === 'user'
+          && entry.content === (message.content ?? ''),
+      )
+      if (index >= 0) {
+        working[index] = {
+          ...working[index],
+          eventId: eventId || undefined,
+          content: message.content ?? working[index].content,
+          timestamp: message.ts || working[index].timestamp,
         }
         if (eventId) knownEventIds.add(eventId)
         changed = true
@@ -295,8 +481,16 @@ export function mergeServerHistory<T extends MergeEntryShape>(
       }
       working.splice(targetIndex + 1, 0, ...notices.map((notice) => toEntry(notice)))
     } else {
-      const streamingIndex = working.findIndex((item) => item.streaming && !item.eventId)
-      if (streamingIndex >= 0) working.splice(streamingIndex, 0, entry)
+      // 他端新消息插在本地未落账的回复占位之前（流式中的气泡；或没有本地用户
+      // 前导的他端回合 localReply），保持「用户提问在前、回答在后」的会话顺序。
+      // 待对账气泡不作为插入锚点（既有语义）。
+      const placeholderIndex = working.findIndex(
+        (item, index) => !item.eventId && (
+          item.streaming === true
+          || (item.localReply === true && working[index - 1]?.role !== 'user')
+        ),
+      )
+      if (placeholderIndex >= 0) working.splice(placeholderIndex, 0, entry)
       else working.push(entry)
     }
     changed = true

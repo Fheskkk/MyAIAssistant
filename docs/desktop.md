@@ -23,7 +23,7 @@ Tauri 桌面客户端是唯一正式 PC 前端，安装包从 [GitHub Releases](
 - 可保存多个后端档案：`id`、`base_url`、`server_id`、`credential_ref`；连接页只使用保存的档案。
 - 访问令牌按档案写入操作系统安全存储（macOS Keychain / Windows Credential Manager / Linux keyutils）；localStorage 只保存不含令牌的档案元数据。安全存储不可用时显式报错，不回退明文。
 - 切换档案会中止在途 HTTP、关闭旧 WebSocket、停止语音与上传，并按连接代次丢弃旧后端迟到的 HTTP/WS/音频/后台任务/形象回调；主窗口与 overlay 窗口通过本机 storage 事件同步取消。
-- 草稿按 `profile_id:server_id` 隔离；会话、历史、知识与形象由各自后端持有，不跨档案自动同步。
+- 草稿按 `profile_id:server_id` 隔离；时间线、历史、知识与形象由各自后端持有，不跨档案自动同步。一个后端只有一条全局时间线：电脑端、安卓端与形象窗口看到并续写同一段对话；客户端不保存会话编号，换后端才换时间线。
 - 后端提供持久随机身份：`GET /identity` 返回数据根 `server_identity.json` 中的 `server_id`（首次启动生成 uuid4，重启复用；响应不含凭证或路径）。
 
 ## 设置页面

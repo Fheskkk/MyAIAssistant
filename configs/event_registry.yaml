@@ -147,20 +147,11 @@ events:
     payload:
       required: [channel]
       optional: []
-    producer: adapters # 唯一写者：对话感官建会话时点声明（web=/chat 缺省新生成；显式透传 ses_ 不重复声明）
-    side_effects: [none] # 生命周期起点的事实声明，自身无派生写；不进折叠态、不参与 recover 完成度判定（折叠规则零改动）
-    idempotency_key: content_hash   # 重复 started（异常重入）append-only 容忍，投影/查询侧取首条为准
-
-  session_ended:
-    payload:
-      required: [reason]
-      optional: []
-    # 现行写者 = web 结束动作面（DELETE /sessions/{sid}，adapters 单元词汇）；
-    # "web" 为渠道词汇预留（web 感官在 单元词汇下属 adapters，⊆ 口径）。
-    # 无自动判死（超时/静默不产 ended， 显式动作零误判）；进程重启不产 ended。
-    producer: "adapters | web"
-    side_effects: [kb_drop] # kernel 消费 → 注入钩子 → KnowledgeBase.drop_session（临时知识失效，唯一消费动作）
-    idempotency_key: content_hash # 空会话结束合法序列；kb_drop 幂等（既有语义）
+    # 单时间线下不再声明会话（无会话生命周期）：保留类型只为历史行读取容忍，
+    # 当前没有任何第一方生产者会写新行。
+    producer: legacy
+    side_effects: [none] # 来源声明，不进折叠态、不参与 recover 完成度判定
+    idempotency_key: content_hash
 
   # intention 事件族（intention 工具族 = tool-append 模式写者）。
   # 取消用追加 intention_cancelled 事件表达，条目永不物理删除（守卫）。

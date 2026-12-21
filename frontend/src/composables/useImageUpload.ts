@@ -9,10 +9,9 @@
  * 拒收）→ error（错误条 + 重选/重贴即重试）。上传中禁重复（钮 disabled + 入口守卫）。
  *
  * 上传（audio 同形契约，手搓 multipart 字节体——useVoiceInput.buildMultipartBody
- * 复用，jsdom 环境面成因见 audio/blobCompat）：FormData `file`（原件字节 + 原 MIME）+
- * `session_id`（空串 = 首图无会话，与 POST /chat 首发同构）；200 → 无会话时回填
- * session_id + 响应体 server truth（content + asset_id）交消费侧本地追加（后端无
- * user 投影帧，零 WS 依赖）。上传失败前端零留存（不建 object URL、
+ * 复用，jsdom 环境面成因见 audio/blobCompat）：FormData `file`（原件字节 + 原 MIME）；
+ * 单时间线不再提交 session_id、不再创建会话；200 → 响应体 server truth（content +
+ * asset_id）交消费侧本地追加。上传失败前端零留存（不建 object URL、
  * 不入本地存储——字节只随请求发出）。
  *
  * 错误面：503 = vision 角色缺席 ∧ 对话模型无视觉（errorKind 'vision-absent'——消费侧
@@ -30,12 +29,8 @@ export type ImageUploadState = 'idle' | 'uploading' | 'error'
 export type ImageErrorKind = 'none' | 'upload' | 'vision-absent'
 
 export interface ImageUploadOptions {
-  /** 当前会话 id（上传透传；空串 = 首图无会话） */
-  getSessionId: () => string
-  /** 首图 200 回填会话（消费侧赋值 sessionId + WS 订阅既有动线） */
-  onSessionEstablished: (sid: string) => void
-  /** 200 响应体 server truth 本地追加（content 逐字——含「（图片）」降级占位直出） */
-  onAccepted: (content: string, assetId: string) => void
+  /** 200 响应体 server truth 本地追加（content 逐字；eventId 用于快照按 event_id 去重） */
+  onAccepted: (content: string, assetId: string, eventId: string) => void | Promise<void>
 }
 
 /** 后端白名单同口径（_IMAGE_UPLOAD_EXTS：png/jpg/jpeg/webp/gif） */
@@ -104,7 +99,7 @@ export function useImageUpload(opts: ImageUploadOptions) {
     uploadAbort = controller
     try {
       const bytes = new Uint8Array(await file.arrayBuffer())
-      const { body, contentType } = buildMultipartBody(bytes, uploadName(file), opts.getSessionId(), file.type)
+      const { body, contentType } = buildMultipartBody(bytes, uploadName(file), file.type)
       const res = await fetch(joinUrl(currentApiBase(), 'images'), {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': contentType }),
@@ -127,12 +122,11 @@ export function useImageUpload(opts: ImageUploadOptions) {
         }
         return
       }
-      const data = (await res.json()) as { session_id?: unknown; content?: unknown; asset_id?: unknown }
+      const data = (await res.json()) as { content?: unknown; asset_id?: unknown; event_id?: unknown }
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return
-      const sid = typeof data?.session_id === 'string' ? data.session_id : ''
-      if (!opts.getSessionId() && sid) opts.onSessionEstablished(sid)
       const assetId = typeof data?.asset_id === 'string' ? data.asset_id : ''
-      if (typeof data?.content === 'string' && assetId) opts.onAccepted(data.content, assetId)
+      const eventId = typeof data?.event_id === 'string' ? data.event_id : ''
+      if (typeof data?.content === 'string' && assetId) await opts.onAccepted(data.content, assetId, eventId)
       state.value = 'idle'
     } catch {
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return

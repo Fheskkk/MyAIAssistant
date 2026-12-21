@@ -30,7 +30,7 @@ vi.mock('../src/api/client', async (importOriginal) => {
 vi.mock('../src/stores/settings', async () => {
   const { reactive } = await import('vue')
   return {
-    settings: reactive({ serverBase: 'http://assistant.test', apiToken: 't', lastSessionId: '' }),
+    settings: reactive({ serverBase: 'http://assistant.test', apiToken: 't',}),
     updateSettings: vi.fn(async () => {}),
   }
 })
@@ -91,7 +91,6 @@ beforeEach(() => {
   mocks.getGlobalHistory.mockReset()
   mocks.searchHistory.mockReset()
   Object.assign(chat, {
-    currentSid: 's1',
     status: 'open',
     timeline: [],
     outbox: [],

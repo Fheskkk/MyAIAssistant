@@ -20,6 +20,10 @@ def verify_knowledge(dsn: str, schema: str, baseline: dict) -> dict:
     documents = store.list_documents(include_diary=True)
     golden = baseline.get("golden_query")
     tombstones = store.tombstone_stats()
+    residue_fn = getattr(store, "legacy_scope_residue", None)
+    residue = residue_fn() if callable(residue_fn) else {
+        "documents": 0, "chunks": 0, "vectors": 0,
+    }
     expected_tombstones = baseline.get("tombstones") or {}
     result = {
         "status": "ok",
@@ -27,6 +31,7 @@ def verify_knowledge(dsn: str, schema: str, baseline: dict) -> dict:
         "chunks": len(store.iter_chunks()),
         "golden_query": golden,
         "tombstones": tombstones,
+        "legacy_scope_residue": residue,
         "hits": [],
     }
     # 删除墓碑属于恢复必须保留的事实：数量漂移或出现“墓碑 + ready 文档”的复活
@@ -37,6 +42,8 @@ def verify_knowledge(dsn: str, schema: str, baseline: dict) -> dict:
         if int(expected_tombstones.get("libraries") or 0) != tombstones["libraries"]:
             result["status"] = "failed"
     if tombstones["resurrected"]:
+        result["status"] = "failed"
+    if any(int(value or 0) > 0 for value in residue.values()):
         result["status"] = "failed"
     if golden:
         hits = PgBM25Recaller(store).recall(str(golden.get("query") or ""), 5)

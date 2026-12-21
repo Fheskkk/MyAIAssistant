@@ -40,10 +40,12 @@ ValueError（校验逻辑与 storage.read_snapshot 共用同源 validate_folded_
    往返（knowledge_search / knowledge_read）的 tool_result 视图折叠为占位 / 索引
    摘要 / 定位行，旗标幂等；tool_pairs 台账与磁盘事件逐字不变
 
-会话语义（关键）：messages 与压缩严格会话内
-（他者消息不混入）；tool_call/tool_result 是流级配对事实——tool_pairs 不分
-session（崩溃恢复补发的 result 可能落在次日或系统路径 session_id=None），
-messages 里的 tool 条目仅本会话的 call 才创建。
+单时间线语义（关键）：一个服务端只有一段折叠上下文——所有 message（含历史
+``ses_*``、来源标记 ``timeline`` 与主动消息 ``session_id=None``）与压缩都折入
+同一个折叠态；``session_id`` 仅作展示/日志字段，不参与聚合。tool_call/
+tool_result 是流级配对事实（tool_pairs 不分 session），messages 里的 tool 条目
+只为非控制类、不带 task_ref 的 call 创建（接力任务自己的执行往返留给任务影子
+会话，不污染主对话历史）。
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ from typing import NamedTuple
 
 from loguru import logger
 
+from src.common.timeline import TIMELINE_SESSION_ID
 from src.events import Event, is_unknown_event
 from src.storage.reader import iter_events
 from src.storage.state_store import validate_folded_entry
@@ -308,10 +311,11 @@ def scan_call_pairing(events: Iterable[Event]) -> CallPairingReport:
 
 
 class FoldedSession:
-    """一个会话的内存折叠态（活跃会话 = 内存折叠态，重启重放）。
+    """时间线的内存折叠态（一个服务端唯一一段上下文；重启重放）。
 
-    messages 严格只含本会话的历史素材；tool_pairs 是流级配对台账（见模块
-    docstring）。折叠态不落盘不缓存（红线）——实例即全部。
+    messages 汇总全部渠道/来源的历史素材（session_id 只是来源标记，不参与
+    聚合）；tool_pairs 是流级配对台账（见模块 docstring）。折叠态不落盘不缓存
+    （红线）——实例即全部。
     """
 
     def __init__(self, session_id: str) -> None:
@@ -326,17 +330,27 @@ class FoldedSession:
     # ------------------------------------------------------------- 构造路径
 
     @classmethod
-    def rebuild(cls, root: Path, session_id: str) -> "FoldedSession":
+    def rebuild(cls, root: Path, session_id: str | None = None) -> "FoldedSession":
         """全量重放（drop 后重建与线上一致的依据）。
 
-        走 iter_events 全流而非 iter_session_events——tool 配对台账是流级
-        事实，会话过滤在 apply 内按事件类型执行。会话不存在时返回空折叠态
-        不炸（错误与边界）。
+        走 iter_events 全流把全部 message 折入唯一时间线折叠态（session_id
+        只是来源标记，不参与聚合）；参数 session_id 仅为旧调用签名保留。
         """
-        fs = cls(session_id=session_id)
+        del session_id
+        fs = cls(session_id=TIMELINE_SESSION_ID)
         for event in iter_events(root):
             fs.apply(event)
         return fs
+
+    # ------------------------------------------------------------- 构造路径
+
+    def replace_state(self, other: "FoldedSession") -> None:
+        """原地替换全部折叠状态（recover 水合/重建时保持共享引用不变）。"""
+        self.session_id = other.session_id
+        self.messages = other.messages
+        self.tool_pairs = other.tool_pairs
+        self.summary = other.summary
+        self._seen = other._seen
 
     # ------------------------------------------------------------- 折叠入口
 
@@ -355,31 +369,30 @@ class FoldedSession:
         if is_unknown_event(event):
             return # 前向容忍：未来类型在折叠层同样不断裂
         if event.type == "message":
-            if event.session_id == self.session_id:  # 规则 1 + 他者不混入
-                self._seen.add(event.event_id)
-                self.messages.append(
-                    FoldedMessage(
-                        kind="message",
-                        content=str(event.payload.get("content", "")),
-                        ts=event.ts,
-                        role=str(event.payload.get("role", "")),
-                        event_id=event.event_id, # 源事件身份入条目（序列化面）
-                        incomplete=bool(event.payload.get("incomplete")),
-                    )
+            # 单时间线：所有 message 都折入同一段上下文（session_id 只是来源标记）
+            self._seen.add(event.event_id)
+            self.messages.append(
+                FoldedMessage(
+                    kind="message",
+                    content=str(event.payload.get("content", "")),
+                    ts=event.ts,
+                    role=str(event.payload.get("role", "")),
+                    event_id=event.event_id, # 源事件身份入条目（序列化面）
+                    incomplete=bool(event.payload.get("incomplete")),
                 )
-                # 消息落账 = 轮边界——历史轮的截屏往返
-                # 折叠为存档占位（当轮进行中的往返在影子会话，不受影响）
-                self._fold_screen_capture_exchanges()
-                # 同一轮边界，历史轮的回忆与知识库往返折叠为索引摘要 / 定位行
-                self._fold_recall_exchanges()
+            )
+            # 消息落账 = 轮边界——历史轮的截屏往返
+            # 折叠为存档占位（当轮进行中的往返在影子会话，不受影响）
+            self._fold_screen_capture_exchanges()
+            # 同一轮边界，历史轮的回忆与知识库往返折叠为索引摘要 / 定位行
+            self._fold_recall_exchanges()
         elif event.type == "tool_call":
             call_id = event.payload.get("call_id")
             if not isinstance(call_id, str) or call_id in self.tool_pairs:
                 return  # 配对键幂等：同 call_id 重复 call（崩溃重写残留）不重放半条
             self.tool_pairs[call_id] = ToolExchange(call=dict(event.payload), result=None)
             is_control = event.payload.get("tool_name") in {"dispatch_task", "resolve_delivery"}
-            if (event.session_id == self.session_id
-                    and not is_control and not event.payload.get("task_ref")):
+            if not is_control and not event.payload.get("task_ref"):
                 entry = self._tool_entry(call_id, event.ts)
                 entry.event_id = event.event_id # 源事件身份（序列化面）
                 self.messages.append(entry)
@@ -391,8 +404,7 @@ class FoldedSession:
             if exchange is not None and exchange.result is None:  # 规则 2：按 call_id 补全
                 exchange.result = dict(event.payload)
                 self._refresh_tool_entry(call_id)
-                if (event.session_id == self.session_id
-                        and exchange.call.get("tool_name") == "dispatch_task"
+                if (exchange.call.get("tool_name") == "dispatch_task"
                         and event.payload.get("ok")):
                     try:
                         accepted = json.loads(event.payload.get("result") or "{}")
@@ -407,29 +419,27 @@ class FoldedSession:
                         )
             # 孤儿 result（无 call）：不建条目，scan_call_pairing 流级点名
         elif event.type == "background_task":
-            if event.session_id == self.session_id:
-                task_id = str(event.payload.get("task_id") or "")
-                if task_id:
-                    state = str(event.payload.get("state") or "unknown")
-                    delivery = str(event.payload.get("delivery_state") or "pending")
-                    status = {
-                        "delivered": "已交付", "suppressed": "已忽略",
-                    }.get(delivery, state)
-                    reference = str(event.payload.get("result_ref") or task_id)
-                    self._upsert_task_entry(
-                        task_id,
-                        f"[接力任务 {task_id}：{status}；结果索引 {reference}]",
-                        event.ts, event.event_id,
-                    )
-        elif event.type == "context_compressed":
-            if event.session_id == self.session_id:
-                self._seen.add(event.event_id)
-                self._apply_compression(
-                    kept_until=str(event.payload.get("kept_until", "")),
-                    summary_ref=str(event.payload.get("summary_ref", "")),
-                    ts=event.ts,
-                    event_id=event.event_id, # 源事件身份入摘要条目
+            task_id = str(event.payload.get("task_id") or "")
+            if task_id:
+                state = str(event.payload.get("state") or "unknown")
+                delivery = str(event.payload.get("delivery_state") or "pending")
+                status = {
+                    "delivered": "已交付", "suppressed": "已忽略",
+                }.get(delivery, state)
+                reference = str(event.payload.get("result_ref") or task_id)
+                self._upsert_task_entry(
+                    task_id,
+                    f"[接力任务 {task_id}：{status}；结果索引 {reference}]",
+                    event.ts, event.event_id,
                 )
+        elif event.type == "context_compressed":
+            self._seen.add(event.event_id)
+            self._apply_compression(
+                kept_until=str(event.payload.get("kept_until", "")),
+                summary_ref=str(event.payload.get("summary_ref", "")),
+                ts=event.ts,
+                event_id=event.event_id, # 源事件身份入摘要条目
+            )
         # 其余已知类型（command/delivery/reminder/soul_rewritten/
         # interactive_action）不进折叠态——历史窗口的素材只有对话与工具往返
 

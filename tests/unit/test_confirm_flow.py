@@ -24,7 +24,7 @@ def _flow(executed: list, observed: list, **kwargs) -> ConfirmFlow:
         observed.append(event)
 
     return ConfirmFlow(
-        executors={"promote_to_permanent": executor, "dangerous_op": executor},
+        executors={"dangerous_op": executor},
         observer=observer,
         **kwargs,
     )
@@ -37,8 +37,8 @@ def test_propose_notifies_observer_with_session_anchor():
 
     async def scenario():
         pid = await flow.propose(
-            "promote_to_permanent",
-            {"session_id": "ses_1", "kb_id": "kb_1", "filename": "a.md"},
+            "dangerous_op",
+            {"session_id": "ses_1", "kind": "intention_created"},
         )
         return pid
 
@@ -48,7 +48,7 @@ def test_propose_notifies_observer_with_session_anchor():
     assert observed[0]["event"] == "proposed"
     assert observed[0]["proposal_id"] == pid
     assert observed[0]["session_id"] == "ses_1"
-    assert observed[0]["scene"] == "promote_to_permanent"
+    assert observed[0]["scene"] == "dangerous_op"
     assert flow.proposals[pid]["status"] == "pending"
 
 
@@ -58,7 +58,7 @@ def test_confirm_executes_once_and_notifies_resolution():
     flow = _flow(executed, observed)
 
     async def scenario():
-        pid = await flow.propose("promote_to_permanent", {"session_id": "ses_1"})
+        pid = await flow.propose("dangerous_op", {"session_id": "ses_1"})
         first = await flow.confirm(pid, True)
         second = await flow.confirm(pid, True)   # 重复确认：幂等无效
         return pid, first, second
@@ -200,9 +200,9 @@ def test_handle_event_accepts_all_supported_envelopes():
         {"proposal_id": None, "accepted": True},
     ]
     cases = [
-        ("promote_to_permanent", True),
-        ("promote_to_permanent", False),
-        ("promote_to_permanent", True),
+        ("dangerous_op", True),
+        ("dangerous_op", False),
+        ("dangerous_op", True),
     ]
 
     for payload_tpl, (scene, verdict) in zip(payloads, cases):

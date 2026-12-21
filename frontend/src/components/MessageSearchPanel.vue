@@ -24,7 +24,6 @@ interface ContextMessage {
 interface SearchHit {
   event_id: string
   ts: string
-  session_id?: string
   role?: string
   excerpt: string
   before?: ContextMessage[]

@@ -3,7 +3,7 @@
  *
  * 分工：
  * - 库实体与逐库索引：`/knowledge/libraries*`（列表、CRUD、删除进最近删除、恢复、索引状态/重建）。
- * - 资料：`/knowledge/files*`（上传、列表、详情、删除进最近删除、`{doc_id}/promote` 转长期）。
+ * - 资料：`/knowledge/files*`（上传、列表、详情、删除进最近删除；所有资料都是普通长期资料）。
  * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
  * - 统一最近删除：`/knowledge/trash`（查询/恢复/清空，覆盖资料、图库照片与自建库）。
  *

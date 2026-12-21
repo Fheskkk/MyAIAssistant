@@ -1,8 +1,10 @@
 /**
  * useVoiceSession ——实时语音会话（上行 WS + 采集帧封包 + 手动停止 / 60s 满收尾）。
  *
- * 动线：start → 无会话先建会话（opts.ensureSession，缺席则 createSession 并回填
- * sessionId）→ 开上行 WS（toWsUrl 同构 /stream/{sid}/audio）并等 open → useAudioCapture
+ * 单时间线：上行是全局唯一入口 /stream/audio，不生成、不保存、不提交会话身份；两台
+ * 设备同时说话时后到的另一条上行由服务端以 1008 拒绝。
+ *
+ * 动线：start → 开上行 WS（toWsUrl 同构 /stream/audio）并等 open → useAudioCapture
  * 启动（worklet 主路 / script 降级）→ 每帧封包 b"MAAS" + u32le 采样率 + Int16 LE 发送。
  * stop → 先停采集 → 发 {"type":"end","reason":"manual"|"auto"} → close → onFinal 恰一次；
  * 服务端随后落 final（reason=auto 且转写为空 = 丢弃本轮，不产 user message）。
@@ -12,7 +14,7 @@
  *
  * partial 回显走下行 WS（asr_partial 帧 → stores/voice.asrPartial），上行通道不承载回显；
  * onPartial 仅在上行若收到 asr_partial 文本帧时转调（前向兼容面）。
- * start 返回 false = 流式不可用（建会话失败 / 上行未 open / 采集失败 / 采样率不在白名单），
+ * start 返回 false = 流式不可用（上行未 open / 采集失败 / 采样率不在白名单），
  * 调用方回落整段 /audio 路径（useVoiceInput）。不提供「取消」：上行断连在服务端视同 end，
  * 丢弃语义不在本实现契约内。
  *
@@ -24,8 +26,8 @@
  * 上行 {"type":"interrupt","speech_id"}（不发 end，继续采集）；在播期阈值抬高 PLAYBACK_BIAS_DB
  * （回声缓解，叠加采集约束 echoCancellation）。手动停止按钮保留为兜底。
  */
-import { ref, type Ref } from 'vue'
-import { createSession, currentApiBase, toWsUrl } from '../api/client'
+import { ref } from 'vue'
+import { currentApiBase, toWsUrl } from '../api/client'
 import { readStoredApiToken } from '../api/base'
 import { useAudioCapture, type AudioCapture } from './useAudioCapture'
 import { VadGate, type VadState } from '../audio/vad'
@@ -40,11 +42,8 @@ export type VoiceSessionStopReason = 'manual' | 'vad' | 'timeout'
 export type VadMode = 'client' | 'provider' | 'off'
 
 export interface VoiceSessionOptions {
-  sessionId: Ref<string | null> | Ref<string>
   onPartial?: (text: string) => void
   onFinal?: () => void
-  /** 无会话时建会话并返回 id（ChatView 传 ensureSession：同时订阅下行 WS）；抛错 = 失败 */
-  ensureSession?: () => Promise<string>
   /**VAD 模式（缺省 'client'） */
   vad?: VadMode
   /**VAD 判定开口（'started'）回调——在播与否都触发 */
@@ -261,26 +260,13 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
     state.value = 'connecting'
     sentSamples = 0
     gate = null
-    let sid = opts.sessionId.value || ''
-    if (!sid) {
-      try {
-        if (opts.ensureSession) {
-          sid = await opts.ensureSession()
-        } else {
-          sid = await createSession()
-          ;(opts.sessionId as Ref<string | null>).value = sid
-        }
-      } catch {
-        sid = '' // 建会话失败：流式不可用，调用方回落整段路径（上传时会再提示失败原因）
-      }
-    }
-    if (!sid || disposed || run !== lifecycleEpoch) return abortStart()
+    if (disposed || run !== lifecycleEpoch) return abortStart()
     // apiToken 非空 → 上行握手 URL 追加 ?token=（与下行 stream.ts
     // 同款 URLSearchParams 编码——禁字符串拼接）；token 空 → URL 逐字节不动。
-    // 后端 _ws_auth 对 /stream/{sid}/audio deny-before-accept，缺 token 即 4401。
+    // 后端 _ws_auth 对 /stream/audio deny-before-accept，缺 token 即 4401。
     let uplinkUrl: string
     try {
-      uplinkUrl = toWsUrl(currentApiBase(), `stream/${encodeURIComponent(sid)}/audio`)
+      uplinkUrl = toWsUrl(currentApiBase(), 'stream/audio')
     } catch {
       // 未配置档案 = 声明式离线，不隐式回落同源。
       return abortStart()

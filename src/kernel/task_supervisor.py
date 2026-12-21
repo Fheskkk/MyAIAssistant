@@ -1,7 +1,7 @@
 """task_supervisor.py ——后台任务监督器。
 
 我是：有界并发的后台执行调度。接受的任务以独立 asyncio worker 运行，绝不占用
-主对话的 per-session 锁；worker 只通过 BackgroundTaskService 写任务事实，绝
+主对话的全局回合锁；worker 只通过 BackgroundTaskService 写任务事实，绝
 不直接向用户发聊天消息——终态由 run_dispatcher 交主对话层统一交付。
 
 我不是：信箱消费者、渠道路由、AgentRunner 本体。执行体经 runner_factory

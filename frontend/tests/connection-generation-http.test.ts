@@ -131,7 +131,7 @@ describe('HTTP 连接代次', () => {
   })
 
   it('修改当前档案地址等同换后端：递增代次并关闭旧 WS', async () => {
-    const stream = new StreamConnection('ses_1', { onDelta: () => undefined })
+    const stream = new StreamConnection({ onDelta: () => undefined })
     stream.connect()
     expect(activeStreamCount()).toBe(1)
     const before = connectionEpoch.value
@@ -172,7 +172,7 @@ describe('HTTP 连接代次', () => {
 
 describe('WS 连接代次', () => {
   it('其他窗口广播连接变更时取消本窗口 WS 并切到新档案', async () => {
-    const stream = new StreamConnection('ses_1', { onDelta: () => undefined })
+    const stream = new StreamConnection({ onDelta: () => undefined })
     stream.connect()
     expect(activeStreamCount()).toBe(1)
 
@@ -189,7 +189,7 @@ describe('WS 连接代次', () => {
 
   it('切换档案后旧 WS 的迟到消息被丢弃', async () => {
     const onDelta = vi.fn()
-    const stream = new StreamConnection('ses_1', { onDelta })
+    const stream = new StreamConnection({ onDelta })
     stream.connect()
     const socket = FakeWebSocket.instances[0]
     expect(socket).toBeTruthy()

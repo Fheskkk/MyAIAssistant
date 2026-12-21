@@ -2,6 +2,11 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（单一全局时间线）：桌面端不再生成、保存或提交会话编号，启动即连接全局 `WS /stream`，语音上行改走 `/stream/audio`；切换服务器就是切到该服务器的时间线。对话记录改用全局 `GET /history` 的新游标（`before`/`next_before`），不再有按会话筛选的旧游标回退；消息按 `event_id`/`client_message_id` 合并，本地乐观消息与流式回复按位置对账。发送、停止、上传、选库、语音、确认、任务面板都不再带会话编号；停止改用当前回合的 `turn_ref`。形象窗口与主窗口共用同一条广播流，桥接只发「有新消息」通知，不再传会话编号。移除了 `/chat` 旧别名路由与旧会话列表/切换逻辑，保留滚动、草稿、停止、搜索跳转与形象窗口原有体验。
+* 是否不兼容：是（需与同批服务端一起升级）。必须连接单一时间线版本的服务端；旧服务端与旧会话接口/旧 WS 路径已不兼容，旧版服务端也不能与新版桌面端搭配使用。
+* 用户操作：升级桌面端并同步升级后端；无需手动迁移，历史对话在全局时间线中继续显示。首次连接新后端会按当前服务端重新加载时间线。
+* 测试：`frontend/tests/chat-incomplete-marker.test.ts`、`chat-library-select.test.ts`、`chat-confirm-card.test.ts`、`run-stop-state.test.ts`、`ws-confirm-contract.test.ts`、`connection-generation-http.test.ts`、`connection-profiles.test.ts`、`profile-activity.test.ts`、`normalize.test.ts`、`background-task-panel.test.ts`、`voice-create-session-failure.test.ts`、`connection-view-guards.test.ts`、`avatar-action-frame.test.ts`、`model-setup-status.test.ts`、`history-merge.test.ts`；`npm run typecheck`、`npm test -- --run`、`npm run build`。
+
 * 变更内容（统一「最近删除」界面）：
   * 记忆页知识区域新增「最近删除」区域（`KnowledgeTrashCard`）：列出所有用户库的已删资料、图库照片与已删知识库，可按库筛选，显示所属库、类型、大小、删除/到期时间与剩余天数；支持恢复资料/照片、恢复整库（重名冲突给出提示）与二次确认清空（永久删除原件并释放空间，提示释放大小）；到期自动清理时给出提示。
   * 资料表删除确认按钮改为「移入最近删除」，成功后提示移入最近删除与可恢复天数（409 目录同步资料给出不可删提示）；知识库管理卡删库文案与结果从「不可恢复 / 硬删」改为「移入最近删除，N 天内可恢复」，并显示资料数与到期日期。

@@ -391,10 +391,10 @@ onUnmounted(unsubscribeRefineStatus)
               <tr><td>事件流头</td><td class="font-mono">{{ pj.data.head.date }} 第 {{ pj.data.head.line }} 行</td></tr>
               <tr><td>灵魂提炼位点（事件）</td><td>{{ fmtCursor(pj.data.soul_cursor.events) }}</td></tr>
               <tr>
-                <td>会话快照</td>
+                <td>时间线快照</td>
                 <td>
                   <template v-if="pj.data.snapshot.present">
-                    {{ fmtCursor(pj.data.snapshot.last_applied) }} · 物化 {{ fmtTs(pj.data.snapshot.mtime) }} · 折叠会话 {{ pj.data.folded_sessions_count ?? 0 }}
+                    {{ fmtCursor(pj.data.snapshot.last_applied) }} · 物化 {{ fmtTs(pj.data.snapshot.mtime) }} · 时间线折叠态 {{ pj.data.folded_sessions_count ?? 0 }}
                   </template>
                   <template v-else>无快照（启动走全量重放）</template>
                 </td>

@@ -14,17 +14,16 @@
 
 ### 对话
 
-发消息、停止、后台任务与会话分配。
+发消息、停止与后台任务。
 
 | 方法 | 路径 | 说明 | 声明状态码 |
 | --- | --- | --- | --- |
-| POST | `/chat` | POST /chat {session_id?, text} → 先落盘 → 后入队 → 202（"收到" | 200, 401, 422, 500 |
-| POST | `/chat/stop` | POST /chat/stop {session_id, turn_ref?} → 接受停止（信号已置位）。 | 200, 401, 422, 500 |
+| POST | `/chat` | POST /chat {text} → 先落盘 → 后入队 → 202（"收到"即返回，处理是 | 200, 401, 422, 500 |
+| POST | `/chat/stop` | POST /chat/stop {turn_ref} → 接受停止（信号已置位）。 | 200, 401, 422, 500 |
+| GET | `/tasks` | List Tasks | 200, 401, 500 |
 | POST | `/tasks` | POST /tasks → 接受后台任务（202，任务 id 立即可查询）。 | 200, 401, 422, 500 |
-| GET | `/tasks` | List Tasks | 200, 401, 422, 500 |
 | GET | `/tasks/{task_id}` | Get Task | 200, 401, 404, 422, 500 |
 | POST | `/tasks/{task_id}/cancel` | 取消被接受才返回 202；终态任务 409，未知任务 404。 | 200, 401, 404, 422, 500 |
-| POST | `/session` | POST /session：只分配 session_id——零事件零入队；重复调用各自新 id。前端无会话首发：先拿 id → 建 WS → 再 POST | 200, 401, 500 |
 
 ### 历史
 
@@ -35,9 +34,6 @@
 | GET | `/history` | GET /history：唯一历史主路径（只读分页）。 | 200, 401, 422, 500 |
 | GET | `/history/voice` | GET /history/voice：交付事实附带的资产引用映射（只读）。 | 200, 401, 500 |
 | GET | `/history/search` | GET /history/search：全局历史关键词查找（只读，覆盖全部历史）。 | 200, 401, 422, 500 |
-| GET | `/history/{session_id}` | GET /history/{sid}：**deprecated 兼容面**（旧客户端）。（已废弃） | 200, 401, 404, 422, 500 |
-| GET | `/sessions` | GET /sessions：会话列表（PG 直查投影，按最近一条消息的时间升序）。（已废弃） | 200, 401, 500 |
-| DELETE | `/sessions/{session_id}` | DELETE /sessions/{sid}（结束动作面，内部接口；OpenAPI deprecated）：（已废弃） | 200, 401, 404, 422, 500 |
 
 ### 知识库
 
@@ -47,7 +43,6 @@
 | --- | --- | --- | --- |
 | GET | `/knowledge/libraries` | 逻辑知识库清单与逐库生效方案。 | 200, 401, 422, 500 |
 | POST | `/knowledge/libraries` | POST /knowledge/libraries：建自建库（文本/图片/混合；可选 embedding_space_id 绑定向量空间）。 | 200, 401, 422, 500 |
-| POST | `/knowledge/files/{doc_id}/promote` | POST /knowledge/files/{doc_id}/promote：会话临时件转长期（只登记提案）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/files` | GET /knowledge/files：资料列表（唯一主路径，游标分页）。 | 200, 401, 422, 500 |
 | POST | `/knowledge/files` | Knowledge Files Upload | 200, 401, 422, 500 |
 | GET | `/knowledge/files/{doc_id}` | Knowledge File Detail | 200, 401, 404, 422, 500 |
@@ -300,6 +295,7 @@ AI 自有文档区（只读）。
 | `conflict` | 409 | 当前状态不允许该操作 |
 | `default_avatar_unavailable` | 503 | 初始形象服务暂不可用 |
 | `default_avatar_unconfigured` | 409 | 初始形象下载源未配置 |
+| `deprecated_parameter` | 400 | 请求参数已废弃，请升级客户端 |
 | `document_indexing` | 409 | 资料正在建立索引 |
 | `document_not_found` | 404 | 资料不存在 |
 | `embedding_paused` | 400 | 向量空间已暂停，请先检测可用性 |

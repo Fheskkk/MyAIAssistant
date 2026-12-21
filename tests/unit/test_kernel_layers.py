@@ -206,10 +206,14 @@ class FakeTaskService:
 
 
 def _delivery_ring(service):
+    import asyncio as _asyncio
+    from src.projections.folded import FoldedSession
+
     return DeliveryRing(
         storage=None, builder=None, dialogue_tools=None,
         sink=ChannelSink(MemoryStorage(), RecordingRenderer()),
-        folded_map={}, locks={}, history_view=lambda session: session,
+        folded_session=FoldedSession("timeline"), lock=_asyncio.Lock(),
+        history_view=lambda session: session,
         guard_scan_chunks=None, guard_scan_tool_result=None,
         llm_getter=lambda: None, service_getter=lambda: service,
     )

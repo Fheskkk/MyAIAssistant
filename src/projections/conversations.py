@@ -6,12 +6,15 @@ from src.events import Event
 
 
 def message_view(event: Event) -> dict:
-    """GET /history* 的 MessageView：message 事件逐字段映射；assets 仅非空时透传。"""
+    """GET /history* 的 MessageView：message 事件逐字段映射；assets 仅非空时透传。
+
+    单时间线：事件表 session_id 是服务端来源标记，不属于客户端消息契约——
+    消息视图不再包含 session_id 键（客户端不生成、不保存、不提交会话身份）。
+    """
     payload = event.payload
     view = {
         "event_id": event.event_id,
         "ts": event.ts,
-        "session_id": event.session_id,
         "role": payload.get("role"),
         "content": payload.get("content"),
         "channel": payload.get("channel"),

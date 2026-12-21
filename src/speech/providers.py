@@ -485,7 +485,7 @@ def _parse_web_params(row: object) -> WebParams:
 @dataclass(frozen=True)
 class AsrParams:
     """实时 ASR 上行参数（params.asr 段，全键带出厂默认）：web 上行 WS
-    /stream/{sid}/audio 消费。"""
+    /stream/audio 消费。"""
 
     stream: bool = True             # 流式识别开关（false = 上行累积后整段 transcribe）
     max_frame_ms: int = 120         # 单帧时长上限毫秒（超限关闭 1009；int ≥ 1）

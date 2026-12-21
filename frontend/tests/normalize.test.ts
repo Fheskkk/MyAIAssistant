@@ -31,8 +31,8 @@ describe('normalizeMessageList', () => {
       content: '你好',
       assets: ['ast_a'],
       asset_kind: 'image',
-      session_id: 'ses_1',
     })
+    expect('session_id' in list[0]).toBe(false)
     expect(list[1]).toMatchObject({ content: '你好呀', proactive: true })
     expect(list[1].assets).toBeUndefined()
     expect(list[1].asset_kind).toBeUndefined()

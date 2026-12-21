@@ -1,13 +1,13 @@
-"""POST /chat 幂等键（client_message_id）：移动端断线重试不产生重复消息。
+"""POST /chat 幂等键（client_message_id）：断线重试/跨设备重复发送不产生重复消息。
 
 只使用 tmp_path 合成数据根；不读真实 data/、不访问网络或外部模型服务。
-幂等键查重（按 client_message_id 查同会话已落账的用户消息）与事件存储自身的
-event_id 去重是两层，本组用例只验证前者。
+单时间线：幂等键作用域是全局（同一服务端同键只落一条用户消息）。
 """
 
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -23,10 +23,10 @@ def _build(tmp_path):
     return adapter, adapter._queue
 
 
-def _history(client: TestClient, session_id: str) -> list[dict]:
-    response = client.get(f"/history/{session_id}")
+def _history(client: TestClient) -> list[dict]:
+    response = client.get("/history?limit=200")
     assert response.status_code == 200
-    return response.json()
+    return response.json()["messages"]
 
 
 def test_retry_with_same_client_message_id_writes_single_fact(tmp_path):
@@ -38,18 +38,18 @@ def test_retry_with_same_client_message_id_writes_single_fact(tmp_path):
     first_body = first.json()
     assert first_body["status"] == "accepted"
     assert "duplicate" not in first_body
-    session_id = first_body["session_id"]
+    assert "session_id" not in first_body
 
     retry = client.post(
         "/chat",
-        json={"session_id": session_id, "text": "你好", "client_message_id": "cmid-001"},
+        json={"text": "你好", "client_message_id": "cmid-001"},
     )
     assert retry.status_code == 202
     retry_body = retry.json()
     assert retry_body["duplicate"] is True
     assert retry_body["turn_ref"] == first_body["turn_ref"]
 
-    messages = _history(client, session_id)
+    messages = _history(client)
     user_messages = [m for m in messages if m["role"] == "user"]
     assert len(user_messages) == 1
     assert user_messages[0]["content"] == "你好"
@@ -58,49 +58,99 @@ def test_retry_with_same_client_message_id_writes_single_fact(tmp_path):
     assert queue.qsize() == 1
 
 
+def test_client_message_id_locks_are_cleaned_up_after_release(tmp_path):
+    """幂等锁表不能随 client_message_id 无限增长：用完即删，并发同键仍串行去重。"""
+    adapter, queue = _build(tmp_path)
+    client = TestClient(adapter.app)
+
+    client.post("/chat", json={"text": "你好", "client_message_id": "cmid-lock-1"})
+    assert adapter._client_id_locks == {}
+
+    async def concurrent():
+        return await asyncio.gather(
+            adapter._ingest_chat("并发同键", client_message_id="cmid-lock-2"),
+            adapter._ingest_chat("并发同键", client_message_id="cmid-lock-2"),
+        )
+
+    results = asyncio.run(concurrent())
+    assert sum(1 for _event, duplicate in results if duplicate) == 1
+    assert queue.qsize() == 2  # 第一条 + 并发去重后的一条
+    assert adapter._client_id_locks == {}
+
+
 def test_different_client_message_id_are_distinct_facts(tmp_path):
     adapter, _queue = _build(tmp_path)
     client = TestClient(adapter.app)
 
-    first = client.post("/chat", json={"text": "同文", "client_message_id": "cmid-001"})
-    session_id = first.json()["session_id"]
+    client.post("/chat", json={"text": "同文", "client_message_id": "cmid-001"})
     second = client.post(
         "/chat",
-        json={"session_id": session_id, "text": "同文", "client_message_id": "cmid-002"},
+        json={"text": "同文", "client_message_id": "cmid-002"},
     )
     assert second.status_code == 202
     assert "duplicate" not in second.json()
 
     user_messages = [
-        m for m in _history(client, session_id) if m["role"] == "user"
+        m for m in _history(client) if m["role"] == "user"
     ]
-    assert [m["client_message_id"] for m in user_messages] == ["cmid-001", "cmid-002"]
+    assert len(user_messages) == 2
+    assert {m["client_message_id"] for m in user_messages} == {"cmid-001", "cmid-002"}
 
 
-def test_same_client_message_id_across_sessions_do_not_collide(tmp_path):
+def test_same_client_message_id_is_globally_idempotent_across_devices(tmp_path):
+    """单时间线：同一个 client_message_id 在整条服务端时间线上只对应一条用户消息
+    （跨设备/重复提交同一事实 → duplicate=True，不落第二条）。"""
     adapter, _queue = _build(tmp_path)
     client = TestClient(adapter.app)
 
-    first = client.post("/chat", json={"text": "会话一", "client_message_id": "cmid-x"})
-    second = client.post("/chat", json={"text": "会话二", "client_message_id": "cmid-x"})
-    assert "duplicate" not in second.json()
-    assert second.json()["session_id"] != first.json()["session_id"]
+    first = client.post("/chat", json={"text": "同一件事", "client_message_id": "cmid-x"})
+    second = client.post("/chat", json={"text": "同一件事", "client_message_id": "cmid-x"})
+    assert second.status_code == 202
+    assert second.json()["duplicate"] is True
+    assert second.json()["turn_ref"] == first.json()["turn_ref"]
+    user_messages = [m for m in _history(client) if m["role"] == "user"]
+    assert len(user_messages) == 1
 
 
 def test_without_client_message_id_each_post_is_its_own_message(tmp_path):
     adapter, _queue = _build(tmp_path)
     client = TestClient(adapter.app)
 
-    first = client.post("/chat", json={"text": "重复文本"})
-    session_id = first.json()["session_id"]
-    second = client.post("/chat", json={"session_id": session_id, "text": "重复文本"})
+    client.post("/chat", json={"text": "重复文本"})
+    second = client.post("/chat", json={"text": "重复文本"})
     assert "duplicate" not in second.json()
 
     user_messages = [
-        m for m in _history(client, session_id) if m["role"] == "user"
+        m for m in _history(client) if m["role"] == "user"
     ]
     assert len(user_messages) == 2
     assert all("client_message_id" not in m for m in user_messages)
+
+
+def test_chat_rejects_deprecated_session_id_field(tmp_path):
+    adapter, queue = _build(tmp_path)
+    client = TestClient(adapter.app)
+
+    response = client.post("/chat", json={"session_id": "ses_old", "text": "你好"})
+    assert response.status_code == 400
+    assert response.json()["error"] == "deprecated_parameter"
+    assert queue.qsize() == 0
+
+
+def test_chat_stop_requires_turn_ref_and_reports_no_active_run(tmp_path):
+    adapter, _queue = _build(tmp_path)
+    client = TestClient(adapter.app)
+
+    missing = client.post("/chat/stop", json={})
+    assert missing.status_code == 400
+    assert missing.json()["error"] == "invalid_parameter"
+    legacy = client.post("/chat/stop", json={"session_id": "ses_old"})
+    assert legacy.status_code == 400
+
+    adapter._kernel_ref = SimpleNamespace(cancel=lambda turn_ref=None: None)
+    no_run = client.post("/chat/stop", json={"turn_ref": "evt_turn_1"})
+    assert no_run.status_code == 409
+    assert no_run.json()["error"] == "no_active_run"
 
 
 def test_invalid_client_message_id_rejected(tmp_path):

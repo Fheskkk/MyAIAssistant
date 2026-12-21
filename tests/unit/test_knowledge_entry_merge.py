@@ -247,23 +247,6 @@ class _FakeKnowledgeStore:
         return dict(self.ingest_result)
 
 
-class _FakeKb:
-    def __init__(self, kb_id="kb_1", mode="indexed"):
-        self.kb_id = kb_id
-        self.mode = mode
-        self.calls: list = []
-        self.info: dict | None = None
-
-    def ingest(self, doc, scope="", session_id=None, filename="", **_kwargs):
-        self.calls.append((scope, session_id, filename))
-        return self.kb_id, self.mode
-
-    def meta(self, kb_id):
-        if self.info is None:
-            return None
-        return {"kb_id": kb_id, **self.info}
-
-
 class _TrashRoute:
     """资料删除走统一回收站的替身（DELETE /knowledge/files/{doc_id}）。"""
 
@@ -284,15 +267,13 @@ class _TrashRoute:
         }
 
 
-def _client(tmp_path, *, knowledge_store, kb=None, kernel_ref=None,
+def _client(tmp_path, *, knowledge_store, kernel_ref=None,
             trash_service=None) -> TestClient:
     adapter = WebAdapter(
         SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
-        kb=kb, knowledge_store=knowledge_store, trash_service=trash_service,
+        knowledge_store=knowledge_store, trash_service=trash_service,
     )
     adapter.api_token = "secret"
-    if kernel_ref is not None:
-        adapter._kernel_ref = kernel_ref
     return TestClient(adapter.app)
 
 
@@ -395,8 +376,7 @@ def test_upload_route_maps_diary_to_403(tmp_path):
 
 
 def test_legacy_files_routes_are_removed_not_a_second_implementation(tmp_path):
-    kb = _FakeKb()
-    client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore(), kb=kb)
+    client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore())
 
     for method, path, kwargs in (
         ("post", "/files", {"files": {"file": ("note.txt", b"hello", "text/plain")}}),
@@ -407,33 +387,17 @@ def test_legacy_files_routes_are_removed_not_a_second_implementation(tmp_path):
         response = getattr(client, method)(path, headers=AUTH, **kwargs)
         assert response.status_code == 404, (method, path)
         assert response.json()["error"] == "not_found"
-    assert kb.calls == []  # 旧入口不读知识面、不写任何数据
+
     assert "/files" not in client.app.openapi()["paths"]
 
 
-def test_promote_moved_to_knowledge_files_and_still_uses_confirm_flow(tmp_path):
-    kb = _FakeKb()
-    kb.info = {"scope": "session:ses_1", "title": "报告", "filename": "a.md"}
-    proposals: list = []
+def test_session_promote_route_is_removed(tmp_path):
+    """单时间线下临时资料作用域与 promote 入口一并下线：路由不存在、不进 OpenAPI。"""
+    client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore())
 
-    class _Flow:
-        async def propose(self, scene, proposal):
-            proposals.append((scene, proposal))
-            return "prop_1"
-
-    client = _client(
-        tmp_path, knowledge_store=_FakeKnowledgeStore(), kb=kb,
-        kernel_ref=SimpleNamespace(confirm_flow=_Flow()),
-    )
-
-    body = client.post("/knowledge/files/kb_1/promote", headers=AUTH).json()
-
-    assert body["proposal_id"] == "prop_1"
-    assert body["doc_id"] == "kb_1" and body["session_id"] == "ses_1"
-    assert body["scene"] == "promote_to_permanent"
-    assert proposals[0][0] == "promote_to_permanent"
-    assert proposals[0][1]["doc_id"] == "kb_1"
-    assert proposals[0][1]["session_id"] == "ses_1"
+    assert "/knowledge/files/{doc_id}/promote" not in client.app.openapi()["paths"]
+    response = client.post("/knowledge/files/kb_1/promote", headers=AUTH)
+    assert response.status_code == 404
 
 
 def test_automatic_collection_write_skips_tombstoned_doc():
@@ -529,6 +493,33 @@ def test_backup_check_fails_when_tombstones_were_resurrected(monkeypatch):
 
     assert report["status"] == "failed"
     assert report["tombstones"]["resurrected"] == 1
+
+
+def test_backup_check_fails_when_legacy_non_permanent_scope_residue_remains(monkeypatch):
+    from src.knowledge import backup_check
+
+    class _ResidueStore:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def list_documents(self, include_diary=False):
+            return []
+
+        def iter_chunks(self):
+            return []
+
+        def tombstone_stats(self):
+            return {"documents": 0, "libraries": 0, "resurrected": 0}
+
+        def legacy_scope_residue(self):
+            return {"documents": 1, "chunks": 2, "vectors": 3}
+
+    monkeypatch.setattr(backup_check, "PGKnowledgeStore", _ResidueStore)
+
+    report = backup_check.verify_knowledge("dsn", "public", {})
+
+    assert report["status"] == "failed"
+    assert report["legacy_scope_residue"] == {"documents": 1, "chunks": 2, "vectors": 3}
 
 
 # ---------------------------------------------------------------- 检索工具作用域

@@ -2,6 +2,17 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（单一全局时间线 + 去掉会话临时资料）：
+  * 一个服务端只有一条全局时间线、一份折叠上下文和一个广播桶；客户端不再生成、保存或提交会话编号，换服务器就是换时间线。事件表仍保留 `session_id` 列作为来源标记（新写入统一为 `timeline`），历史消息（含空值与旧 `ses_*`）在回放、折叠、主动消息与接力任务中全部并入同一条时间线。
+  * 内核与回放改为单一 `FoldedSession` 和单一回合锁；压缩事件写统一时间线标记；恢复/回放接受空 `session_id`、旧 `ses_*` 与 `timeline`；快照格式升到 v4（单个折叠状态 + 开放回合列表），旧快照回退为完整重放重建；主动消息与定时/接力任务的回复并入主折叠且不关闭用户回合。
+  * Web 接口一次性不兼容：删除 `POST /session`、`GET /history/{session_id}`、`GET /sessions`、`DELETE /sessions/{session_id}`、旧 WS `/stream/{session_id}` 与 `/stream/{session_id}/audio`；下行 WS 统一为 `/stream`，全局语音上行为 `/stream/audio`（同一时刻只允许一路，第二路以 1008 关闭）。`GET /history` 只使用 `(ts,event_id)` 游标 `before`/`next_before` 并改为 SQL keyset 分页，支持 `anchor`，不再返回 `oldest_ts`/`oldest_id`，消息条目不含会话编号；`POST /chat`、`/tasks`、语音/图片上传不再接收或返回 `session_id`；`POST /chat`、`GET /history`、`GET /history/search`、`/tasks`（query 与 body）传入旧 `session_id` 或旧游标参数 `before_ts`/`before_id` 返回 400 `deprecated_parameter`（旧参数不再出现在 OpenAPI 中），`POST /audio`、`POST /images` 的旧 `session_id` 表单字段按设计忽略；`POST /chat/stop` 必须带 `turn_ref`，任意连接可停止当前回合；`client_message_id` 幂等改为全局；确认帧、运行状态帧与指令回帧广播给所有连接；`/tasks` 去掉会话过滤。
+  * 知识库去掉会话临时作用域与「转长期」：删除 `session:` 作用域创建、`POST /knowledge/files/{doc_id}/promote`、确认流的 `promote_to_permanent` 场景与执行器、`drop_session`/`session_ended` 清理链和临时资料清理入口；新写入只接受普通长期资料；历史 `scope='session'` 行由迁移并入普通长期资料，保留文档、已转长期内容与 chunk 不被删除。待注入资料统一受默认库 AI 授权控制。
+  * 新增幂等迁移 `migrations/019_event_timeline_index.sql`（为 `events(type, ts_text, event_id)` 建时间线分页索引，不改数据）与 `migrations/021_knowledge_session_scope_merge.sql`（把历史 `scope='session'` 文档及 chunk 元数据并入普通长期资料）；事件注册表与事件校验删除 `session_ended`；`session_started` 不再有第一方新生产者，仅保留类型用于历史事件读取容忍。
+  * `docs/api/openapi.json` 与 `docs/api/server-api.md` 已重新生成。
+* 是否不兼容：是（一次性破坏性变更，需桌面端与安卓端同批升级）。旧会话接口与旧 WS 路径已删除；旧客户端在 `/chat`、`/history*`、`/tasks` 上传的 `session_id` 会得到 400（`/audio`、`/images` 的旧表单字段按设计忽略）；`GET /history` 结构、`POST /chat` 与 `POST /chat/stop` 的请求/响应、任务与上传去掉了会话编号；快照 v3 不再直接加载（自动完整重放重建，不改写历史事件）；`session_ended` 事件不再被接受；知识库会话临时资料并入普通长期资料。
+* 用户操作：升级后重启后端，启动时会自动执行 019/021 迁移（需先备份数据库）。桌面端与安卓端必须同步升级到支持单一时间线的版本，旧版客户端无法继续对话；历史对话全部保留在同一条时间线中，不需要手工迁移。
+* 测试：`tests/unit/test_history_timeline_contract.py`（新游标/旧参数 400/anchor/跨旧会话分页）、`tests/integration/test_single_timeline_contract.py`（媒体上传去会话与时间线标记、旧会话路由 404、全局语音上行 1008 互斥）、`tests/integration/test_ws_frame_protocol.py`（单广播桶与跨连接广播）、`tests/integration/test_chat_idempotency.py`（全局幂等与 stop 必填 `turn_ref`）、`tests/agent/test_agent_runner.py`（单锁单上下文、空/旧会话恢复、主动消息与压缩标记）、`tests/characterization/test_event_replay.py`（单折叠回放、主动消息不关回合、v3 快照重建）、`tests/integration/test_pg_event_store.py`（时间线 SQL keyset 分页与索引）、`tests/unit/test_context_injection.py`、`tests/unit/test_autonomy_a8.py`、`tests/unit/test_confirm_flow.py`、`tests/unit/test_web_error_contract.py`、`tests/unit/test_web_route_snapshot.py`、`tests/unit/test_pg_knowledge_collections.py`、`tests/integration/test_pg_knowledge_collections_flow.py`（历史会话资料迁移与默认库授权）、`tests/unit/test_knowledge_entry_merge.py`。PostgreSQL 集成文件需 `ASSISTANT_RUN_DOCKER_TESTS=1` 才运行。
+
 * 变更内容（统一「最近删除」回收站）：
   * 知识资料、图库照片与自建知识库删除统一进入「最近删除」（默认保留 30 天，由 `configs/knowledge.yaml` 的 `knowledge.trash.retention_days` 配置，正整数）；原件挪进 `data/knowledge_trash/<library_id>/` 并保留原文件名（同库重名自动加序号；仍被其他文档或对话引用的共享原件只复制一份），恢复时挪回资产目录并触发按库补索引。
   * `DELETE /knowledge/files/{doc_id}` 改为移入最近删除，返回 `{deleted:true, trash:true, doc_id, library_id, item_type, retention_days, expires_at, status:"ok"}`；日记仍 403 `library_readonly`，目录同步资料 409 `library_directory_managed`（不误删源目录文件）；传入图库条目的 `doc_id` 同样进回收站，不再硬删绕过。

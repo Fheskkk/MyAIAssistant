@@ -17,7 +17,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   apiRequest: vi.fn(),
-  createSession: vi.fn(async () => 'sess_1'),
   push: vi.fn(),
 }))
 
@@ -26,7 +25,6 @@ vi.mock('../src/api/client', async (importOriginal) => {
   return {
     ...actual,
     apiRequest: mocks.apiRequest,
-    createSession: mocks.createSession,
     currentApiBase: () => 'http://assistant.test/',
   }
 })
@@ -43,10 +41,7 @@ vi.mock('../src/ws/stream', async (importOriginal) => {
   return {
     ...actual,
     StreamConnection: class {
-      session: string
-      constructor(session: string) {
-        this.session = session
-      }
+      constructor() {}
       connect(): void {}
       dispose(): void {}
       sendText(): void {}
@@ -246,7 +241,6 @@ function chatPostCount(): number {
 
 beforeEach(() => {
   mocks.apiRequest.mockReset()
-  mocks.createSession.mockClear()
   mocks.push.mockClear()
   document.body.innerHTML = ''
   localStorage.clear()

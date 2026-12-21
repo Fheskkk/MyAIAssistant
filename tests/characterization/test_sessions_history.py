@@ -1,7 +1,8 @@
 """会话折叠与历史窗口基线。
 
-冻结的行为：
-- message 按会话折叠，其他会话消息不混入；
+冻结的行为（单时间线）：
+- 一个服务端只有一段折叠上下文：所有 message（不同来源标记/历史 ses_*/session_id NULL）
+  都折入同一个折叠态，session_id 不参与聚合；
 - tool_call/tool_result 以 call_id 配对成一条 tool 历史条目；
 - context_compressed 用摘要替换旧史，摘要恒居历史头部；
 - history_budget 从最新往回装，首个装不下即停（不留空洞）；
@@ -19,16 +20,21 @@ TS4 = "2026-01-02T09:03:00+08:00"
 TS5 = "2026-01-02T09:04:00+08:00"
 
 
-def test_messages_only_fold_into_own_session(make_event):
-    session = FoldedSession("ses_a")
+def test_messages_from_every_source_fold_into_single_timeline(make_event):
+    session = FoldedSession("timeline")
 
-    own = make_event("evt_own", "message", "ses_a", TS1, role="user", content="我的消息", channel="web")
-    other = make_event("evt_other", "message", "ses_b", TS1, role="user", content="别人的消息", channel="web")
+    own = make_event("evt_own", "message", "ses_a", TS1, role="user", content="旧会话消息", channel="web")
+    other = make_event("evt_other", "message", "ses_b", TS2, role="user", content="另一来源消息", channel="web")
+    proactive = make_event(
+        "evt_proactive", "message", None, TS3,
+        role="assistant", content="主动消息", model="m", channel="terminal", proactive=True,
+    )
     session.apply(own)
     session.apply(other)
+    session.apply(proactive)
 
-    assert [m.content for m in session.messages] == ["我的消息"]
-    assert [m.role for m in session.messages] == ["user"]
+    assert [m.content for m in session.messages] == ["旧会话消息", "另一来源消息", "主动消息"]
+    assert [m.role for m in session.messages] == ["user", "user", "assistant"]
 
 
 def test_tool_pair_is_one_history_entry(make_event):

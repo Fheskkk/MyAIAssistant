@@ -181,7 +181,7 @@ def projections(root: Path | None) -> dict:
             "tail_ts": snapshot.get("tail_ts") if snapshot else None,
             "mtime": _mtime(snap_path) if snapshot is not None else None,
         },
-        "folded_sessions_count": len(snapshot["folded_states"]) if snapshot else None,
+        "folded_sessions_count": (1 if snapshot and snapshot.get("folded") else None),
         "intention": {
             **intention_counts,
             "watermark_event_id": watermark[0] if watermark else None,

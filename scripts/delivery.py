@@ -439,7 +439,7 @@ def cmd_plan(args, *, environ=None, out=print, repo: Path = paths.REPO_ROOT) -> 
             "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/healthz   # 期望 200（经反代到后端；无需令牌）",
         ]
     lines += [
-        "# 冒烟：界面中打开对话（历史仍在 = 数据保留），再发一条消息并收到回复。",
+        "# 冒烟：桌面端打开对话页查看全局时间线（历史仍在 = 数据保留），再发一条消息并收到回复。",
         "",
         "## 回滚（需要时；破坏性步骤须运维者明确批准）",
         f"#  代码：git -C {q} -c advice.detachedHead=false checkout --detach {head}；"

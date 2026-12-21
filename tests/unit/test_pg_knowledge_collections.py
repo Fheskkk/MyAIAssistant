@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.knowledge.names import PERMANENT_COLLECTION, file_collection, session_collection
+from src.knowledge.names import PERMANENT_COLLECTION, file_collection
 from src.knowledge.pg_collections import (
     PgKnowledgeCollections,
     _doc_id_of,
@@ -95,17 +95,40 @@ def test_knowledge_base_meta_and_delete_use_persistent_describe():
 
 def test_collection_kinds_and_predicates():
     assert PgKnowledgeCollections._kind(PERMANENT_COLLECTION) == ("permanent", None)
-    assert PgKnowledgeCollections._kind(session_collection("s1")) == ("session", "s1")
     assert PgKnowledgeCollections._kind(file_collection("kb_1")) == ("file", "kb_1")
 
     predicate, params = PgKnowledgeCollections._predicate("permanent", None)
     assert "scope = 'permanent'" in predicate and params == []
-
-    predicate, params = PgKnowledgeCollections._predicate("session", "s1")
-    assert "session_id = %s" in predicate and params == ["s1"]
 
     predicate, params = PgKnowledgeCollections._predicate("file", "kb_1")
     assert "doc_id = %s" in predicate and params == ["kb_1"]
 
     with pytest.raises(ValueError, match="未知知识 collection"):
         PgKnowledgeCollections._kind("knowledge_unknown")
+    # 会话临时 collection 已随单时间线下线：不再被识别
+    with pytest.raises(ValueError, match="未知知识 collection"):
+        PgKnowledgeCollections._kind("knowledge_session_s1")
+
+
+def test_knowledge_base_rejects_session_scope_creation(monkeypatch):
+    """单时间线不再创建会话临时资料作用域：add/ingest 明确拒绝 session: scope。"""
+    from src.knowledge.base import KnowledgeBase
+    from src.knowledge.config import KnowledgeConfig
+    from src.storage import extension as extension_unit
+    from src.storage.file_parser import parse
+
+    class _Null:
+        def add_documents(self, *args, **kwargs):
+            pass
+
+        def collection_names(self):
+            return []
+
+    # KnowledgeBase 构造会登记进程级 file_search 槽位：用例结束后复原
+    monkeypatch.setattr(extension_unit, "_fs_backend", extension_unit._fs_backend)
+    kb = KnowledgeBase(_Null(), config=KnowledgeConfig())
+    doc = parse("临时资料".encode("utf-8"), "a.txt")
+    with pytest.raises(ValueError, match="会话临时作用域已下线"):
+        kb.add(doc, "session:s1")
+    with pytest.raises(ValueError, match="会话临时作用域已下线"):
+        kb.ingest(doc, scope="session:s1")

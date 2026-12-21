@@ -1,16 +1,17 @@
 /**
- * stores/chat ——移动端对话状态机（全局时间线单窗/快照/流式/离线 outbox）。
+ * stores/chat ——移动端对话状态机（单时间线单窗/快照/流式/离线 outbox）。
  *
- * 产品口径：与用户只有一个连续对话窗，不提供多会话列表/新建对话。
- * 展示面 = GET /history 跨会话全局时间线（服务端为唯一真值）；
- * 发送仍落在"当前会话"（lastSessionId 恢复，没有则首条消息时自动建）。
+ * 产品口径：一个服务端只有一条全局时间线、一段上下文；不提供会话列表/新建对话，
+ * 客户端不生成、不保存、不提交 session_id。展示面 = GET /history 全局时间线
+ * （服务端为唯一真值）；启动/切换连接即连接唯一的 `/stream` 下行，重启后继续
+ * 同一段上下文，与其它设备共享同一条时间线。
  *
  * 数据一致性模型：
  * - 回前台 / WS 重连成功 / 发送落定 / 本轮收尾 → 全局时间线增量刷新，
- *   同时拉 GET /history/{sid} 作为当前会话快照（outbox 对账与运行态收口）；
+ *   同时拉 GET /history 最新页快照（outbox 对账与运行态收口）；
  * - 发送先入本地 outbox（幂等键）再 POST /chat；网络类失败退避重试，
- *   重试前先对账（历史里已有该幂等键 = 已落账，不重发）——配合后端
- *   client_message_id 去重，断线/杀进程都不会产生重复或丢失的消息；
+ *   重试前先对账（全局历史里已有该幂等键 = 已落账，不重发）——配合后端
+ *   全局 client_message_id 去重，断线/杀进程都不会产生重复或丢失的消息；
  * - WS 断线不重放（后端语义）：重连恢复用快照补齐断线窗口；
  *   收尾帧（done/run_state）丢失时，快照出现"晚于本轮开始"的 assistant
  *   消息即视为该轮已收尾，清掉流式草稿并复位运行态；
@@ -23,7 +24,6 @@ import { Preferences } from '@capacitor/preferences'
 
 import {
   ApiError,
-  createSession,
   getGlobalHistory,
   getHistoryAtAnchor,
   getHistoryRaw,
@@ -44,7 +44,7 @@ import type { DisplayEntry } from '../core/merge'
 import { deliveredClientIds, parseOutbox, retryDelayMs, serverPartitionId } from '../core/outbox'
 import type { OutboxEntry } from '../core/outbox'
 import { newClientMessageId } from '../core/ids'
-import { settings, updateSettings } from './settings'
+import { settings } from './settings'
 import { chatSendBlocked, noteChatModelMissing, refreshSetupStatus, resetSetup } from './setup'
 import { loadBrand } from './brand'
 import { StreamConnection, isConfirmStatus } from '../ws/stream'
@@ -66,16 +66,12 @@ export interface ConfirmCardState {
 
 export interface ChatState {
   booted: boolean
-  currentSid: string
   /** 全局时间线（展示面，升序：旧→新）。 */
   timeline: WireMessage[]
   timelineHasMore: boolean
-  /** GET /history 的 next_before（不透明游标；新服务端）。 */
+  /** GET /history 的 next_before（不透明游标）。 */
   timelineCursor: string
-  /** 兼容窗口：旧服务端没有 next_before 时用 oldest_ts/oldest_id 翻页。 */
-  timelineCursorTs: string
-  timelineCursorId: string
-  /** 当前会话快照（仅对账/收口，不直接展示）。 */
+  /** 最新页快照（仅对账/收口，不直接展示）。 */
   serverMessages: WireMessage[]
   streaming: boolean
   streamingText: string
@@ -111,12 +107,9 @@ export interface CommandNotice {
 
 export const chat = reactive<ChatState>({
   booted: false,
-  currentSid: '',
   timeline: [],
   timelineHasMore: false,
   timelineCursor: '',
-  timelineCursorTs: '',
-  timelineCursorId: '',
   serverMessages: [],
   streaming: false,
   streamingText: '',
@@ -141,7 +134,7 @@ export const chat = reactive<ChatState>({
 export const transcript = computed<DisplayEntry[]>(() =>
   mergeTranscript(
     chat.timeline,
-    chat.outbox.filter((entry) => entry.sessionId === chat.currentSid),
+    chat.outbox,
     chat.streamingText,
     chat.pendingIncomplete,
   ),
@@ -149,7 +142,7 @@ export const transcript = computed<DisplayEntry[]>(() =>
 
 export const hasPendingOutbox = computed(() =>
   chat.outbox.some(
-    (entry) => entry.sessionId === chat.currentSid && (entry.state === 'pending' || entry.state === 'sending'),
+    (entry) => entry.state === 'pending' || entry.state === 'sending',
   ),
 )
 
@@ -169,9 +162,10 @@ let connection: StreamConnection | null = null
 let lastStreamStatus: StreamStatus = 'closed'
 /** 最近一条关闭码提示；连上后只清自己写的那条，不误清其他横幅。 */
 let closeNotice = ''
-const refreshInFlightBySession = new Map<string, Promise<void>>()
+let refreshInFlight: Promise<void> | null = null
 let lastRefreshAt = 0
 let flushInFlight = false
+let flushToken = 0
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 let finalizeTimer: ReturnType<typeof setTimeout> | null = null
 let streamStartedAt = 0
@@ -229,12 +223,16 @@ export async function reloadAll(): Promise<void> {
   timelineGeneration += 1
   timelineInFlight = null
   timelineInitialized = false
+  loadingOlderTimeline = false
+  // 旧连接在途的 outbox 投递作废并释放单飞位：新分区可以立刻并发自己的 flush
+  flushToken += 1
+  flushInFlight = false
+  clearRetryTimer()
   chat.timeline = []
   chat.timelineHasMore = false
   chat.timelineCursor = ''
-  chat.timelineCursorTs = ''
-  chat.timelineCursorId = ''
   chat.serverMessages = []
+  refreshInFlight = null
   chat.streaming = false
   chat.streamingText = ''
   chat.pendingIncomplete = false
@@ -256,7 +254,6 @@ export async function reloadAll(): Promise<void> {
   runStartedAt = 0
   stopConfirmedSeq = 0
   clearSettleRetry()
-  chat.currentSid = ''
   // 待发队列属于某个服务器分区：只恢复当前分区的，旧分区的原样留在旧分区
   chat.outbox = await readOutbox()
   resetSetup()
@@ -265,14 +262,9 @@ export async function reloadAll(): Promise<void> {
   void checkServerCompatibility()
   // 启动/切换连接后拉一次模型配置状态（缺失只在对话页做只读提示）
   void refreshSetupStatus()
-  // 单窗口径：不枚举会话，恢复最后一次会话；没有则首条消息时自动建会话
-  const restored = settings.lastSessionId || newestPendingSessionId()
-  if (restored) {
-    chat.currentSid = restored
-    if (settings.lastSessionId !== restored) void updateSettings({ lastSessionId: restored })
-    connectStream()
-  }
-  await Promise.all([refreshTimeline(), restored ? refreshHistory() : Promise.resolve()])
+  // 单时间线：没有会话可恢复——直接连接唯一全局下行并拉全局时间线与快照。
+  connectStream()
+  await Promise.all([refreshTimeline(), refreshHistory()])
   void flushOutbox()
 }
 
@@ -298,7 +290,7 @@ export function refreshTimeline(): Promise<void> {
       if (!timelineInitialized) {
         chat.timeline = ascending
         chat.timelineHasMore = page.has_more === true
-        applyTimelineCursor(page, ascending)
+        applyTimelineCursor(page)
         timelineInitialized = true
         // 首页 = 窗底最新：不再有「更新的消息」
         chat.hasNewer = false
@@ -321,16 +313,12 @@ export function refreshTimeline(): Promise<void> {
 /** 向上加载更早一页；返回是否新增了条目（调用方据此做滚动锚定）。 */
 export async function loadOlderTimeline(): Promise<boolean> {
   if (loadingOlderTimeline || !chat.timelineHasMore) return false
-  // 新服务端用不透明游标；旧服务端没有 next_before 时退回 before_ts/before_id
   const cursor = chat.timelineCursor
-  const legacyTs = chat.timelineCursorTs
-  if (!cursor && !legacyTs) return false
+  if (!cursor) return false
   loadingOlderTimeline = true
   const generation = timelineGeneration
   try {
-    const page = cursor
-      ? await getGlobalHistory(TIMELINE_PAGE_SIZE, '', '', cursor)
-      : await getGlobalHistory(TIMELINE_PAGE_SIZE, legacyTs, chat.timelineCursorId)
+    const page = await getGlobalHistory(TIMELINE_PAGE_SIZE, cursor)
     if (generation !== timelineGeneration) return false
     const older = normalizeHistory(page).slice().reverse()
     const known = new Set(chat.timeline.map((message) => message.eventId))
@@ -340,41 +328,72 @@ export async function loadOlderTimeline(): Promise<boolean> {
       return false
     }
     chat.timeline = [...additions, ...chat.timeline]
-    applyTimelineCursor(page, additions)
+    applyTimelineCursor(page)
     chat.timelineHasMore = page.has_more === true
-    // 插入了更旧的条目：窗口之上一定有更新（新服务端给 has_newer，旧服务端按语义推定为真）
+    // 插入了更旧的条目：窗口之上一定有更新
     chat.hasNewer = page.has_newer !== false
     return true
   } catch (error) {
     if (generation === timelineGeneration) handleApiError(error)
     return false
   } finally {
-    loadingOlderTimeline = false
+    if (generation === timelineGeneration) loadingOlderTimeline = false
   }
 }
 
+function timelineKeyOf(message: WireMessage): [string, string] | null {
+  if (!message.eventId || !message.ts) return null
+  return [message.ts, message.eventId]
+}
+
+function compareTimelineKeys(a: [string, string], b: [string, string]): number {
+  if (a[0] === b[0]) return a[1].localeCompare(b[1])
+  return a[0].localeCompare(b[0])
+}
+
+/** 当前已加载窗口最旧的一条已落账消息键（向上翻页边界）。 */
+function oldestTimelineKey(): [string, string] | null {
+  let oldest: [string, string] | null = null
+  for (const message of chat.timeline) {
+    const key = timelineKeyOf(message)
+    if (!key) continue
+    if (!oldest || compareTimelineKeys(key, oldest) < 0) oldest = key
+  }
+  return oldest
+}
+
+/** 并入比窗口更旧的消息会把翻页边界之外的断档拼进时间线。 */
 function mergeTimeline(incoming: WireMessage[]): void {
   if (!incoming.length) return
   const known = new Set(chat.timeline.map((message) => message.eventId))
-  const additions = incoming.filter((message) => !known.has(message.eventId))
+  // 锚点旧页态（仅搜索跳转离开最新页）：不把最新快照或实时消息追加到旧页
+  // 尾部（旧页 + 断档 + 最新）；只提示有新消息，由「回到最新」重拉首页。
+  // hasNewer 只是提示/翻页状态：普通上滑后窗口底部仍有最新页，不能当成锚点旧页。
+  if (chat.jumpedAway) {
+    if (incoming.some((message) => message.eventId && !known.has(message.eventId))) {
+      chat.hasNewer = true
+    }
+    return
+  }
+  const floor = oldestTimelineKey()
+  const additions = incoming.filter((message) => {
+    if (!message.eventId || known.has(message.eventId)) return false
+    if (!floor) return true
+    const key = timelineKeyOf(message)
+    if (!key) return false
+    return compareTimelineKeys(key, floor) >= 0
+  })
   if (!additions.length) return
   chat.timeline = [...chat.timeline, ...additions].sort(compareTimeline)
 }
 
 function compareTimeline(a: WireMessage, b: WireMessage): number {
-  if (a.ts === b.ts) return a.eventId.localeCompare(b.eventId)
-  return a.ts.localeCompare(b.ts)
+  return compareTimelineKeys([a.ts, a.eventId], [b.ts, b.eventId])
 }
 
-function applyTimelineCursor(page: GlobalHistoryPage, oldestAscending: WireMessage[]): void {
+function applyTimelineCursor(page: GlobalHistoryPage): void {
   chat.timelineCursor =
     typeof page.next_before === 'string' ? page.next_before : ''
-  // 兼容窗口：旧服务端没有 next_before，保留 oldest_ts/oldest_id 翻页
-  const oldest = oldestAscending[0]
-  chat.timelineCursorTs =
-    typeof page.oldest_ts === 'string' ? page.oldest_ts : (oldest?.ts ?? '')
-  chat.timelineCursorId =
-    typeof page.oldest_id === 'string' ? page.oldest_id : (oldest?.eventId ?? '')
 }
 
 /** 搜索跳转：以锚点为页最新端替换时间线（锚点及其更旧），旧消息往上仍可继续翻。
@@ -388,7 +407,7 @@ export async function jumpToAnchor(anchor: string): Promise<boolean> {
     const ascending = normalizeHistory(page).slice().reverse()
     chat.timeline = ascending
     chat.timelineHasMore = page.has_more === true
-    applyTimelineCursor(page, ascending)
+    applyTimelineCursor(page)
     timelineInitialized = true
     chat.jumpedAway = true
     chat.hasNewer = page.has_newer !== false
@@ -406,56 +425,56 @@ export async function backToLatest(): Promise<void> {
   timelineInitialized = false
   chat.timeline = []
   chat.timelineHasMore = false
+  chat.timelineCursor = ''
   await refreshTimeline()
 }
 
-/** 发送前的窗口前置：窗口停在旧消息页时先回到最新，避免新消息落进时间线中段
- *  （服务端按最新落账，旧页再刷新就会看到永久缺口）。 */
+/** 发送/上传前的窗口前置：只有锚点旧页（搜索跳转）先回到最新，避免新消息落进
+ *  旧页中段（刷新后看到永久缺口）。普通上滑后窗口底部仍是最新页，hasNewer 只作提示，
+ *  不触发重拉（否则会丢掉已加载的更早分页）。 */
 async function ensureLatestWindow(): Promise<void> {
-  if (chat.jumpedAway || chat.hasNewer) await backToLatest()
+  if (chat.jumpedAway) await backToLatest()
 }
 
-// ── 当前会话快照（对账/收口，不直接展示） ──
+// ── 全局时间线快照（对账/收口，不直接展示） ──
 
 export function refreshHistory(): Promise<void> {
-  const sid = chat.currentSid
-  if (!sid) return Promise.resolve()
-  const existing = refreshInFlightBySession.get(sid)
-  if (existing) return existing
-  const request = (async () => {
+  if (!settings.serverBase) return Promise.resolve()
+  if (refreshInFlight) return refreshInFlight
+  const generation = timelineGeneration
+  let request!: Promise<void>
+  request = (async () => {
     const requestedSeq = ++snapshotSeq // 发起时取号（先于 await）：区分"停止之前发出的请求"
     let predatesStop = false
     try {
-      const raw = await getHistoryRaw(sid)
-      if (chat.currentSid !== sid) return
+      const raw = await getHistoryRaw()
+      if (generation !== timelineGeneration) return // 已切服务器：旧快照不回填
       const messages = normalizeHistory(raw)
       chat.serverMessages = messages
-      // 当前会话快照也并入展示面：全局时间线拉取滞后/失败时回复不缺席
+      // 全局快照也并入展示面：时间线拉取滞后/失败时回复不缺席
       mergeTimeline(messages)
       chat.authError = false
       chat.banner = '' // 连通恢复：过期错误横幅不再停留
       lastRefreshAt = Date.now()
-      // 出队判定：快照已含幂等键 = 服务端已落账
+      // 出队判定：全局快照已含幂等键 = 服务端已落账（跨设备同一时间线）
       const delivered = deliveredClientIds(messages)
-      const next = chat.outbox.filter(
-        (entry) => !(entry.sessionId === sid && delivered.has(entry.clientMessageId)),
-      )
+      const next = chat.outbox.filter((entry) => !delivered.has(entry.clientMessageId))
       if (next.length !== chat.outbox.length) replaceOutbox(next)
       settleFromSnapshot(messages, requestedSeq)
       // 草稿仍在等，而这份快照是停止确认之前发出的（常见于停止自己的刷新并入了在途的旧请求）：
       // 它证明不了"没有回复"，到达后补发一次新的
       predatesStop = chat.pendingIncomplete && requestedSeq <= stopConfirmedSeq
     } catch (error) {
-      if (chat.currentSid === sid) {
+      if (generation === timelineGeneration) {
         handleApiError(error)
         scheduleSettleRetry()
       }
     } finally {
-      refreshInFlightBySession.delete(sid)
+      if (refreshInFlight === request) refreshInFlight = null
     }
-    if (predatesStop) void refreshHistory()
+    if (predatesStop && generation === timelineGeneration) void refreshHistory()
   })()
-  refreshInFlightBySession.set(sid, request)
+  refreshInFlight = request
   return request
 }
 
@@ -502,16 +521,16 @@ function snapshotConfirmsNoReply(messages: WireMessage[], started: number, reque
   return !messages.some((message) => isReplySince(message, started))
 }
 
-/** 全局时间线先于会话快照返回：已不在流式输出的草稿（停止/中断待确认，或成功
+/** 全局时间线先于全局快照返回：已不在流式输出的草稿（停止/中断待确认，或成功
  *  收尾等快照换）若在时间线里已有本轮落账的 assistant 消息，就地收口，
- *  避免两个气泡并存到会话快照返回。进行中的运行不看时间线（它跨会话）；待确认的
- *  草稿只认本轮自己落账的未完成回复。 */
+ *  避免两个气泡并存到快照返回。进行中的运行不看时间线；待确认的草稿只认
+ *  本轮自己落账的未完成回复。 */
 function settleFromTimeline(): void {
   if (chat.running || chat.streaming || !chat.streamingText) return
   const started = Math.max(streamStartedAt, runStartedAt)
   if (!started) return
-  // 时间线跨会话：待确认的草稿只认本轮自己落账的未完成回复；别的会话落账的
-  // assistant 消息（接力投递等）不是它的回复，不能让草稿提前让位
+  // 全局时间线含各来源消息：待确认的草稿只认本轮自己落账的未完成回复；
+  // 别的轮次落账的 assistant 消息（接力投递等）不是它的回复，不能让草稿提前让位
   const own = (message: WireMessage): boolean =>
     isReplySince(message, started) && (!chat.pendingIncomplete || message.incomplete === true)
   if (chat.timeline.some(own)) resetRunState()
@@ -583,21 +602,6 @@ export function unsentOutboxCount(): number {
   ).length
 }
 
-/** 当前会话缺失时分配一个并接上下行流；失败返回空串。 */
-async function ensureSession(): Promise<string> {
-  if (chat.currentSid) return chat.currentSid
-  try {
-    const sid = await createSession()
-    chat.currentSid = sid
-    await updateSettings({ lastSessionId: sid })
-    connectStream()
-    return sid
-  } catch (error) {
-    handleApiError(error)
-    return ''
-  }
-}
-
 export async function sendMessage(text: string): Promise<void> {
   const trimmed = text.trim()
   if (!trimmed) return
@@ -607,12 +611,12 @@ export async function sendMessage(text: string): Promise<void> {
     chat.banner = UPGRADE_HINT
     return
   }
+  const generation = timelineGeneration
   await ensureLatestWindow()
-  const sid = await ensureSession()
-  if (!sid) return
+  if (generation !== timelineGeneration) return
+  connectStream()
   const entry: OutboxEntry = {
     clientMessageId: newClientMessageId(),
-    sessionId: sid,
     text: trimmed,
     createdAt: nowISO(),
     attempts: 0,
@@ -630,18 +634,21 @@ export async function sendImage(file: File): Promise<void> {
     return
   }
   if (chat.imageUploading) return
+  const generation = timelineGeneration
   await ensureLatestWindow()
-  const sid = await ensureSession()
-  if (!sid) return
+  if (generation !== timelineGeneration) return
+  connectStream()
   chat.imageUploading = true
   try {
-    await uploadImage(sid, file)
+    await uploadImage(file)
+    if (generation !== timelineGeneration) return // 已切服务器：旧响应丢弃
     chat.banner = ''
     scheduleRefresh(250)
   } catch (error) {
+    if (generation !== timelineGeneration) return
     handleApiError(error)
   } finally {
-    chat.imageUploading = false
+    if (generation === timelineGeneration) chat.imageUploading = false
   }
 }
 
@@ -666,47 +673,49 @@ export async function flushOutbox(): Promise<void> {
   if (flushInFlight) return
   if (!settings.serverBase) return
   if (chat.compatBlock) return
+  const generation = timelineGeneration
+  const token = ++flushToken
   flushInFlight = true
   clearRetryTimer()
   try {
-    // 逐条串行（含其他会话积压——回复落对方会话，历史各自补齐）
+    // 逐条串行（全局时间线积压按入队顺序发送）
     for (const snapshot of [...chat.outbox]) {
+      if (generation !== timelineGeneration) return
       const entry = chat.outbox.find((item) => item.clientMessageId === snapshot.clientMessageId)
       if (!entry || entry.state === 'failed' || entry.state === 'sent') continue
       if (chat.authError) break
       try {
         // 曾经尝试过（可能是响应丢失的"未知结果"）：先对账再决定是否重发
-        if (entry.attempts > 0 && (await alreadyDelivered(entry))) {
-          replaceOutbox(chat.outbox.filter((item) => item.clientMessageId !== entry.clientMessageId))
-          continue
+        if (entry.attempts > 0) {
+          const delivered = await alreadyDelivered(entry, generation)
+          if (generation !== timelineGeneration) return
+          if (delivered) {
+            replaceOutbox(chat.outbox.filter((item) => item.clientMessageId !== entry.clientMessageId))
+            continue
+          }
         }
+        if (generation !== timelineGeneration) return
         markState(entry.clientMessageId, 'sending')
         const result = await postChat({
-          session_id: entry.sessionId,
           text: entry.text,
           client_message_id: entry.clientMessageId,
         })
+        if (generation !== timelineGeneration) return // 已切服务器：旧响应不得污染新连接
         if (entry.text.startsWith('/')) {
           // 斜杠命令不落 message：服务端受理后立即出队，结果经 command 帧显示
           removeEntry(entry.clientMessageId)
           continue
         }
         markState(entry.clientMessageId, 'sent')
-        if (entry.sessionId === chat.currentSid) {
-          dropLeftoverDraft() // 新一轮开始：上一轮留在屏上的草稿让位
-          if (result.turn_ref) {
-            chat.runTurnRef = result.turn_ref
-            chat.running = true
-          }
-          runStartedAt = Date.now()
-          scheduleRefresh(250)
-        } else {
-          // 非当前会话的积压：直接移除（响应对应会话历史快照已可证），
-          // 全局时间线仍要刷新一次让该会话的落账可见
-          removeEntry(entry.clientMessageId)
-          scheduleTimelineRefresh(250)
+        dropLeftoverDraft() // 新一轮开始：上一轮留在屏上的草稿让位
+        if (result.turn_ref) {
+          chat.runTurnRef = result.turn_ref
+          chat.running = true
         }
+        runStartedAt = Date.now()
+        scheduleRefresh(250)
       } catch (error) {
+        if (generation !== timelineGeneration) return
         if (error instanceof ApiError && error.kind === 'http' && error.status === 400) {
           markState(entry.clientMessageId, 'failed')
           continue
@@ -732,19 +741,19 @@ export async function flushOutbox(): Promise<void> {
       }
     }
   } finally {
-    flushInFlight = false
+    // 只有当前代仍持有单飞位时才释放；旧代迟到不得清掉新分区的在途 flush
+    if (token === flushToken) flushInFlight = false
   }
 }
 
-async function alreadyDelivered(entry: OutboxEntry): Promise<boolean> {
+async function alreadyDelivered(entry: OutboxEntry, generation: number): Promise<boolean> {
   try {
-    const raw = await getHistoryRaw(entry.sessionId)
+    const raw = await getHistoryRaw()
+    if (generation !== timelineGeneration) return false
     const messages = normalizeHistory(raw)
     if (deliveredClientIds(messages).has(entry.clientMessageId)) {
-      if (entry.sessionId === chat.currentSid) {
-        chat.serverMessages = messages
-        mergeTimeline(messages)
-      }
+      chat.serverMessages = messages
+      mergeTimeline(messages)
       return true
     }
     return false
@@ -778,36 +787,44 @@ function removeEntry(clientMessageId: string): void {
 
 // ── 语音通话 ──
 
-/** 通话与文字共用当前会话；没有会话时先分配并接上既有下行流。 */
-export async function ensureVoiceCallSession(): Promise<string> {
-  if (chat.currentSid) return chat.currentSid
-  try {
-    const sid = await createSession()
-    chat.currentSid = sid
-    await updateSettings({ lastSessionId: sid })
-    connectStream()
-    return sid
-  } catch (error) {
-    handleApiError(error)
-    throw error
-  }
-}
-
 /** 通话中的落账由独立下行连接接收；历史快照负责最终权威文本与资产。 */
 export function refreshVoiceCallConversation(): void {
-  if (chat.currentSid) {
-    void refreshHistory()
-    void refreshTimeline()
-  }
+  void refreshHistory()
+  void refreshTimeline()
 }
 
 // ── 停止 ──
 
+/** 最近一条已落账用户消息的 event_id（即该轮 turn_ref；其它设备发起时用于停止）。 */
+function latestUserTurnRef(messages: WireMessage[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.role === 'user' && message.eventId) return message.eventId
+    if (message.role === 'assistant') break
+  }
+  return ''
+}
+
+function latestTimelineUserTurnRef(): string {
+  return latestUserTurnRef(chat.timeline)
+}
+
 export async function stopCurrentRun(): Promise<void> {
-  if (!chat.currentSid) return
+  const generation = timelineGeneration
+  let turnRef = chat.runTurnRef || latestTimelineUserTurnRef()
+  if (!turnRef) {
+    // 他端发起的回合：用户消息可能还没进时间线，先拉一次全局快照再定位 turn_ref
+    await refreshHistory()
+    if (generation !== timelineGeneration) return
+    turnRef = chat.runTurnRef || latestTimelineUserTurnRef()
+      || latestUserTurnRef(chat.serverMessages)
+  }
+  if (!turnRef) return
   try {
-    await stopChat(chat.currentSid, chat.runTurnRef || undefined)
+    await stopChat(turnRef)
+    if (generation !== timelineGeneration) return
   } catch (error) {
+    if (generation !== timelineGeneration) return
     if (error instanceof ApiError && (error.kind === 'auth' || error.kind === 'server-config')) {
       handleApiError(error)
     }
@@ -818,10 +835,10 @@ export async function stopCurrentRun(): Promise<void> {
 // ── WS 流 ──
 
 function connectStream(): void {
-  const sid = chat.currentSid
-  if (!sid || !settings.serverBase) return
+  if (!settings.serverBase) return
+  if (connection && (chat.status === 'open' || chat.status === 'connecting' || chat.status === 'reconnecting')) return
   disposeStream()
-  const url = wsUrlFor(settings.serverBase, settings.apiToken, sid)
+  const url = wsUrlFor(settings.serverBase, settings.apiToken)
   connection = new StreamConnection(url, {
     onStatus: (status) => {
       const previous = lastStreamStatus
@@ -843,6 +860,11 @@ function connectStream(): void {
       }
     },
     onDelta: (delta) => {
+      // 锚点旧页态：实时草稿不追加到旧页尾部，只提示有新消息（回到最新重拉）
+      if (chat.jumpedAway) {
+        chat.hasNewer = true
+        return
+      }
       if (!chat.streaming) {
         // 新一轮的首个 delta：上一轮留在屏上的草稿让位，新文字不并入旧文字
         dropLeftoverDraft()
@@ -855,6 +877,8 @@ function connectStream(): void {
     },
     onDone: () => finalizeTurn(),
     onRunState: (event) => {
+      // 他端已结束的回合终态不得清掉本端正在运行/排队的回合
+      if (event.turnRef && chat.runTurnRef && event.turnRef !== chat.runTurnRef) return
       if (event.state === 'completed' || event.state === 'failed' || event.state === 'cancelled') {
         finalizeTurn(event.state)
       }
@@ -888,7 +912,7 @@ function connectStream(): void {
       ]
     },
     onUserMessage: (event) => {
-      // 他端实时语音落账投影：并入展示面与当前会话快照（eventId 去重）
+      // 他端实时语音落账投影：并入展示面与全局快照（eventId 去重）
       const message: WireMessage = {
         eventId: event.eventId,
         ts: event.ts,
@@ -1013,15 +1037,13 @@ export async function respondConfirm(accepted: boolean): Promise<void> {
   if (!card || chat.confirmBusy) return
   // 已有终态：按钮已隐藏，这里再兜一层，避免重复提交。
   if (card.status) return
-  if (!chat.currentSid) {
-    chat.confirmError = '会话尚未建立，暂时无法发送确认'
-    return
-  }
+  const generation = timelineGeneration
   chat.confirmBusy = true
   chat.confirmError = ''
   chat.confirmCard = { ...card, pending: true, message: '' }
   try {
-    const result = await postInteractiveAction(chat.currentSid, card.proposalId || card.id, accepted)
+    const result = await postInteractiveAction(card.proposalId || card.id, accepted)
+    if (generation !== timelineGeneration) return // 已切服务器：旧回执丢弃
     const receipt = result?.confirm
     const status = receipt && isConfirmStatus(receipt.status) ? receipt.status : null
     if (status) {
@@ -1040,6 +1062,7 @@ export async function respondConfirm(accepted: boolean): Promise<void> {
     }
     scheduleRefresh(250)
   } catch (error) {
+    if (generation !== timelineGeneration) return
     chat.confirmError = error instanceof Error
       ? `确认发送失败：${error.message}`
       : '确认发送失败，请稍后再试'
@@ -1047,7 +1070,7 @@ export async function respondConfirm(accepted: boolean): Promise<void> {
     if (current && !current.status) chat.confirmCard = { ...current, pending: false }
     handleApiError(error)
   } finally {
-    chat.confirmBusy = false
+    if (generation === timelineGeneration) chat.confirmBusy = false
   }
 }
 
@@ -1103,10 +1126,7 @@ export async function onAppActive(): Promise<void> {
   void refreshSetupStatus()
   if (!chat.compatBlock && (!connection || chat.status === 'closed')) connectStream()
   await flushOutbox()
-  await Promise.all([
-    refreshTimeline(),
-    chat.currentSid ? refreshHistory() : Promise.resolve(),
-  ])
+  await Promise.all([refreshTimeline(), refreshHistory()])
 }
 
 // ── 工具 ──
@@ -1114,12 +1134,6 @@ export async function onAppActive(): Promise<void> {
 function scheduleRefresh(delayMs: number): void {
   setTimeout(() => {
     void refreshHistory()
-    void refreshTimeline()
-  }, delayMs)
-}
-
-function scheduleTimelineRefresh(delayMs: number): void {
-  setTimeout(() => {
     void refreshTimeline()
   }, delayMs)
 }
@@ -1158,15 +1172,6 @@ function handleApiError(error: unknown): void {
   if (apiError && (apiError.kind === 'auth' || apiError.kind === 'server-config')) {
     chat.authError = true
   }
-}
-
-/** 最近一条待发消息的会话（离线冷启动的显示锚点）。 */
-function newestPendingSessionId(): string {
-  for (let index = chat.outbox.length - 1; index >= 0; index -= 1) {
-    const entry = chat.outbox[index]
-    if (entry.state === 'pending' || entry.state === 'sending') return entry.sessionId
-  }
-  return ''
 }
 
 export function dismissBanner(): void {

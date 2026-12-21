@@ -13,8 +13,6 @@ import {
 } from '../api/client'
 import { connectionEpoch } from '../stores/connectionEpoch'
 
-const props = defineProps<{ sessionId?: string }>()
-
 const tasks = ref<BackgroundTaskDto[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -61,13 +59,7 @@ async function refresh(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const query = props.sessionId
-      ? `?session_id=${encodeURIComponent(props.sessionId)}`
-      : ''
-    const data = await apiRequest<{ tasks?: BackgroundTaskDto[] }>(
-      'GET',
-      `tasks${query}`,
-    )
+    const data = await apiRequest<{ tasks?: BackgroundTaskDto[] }>('GET', 'tasks')
     if (epoch !== connectionEpoch.value) return // 旧档案迟到列表作废
     const rows = Array.isArray(data?.tasks) ? data.tasks : []
     tasks.value = rows

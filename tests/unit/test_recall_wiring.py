@@ -387,7 +387,7 @@ def test_dialogue_turn_continues_after_recall_tools_and_persists_all_round_text(
     # 磁盘事件与配对台账逐字保留全文
     assert [event.payload["result"] for event in storage.events
             if event.type == "tool_result"] == [SEARCH_OUTPUT, READ_OUTPUT]
-    assert kernel._folded["ses_recall"].tool_pairs["call_s1"].result["result"] == SEARCH_OUTPUT
+    assert kernel._folded.tool_pairs["call_s1"].result["result"] == SEARCH_OUTPUT
 
 
 # ---------------------------------------------------------------- 知识工具：对话轮与交付轮同样续跑
@@ -797,9 +797,9 @@ def test_dialogue_turn_failing_after_shown_text_persists_the_incomplete_reply_th
     assert anchor == notice.event_id
     assert hooked_after_first == [] and [text for text, _ref in hooked] == ["好的，直接回答。"]
     # 折叠态：实时折叠与事件流重放逐字段全等（两条回复按流序都在）
-    session = kernel._folded[sid]
-    assert session.to_dict() == FoldedSession.rebuild(data_root, sid).to_dict()
-    assert session.to_dict() == restarted._folded[sid].to_dict()  # 启动恢复的重放口径也一致
+    session = kernel._folded
+    assert session.to_dict() == FoldedSession.rebuild(data_root).to_dict()
+    assert session.to_dict() == restarted._folded.to_dict()  # 启动恢复的重放口径也一致
     assert [(role, incomplete) for _id, role, _text, incomplete in _message_entries(session)][:3] == [
         ("user", False), ("assistant", True), ("assistant", False)]
     # 下一轮的提示词：带标记的未完成回复，再是错误提示，最后是新问题
@@ -846,7 +846,7 @@ def test_delivery_turn_failing_after_shown_text_persists_the_incomplete_reply_th
         (partial.event_id, "assistant", "我去翻记录。", True),
         (notice.event_id, "assistant", notice.payload["content"], False),
     ]
-    assert _message_entries(kernel._folded["ses_relay"]) == _message_entries(replayed) == expected
+    assert _message_entries(kernel._folded) == _message_entries(replayed) == expected
 
 
 def test_a_crash_between_the_incomplete_reply_and_the_notice_closes_the_turn_without_a_retry(
@@ -903,7 +903,7 @@ class StopDuringPartialAppend(MemoryEventStore):
 
     async def append(self, event):
         if self.kernel is not None and event.type == "message" and event.payload.get("incomplete"):
-            self.cancel_results.append(self.kernel.cancel(event.session_id))
+            self.cancel_results.append(self.kernel.cancel())
         return await super().append(event)
 
 
@@ -978,7 +978,7 @@ def test_delivery_shadow_inherits_history_and_the_summary_once_and_hides_the_ope
     dangling = new_event("message", sid, role="user", content="悬空未决问题", channel="web")
 
     def prepare(kernel):
-        session = kernel._folded.setdefault(sid, FoldedSession(sid))
+        session = kernel._folded
         for index in range(2):
             session.apply(new_event(
                 "message", sid, role="user", content=f"旧问题{index}", channel="web"))

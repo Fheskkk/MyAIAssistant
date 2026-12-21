@@ -51,7 +51,7 @@ def test_no_capabilities_registers_no_avatar_tools():
 def test_plain_turn_frames_are_unchanged(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     adapter._pending_emotion[SID] = "happy"
 
     async def scenario():

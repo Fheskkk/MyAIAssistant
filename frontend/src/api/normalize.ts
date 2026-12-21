@@ -1,8 +1,8 @@
 /**
  * api/normalize ——当前后端契约响应归一。
  *
- * GET /history 统一返回 {messages:[...]} 信封（A3：会话窗走 session_id 过滤）；
- * 归一层仍容忍裸数组，仅用于旧服务端/测试桩，生产路径不再产生该形状；
+ * GET /history 统一返回 {messages:[...]} 信封（单时间线全局分页）；
+ * 归一层仍容忍裸数组，仅用于测试桩，生产路径不再产生该形状；
  * GET /history/voice 返回 {messages:{...}}；
  * GET /config 返回 {roles:{chat}, providers:string[]} 等当前字段。
  */
@@ -24,11 +24,6 @@ export interface HistoryMessage {
   /**资产种类（"image" = 图片消息）——条件透传：非空 string 才注入，缺省零新键
    *  （缺省走语音占位条）。 */
   asset_kind?: string
-  /** _message_view 携带的会话归属——全局时间线分组消费面。
-   *  wire 层 `_message_view` 冻结九字面本有 session_id，归一层此前丢弃；现条件透传：
-   *  string（含空串）→ 原值注入，非 string/缺席 → 键不注入（assets 条件注入
-   *  同款口径——键在场性本身是契约面，undefined 注入会被 hasOwnProperty 观测为假透传）。 */
-  session_id?: string
   /**未完成回复标记：assistant 消息被停止/中断且已展示文字
    *  非空时按原样落账；仅为 true 时才出现，条件透传同 client_message_id 口径。 */
   incomplete?: boolean
@@ -59,7 +54,7 @@ function isNonNegInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
 }
 
-/** 单会话历史裸数组与全局历史 {messages:[...]} 信封共用消息归一。 */
+/** 历史裸数组与全局历史 {messages:[...]} 信封共用消息归一。 */
 export function normalizeMessageList(data: unknown): HistoryMessage[] {
   const list: unknown[] = Array.isArray(data)
     ? data
@@ -88,8 +83,6 @@ export function normalizeMessageList(data: unknown): HistoryMessage[] {
     if (typeof raw.client_message_id === 'string' && raw.client_message_id) {
       item.client_message_id = raw.client_message_id
     }
-    // session_id 条件透传（string → 原值，非 string/缺席不注入键）
-    if (typeof raw.session_id === 'string') item.session_id = raw.session_id
     // asset_kind 条件透传（非空 string → 原值；非 string/缺席不注入键）
     if (typeof raw.asset_kind === 'string' && raw.asset_kind) item.asset_kind = raw.asset_kind
     // incomplete 条件透传（仅为 true 才注入，与后端 message_view 的可选键口径一致）

@@ -486,6 +486,91 @@ def test_restore_postgres_still_requires_conversation_tables_declared_by_manifes
     with pytest.raises(BackupIntegrityError):  # 新备份的 manifest 声明了该表，缺 CSV 不能静默当空表
         restore_postgres(storage_env["ASSISTANT_POSTGRES_DSN"], ctx["schema"], backup, manifest)
 
+def test_restore_old_backup_without_020_replays_data_migration(storage_env, tmp_path):
+    """旧备份 schema_versions 早于 020：COPY 回旧 session scope 数据后必须重放 020 归一。"""
+    import psycopg
+
+    ctx = _seed(storage_env, tmp_path)
+    dsn = storage_env["ASSISTANT_POSTGRES_DSN"]
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{ctx["schema"]}", public')
+        conn.execute(
+            "INSERT INTO knowledge_documents(doc_id, filename, ext, size, sha256,"
+            " status, library_id, scope, session_id, mode)"
+            " VALUES ('kdoc_old_session', 'old-session.txt', 'txt', 6, 'sha_old_session',"
+            " 'ready', 'default', 'session', 's_old_session', 'indexed')"
+        )
+        conn.execute(
+            "INSERT INTO knowledge_document_versions(doc_id, version, text, chunk_count)"
+            " VALUES ('kdoc_old_session', 1, '旧会话临时资料', 1)"
+        )
+        conn.execute(
+            "INSERT INTO knowledge_chunks(doc_id, version, seq, text, metadata, chunk_id)"
+            " VALUES ('kdoc_old_session', 1, 0, '旧会话临时资料',"
+            " '{\"scope\": \"session:s_old_session\", \"session_id\": \"s_old_session\"}'::jsonb,"
+            " 'kdoc_old_session#0')"
+        )
+        conn.execute(
+            "INSERT INTO vector_spaces(space_id, provider, model, dimensions, status, domain) "
+            "VALUES ('vsp_old_backup', 'fake', 'fake-3', 3, 'active', 'knowledge') "
+            "ON CONFLICT (space_id) DO NOTHING"
+        )
+        conn.execute(
+            "INSERT INTO knowledge_chunk_vectors("
+            "space_id, doc_id, version, seq, chunk_key, text, metadata, embedding"
+            ") VALUES ('vsp_old_backup', 'kdoc_old_session', 1, 0, 'kdoc_old_session#0:0',"
+            " '旧会话临时资料',"
+            " '{\"scope\": \"session:s_old_session\", \"session_id\": \"s_old_session\"}'::jsonb,"
+            " (SELECT array_fill(0.1, ARRAY[3])::vector))"
+        )
+
+    backup = tmp_path / "old-backup"
+    manifest = create_backup(
+        data_root=ctx["data_root"],
+        out_dir=backup,
+        dsn=dsn,
+        schema=ctx["schema"],
+        configs_dir=ctx["configs"],
+    )
+    version_021 = "021_knowledge_session_scope_merge.sql"
+    assert version_021 in manifest["pg"]["schema_versions"]
+    # 模拟升级前产生的旧备份：备份数据保留 session scope，schema 版本清单里没有 020
+    old_manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+    old_manifest["pg"]["schema_versions"] = [
+        name for name in old_manifest["pg"]["schema_versions"] if name != version_021
+    ]
+    (backup / "manifest.json").write_text(
+        json.dumps(old_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    _drop_environment(storage_env, ctx)
+    restored_root = tmp_path / "restored-old"
+    report = restore_backup(
+        backup_dir=backup,
+        data_root=restored_root,
+        dsn=dsn,
+        schema=ctx["schema"],
+        configs_dir=tmp_path / "restored-old-configs",
+        marker_path=restored_root / "restore-complete.json",
+        knowledge_check=verify_knowledge,
+    )
+
+    assert report["ok"] is True, report
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{ctx["schema"]}"')
+        row = conn.execute(
+            "SELECT scope, session_id FROM knowledge_documents WHERE doc_id = 'kdoc_old_session'"
+        ).fetchone()
+        chunk_meta = conn.execute(
+            "SELECT metadata FROM knowledge_chunks WHERE doc_id = 'kdoc_old_session'"
+        ).fetchone()[0]
+        vector_meta = conn.execute(
+            "SELECT metadata FROM knowledge_chunk_vectors "
+            "WHERE space_id = 'vsp_old_backup' AND doc_id = 'kdoc_old_session'"
+        ).fetchone()[0]
+    assert row == ("permanent", None)
+    assert chunk_meta.get("scope") == "permanent" and "session_id" not in chunk_meta
+    assert vector_meta.get("scope") == "permanent" and "session_id" not in vector_meta
 
 def test_restore_postgres_old_backup_without_is_default_self_heals(
         storage_env, tmp_path):

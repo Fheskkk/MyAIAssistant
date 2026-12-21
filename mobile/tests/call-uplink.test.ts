@@ -83,7 +83,6 @@ afterEach(() => {
 
 function makeSession(callbacks: { onFinal?: () => void; onIgnored?: () => void; onFailure?: () => void } = {}) {
   return useCallSession({
-    sessionId: 's1',
     ...callbacks,
     wsFactory: (url) => {
       const socket = new FakeSocket(url)
@@ -112,7 +111,7 @@ describe('实时 ASR 上行会话', () => {
     const session = makeSession({ onFinal })
     const socket = await start(session)
 
-    expect(socket.url).toBe('ws://server.test:8800/stream/s1/audio?token=secret')
+    expect(socket.url).toBe('ws://server.test:8800/stream/audio?token=secret')
     captures[0].emit(new Int16Array(1600).fill(1000))
     await session.stop('cancel')
 

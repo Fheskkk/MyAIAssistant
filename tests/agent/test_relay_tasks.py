@@ -350,7 +350,7 @@ def test_kernel_dispatches_and_completes_silent_turn_without_empty_assistant(
     terminal = [event for event in storage.events if event.type == "turn_execution"][-1]
     assert terminal.payload["state"] == "completed"
     assert terminal.payload["reason"] == "model_silent"
-    assert [message.role for message in kernel._folded["ses_relay"].messages] == ["user"]
+    assert [message.role for message in kernel._folded.messages] == ["user"]
 
 
 def test_kernel_never_falls_back_to_synchronous_actual_tools():
@@ -555,7 +555,7 @@ def test_delivery_turn_stream_interruption_with_partial_text_persists_incomplete
     assert reply.payload["task_ref"] == record.task_id
     assert "system_notice" not in reply.payload
     assert "execution_failed" not in reply.payload
-    session = kernel._folded.get("ses_relay")
+    session = kernel._folded
     assert session is not None
     assert any(m.event_id == reply.event_id for m in session.messages)
     assert kernel._round_anchors.get("ses_relay") == reply.event_id
@@ -615,7 +615,7 @@ def test_timeout_delivery_waits_for_session_lock(monkeypatch):
         )
         kernel.task_service = service
         lock = asyncio.Lock()
-        kernel._session_locks["ses_relay"] = lock
+        kernel._turn_lock = lock
         await lock.acquire()
         delivery = asyncio.create_task(
             kernel.deliver_background_task(service.get(record.task_id))

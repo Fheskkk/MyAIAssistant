@@ -25,7 +25,7 @@ function localDateTime(iso: string): string {
 vi.mock('../src/stores/settings', async () => {
   const { reactive } = await import('vue')
   return {
-    settings: reactive({ serverBase: '', apiToken: '', lastSessionId: '' }),
+    settings: reactive({ serverBase: '', apiToken: '',}),
     updateSettings: vi.fn(async () => {}),
   }
 })
@@ -54,6 +54,7 @@ vi.mock('@capacitor/app', () => ({
 
 import ChatView from '../src/views/ChatView.vue'
 import { chat } from '../src/stores/chat'
+import { settings } from '../src/stores/settings'
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 8; i += 1) await Promise.resolve()
@@ -74,7 +75,6 @@ function assistantRows(host: HTMLElement): HTMLElement[] {
 beforeEach(() => {
   document.body.innerHTML = ''
   Object.assign(chat, {
-    currentSid: 's1',
     status: 'open',
     timeline: [],
     outbox: [],
@@ -238,4 +238,23 @@ describe('ChatView 消息操作行与查找入口', () => {
     const button = host.querySelector('[data-testid="chat-return-latest"]') as HTMLButtonElement
     expect(button, '跳到旧消息后应保留回到最新').not.toBeNull()
   })
+
+  it('全新安装未配置服务器：即使 booted=true 也不显示离线', async () => {
+    settings.serverBase = ''
+    Object.assign(chat, { booted: true, status: 'closed' })
+    const host = mount()
+    await flush()
+
+    expect(host.querySelector('.status')).toBeNull()
+  })
+
+  it('已配置服务器且连接关闭：显示离线', async () => {
+    settings.serverBase = 'http://assistant.test:8800'
+    Object.assign(chat, { booted: true, status: 'closed' })
+    const host = mount()
+    await flush()
+
+    expect(host.querySelector('.status')?.textContent).toContain('离线')
+  })
+
 })

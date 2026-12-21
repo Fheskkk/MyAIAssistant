@@ -135,14 +135,14 @@ describe('后台监测页', () => {
     expect(textOf(host, 'monitor-es-types')).toContain('soul_rewritten')
   })
 
-  it('投影状态显示事件流头、灵魂提炼位点与会话快照', async () => {
+  it('投影状态显示事件流头、灵魂提炼位点与时间线快照', async () => {
     const host = await mountPage()
 
     const table = textOf(host, 'monitor-pj-table')
     expect(table).toContain('事件流头')
     expect(table).toContain('灵魂提炼位点（事件）')
     expect(table).toContain('2026-12-12 第 5 行 · 落后 2 条')
-    expect(table).toContain('会话快照')
+    expect(table).toContain('时间线快照')
   })
 
   it('提炼健康度列出灵魂提炼、上下文压缩和定时任务', async () => {

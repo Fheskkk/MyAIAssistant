@@ -1,7 +1,7 @@
 """knowledge/ ——知识库独立域。
 
 我是：知识面的全部语义——collection 命名、三层路由、切块与结构化摘要、
-pending 注入源、promote/delete/meta 与 file_search 后端；配置面由
+pending 注入源、delete/meta 与 file_search 后端；配置面由
 `configs/knowledge.yaml`（tracked 出厂默认 + `knowledge.local.yaml` 覆盖层）
 驱动，全部键带代码级同值默认。我不是：上传协议面（adapters/web）、工具注册表
 （tools 经 storage/extension 槽位协作）。
@@ -52,7 +52,6 @@ from src.knowledge.names import (
     MODE_INJECTED,
     PERMANENT_COLLECTION,
     file_collection,
-    session_collection,
 )
 from src.common.chunk import Chunk
 from src.knowledge.index import IndexReport, IngestIndexer
@@ -96,6 +95,5 @@ __all__ = [
     "load_libraries_config",
     "load_library_plans",
     "load_trash_config",
-    "session_collection",
     "structured_summary",
 ]

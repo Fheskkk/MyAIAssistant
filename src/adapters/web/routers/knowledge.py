@@ -4,8 +4,9 @@
 映射成 HTTP/WS 形状。我不是：业务实现（服务在各自单元；web 只持有鸭子面
 注入的依赖）。
 
-入口唯一性（A2 收口）：`/knowledge/files*` 是资料上传/列表/详情/删除/转长期的
-唯一主路径，不提供旧资料入口。响应身份统一为 `doc_id` + `library_id`。
+入口唯一性（A2 收口）：`/knowledge/files*` 是资料上传/列表/详情/删除进最近删除的
+唯一主路径，不提供旧资料入口；统一最近删除走 `/knowledge/trash*`。响应身份统一为
+`doc_id` + `library_id`。
 
 本模块由 WebAdapter._register_routes() 按固定顺序调用：路径、方法、handler
 函数名、注册顺序与拆分前逐条一致（路由快照测试守护；handler 名同时是
@@ -28,6 +29,7 @@ from src.knowledge.trash import TrashError
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册唯一资料入口 /knowledge/files* 与 /knowledge/* 权威面。"""
+
     # ------------------------------------------------- /knowledge/libraries 逻辑库
     @app.get("/knowledge/libraries")
     async def knowledge_libraries(include: str | None = None,
@@ -97,57 +99,6 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     # PG-only 启动装配必然注入 knowledge_store；装配失败即启动失败关闭，
     # 不得用“不注册路由”伪装降级。本组端点是资料上传/列表/详情/删除的唯一入口。
     knowledge = web._knowledge_store
-
-    @app.post("/knowledge/files/{doc_id}/promote")
-    async def knowledge_file_promote(doc_id: str) -> JSONResponse:
-        """POST /knowledge/files/{doc_id}/promote：会话临时件转长期（只登记提案）。
-
-        临时资料转长期不直接迁移——本路由只登记提案（kernel 确认流
-        ConfirmFlow.propose）并返回 proposal_id；确认（interactive_action 按钮
-        value 携 proposal_id）到达后由确认流执行落账（KB scope 迁移 permanent）。
-        确认前 KB 零迁移。高危动作的失败方向：确认流缺席 = 503（不默认放行）；
-        仅会话临时件可转长期（永久件 400）；资料缺席 410。
-        """
-        kb = web._kb
-        if kb is None:
-            return error_response("unavailable", "知识面未装配（临时资料转长期缺席）")
-        info = kb.meta(doc_id)
-        if info is None:
-            return error_response("gone", f"资料不存在或已删除：{doc_id}")
-        scope_value = str(info.get("scope") or "")
-        if not scope_value.startswith("session:"):
-            return error_response(
-                "invalid_content", "仅会话临时件可转长期（永久件已在长期库）")
-        flow = getattr(web._kernel_ref, "confirm_flow", None)
-        if flow is None or not callable(getattr(flow, "propose", None)):
-            return error_response(
-                "unavailable", "确认流未装配（转长期需用户确认，拒绝直接迁移）")
-        sid = scope_value.split(":", 1)[1].strip()
-        proposal = {
-            "session_id": sid,
-            "doc_id": doc_id,
-            "title": str(info.get("title") or ""),
-            "filename": str(info.get("filename") or ""),
-        }
-        logger.bind(session_id=sid, doc_id=doc_id).info(
-            "web 转长期请求经确认流登记提案（scene=promote_to_permanent）"
-        )
-        try:
-            proposal_id = await flow.propose("promote_to_permanent", proposal)
-        except Exception as exc:  # noqa: BLE001 — 提案登记失败带说明
-            logger.bind(session_id=sid, doc_id=doc_id).warning(
-                "promote 提案登记失败：{!r}", exc
-            )
-            return error_response("internal_error", f"promote 提案登记失败：{exc}")
-        return JSONResponse(
-            {
-                "proposal_id": proposal_id,
-                "scene": "promote_to_permanent",
-                "doc_id": doc_id,
-                "session_id": sid,
-                "status": "pending_confirmation",
-            }
-        )
 
     if knowledge is not None:
 

@@ -5,7 +5,7 @@
 应用。我不是：任务执行（task_supervisor/background_tasks）、主动开口
 （proactive_ring）、对话轮（kernel）。
 
-交付轮与用户轮共用会话锁（同会话两次生成不交错）；渲染/回执走 ChannelSink，
+交付轮与用户轮共用全局回合锁（两次生成不交错）；渲染/回执走 ChannelSink，
 注入检测走 kernel 注入的 guard 扫描缝，历史视图走 kernel 注入的只读视图缝。
 依赖全部构造注入，本模块不读信箱、不扫事件流（启动扫描归 kernel.recover）。
 """
@@ -50,17 +50,17 @@ def without_task_ref(event: Event) -> Event:
 
 
 class DeliveryRing:
-    """后台任务交付面（构造注入 storage/builder/dialogue tools/共享会话状态）。"""
+    """后台任务交付面（构造注入 storage/builder/dialogue tools/共享折叠态与单轮锁）。"""
 
-    def __init__(self, storage, builder, dialogue_tools, sink, folded_map, locks,
+    def __init__(self, storage, builder, dialogue_tools, sink, folded_session, lock,
                  history_view, guard_scan_chunks, guard_scan_tool_result,
                  llm_getter, service_getter, intention_refresh=None) -> None:
         self._storage = storage
         self._builder = builder
         self._dialogue_tools = dialogue_tools
         self._sink = sink
-        self._folded = folded_map
-        self._locks = locks
+        self._folded = folded_session
+        self._lock = lock
         self._history_view = history_view
         self._guard_scan_chunks = guard_scan_chunks
         self._guard_scan_tool_result = guard_scan_tool_result
@@ -71,12 +71,13 @@ class DeliveryRing:
 
     # --------------------------------------------------------- 领取 / 结算
 
-    async def claim_pending(self, session_id: str | None) -> list:
+    async def claim_pending(self) -> list:
+        """领取全部待交付的终态任务（单时间线：不再按会话过滤）。"""
         service = self._service()
         if service is None:
             return []
         claimed = []
-        for record in service.list_session(session_id):
+        for record in service.list():
             if not record.terminal or record.delivery_state != "pending":
                 continue
             if service.claim_delivery(record.task_id):
@@ -159,10 +160,7 @@ class DeliveryRing:
     def _apply_projection(self, record) -> None:
         if record is None:
             return
-        session = self._folded.get(record.session_id or "")
-        if session is None:
-            return
-        session.apply(new_event(
+        self._folded.apply(new_event(
             "background_task", record.session_id,
             task_id=record.task_id, state=record.state,
             delivery_state=record.delivery_state, result_ref=record.result_ref,
@@ -193,14 +191,8 @@ class DeliveryRing:
     # --------------------------------------------------------- 沉默交付轮
 
     async def deliver(self, task) -> Event | None:
-        """沉默交付与用户轮共用会话锁，避免同会话两次生成交错。"""
-        session_id = getattr(task, "session_id", None)
-        key = session_id or ""
-        lock = self._locks.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._locks[key] = lock
-        async with lock:
+        """沉默交付与用户轮共用唯一轮锁，避免两次生成交错。"""
+        async with self._lock:
             return await self._deliver_locked(task)
 
     async def _deliver_locked(self, task) -> Event | None:
@@ -214,15 +206,11 @@ class DeliveryRing:
         if service is None:
             return None
         records = [task]
-        for record in await self.claim_pending(task.session_id):
+        for record in await self.claim_pending():
             if record.task_id != task_id:
                 records.append(record)
         session_id = task.session_id
-        key = session_id or ""
-        session = self._folded.get(key)
-        if session is None:
-            session = folded.FoldedSession(session_id=session_id)
-            self._folded[key] = session
+        session = self._folded
         history_view = self._history_view(session)
         event = new_event(
             "message", session_id, role="user", content="", channel="web",

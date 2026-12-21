@@ -39,10 +39,13 @@ vi.mock('../src/api/client', () => {
 
 const mockedRequest = vi.mocked(apiRequest)
 
+const mountedApps: Array<{ unmount: () => void }> = []
+
 function mountCard(): { host: HTMLElement; vm: any } {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const vm = createApp(EmbeddingSpacesCard).mount(host)
+  mountedApps.push(vm)
   return { host, vm }
 }
 
@@ -157,6 +160,13 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const app of mountedApps.splice(0)) {
+    try {
+      app.unmount()
+    } catch {
+      /* 已卸载 */
+    }
+  }
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })

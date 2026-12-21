@@ -60,6 +60,7 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "endpoint_gone": ErrorSpec(410, "该接口已下线，请改用新入口"),
     "method_not_allowed": ErrorSpec(405, "不支持该请求方法"),
     "invalid_parameter": ErrorSpec(400, "请求参数不合法"),
+    "deprecated_parameter": ErrorSpec(400, "请求参数已废弃，请升级客户端"),
     "invalid_content": ErrorSpec(400, "请求体不合法"),
     "validation_error": ErrorSpec(422, "请求参数校验失败"),
     "missing_file": ErrorSpec(400, "缺少上传文件"),

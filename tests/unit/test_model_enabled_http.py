@@ -146,7 +146,7 @@ def test_disabled_binding_blocks_chat_with_clear_reason_and_recovers(tmp_path):
     assert chat["code"] == "provider_disabled"
     assert "custom" in chat["reason"]
 
-    blocked = client.post("/chat", json={"session_id": "ses_x", "text": "你好"})
+    blocked = client.post("/chat", json={"text": "你好"})
     assert blocked.status_code == 503, blocked.text
     body = blocked.json()
     assert body["error"] == "model_not_configured"

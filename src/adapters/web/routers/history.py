@@ -1,11 +1,13 @@
-"""adapters/web/routers/history.py ——web 感官的历史时间线路由注册面。
+"""adapters/web/routers/history.py ——web 感官的全局时间线历史路由注册面。
 
 我是：协议转换层——handler 解析请求、调用注入的域服务或适配器方法、把结果
 映射成 HTTP/WS 形状。我不是：业务实现（服务在各自单元；web 只持有鸭子面
 注入的依赖）。
 
-GET /history 是唯一历史主路径（跨会话、游标分页）；旧 /history/{sid}、/sessions* 保留为 deprecated
-兼容/内部面，客户端已不再调用。
+GET /history 是唯一历史主路径：一个服务端只有一条全局时间线，按 (ts, event_id)
+降序做 keyset 分页（存储层 SQL 查询命中 019 索引），消息视图不含 session_id。
+旧会话作用域接口（GET /history/{sid}、GET /sessions、DELETE /sessions/{sid}）与
+旧游标参数（before_ts/before_id/session_id）已随单时间线下线。
 
 本模块由 WebAdapter._register_routes() 按固定顺序调用：路径、方法、handler
 函数名、注册顺序与拆分前逐条一致（路由快照测试守护；handler 名同时是
@@ -14,12 +16,7 @@ OpenAPI operationId 的来源）。A4 起 main 是唯一装配根，本层不再
 
 from __future__ import annotations
 
-import datetime
-from pathlib import Path
-
-from loguru import logger
-
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from src.adapters.web import (
@@ -28,8 +25,6 @@ from src.adapters.web import (
     _LIMIT_DIGITS_RE,
     _history_cursor,
     _parse_history_cursor,
-    new_event,
-    spool_append,
 )
 from src.adapters.web.errors import error_response
 
@@ -58,45 +53,41 @@ def _search_excerpt(content: str, needle: str) -> str:
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
-    """注册全局历史时间线与已废弃的会话作用域面。"""
+    """注册全局历史时间线（历史检索与语音资产映射）。"""
     @app.get("/history")
     async def global_history(
+        request: Request,
         limit: str | None = None,
-        before_ts: str | None = None,
-        before_id: str | None = None,
         before: str | None = None,
-        session_id: str | None = None,
         anchor: str | None = None,
     ) -> JSONResponse:
         """GET /history：唯一历史主路径（只读分页）。
 
-        口径：type=="message" 事件收集（全渠道；tool/系统
-        事件不入窗），按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 =
-        "严格更旧"——(ts < cursor_ts) or (ts == cursor_ts and event_id <
-        cursor_id)（event_id 字典序 tiebreak，稳定且实现无关）；缺席游标 = 从
-        最新起。信封 {"messages", "has_more", "next_before", "oldest_ts",
-        "oldest_id"}；条目形态 = _message_view（零新字段）。读路径 CQRS：
-        iter_events 复用、零写入、零新事件类型；全量收集后内存排序（当前量级
-        千条/日可接受，按事件日倒序短路 = 后续优化位）。
+        口径：type=="message" 事件收集（web/terminal 全渠道；tool/系统事件不入窗，
+        历史 ses_*、来源标记 timeline 与 session_id NULL 的主动消息同属一条时间线），
+        按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 = "严格更旧"——
+        (ts < cursor_ts) or (ts == cursor_ts and event_id < cursor_id)（event_id
+        字典序 tiebreak，稳定且实现无关）；缺席游标 = 从最新起。
 
-        统一契约（A3）：`before` = 上一页 next_before（不透明串 "<ts>|<event_id>"）；
-        `session_id` = 可选会话作用域过滤（取代客户端对 GET /history/{sid} 的
-        调用）。next_before 仅在 has_more=true 时给出。oldest_ts/oldest_id 与
-        before_ts/before_id 为兼容窗口字段（旧客户端），新客户端不再读取/发送。
+        唯一游标参数 `before` = 上一页 next_before（不透明串 "<ts>|<event_id>"）；
+        唯一游标字段 `next_before`（仅 has_more=true 时给出）。信封
+        {"messages", "has_more", "next_before", "total", "has_newer"}；消息视图
+        不含 session_id。`total` 是整条时间线的 message 总数（与分页无关）。
 
-        UI2 追加（向旧客户端兼容，纯增量键）：
-        - `total`：作用域内（会话过滤后、游标之前）的 message 总数——侧栏总消息数。
-        - `anchor`：跳转锚点 event_id。给出时忽略 before/before_ts，返回以锚点为
-          最新端的 limit 条（锚点及其更旧），供「搜索 → 跳到对应消息」定位。
-          锚点不在作用域内 → 404（消息可能属于其他会话或已不存在）。
-        - `has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此
-          显形；普通首页恒 false）。
+        `anchor`：跳转锚点 event_id。给出时返回以锚点为最新端的 limit 条（锚点
+        及其更旧），供「搜索 → 跳到对应消息」定位；锚点不在时间线 → 404。
+        `has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此
+        显形；普通首页恒 false，before 翻页恒 true）。
 
-        错误与边界：空日志 → 冻结空信封；before/before_ts 非法 → 400（显式拒绝
-        不猜）；limit 非数字 → 400、超限钳制 200；session_id 空串 → 400。
-        before_ts 缺席 = 无游标（before_id 单独出现被忽略）；before 与 before_ts
-        同时出现以 before 为准。GET /history/{session_id} 保留为 deprecated
-        兼容面（旧客户端），本路由先注册表意精确面优先。"""
+        错误与边界：空时间线 → 冻结空信封；before 非法 → 400（显式拒绝不猜）；
+        limit 非 ASCII 数字 → 400、超限钳制 200；已下线的旧参数
+        `session_id`/`before_ts`/`before_id` 只要传入 → 400 deprecated_parameter。"""
+        query_params = request.query_params
+        if any(name in query_params for name in ("session_id", "before_ts", "before_id")):
+            return error_response(
+                "deprecated_parameter",
+                "session_id/before_ts/before_id 已下线；请使用 before=<next_before> 游标",
+            )
         limit_value = _GLOBAL_LIMIT_DEFAULT
         if limit is not None:
             if not _LIMIT_DIGITS_RE.fullmatch(limit):
@@ -110,63 +101,16 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                     "invalid_parameter",
                     "before 非法（须为上页返回的 next_before）",
                 )
-        elif before_ts is not None:
-            try:
-                datetime.datetime.fromisoformat(before_ts)
-            except ValueError:
-                return error_response(
-                    "invalid_parameter",
-                    "before_ts 非法（须为 ISO 8601 时间戳）",
-                )
-            cursor = (before_ts, before_id if before_id is not None else "")
-        scope_sid: str | None = None
-        if session_id is not None:
-            scope_sid = session_id.strip()
-            if not scope_sid:
-                return error_response("invalid_parameter", "session_id 不能为空")
-        messages = web._global_timeline_messages()
-        if scope_sid is not None:
-            messages = [event for event in messages if event.session_id == scope_sid]
-        # 作用域内总数（游标之前）——侧栏「总消息数」，与分页无关
-        total = len(messages)
         anchor_id = (anchor or "").strip()
-        if anchor_id:
-            anchor_index = next(
-                (index for index, event in enumerate(messages)
-                 if event.event_id == anchor_id),
-                None,
+        result = web._timeline_page(
+            limit=limit_value, before=cursor, anchor=anchor_id or None,
+        )
+        if anchor_id and not result.get("anchor_found", True):
+            return error_response(
+                "not_found", "anchor 不存在（消息可能已不存在）",
             )
-            if anchor_index is None:
-                return error_response(
-                    "not_found",
-                    "anchor 不存在（消息可能属于其他会话或已不存在）",
-                )
-            page = messages[anchor_index:anchor_index + limit_value]
-            has_more = len(messages) > anchor_index + limit_value
-            return JSONResponse(
-                {
-                    "messages": [web._message_view(event) for event in page],
-                    "has_more": has_more,
-                    "next_before": (
-                        _history_cursor(page[-1].ts, page[-1].event_id)
-                        if page and has_more else None
-                    ),
-                    "oldest_ts": page[-1].ts if page else None,
-                    "oldest_id": page[-1].event_id if page else None,
-                    "total": total,
-                    "has_newer": anchor_index > 0,
-                }
-            )
-        if cursor is not None:
-            cursor_ts, cursor_id = cursor
-            messages = [
-                event
-                for event in messages
-                if event.ts < cursor_ts
-                or (event.ts == cursor_ts and event.event_id < cursor_id)
-            ]
-        page = messages[:limit_value]
-        has_more = len(messages) > limit_value
+        page = list(result.get("events") or [])
+        has_more = bool(result.get("has_more"))
         return JSONResponse(
             {
                 "messages": [web._message_view(event) for event in page],
@@ -175,11 +119,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                     _history_cursor(page[-1].ts, page[-1].event_id)
                     if page and has_more else None
                 ),
-                # 兼容窗口字段（deprecated）：旧客户端仍读；下一个发布周期后移除
-                "oldest_ts": page[-1].ts if page else None,
-                "oldest_id": page[-1].event_id if page else None,
-                "total": total,
-                "has_newer": cursor is not None,
+                "total": int(result.get("total") or 0),
+                "has_newer": bool(result.get("has_newer")),
             }
         )
 
@@ -190,34 +131,38 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         信封 {"messages": {<assistant message event_id>: [asset…]}}；
         条目 = {asset_id, format, group_id, seq}。数据源 = delivery 事件
         optional media_assets（只有成功投递的轮次才有）——刷新后回放用。
-        无数据 = 空映射 200；非法条目跳过。既有 /history* 条目字段集零改动。
-        路由必须先于 /history/{session_id} 字面注册（精确段优先）。"""
+        无数据 = 空映射 200；非法条目跳过。既有 /history* 条目字段集零改动。"""
         return JSONResponse({"messages": web._delivery_media_map()})
 
     @app.get("/history/search")
     async def history_search(
+        request: Request,
         q: str | None = None,
         limit: str | None = None,
-        session_id: str | None = None,
     ) -> JSONResponse:
         """GET /history/search：全局历史关键词查找（只读，覆盖全部历史）。
 
         口径：对 `_global_timeline_messages()`（与 GET /history 同一读面、同一
-        降序）逐条做大小写不敏感的内容子串匹配——复用内存时间线，零新表、零
-        新索引、零写入（CQRS 读旁路）。`session_id` 给出时先按会话过滤再匹配。
+        降序）逐条做大小写不敏感的内容子串匹配——零新表、零新索引、零写入
+        （CQRS 读旁路）。`session_id` 已下线（单时间线没有会话作用域），传入 →
+        400 deprecated_parameter。
 
         命中返回 `{"items": [...], "total": n}`，`items` 与时间线同序（新→旧）；
-        每条 = `{event_id, ts, session_id, role, excerpt, before, after}`：
+        每条 = `{event_id, ts, role, excerpt, before, after}`：
         - `event_id` 是跳转锚点（客户端用 `GET /history?anchor=<event_id>` 定位）；
         - `excerpt` = 命中处前 40 / 后 120 字符窗口（越界补省略号）；
-        - `before` / `after` = 同一作用域内更旧 / 更新各至多 2 条 message_view
+        - `before` / `after` = 时间线内更旧 / 更新各至多 2 条 message_view
           （均按时间升序，便于原样渲染为前后文）。
         `total` = 命中总数（未受 limit 影响），供「共 N 条」展示。
 
         错误与边界：`q` 缺席/空白 → 400；`q` 超 200 字符 → 400（显式拒绝不截断）；
-        `limit` 非数字 → 400、缺省 20、超 50 钳制；`session_id` 空串 → 400；
-        无命中 → 200 + 空 items（不是 404）。本路由须先于 /history/{session_id}
-        字面注册（精确段优先）。"""
+        `limit` 非数字 → 400、缺省 20、超 50 钳制；无命中 → 200 + 空 items
+        （不是 404）。"""
+        if "session_id" in request.query_params:
+            return error_response(
+                "deprecated_parameter",
+                "session_id 已下线（服务端只有一条全局时间线）",
+            )
         query = (q or "").strip()
         if not query:
             return error_response("invalid_parameter", "q 不能为空")
@@ -230,14 +175,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             if not _LIMIT_DIGITS_RE.fullmatch(limit):
                 return error_response("invalid_parameter", "limit 必须为非负整数")
             limit_value = min(int(limit), _SEARCH_LIMIT_MAX)
-        scope_sid: str | None = None
-        if session_id is not None:
-            scope_sid = session_id.strip()
-            if not scope_sid:
-                return error_response("invalid_parameter", "session_id 不能为空")
         messages = web._global_timeline_messages()
-        if scope_sid is not None:
-            messages = [event for event in messages if event.session_id == scope_sid]
         needle = query.lower()
         hits: list[tuple[int, object]] = []
         for index, event in enumerate(messages):
@@ -251,7 +189,6 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             items.append({
                 "event_id": event.event_id,
                 "ts": event.ts,
-                "session_id": event.session_id,
                 "role": event.payload.get("role"),
                 "excerpt": _search_excerpt(
                     event.payload.get("content") or "", needle),
@@ -263,63 +200,3 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 ],
             })
         return JSONResponse({"items": items, "total": len(hits)})
-
-    @app.get("/history/{session_id}", deprecated=True)
-    async def history(session_id: str) -> JSONResponse:
-        """GET /history/{sid}：**deprecated 兼容面**（旧客户端）。
-
-        新客户端统一走 GET /history?session_id={sid} 的同一游标契约；本端点
-        只为已安装的旧版桌面/安卓保留，至少一个发布周期后评估移除。
-        语义不变：PG 直查会话投影（按落账顺序的 message 视图列表）。"""
-        return JSONResponse(web._storage.history(session_id))
-
-    @app.get("/sessions", deprecated=True)
-    async def sessions() -> JSONResponse:
-        """GET /sessions：会话列表（PG 直查投影，按最近一条消息的时间升序）。
-
-        **内部/运维接口（OpenAPI deprecated）**：产品是单窗口全局时间线，
-        客户端不提供会话列表/切换——桌面端与安卓端都不调用本端点（客户端
-        时间线只走 GET /history）。保留供运维排查、诊断脚本与内部工具使用；
-        不承诺长期稳定，客户端不得依赖。"""
-        return JSONResponse(web._storage.session_summaries())
-
-    @app.delete("/sessions/{session_id}", deprecated=True)
-    async def end_session(
-        session_id: str, payload: dict | None = None, reason: str = ""
-    ) -> JSONResponse:
-        """DELETE /sessions/{sid}（结束动作面，内部接口；OpenAPI deprecated）：
-        显式结束会话 → session_ended 事件落 T0 → 入队（kernel 消费 →
-        kb_drop 临时知识失效）。reason 透传：请求携带值原样入
-        payload.reason（body JSON 的 reason 键优先，query 形态兜底，均缺省
-        用默认事由）；会话存在性不校验——空会话结束（ended 先于任何消息）
-        是合法事件序列（错误与边界，kb_drop 幂等承接）；进程重启
-        不产 ended（不视为结束）。先落盘后入队；
-        降级分支同 _ingest_chat 口径（spool 保全 + degraded 标记）。
-
-        客户端面：单窗口产品的客户端不提供「结束会话」按钮，两端均不调用；
-        本端点保留为内部/运维面（清理临时知识、脚本化收尾），语义与失败
-        方向不变。"""
-        reason_value = (
-            str((payload or {}).get("reason") or reason or "").strip()
-            or "web 显式结束"
-        )
-        ended = new_event("session_ended", session_id, reason=reason_value)
-        degraded = False
-        try:
-            await web._storage.append(ended)   # ① 先落盘
-        except OSError:
-            root = getattr(web._storage, "root", None)
-            if root is None:
-                raise
-            await spool_append(Path(root), ended)  # ①' 降级落盘（先于入队）
-            degraded = True
-        await web._queue.put(ended)            # ② 后入队（kernel 消费）
-        logger.bind(session_id=session_id, event_id=ended.event_id).info(
-            "web 显式结束会话，session_ended 已落盘入队（reason={!r}）",
-            reason_value,
-        )
-        body: dict = {"session_id": session_id, "status": "ended"}
-        if degraded:
-            body["status"] = "degraded"
-            body["degraded"] = True
-        return JSONResponse(body)

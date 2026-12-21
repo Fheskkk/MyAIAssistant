@@ -93,8 +93,7 @@ def test_chat_returns_503_model_not_configured_without_ingesting(tmp_path):
     adapter._ingest_chat = _ingest  # noqa: SLF001 — 测试缝
     client = TestClient(adapter.app)
 
-    response = client.post(
-        "/chat", json={"session_id": "ses_x", "text": "你好"})
+    response = client.post("/chat", json={"text": "你好"})
 
     assert response.status_code == 503
     body = response.json()
@@ -107,14 +106,13 @@ def test_chat_returns_503_model_not_configured_without_ingesting(tmp_path):
 def test_chat_still_accepts_when_required_models_ready(tmp_path):
     adapter = _adapter(tmp_path, lambda: _status(True))
 
-    async def _ingest(session_id, text, **_kwargs):
-        return SimpleNamespace(session_id=session_id, event_id="evt_1"), False
+    async def _ingest(text, **_kwargs):
+        return SimpleNamespace(session_id="timeline", event_id="evt_1"), False
 
     adapter._ingest_chat = _ingest  # noqa: SLF001 — 测试缝
     client = TestClient(adapter.app)
 
-    response = client.post(
-        "/chat", json={"session_id": "ses_x", "text": "你好"})
+    response = client.post("/chat", json={"text": "你好"})
 
     assert response.status_code == 202
     assert response.json()["status"] == "accepted"
@@ -124,13 +122,12 @@ def test_chat_not_blocked_when_status_is_unknown(tmp_path):
     adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue(),
                          assets_root=tmp_path)
 
-    async def _ingest(session_id, text, **_kwargs):
-        return SimpleNamespace(session_id=session_id, event_id="evt_1"), False
+    async def _ingest(text, **_kwargs):
+        return SimpleNamespace(session_id="timeline", event_id="evt_1"), False
 
     adapter._ingest_chat = _ingest  # noqa: SLF001 — 测试缝
     client = TestClient(adapter.app)
 
-    response = client.post(
-        "/chat", json={"session_id": "ses_x", "text": "你好"})
+    response = client.post("/chat", json={"text": "你好"})
 
     assert response.status_code == 202

@@ -59,7 +59,7 @@ def _assert_conforms(frames: list[dict]) -> None:
 def test_streaming_turn_emits_chunks_then_done(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
 
     async def scenario():
         await adapter.render(_chunk("你"), SID)
@@ -78,7 +78,7 @@ def test_tool_result_is_emitted_before_done(tmp_path, monkeypatch):
     monkeypatch.setattr(adapter, "_tool_result_assets",
                         lambda call_ids: {"call_1": ["ast_" + "0" * 32]})
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     call = SimpleNamespace(call_id="call_1", tool_name="generate_image")
 
     async def scenario():
@@ -96,7 +96,7 @@ def test_tool_result_is_emitted_before_done(tmp_path, monkeypatch):
 def test_citations_and_emotion_precede_done(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     adapter._pending_emotion[SID] = "happy"
     citations = [{"filename": "论文.pdf", "location": "第 3 页"}]
 
@@ -115,7 +115,7 @@ def test_citations_and_emotion_precede_done(tmp_path):
 def test_auxiliary_frames_conform_to_contract(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     event = SimpleNamespace(event_id="evt_1", ts="2026-12-20T19:20:00+08:00",
                             payload={"content": "你好", "channel": "web"})
     command = SimpleNamespace(payload={
@@ -126,7 +126,7 @@ def test_auxiliary_frames_conform_to_contract(tmp_path):
         await adapter._emit_asr_partial(SID, "你")
         await adapter._emit_user_message(SID, event, "ast_" + "1" * 32)
         await adapter._emit_asr_discarded(SID)
-        await adapter._emit_command_frame(SID, command)
+        await adapter._emit_command_frame(command)
         await adapter._on_run_state(SID, "evt_1", "completed")
 
     asyncio.run(scenario())
@@ -148,7 +148,7 @@ def _flow(executed: list, *, timeout: float = 300.0, failing: bool = False) -> C
         return "ok"
 
     return ConfirmFlow(
-        executors={"promote_to_permanent": executor, "dangerous_op": executor},
+        executors={"dangerous_op": executor},
         timeout=timeout,
     )
 
@@ -164,7 +164,6 @@ def _propose(flow: ConfirmFlow, session_id: str = SID,
 
 def _confirm_payload(proposal_id: str, accepted: bool = True) -> dict:
     return {
-        "session_id": SID,
         "interactive_action": {
             "action_id": "act_1",
             "payload": {"value": {"proposal_id": proposal_id,
@@ -178,7 +177,7 @@ def test_confirm_success_updates_ws_and_http(tmp_path):
     flow = _flow(executed)
     adapter = _adapter(tmp_path, confirm_flow=flow)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     client = TestClient(adapter.app)
 
     pid = _propose(flow)
@@ -206,7 +205,7 @@ def test_confirm_reject_reports_rejected(tmp_path):
     flow = _flow(executed)
     adapter = _adapter(tmp_path, confirm_flow=flow)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     client = TestClient(adapter.app)
 
     pid = _propose(flow)
@@ -224,7 +223,7 @@ def test_confirm_expired_is_reported_not_silent(tmp_path):
     flow = _flow(executed, timeout=0.05)
     adapter = _adapter(tmp_path, confirm_flow=flow)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     client = TestClient(adapter.app)
 
     pid = _propose(flow)
@@ -246,7 +245,7 @@ def test_confirm_failed_execution_returns_202_with_failed_status(tmp_path):
     flow = _flow(executed, failing=True)
     adapter = _adapter(tmp_path, confirm_flow=flow)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     client = TestClient(adapter.app)
 
     pid = _propose(flow)
@@ -266,7 +265,7 @@ def test_duplicate_confirm_replays_terminal_without_second_execution(tmp_path):
     flow = _flow(executed)
     adapter = _adapter(tmp_path, confirm_flow=flow)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     client = TestClient(adapter.app)
 
     pid = _propose(flow)
@@ -287,7 +286,7 @@ def test_unknown_proposal_is_answered_with_unknown_status(tmp_path):
     executed: list = []
     adapter = _adapter(tmp_path, confirm_flow=_flow(executed))
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     client = TestClient(adapter.app)
 
     response = client.post("/chat", json=_confirm_payload("prop_missing"))
@@ -314,7 +313,7 @@ def test_first_connect_buffer_replays_then_live_frames_follow(tmp_path):
         # 从未注册过：文本帧进首连前有界缓冲
         await adapter.render(_chunk("早"), SID)
         ws = FakeWS()
-        adapter.hub.register(SID, ws)
+        adapter.hub.register(ws)
         await adapter._replay_buffer(SID, ws)
         await adapter.render(_chunk("晚"), SID)
         return ws
@@ -328,15 +327,15 @@ def test_first_connect_buffer_replays_then_live_frames_follow(tmp_path):
 def test_seen_session_does_not_replay_after_reconnect(tmp_path):
     adapter = _adapter(tmp_path)
     first = FakeWS()
-    adapter.hub.register(SID, first)
+    adapter.hub.register(first)
 
     async def scenario():
         await adapter.render(_chunk("一"), SID)
-        adapter.hub.unregister(SID, first)
+        adapter.hub.unregister(first)
         # 曾连过：断连期间帧直接丢弃，不进缓冲
         await adapter.render(_chunk("丢"), SID)
         second = FakeWS()
-        adapter.hub.register(SID, second)
+        adapter.hub.register(second)
         await adapter._replay_buffer(SID, second)
         await adapter.render(_chunk("二"), SID)
         return first, second
@@ -345,7 +344,7 @@ def test_seen_session_does_not_replay_after_reconnect(tmp_path):
 
     assert [frame.get("delta") for frame in first.sent] == ["一"]
     assert [frame.get("delta") for frame in second.sent] == ["二"]   # 无回放
-    assert adapter.hub.count(SID) == 1
+    assert adapter.hub.count() == 1
 
 
 # ---------------------------------------------------------------- 畸形/未知帧
@@ -356,7 +355,7 @@ def test_downlink_unknown_and_malformed_text_kept_open_until_binary(tmp_path):
     adapter.api_token = "secret-token"
     client = TestClient(adapter.app)
 
-    with client.websocket_connect(f"/stream/{SID}?token=secret-token") as ws:
+    with client.websocket_connect("/stream?token=secret-token") as ws:
         ws.send_text("not json at all")
         ws.send_text(json.dumps({"type": "totally_unknown"}))
         ws.send_text(json.dumps({"type": 123}))
@@ -429,8 +428,8 @@ def test_audio_uplink_malformed_text_frame_closes_1003(tmp_path):
 def test_avatar_action_frame_is_broadcast_to_all_connections(tmp_path):
     adapter = _adapter(tmp_path)
     first, second = FakeWS(), FakeWS()
-    adapter.hub.register(SID, first)
-    adapter.hub.register(SID, second)
+    adapter.hub.register(first)
+    adapter.hub.register(second)
 
     delivered = asyncio.run(adapter.publish_avatar_action(
         SID, avatar_id="hiyori", action="expression_on",
@@ -454,7 +453,7 @@ def test_avatar_action_frame_is_broadcast_to_all_connections(tmp_path):
 def test_avatar_clear_frame_has_no_capability_id(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
 
     asyncio.run(adapter.publish_avatar_action(
         SID, avatar_id="hiyori", action="clear_expressions"))
@@ -473,7 +472,7 @@ def test_avatar_action_without_connection_reports_false(tmp_path):
 def test_explicit_avatar_turn_skips_emotion_frame(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
     adapter._pending_emotion[SID] = "happy"
 
     async def scenario():
@@ -491,7 +490,7 @@ def test_explicit_avatar_turn_skips_emotion_frame(tmp_path):
 def test_explicit_avatar_turn_does_not_leak_to_next_turn(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(SID, ws)
+    adapter.hub.register(ws)
 
     async def scenario():
         await adapter.publish_avatar_action(
@@ -507,3 +506,57 @@ def test_explicit_avatar_turn_does_not_leak_to_next_turn(tmp_path):
         "avatar_action", "done", "emotion", "done",
     ]
     _assert_conforms(ws.sent)
+
+
+# ---------------------------------------------------------------- 单时间线广播
+
+def test_two_connections_receive_the_same_stream_and_run_state_frames(tmp_path):
+    """多设备在线：两条下行连接收到同一段流（chunk/done）与同一 run_state 广播。"""
+    adapter = _adapter(tmp_path)
+    first, second = FakeWS(), FakeWS()
+    adapter.hub.register(first)
+    adapter.hub.register(second)
+
+    async def scenario():
+        await adapter.render(_chunk("你"), "timeline")
+        await adapter.render(_chunk("好"), "timeline")
+        await adapter.flush("timeline")
+        await adapter._on_run_state("timeline", "evt_turn", "completed")
+
+    asyncio.run(scenario())
+
+    for ws in (first, second):
+        assert [frame["type"] for frame in ws.sent] == [
+            "chunk", "chunk", "done", "run_state",
+        ]
+        assert [frame.get("delta") for frame in ws.sent[:2]] == ["你", "好"]
+        _assert_conforms(ws.sent)
+
+
+def test_confirm_frames_broadcast_to_every_connection(tmp_path):
+    """确认请求与终态回执广播给全部连接（任何一端都可点确认，服务端按 proposal_id 幂等）。"""
+    executed: list = []
+    flow = _flow(executed)
+    adapter = _adapter(tmp_path, confirm_flow=flow)
+    first, second = FakeWS(), FakeWS()
+    adapter.hub.register(first)
+    adapter.hub.register(second)
+
+    async def scenario():
+        pid = await flow.propose("dangerous_op", {"kind": "intention_created"})
+        await flow.confirm(pid, True)
+
+    asyncio.run(scenario())
+
+    for ws in (first, second):
+        assert [frame["type"] for frame in ws.sent] == ["confirm_request", "confirm_result"]
+        assert ws.sent[0]["proposal_id"] == ws.sent[1]["proposal_id"]
+        assert ws.sent[1]["status"] == "executed"
+        _assert_conforms(ws.sent)
+
+
+def test_only_global_stream_paths_are_registered(tmp_path):
+    """旧会话作用域 WS 路径已删除：只注册 /stream 与 /stream/audio。"""
+    adapter = _adapter(tmp_path)
+    paths = [getattr(route, "path", "") for route in adapter.app.routes]
+    assert {path for path in paths if path.startswith("/stream")} == {"/stream", "/stream/audio"}

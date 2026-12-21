@@ -405,7 +405,7 @@ def restore_postgres(dsn: str, schema: str, backup_root: Path, manifest: dict) -
     """建 schema → 应用 migrations → 清空业务表 → COPY 回灌。"""
     if not _SCHEMA_RE.fullmatch(schema):
         raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
-    from src.storage.pg_event_store import apply_migrations
+    from src.storage.pg_event_store import apply_migrations, replay_data_migrations
 
     expected_versions = set(manifest.get("pg", {}).get("schema_versions") or [])
     if not expected_versions:
@@ -442,6 +442,9 @@ def restore_postgres(dsn: str, schema: str, backup_root: Path, manifest: dict) -
                     with open(path, "rb") as handle:
                         for block in iter(lambda: handle.read(1024 * 1024), b""):
                             copy.write(block)
+        replayed = replay_data_migrations(conn, applied_versions=expected_versions)
+        if replayed:
+            logger.info("恢复旧备份后重放数据迁移：{}", replayed)
         conn.execute(
             f"""
             SELECT setval(

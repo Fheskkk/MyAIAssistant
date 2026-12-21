@@ -214,16 +214,14 @@ class ContextBuilder:
         self._knowledge_retriever = knowledge_retriever
         # 库级 AI 访问授权门禁（LibraryAccess 鸭子面：
         # is_authorised(library_id) -> bool）；None = 不做授权检查（恒放行）。
-        # 未授权的选库轮不检索、不追加
-        # 该库 system_prompt。待注入态（pending）里本会话自己的附件不经门禁；
-        # 其余条目（不带会话作用域的永久上传）属于 default 库，default 库未授权
-        # 时同样不注入（见 _gate_pending）。
+        # 未授权的选库轮不检索、不追加该库 system_prompt；待注入态（pending）
+        # 全部属于 default 库，default 库未授权时不注入（见 _gate_pending）。
         self._access_gate = access_gate
         # 时钟缝：零参可调用，返回 datetime；None = 真实北京时间（每次组装时才解析，
         # 模块级 _beijing_now 也可被测试替换）。
         self._now_fn = now
-        # A8 主动消息回流源：session_id -> 只读提示文本（轮外/缺席 = 空串）。
-        # 只追加到 system 段，不进 history、不落事件、不改会话结构。
+        # A8 主动消息回流源：只读提示文本（轮外/缺席 = 空串；单时间线全局池）。
+        # 只追加到 system 段，不进 history、不落事件、不改折叠结构。
         self._proactive_source = proactive_source
         # A8 知识零点击召回：默认关闭；开启时只在未显式选库的轮、对已授权库做小 k
         # 检索（未授权库永不检索）。关闭时行为与今天完全一致。
@@ -234,7 +232,8 @@ class ContextBuilder:
         """本次组装的时间读数（北京时区 aware；naive 按北京时区解释）。"""
         return as_aware((self._now_fn or _beijing_now)()).astimezone(SHANGHAI)
 
-    def build(self, session, event: Event, *, with_current: bool = True) -> SemanticContext:
+    def build(self, session, event: Event, *, with_current: bool = True,
+              with_proactive: bool = True) -> SemanticContext:
         """折叠态 + 当前事件 → SemanticContext。
 
         session 为折叠态（duck-typed：需要 history_budget(budget) 方法），
@@ -246,6 +245,7 @@ class ContextBuilder:
         ctx.current 置 None——选库轮的定向检索仍以事件原文为 query（注入段不丢），
         只是 translate 不再重复渲染尾部当前消息；历史窗口同时钉住该事件
         （history_budget 的 pin_event_id：它是回传轮里「正在回答的问题」，不占预算、必留）。
+        with_proactive=False：主动行为审查等非用户轮显式禁用主动消息回流注入。
 
         system 段 = 灵魂 + SYSTEM_DIRECTIVES + 当前日期行 + 今日视图 + 逐库提示词。
         """
@@ -256,7 +256,7 @@ class ContextBuilder:
         today = self._render_today(now.date())
         if today:  # 空视图（空日/缺席/降级）零注入——不追加任何分隔与占位文案
             system = f"{system}\n\n{today}"
-        proactive = self._render_proactive(event)
+        proactive = self._render_proactive(event) if with_proactive else ""
         if proactive:  # A8 主动消息回流：只读参考，不是用户发言
             system = f"{system}\n\n{proactive}"
         library_id = str((event.payload or {}).get("library_id") or "").strip() or None
@@ -432,7 +432,7 @@ class ContextBuilder:
         logger.debug("今日视图当日日程：{} 条（day={}）", count, day)
 
     def _render_proactive(self, event: Event) -> str:
-        """A8 主动消息回流：session_id → 只读提示文本。
+        """A8 主动消息回流：只读提示文本（全局池，事件来源标记仅作兼容入参）。
 
         注入源缺席/返回空/异常 = 零注入（与未接线行为完全一致）；异常只落 warning，
         不中断本轮。文本由来源方负责措辞（明确「不是用户发言」）。
@@ -477,33 +477,16 @@ class ContextBuilder:
     def _gate_pending(self, event: Event, pending: list) -> list:
         """待注入态的库授权。
 
-        pending 不只是会话附件：不带会话作用域的上传（scope='permanent'）的小档
-        全文与中/大档摘要同样在待注入态里，并注入每个会话；中/大档全文存放在
-        default 库里，所以这些条目是 default 库的内容。只有 metadata.scope 恰为
-        本会话（``session:<sid>``）的条目是用户自己的会话附件，不经门禁；其余
-        条目（长期、别的会话、空值或缺 scope——来源不明不当作会话附件）要求
-        default 库已授权，门禁判定失败按未授权处理（失败关闭）。没有这类条目
-        时不询问门禁；无门禁（access_gate=None）全部放行。
+        单时间线下没有会话临时资料作用域：待注入条目全部属于 default 库内容，
+        default 库未授权或门禁判定失败时不注入（失败关闭）；无门禁
+        （access_gate=None）全部放行。
         """
         if self._access_gate is None or not pending:
             return pending
-        session_id = str(getattr(event, "session_id", "") or "").strip()
-        own_scope = f"session:{session_id}" if session_id else None
-        owned = [chunk for chunk in pending
-                 if own_scope is not None and self._pending_scope(chunk) == own_scope]
-        if len(owned) == len(pending):
-            return pending
         if self._library_authorised(DEFAULT_LIBRARY_ID):
             return pending
-        logger.debug("pending 注入：default 库未授权，跳过 {} 条非本会话附件的待注入资料",
-                     len(pending) - len(owned))
-        return owned
-
-    @staticmethod
-    def _pending_scope(chunk) -> str:
-        """待注入 Chunk 的 metadata.scope（缺失/空 = 空串）。"""
-        metadata = getattr(chunk, "metadata", None) or {}
-        return str(metadata.get("scope") or "").strip()
+        logger.debug("pending 注入：default 库未授权，跳过 {} 条待注入资料", len(pending))
+        return []
 
     def _injected(self, event: Event, *, library_authorised: bool = True) -> list:
         """注入段：pending 资料直接注入恒在（不依赖模型是否检索）；显式
@@ -513,8 +496,8 @@ class ContextBuilder:
         知识库资料由主对话经 knowledge_search / knowledge_read 按需检索与续读。
 
         `library_authorised` 为 False 时：选中的库未授权 AI
-        访问，不调用检索器，只保留 pending 注入（本会话附件，以及 default 库已
-        授权时的永久上传，见 _gate_pending）。
+        访问，不调用检索器，只保留 pending 注入（待注入资料统一受默认库授权
+        控制，见 _gate_pending）。
         """
         pending: list = []
         if self._pending_source is not None:

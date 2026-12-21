@@ -10,20 +10,22 @@ describe('parseOutbox', () => {
     expect(parseOutbox('{"a":1}')).toEqual([])
   })
 
-  it('校验必填字段并按幂等键去重', () => {
+  it('校验必填字段并按幂等键去重（旧版 sessionId 字段被忽略）', () => {
     const entries = parseOutbox(
       JSON.stringify([
         { clientMessageId: 'c1', sessionId: 's1', text: '你好', state: 'pending', attempts: 2 },
         { clientMessageId: 'c1', sessionId: 's1', text: '重复', state: 'pending' },
         { clientMessageId: '', sessionId: 's1', text: '缺键' },
-        { clientMessageId: 'c2', sessionId: '', text: '缺会话' },
+        { clientMessageId: 'c2', sessionId: 's1', text: '旧版带会话编号仍保留' },
         { clientMessageId: 'c3', sessionId: 's1', text: '' },
         'junk',
       ]),
     )
 
-    expect(entries).toHaveLength(1)
+    expect(entries).toHaveLength(2)
     expect(entries[0]).toMatchObject({ clientMessageId: 'c1', attempts: 2, state: 'pending' })
+    expect(entries[0]).not.toHaveProperty('sessionId')
+    expect(entries[1]).toMatchObject({ clientMessageId: 'c2', text: '旧版带会话编号仍保留' })
   })
 
   it('重启恢复：sent/sending 回到 pending，failed 保留', () => {

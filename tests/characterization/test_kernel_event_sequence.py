@@ -149,7 +149,7 @@ def test_dialogue_turn_keeps_tool_pair_then_reply(data_root):
     assert "incomplete" not in reply.payload
     assert "".join(getattr(chunk, "delta", "") for chunk in chunks) == "答案"
     # 折叠态与事件流同序：user → tool → assistant
-    folded_session = kernel._folded["ses_seq"]
+    folded_session = kernel._folded
     assert [message.kind for message in folded_session.messages] == [
         "message", "tool", "message",
     ]

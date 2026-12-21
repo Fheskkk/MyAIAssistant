@@ -14,21 +14,18 @@ export type CallSnapshot = {
 }
 
 export interface CallDependencies {
-  ensureSession: () => Promise<string>
   createSession: (options: {
-    sessionId: string
     onPartial: (text: string) => void
     onFinal: () => void
     onIgnored: () => void
     onFailure: (message: string) => void
   }) => CallSession
-  createDownlink: (sessionId: string, handlers: StreamHandlers) => {
+  createDownlink: (handlers: StreamHandlers) => {
     connect(): void
     dispose(): void
     sendText(text: string): boolean
   }
   player: PcmPlayer
-  onSessionReady: (sessionId: string) => void
   onError: (message: string) => void
   onSnapshot?: (snapshot: CallSnapshot) => void
   refreshConversation: () => void
@@ -220,17 +217,13 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     setState('connecting')
     dependencies.player.unlock()
     try {
-      // 挂断后立即重拨：先等旧 cancel/采集释放，避免同会话第二条上行被 1008 拒绝。
+      // 挂断后立即重拨：先等旧 cancel/采集释放，避免全局第二条上行被 1008 拒绝。
       await sessionStop
       if (run !== generation) return
-      const sessionId = await dependencies.ensureSession()
-      if (run !== generation) return
       active = true
-      dependencies.onSessionReady(sessionId)
-      downlink = dependencies.createDownlink(sessionId, handlers(run))
+      downlink = dependencies.createDownlink(handlers(run))
       dependencies.player.resetCall()
       session = dependencies.createSession({
-        sessionId,
         onPartial: (text) => {
           if (isCurrent(run)) {
             userText.value = text

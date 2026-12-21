@@ -7,22 +7,18 @@
  * asr_partial/emotion/audio_chunk 全 JSON 明文族——零新协议）；播放队列在冻结面
  * stores/voice。本模块只编排：唤起 → 识别 → 回复 → 播放收尾 → 再收音 的态迁移。
  *
- * 动线：公共 start() = 复用主窗当前会话 id（会话桥；缺席才 POST /session 分配一次并
- * 共享）→ 开一条下行 → 首轮上行。后续回合仅复用同 sid 调 voiceSession.start()。
+ * 动线：公共 start() = 直接打开一条下行 `/stream`（与主窗同一条全局时间线广播）→
+ * 首轮上行 `/stream/audio`。后续回合直接调用同一 voiceSession.start()。
+ * 单时间线：不生成/保存/提交 session_id。
  * done 只记回复投递收尾；待配对音频二进制交付且已排程 source 自然排空后才 rearm。
  * 服务端 asr_discarded（自动收尾空回合）到达即清场直接 rearm（无回复可等）。
  * 任何态 stop()/hide/dispose → 代际失效 + idle + 停采集/上下行/播放。
- * 麦克风权限预探在视图层承载（被拒即不建会话、不起上行）。
+ * 麦克风权限预探在视图层承载（被拒即不起上行）。
  */
 import { ref, watch, type Ref } from 'vue'
-import { createSession } from '../api/client'
 import { useVoiceSession, type VoiceSession } from './useVoiceSession'
 import { StreamConnection, type StreamHandlers } from '../ws/stream'
-import {
-  notifyOverlayConversationChanged,
-  publishCurrentSessionId,
-  readCurrentSessionId,
-} from '../overlay/conversation-bridge'
+import { notifyOverlayConversationChanged } from '../overlay/conversation-bridge'
 import {
   clearCompanionAiExpressions,
   notifyCompanionAvatarAction,
@@ -42,7 +38,7 @@ import {
 export type OverlayConversationState = 'idle' | 'listening' | 'thinking' | 'speaking'
 
 export interface OverlayConversation {
-  /** 手动唤起连续会话（仅此处 POST /session → 下行订阅 → 首轮上行）；in-flight 重复调用忽略 */
+  /** 手动唤起连续会话（打开 /stream 下行 → 首轮上行）；in-flight 重复调用忽略 */
   start(): Promise<void>
   /** 结束整个连续会话；与窗口 hide 同一路径，幂等 */
   stop(): void
@@ -63,8 +59,6 @@ export function useOverlayConversation(): OverlayConversation {
   const starting = ref(false)
   const userText = ref('')
   const assistantText = ref('')
-  /** 当前连续会话 id（内存持有——overlay 关闭即弃，零持久化） */
-  const sessionId = ref<string | null>(null)
   /** 手动 stop 标志：区分「再点击收尾」（回 idle）与「VAD ended」（回 thinking） */
   let manualStop = false
   /** 连续会话进行中（手动 start 成功建下行 ↔ stop/rearm 失败） */
@@ -75,7 +69,7 @@ export function useOverlayConversation(): OverlayConversation {
   let generation = 0
   /** rearm 守卫归属于发起代；旧代 finally 不得清除新代守卫 */
   let rearmInFlight: number | null = null
-  /** 手动 stop 的完整异步尾部；下一次公共 start 建 session 前必须等待 */
+  /** 手动 stop 的完整异步尾部；下一次公共 start 建新下行前必须等待 */
   let voiceStopCompletion: Promise<void> = Promise.resolve()
   /** 当前回合的回复投递与音频配对状态 */
   let replyDone = false
@@ -126,7 +120,7 @@ export function useOverlayConversation(): OverlayConversation {
         if (!isActiveGeneration(gen) || starting.value || state.value === 'listening' || replyDone || rearmInFlight === gen) return
         replyDone = true
         neutralizeEmotion()
-        notifyOverlayConversationChanged({ sessionId: sessionId.value ?? '', kind: 'assistant' })
+        notifyOverlayConversationChanged({ kind: 'assistant' })
         maybeRearm(gen)
       },
       onEmotion: (event) => {
@@ -163,7 +157,7 @@ export function useOverlayConversation(): OverlayConversation {
         if (!isActiveGeneration(gen) || manualStop) return
         // 服务端 final 投影是权威文本（partial 可能残留）；同时通知主窗全局时间线失效
         userText.value = event.content
-        notifyOverlayConversationChanged({ sessionId: sessionId.value ?? '', kind: 'user' })
+        notifyOverlayConversationChanged({ kind: 'user' })
       },
       onAsrDiscarded: () => {
         // 自动收尾的空回合被服务端丢弃：无回复可等，立即恢复收音（连续对话不中断）
@@ -193,10 +187,10 @@ export function useOverlayConversation(): OverlayConversation {
     }
   }
 
-  function openDownlink(sid: string, gen: number): void {
+  function openDownlink(gen: number): void {
     closeDownlink()
     attachQueueEnvelope()
-    downlink = new StreamConnection(sid, downlinkHandlers(gen))
+    downlink = new StreamConnection(downlinkHandlers(gen), { capture: false, clientKind: 'pc-overlay' })
     downlink.connect()
   }
 
@@ -215,7 +209,6 @@ export function useOverlayConversation(): OverlayConversation {
   function createVoiceSession(gen: number): VoiceSession {
     unwatchVoiceSession?.()
     const session = useVoiceSession({
-      sessionId,
       vad: 'client',
       onFinal: () => {
         if (manualStop || !active || disposed || generation !== gen || voiceSession !== session) return
@@ -266,7 +259,7 @@ export function useOverlayConversation(): OverlayConversation {
     void rearm(gen)
   }
 
-  /** 自动轮替只重启上行/采集；公共 start()、POST /session、StreamConnection 均不参与 */
+  /** 自动轮替只重启上行/采集；公共 start() 与 StreamConnection 均不参与 */
   async function rearm(gen: number): Promise<void> {
     if (rearmInFlight === gen) return
     const session = voiceSession
@@ -302,28 +295,14 @@ export function useOverlayConversation(): OverlayConversation {
     starting.value = true
     manualStop = false
     try {
-      // 普通 recording stop 也会 await cap.stop 后才读 ws；新代建 session 前先等此尾部
+      // 普通 recording stop 也会 await cap.stop 后才读 ws；新代起会话前先等此尾部
       await voiceStopCompletion
       if (disposed || generation !== gen) return
-      // 复用主窗当前会话（上下文连续）；主窗尚无当前会话才分配一个新 id 并共享
-      let sid = readCurrentSessionId()
-      if (!sid) {
-        try {
-          sid = await createSession()
-        } catch {
-          if (generation === gen) state.value = 'idle'
-          return
-        }
-        if (disposed || generation !== gen) return
-        publishCurrentSessionId(sid)
-      }
-      if (disposed || generation !== gen) return
-      sessionId.value = sid
       userText.value = ''
       assistantText.value = ''
       resetTurn()
       const session = createVoiceSession(gen)
-      openDownlink(sid, gen)
+      openDownlink(gen)
       active = true
       const ok = await session.start()
       if (!isActiveGeneration(gen) || voiceSession !== session) {

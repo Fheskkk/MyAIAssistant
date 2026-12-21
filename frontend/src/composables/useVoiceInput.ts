@@ -15,12 +15,10 @@
  *   performance.now / requestAnimationFrame 计时形态）。
  *
  * 上传（契约，multipart 原生 fetch——apiRequest 只发 JSON）：
- * FormData `file`（.wav，audio/wav）+ `session_id`（可空 = 首条语音无会话，与
- * POST /chat 首发同构）；200 → 无会话时回填 session_id（消费侧 onSessionEstablished
- * 赋值 + WS 订阅既有动线）+ content server truth 交消费侧本地追加（后端 web WS
- * 推帧点穷举仅 chunk/emotion/audio，无 user message 投影帧——转写消息
- * 现身 = 200 响应体直出通道，与文本流乐观追加同构；「幂等防重」悬置——零投影即
- * 零双重渲染）。录音原件前端零留存：编码后 PCM 即弃，blob 仅随请求发出，
+ * FormData `file`（.wav，audio/wav）；单时间线不再提交 session_id、不再创建会话；
+ * 200 → content server truth 交消费侧本地追加（后端 web WS 推帧点穷举仅 chunk/
+ * emotion/audio/user_message，转写消息现身 = 200 响应体直出通道，与文本流乐观追加
+ * 同构）。录音原件前端零留存：编码后 PCM 即弃，blob 仅随请求发出，
  * 无 object URL、无本地存储持留。
  *
  * 错误面：权限被拒 = 行内错误条（浮层不现身——观测面）；上传
@@ -39,18 +37,8 @@ export type VoiceInputState = 'idle' | 'recording' | 'uploading' | 'error'
 export type VoiceErrorKind = 'none' | 'upload' | 'asr-absent'
 
 export interface VoiceInputOptions {
-  /** 当前会话 id（上传透传；空串 = 首条语音无会话） */
-  getSessionId: () => string
-  /**无会话时上传前先建会话（POST /session → WS 订阅）并返回 id；抛错 = 分配
-   *  失败，上传不发出，浮层错误条提示「录音未送达」。缺席 = 空串 session_id 上传，
-   *  200 回填。 */
-  ensureSession?: () => Promise<string>
-  /** 首条语音 200 回填会话（消费侧赋值 sessionId + WS 订阅既有动线） */
-  onSessionEstablished: (sid: string) => void
-  /** 200 响应体 server truth 本地追加（消费侧以与文本流乐观追加同构
-   *  的动线上屏——content 逐字后端口径，含 transcribed=false 的 "(语音)" 占位直出；
-   *  后端 web WS 推帧点穷举仅 chunk/emotion/audio，无 user 投影帧——零 WS 依赖） */
-  onTranscribed: (content: string) => void
+  /** 200 响应体 server truth 本地追加（content 逐字；eventId 用于快照按 event_id 去重） */
+  onTranscribed: (content: string, eventId: string) => void | Promise<void>
   /** 丢弃/取消后焦点回输入框（焦点约定同构） */
   onRefocus: () => void
 }
@@ -88,27 +76,24 @@ export async function readErrorDetail(response: Response): Promise<string> {
 }
 
 /** 手搓 multipart/form-data 请求体（字节级 RFC 7578 形态）：
- *  `file` 分区（.wav 文件名 + audio/wav）+ `session_id` 文本分区（可空 = 首条语音
- *  无会话）。不用 FormData 直传：jsdom 环境的 FormData/File 面缺陷（缺
+ *  仅 `file` 分区（文件名 + MIME）；单时间线不再携带 session_id 文本分区。
+ *  不用 FormData 直传：jsdom 环境的 FormData/File 面缺陷（缺
  *  arrayBuffer/stream 读法）会使 undici extractBody 悬死、multipart 解析断言失败
  *  ——字节体 + 显式 Content-Type 是双域通行的等价 wire 形态（后端 FastAPI 与
  *  测试桩 request.formData() 均按标准 multipart 解析，零形态差）。 */
 export function buildMultipartBody(
   wavBytes: Uint8Array<ArrayBuffer>,
   filename: string,
-  sessionId: string,
   fileType = 'audio/wav', // 图片上传复用（useImageUpload 传图片 MIME）
 ): { body: Uint8Array<ArrayBuffer>; contentType: string } {
   const boundary = `----lz63wav${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
   const encoder = new TextEncoder()
-  const textPart = (name: string, value: string): Uint8Array =>
-    encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`)
   const fileHead =
     encoder.encode(
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${fileType}\r\n\r\n`,
     )
   const fileTail = encoder.encode(`\r\n--${boundary}--\r\n`)
-  const parts = [textPart('session_id', sessionId), fileHead, wavBytes, fileTail]
+  const parts = [fileHead, wavBytes, fileTail]
   const total = parts.reduce((sum, p) => sum + p.length, 0)
   const body = new Uint8Array(total)
   let offset = 0
@@ -334,7 +319,7 @@ export function useVoiceInput(opts: VoiceInputOptions) {
     void upload()
   }
 
-  /** 上传：multipart file(.wav) + session_id 透传；200 零特判（响应体不插消息） */
+  /** 上传：multipart file(.wav) 仅文件分区；200 零特判（响应体不插消息） */
   async function upload(): Promise<void> {
     const seq = ++uploadSeq
     const controller = new AbortController()
@@ -347,21 +332,8 @@ export function useVoiceInput(opts: VoiceInputOptions) {
     }
     pcmChunks = [] // 编码入请求体后 PCM 即弃——录音原件前端零留存
     const wav = new Uint8Array(await encodeWav(pcm, TARGET_SAMPLE_RATE).arrayBuffer())
-    let sid0 = opts.getSessionId()
-    if (!sid0 && opts.ensureSession) {
-      try {
-        sid0 = await opts.ensureSession() // 先建会话再上传
-      } catch (e) {
-        if (disposed || seq !== uploadSeq || controller.signal.aborted) return
-        errorKind.value = 'upload'
-        errorText.value = `录音未送达：${e instanceof Error ? e.message : '会话建立失败'}，请重新录音重试`
-        state.value = 'error'
-        if (uploadAbort === controller) uploadAbort = null
-        return
-      }
-    }
     if (disposed || seq !== uploadSeq || controller.signal.aborted) return
-    const { body, contentType } = buildMultipartBody(wav, `voice-${Date.now()}.wav`, sid0)
+    const { body, contentType } = buildMultipartBody(wav, `voice-${Date.now()}.wav`)
     try {
       const res = await fetch(joinUrl(currentApiBase(), 'audio'), {
         method: 'POST',
@@ -386,14 +358,12 @@ export function useVoiceInput(opts: VoiceInputOptions) {
         state.value = 'error'
         return
       }
-      const data = (await res.json()) as { session_id?: unknown; content?: unknown }
+      const data = (await res.json()) as { content?: unknown; event_id?: unknown }
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return
-      const sid = typeof data?.session_id === 'string' ? data.session_id : ''
-      // 首条语音无会话（与 POST /chat 首发同构）：200 回填 session_id → 消费侧建订阅。
-      if (!opts.getSessionId() && sid) opts.onSessionEstablished(sid)
       // 200 响应体 server truth 本地追加——content 逐字交消费侧上屏
       // （零臆造零改写；transcribed=false 时后端回 "(语音)" 占位即原样直出）。
-      if (typeof data?.content === 'string') opts.onTranscribed(data.content)
+      const eventId = typeof data?.event_id === 'string' ? data.event_id : ''
+      if (typeof data?.content === 'string') await opts.onTranscribed(data.content, eventId)
       resetTransient()
       state.value = 'idle'
     } catch {

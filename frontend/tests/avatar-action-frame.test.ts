@@ -57,7 +57,7 @@ class FakeSocket {
 
 function openStream(handlers: Partial<StreamHandlers> = {}) {
   const done = vi.fn()
-  const connection = new StreamConnection('ses_1', {
+  const connection = new StreamConnection({
     onDelta: () => undefined,
     onDone: done,
     ...handlers,
