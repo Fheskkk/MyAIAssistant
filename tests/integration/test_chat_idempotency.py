@@ -58,6 +58,26 @@ def test_retry_with_same_client_message_id_writes_single_fact(tmp_path):
     assert queue.qsize() == 1
 
 
+def test_client_message_id_locks_are_cleaned_up_after_release(tmp_path):
+    """幂等锁表不能随 client_message_id 无限增长：用完即删，并发同键仍串行去重。"""
+    adapter, queue = _build(tmp_path)
+    client = TestClient(adapter.app)
+
+    client.post("/chat", json={"text": "你好", "client_message_id": "cmid-lock-1"})
+    assert adapter._client_id_locks == {}
+
+    async def concurrent():
+        return await asyncio.gather(
+            adapter._ingest_chat("并发同键", client_message_id="cmid-lock-2"),
+            adapter._ingest_chat("并发同键", client_message_id="cmid-lock-2"),
+        )
+
+    results = asyncio.run(concurrent())
+    assert sum(1 for _event, duplicate in results if duplicate) == 1
+    assert queue.qsize() == 2  # 第一条 + 并发去重后的一条
+    assert adapter._client_id_locks == {}
+
+
 def test_different_client_message_id_are_distinct_facts(tmp_path):
     adapter, _queue = _build(tmp_path)
     client = TestClient(adapter.app)

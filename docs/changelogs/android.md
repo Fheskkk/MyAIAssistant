@@ -5,7 +5,7 @@
 * 变更内容（单一全局时间线）：安卓端不再生成、保存或提交会话编号，启动与重连一律连接全局 `WS /stream`，通话语音上行改走 `/stream/audio`；切换服务器就是切到该服务器的时间线。历史和初始同步改读全局接口（`GET /history` 的 `before`/`next_before` 游标、全局最新快照），按 `event_id`/`client_message_id` 合并并做代际保护，防止切换服务器时旧请求覆盖新时间线；离线发件箱条目去掉 `sessionId`（旧条目中的该字段会被忽略），发送、停止、图片上传、确认与任务请求不再带会话编号，停止使用当前回合的 `turn_ref`；通话状态机去掉会话建立/回调依赖，与主时间线共用广播流。清理设置中遗留的会话持久化键，保留离线发件箱、断线重连、历史对账与停止等既有体验。
 * 是否不兼容：是（需与同批服务端一起升级）。必须连接单一时间线版本的服务端，旧会话接口与旧 WS 路径已删除。
 * 用户操作：升级安卓端并同步升级后端；无需手动迁移，旧设置中的会话编号会自动清掉，离线发件箱里尚未发出的消息升级后仍会发出。
-* 测试：`mobile/tests/chat-store.test.ts`（全局快照、游标、切换服务器代际保护、离线发件箱、重连、与通话共享时间线）、`call-session.test.ts`、`call-uplink.test.ts`、`outbox.test.ts`、`chat-confirm.test.ts`；`npm run typecheck`、`npm test -- --run`、`npm run build`。
+* 测试：`mobile/tests/chat-store.test.ts`（全局快照、游标、切换服务器代际保护、离线发件箱、重连、与通话共享时间线）、`call-session.test.ts`、`call-uplink.test.ts`、`outbox.test.ts`、`chat-confirm.test.ts`、`settings-store.test.ts`、`chat-view.test.ts`；`npm run typecheck`、`npm test -- --run`、`npm run build`。
 
 
 * 变更内容（AI 的笔记页）：「我的 → 内容」首行新增「<助手名> 的笔记」只读入口，打开全屏覆盖层，按目录分组列出 Markdown 文件并在点开后只读预览；数据只来自 `GET /notes/tree` 与 `GET /notes/file?path=`，没有新建、编辑、删除、恢复或上传入口，也不新增底部页签。笔记接口错误分类保留服务端错误码与说明（401 与 `token_not_configured` 不再丢失），笔记更新时间按服务端返回的北京时间文本格式化，不做设备时区换算。

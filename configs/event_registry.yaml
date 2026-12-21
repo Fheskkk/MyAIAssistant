@@ -147,9 +147,9 @@ events:
     payload:
       required: [channel]
       optional: []
-    # 单时间线下 web 不再声明会话（无会话生命周期）；保留类型读取历史行，
-    # 终端模式残留的渠道来源声明仍用此类型。
-    producer: adapters
+    # 单时间线下不再声明会话（无会话生命周期）：保留类型只为历史行读取容忍，
+    # 当前没有任何第一方生产者会写新行。
+    producer: legacy
     side_effects: [none] # 来源声明，不进折叠态、不参与 recover 完成度判定
     idempotency_key: content_hash
 

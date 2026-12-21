@@ -5,7 +5,7 @@
 应用。我不是：任务执行（task_supervisor/background_tasks）、主动开口
 （proactive_ring）、对话轮（kernel）。
 
-交付轮与用户轮共用会话锁（同会话两次生成不交错）；渲染/回执走 ChannelSink，
+交付轮与用户轮共用全局回合锁（两次生成不交错）；渲染/回执走 ChannelSink，
 注入检测走 kernel 注入的 guard 扫描缝，历史视图走 kernel 注入的只读视图缝。
 依赖全部构造注入，本模块不读信箱、不扫事件流（启动扫描归 kernel.recover）。
 """

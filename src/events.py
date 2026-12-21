@@ -16,9 +16,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 # 合法事件类型（演进规则：类型只增不删）。
-# session_started 是渠道来源声明（单时间线下 web 不再产生，仅历史行/终端来源标记）；
-# 会话结束已随临时资料作用域一并下线（无写入者、无消费者，历史 session_ended 行
-# 读侧按未知事件前向容忍跳过）；intention 事件族四类型把待办/日程/长短期目标
+# session_started 是历史渠道来源声明（单时间线下没有任何第一方生产者；
+# 保留类型只为历史行读取容忍）；会话结束已随临时资料作用域一并下线（无写入者、
+# 无消费者，历史 session_ended 行读侧按未知事件前向容忍跳过）；intention 事件族四类型把待办/日程/长短期目标
 # 归一为同一实体的三种时间尺度；review_due 是周期评审类型（clock 声明，kernel 消费）。
 # configs/event_registry.yaml 与本集合保持一致。
 EVENT_TYPES: frozenset[str] = frozenset(
@@ -291,8 +291,8 @@ _REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "reminder": ("fire_at", "text", "context", "intention_ref"),
     "context_compressed": ("kept_until", "summary_ref"),
     "soul_rewritten": ("file", "section", "change_summary", "model"),
-    # 来源声明的最小事实：session_started 必携渠道（谁写的）；单时间线下 web
-    # 不再产生此事件，保留类型供历史行读取与终端来源标记。
+    # 来源声明的最小事实：session_started 必携渠道（历史行字段）；单时间线下
+    # 无第一方生产者，保留类型只供历史事件读取容忍。
     "session_started": ("channel",),
     # intention 事件族与 review_due。取消用追加 intention_cancelled 事件表达，条目
     # 永不物理删除（守卫）；horizon ∈ {year,month,week,today} 三种时间尺度归一；

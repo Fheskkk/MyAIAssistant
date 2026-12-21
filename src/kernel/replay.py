@@ -10,8 +10,10 @@ storage/state_store 的 write_snapshot/read_snapshot 函数面（消费口径）
 单时间线：一个服务端只有**一段折叠上下文**——扫描把所有 message（历史
 `ses_*`、来源标记 `timeline` 与主动消息 `session_id=None`）折入同一个
 FoldedSession；`session_id` 只作来源标记，不参与聚合。未决轮台账也是全局一份：
-user 开启一轮，非主动/非接力交付的 assistant 关闭最近一轮；新一轮 user 到来时
-上一轮仍无 assistant ⇒ 该轮未决（流中断/悬空），finish 一并倒进悬空集。
+普通 user 开启一轮（带 task_ref/proactive 的合成 user 不开启），非主动/非接力
+交付的 assistant 按 turn_ref=user.event_id 精确关闭对应一轮；缺失 turn_ref 的
+旧事件回退 FIFO 关闭最旧一轮。流尾仍无回复的轮即为未决（流中断/悬空），
+finish 一并倒进悬空集。
 
 加载序（冻结）：快照在场且合法 → hydrate_snapshot 水合四件
 （folded/open_rounds/reminders/proactive_refs）+ 自 last_applied 位点增量重放；
@@ -102,14 +104,31 @@ class ReplayScanner:
         if event.type == "message":
             role = event.payload.get("role")
             if role == "user":
-                # 未决轮入列（前部遗留 = 流中悬空轮，finish 一并倒进悬空集）
-                self.open_rounds.append((position, event))
+                # 带 task_ref/proactive 的合成 user 不是用户开启的对话轮，不入列；
+                # 普通 user 入列（前部遗留 = 流中悬空轮，finish 一并倒进悬空集）。
+                if not event.payload.get("task_ref") and not event.payload.get("proactive"):
+                    self.open_rounds.append((position, event))
             elif (role == "assistant" and not event.payload.get("proactive")
                   and not event.payload.get("task_ref")):
                 # 完成轮出列（user 已在折叠态，无需再 fold）；主动消息与接力
                 # 交付回复不是任何用户轮的回复，不得关闭未决轮。
-                if self.open_rounds:
-                    self.open_rounds.pop()
+                # 单锁下两台设备可能并发追加 U1,U2,A1：必须按 turn_ref=user.event_id
+                # 精确关闭对应轮，不能 LIFO 猜最近一条；缺失 turn_ref 的旧事件才回退
+                # FIFO 关闭最旧未决轮。
+                if not self.open_rounds:
+                    pass
+                else:
+                    turn_ref = str(event.payload.get("turn_ref") or "")
+                    matched = -1
+                    if turn_ref:
+                        for index, (_pos, open_event) in enumerate(self.open_rounds):
+                            if open_event.event_id == turn_ref:
+                                matched = index
+                                break
+                    if matched >= 0:
+                        self.open_rounds.pop(matched)
+                    elif not turn_ref:
+                        self.open_rounds.pop(0)
         self.folded.apply(event)
 
     def finish(self) -> ReplayScan:

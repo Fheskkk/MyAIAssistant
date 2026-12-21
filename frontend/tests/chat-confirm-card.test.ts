@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   apiRequest: vi.fn(),
-  createSession: vi.fn(async () => 'sess_1'),
 }))
 
 vi.mock('../src/api/client', async (importOriginal) => {
@@ -22,7 +21,6 @@ vi.mock('../src/api/client', async (importOriginal) => {
   return {
     ...actual,
     apiRequest: mocks.apiRequest,
-    createSession: mocks.createSession,
     currentApiBase: () => 'http://assistant.test/',
   }
 })
@@ -98,7 +96,7 @@ vi.mock('../src/composables/useImageUpload', () => ({
 import ChatView from '../src/views/ChatView.vue'
 
 const EMPTY_HISTORY = {
-  messages: [], has_more: false, next_before: null, oldest_ts: '', oldest_id: '',
+  messages: [], has_more: false, next_before: null,
 }
 
 const server = {
@@ -183,9 +181,8 @@ function releaseChat(): void {
 
 beforeEach(() => {
   mocks.apiRequest.mockReset()
-  mocks.createSession.mockClear()
-  // 单会话窗：挂载即建立 WS（FakeStreamConnection 把 handlers 暴露给测试）
-  routeState.query = { session: 'sess_1' }
+  // 挂载即建立唯一全局下行 WS（FakeStreamConnection 把 handlers 暴露给测试）
+  routeState.query = {}
   streamHandlers.current = null
   server.chatResponse = {}
   server.chatBodies = []

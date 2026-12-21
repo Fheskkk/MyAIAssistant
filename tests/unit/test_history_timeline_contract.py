@@ -167,6 +167,18 @@ def test_legacy_session_routes_are_removed(tmp_path):
 
     paths = client.app.openapi()["paths"]
     assert paths["/history"]["get"].get("deprecated") is not True
+    # 已下线旧参数从 OpenAPI 隐藏（请求时手判为 400，不再列成合法可选参数）
+    history_params = {
+        item["name"] for item in paths["/history"]["get"].get("parameters", [])
+    }
+    assert history_params == {"limit", "before", "anchor"}
+    search_params = {
+        item["name"] for item in paths["/history/search"]["get"].get("parameters", [])
+    }
+    assert search_params == {"q", "limit"}
+    assert "session_id" not in {
+        item["name"] for item in paths["/tasks"]["get"].get("parameters", [])
+    }
     assert "/history/{session_id}" not in paths
     assert "/sessions" not in paths
     assert "/sessions/{session_id}" not in paths

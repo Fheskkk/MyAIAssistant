@@ -444,6 +444,33 @@ def test_backup_check_fails_when_tombstones_were_resurrected(monkeypatch):
     assert report["tombstones"]["resurrected"] == 1
 
 
+def test_backup_check_fails_when_legacy_non_permanent_scope_residue_remains(monkeypatch):
+    from src.knowledge import backup_check
+
+    class _ResidueStore:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def list_documents(self, include_diary=False):
+            return []
+
+        def iter_chunks(self):
+            return []
+
+        def tombstone_stats(self):
+            return {"documents": 0, "libraries": 0, "resurrected": 0}
+
+        def legacy_scope_residue(self):
+            return {"documents": 1, "chunks": 2, "vectors": 3}
+
+    monkeypatch.setattr(backup_check, "PGKnowledgeStore", _ResidueStore)
+
+    report = backup_check.verify_knowledge("dsn", "public", {})
+
+    assert report["status"] == "failed"
+    assert report["legacy_scope_residue"] == {"documents": 1, "chunks": 2, "vectors": 3}
+
+
 # ---------------------------------------------------------------- 检索工具作用域
 
 

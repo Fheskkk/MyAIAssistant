@@ -1046,3 +1046,155 @@ describe('移动端对话状态机：被停止/中断的未完成草稿如何收
     ])
   })
 })
+
+describe('单时间线客户端修正：翻页边界、锚点态、切服务器代际与运行态', () => {
+  it('200 条最新快照不会污染向上翻页边界：第 51-100 条仍可加载，最旧消息最终可达', async () => {
+    const messages = Array.from({ length: 250 }, (_, index) => ({
+      event_id: `evt-${String(index + 1).padStart(3, '0')}`,
+      ts: new Date(Date.UTC(2026, 0, 1) + index * 1000).toISOString(),
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content: `消息${index + 1}`,
+    }))
+    const starts: Record<string, number> = {
+      'cursor-200': 150, 'cursor-150': 100, 'cursor-100': 50, 'cursor-50': 0,
+    }
+    mocks.getGlobalHistory.mockImplementation(async (_limit: number, before = '') => {
+      if (!before) {
+        return {
+          messages: messages.slice(200, 250).reverse(),
+          has_more: true,
+          next_before: 'cursor-200',
+        }
+      }
+      const start = starts[before]
+      if (start === undefined) throw new Error(`unexpected cursor ${before}`)
+      return {
+        messages: messages.slice(start, start + 50).reverse(),
+        has_more: start > 0,
+        next_before: start > 0 ? `cursor-${start}` : null,
+      }
+    })
+    // 最新 200 条快照（升序）：包含第一页 50 条和更早的 150 条
+    mocks.getHistoryRaw.mockResolvedValueOnce({ messages: messages.slice(50, 250) })
+    const store = await loadStore()
+
+    await store.reloadAll()
+
+    expect(store.chat.timeline.map((item) => item.eventId))
+      .toEqual(messages.slice(200, 250).map((item) => item.event_id))
+    expect(store.chat.timelineCursor).toBe('cursor-200')
+    expect(store.chat.timelineHasMore).toBe(true)
+
+    for (const expectedLength of [100, 150, 200, 250]) {
+      expect(await store.loadOlderTimeline()).toBe(true)
+      expect(store.chat.timeline).toHaveLength(expectedLength)
+    }
+    expect(store.chat.timeline[0].eventId).toBe('evt-001')
+    expect(store.chat.timelineHasMore).toBe(false)
+    expect(mocks.getGlobalHistory).toHaveBeenLastCalledWith(50, 'cursor-50')
+  })
+
+  it('锚点旧页：快照/时间线刷新与实时消息都不拼到旧页尾部，只保留回到最新提示', async () => {
+    const store = await loadStore()
+    await store.reloadAll()
+    store.chat.timeline = [{
+      eventId: 'evt-old', ts: '2026-01-01T10:00:00.000Z', role: 'user', content: '旧页内容',
+    }]
+    store.chat.timelineCursor = 'cursor-old'
+    store.chat.timelineHasMore = true
+    store.chat.jumpedAway = true
+    store.chat.hasNewer = true
+
+    const latest = {
+      event_id: 'evt-latest-new', ts: '2026-01-03T10:00:00.000Z', role: 'assistant',
+      content: '最新消息',
+    }
+    mocks.getHistoryRaw.mockResolvedValueOnce({ messages: [latest] })
+    await store.refreshHistory()
+    expect(store.chat.timeline.map((item) => item.eventId)).toEqual(['evt-old'])
+    expect(store.chat.hasNewer).toBe(true)
+
+    mocks.getGlobalHistory.mockResolvedValueOnce({
+      messages: [latest], has_more: false, next_before: null,
+    })
+    await store.refreshTimeline()
+    expect(store.chat.timeline.map((item) => item.eventId)).toEqual(['evt-old'])
+    expect(store.chat.hasNewer).toBe(true)
+
+    mocks.streams[0].handlers.onUserMessage?.({
+      eventId: 'evt-live-user', ts: '2026-01-03T10:00:01.000Z', content: '他端实时消息', assets: [],
+    })
+    expect(store.chat.timeline.map((item) => item.eventId)).toEqual(['evt-old'])
+    expect(store.chat.hasNewer).toBe(true)
+
+    mocks.streams[0].handlers.onDelta?.('实时草稿')
+    expect(store.chat.streamingText).toBe('')
+    expect(store.chat.hasNewer).toBe(true)
+  })
+
+  it('POST 在途切服务器：旧响应和旧 flush 不污染新连接，新分区待发消息正常发出', async () => {
+    const store = await loadStore()
+    await store.reloadAll()
+    const oldResponse = deferred<{ status: string; turn_ref?: string }>()
+    mocks.postChat.mockReset()
+    mocks.postChat.mockReturnValueOnce(oldResponse.promise)
+    mocks.postChat.mockResolvedValueOnce({ status: 'accepted' })
+    store.chat.outbox = [pendingEntry('cmid-old')]
+
+    const oldFlush = store.flushOutbox()
+    expect(mocks.postChat).toHaveBeenCalledTimes(1)
+
+    const newBase = 'http://new.test:8800'
+    const newToken = 'token-new'
+    mocks.settings.serverBase = newBase
+    mocks.settings.apiToken = newToken
+    const { serverPartitionId } = await import('../src/core/outbox')
+    const newKey = `mobile.outbox.${serverPartitionId(newBase, newToken)}`
+    mocks.preferences.set(newKey, JSON.stringify([pendingEntry('cmid-new')]))
+    mocks.getGlobalHistory.mockResolvedValue({ messages: [], has_more: false, next_before: null })
+    mocks.getHistoryRaw.mockResolvedValue([])
+
+    await store.reloadAll()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.postChat).toHaveBeenCalledTimes(2)
+    expect(mocks.postChat.mock.calls[1][0].client_message_id).toBe('cmid-new')
+    expect(store.chat.running).toBe(false)
+    expect(store.chat.runTurnRef).toBe('')
+
+    // 旧服务器迟到的 POST 响应不得把新连接拉回运行态/覆盖 turn_ref
+    oldResponse.resolve({ status: 'accepted', turn_ref: 'turn-old' })
+    await oldFlush
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.chat.running).toBe(false)
+    expect(store.chat.runTurnRef).toBe('')
+    expect(store.chat.outbox.map((entry) => entry.clientMessageId)).toEqual(['cmid-new'])
+  })
+
+  it('他端 run_state 终态按 turn_ref 过滤：不清本端运行中的回合', async () => {
+    const store = await startTurn('本端草稿')
+    expect(store.chat.running).toBe(true)
+    expect(store.chat.runTurnRef).toBe('turn-1')
+
+    mocks.streams[0].handlers.onRunState?.({ turnRef: 'other-turn', state: 'completed' })
+    expect(store.chat.running).toBe(true)
+    expect(store.chat.runTurnRef).toBe('turn-1')
+    expect(store.chat.streamingText).toContain('本端草稿')
+
+    mocks.streams[0].handlers.onRunState?.({ turnRef: 'turn-1', state: 'completed' })
+    expect(store.chat.running).toBe(false)
+  })
+
+  it('他端回合没有 runTurnRef 时停止：先拉全局快照定位最新用户消息的 turn_ref 再 stop', async () => {
+    const store = await loadStore()
+    await store.reloadAll()
+    store.chat.running = true
+    store.chat.runTurnRef = ''
+    mocks.getHistoryRaw.mockResolvedValueOnce([USER_MSG])
+    mocks.stopChat.mockResolvedValueOnce({ status: 'accepted' })
+
+    await store.stopCurrentRun()
+
+    expect(mocks.getHistoryRaw).toHaveBeenCalledWith()
+    expect(mocks.stopChat).toHaveBeenCalledWith('evt-user-1')
+  })
+})

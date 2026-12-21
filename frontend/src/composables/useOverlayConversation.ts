@@ -69,7 +69,7 @@ export function useOverlayConversation(): OverlayConversation {
   let generation = 0
   /** rearm 守卫归属于发起代；旧代 finally 不得清除新代守卫 */
   let rearmInFlight: number | null = null
-  /** 手动 stop 的完整异步尾部；下一次公共 start 建 session 前必须等待 */
+  /** 手动 stop 的完整异步尾部；下一次公共 start 建新下行前必须等待 */
   let voiceStopCompletion: Promise<void> = Promise.resolve()
   /** 当前回合的回复投递与音频配对状态 */
   let replyDone = false
@@ -190,7 +190,7 @@ export function useOverlayConversation(): OverlayConversation {
   function openDownlink(gen: number): void {
     closeDownlink()
     attachQueueEnvelope()
-    downlink = new StreamConnection(downlinkHandlers(gen))
+    downlink = new StreamConnection(downlinkHandlers(gen), { capture: false, clientKind: 'pc-overlay' })
     downlink.connect()
   }
 
@@ -259,7 +259,7 @@ export function useOverlayConversation(): OverlayConversation {
     void rearm(gen)
   }
 
-  /** 自动轮替只重启上行/采集；公共 start()、POST /session、StreamConnection 均不参与 */
+  /** 自动轮替只重启上行/采集；公共 start() 与 StreamConnection 均不参与 */
   async function rearm(gen: number): Promise<void> {
     if (rearmInFlight === gen) return
     const session = voiceSession

@@ -23,6 +23,9 @@ _DEFAULT_DSN = "postgresql://assistant:assistant@127.0.0.1:55432/assistant"
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 _OUTBOX_TYPES = frozenset({"interactive_action", "command", "reminder", "review_due"})
+# 数据型（幂等）迁移：旧备份在空表上 apply_migrations 时已记入 schema_migrations，
+# 但 COPY 回灌的是迁移前数据；恢复后需按备份版本决定重放一次把旧数据归一。
+_DATA_MIGRATIONS = ("020_knowledge_session_scope_merge.sql",)
 
 
 def postgres_config(environ=None) -> tuple[str, str] | None:
@@ -72,6 +75,21 @@ def apply_migrations(dsn: str, schema: str = "public") -> None:
             conn.execute(path.read_text(encoding="utf-8"))
             conn.execute(f'SET search_path TO "{schema}"')
             conn.execute("INSERT INTO schema_migrations(version) VALUES (%s)", (path.name,))
+
+
+def replay_data_migrations(conn, *, applied_versions) -> list[str]:
+    """按备份记录的 schema 版本重放数据型幂等迁移，返回实际重放的文件名。"""
+    applied = set(applied_versions or ())
+    replayed: list[str] = []
+    for name in _DATA_MIGRATIONS:
+        if name in applied:
+            continue
+        path = _MIGRATIONS_DIR / name
+        if not path.is_file():
+            continue
+        conn.execute(path.read_text(encoding="utf-8"))
+        replayed.append(name)
+    return replayed
 
 
 _EVENT_COLUMNS = "event_id, ts_text, version, type, session_id, payload, content_hash, prev_hash"

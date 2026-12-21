@@ -48,7 +48,7 @@ export async function subscribeOverlayConversationChanged(
   try {
     return await listen<OverlayConversationChange>(CHANGE_EVENT, (event) => {
       const payload = event?.payload
-      if (!payload && typeof payload !== 'object') return
+      if (!payload || typeof payload !== 'object') return
       handler({ kind: payload?.kind === 'assistant' ? 'assistant' : 'user' })
     })
   } catch {

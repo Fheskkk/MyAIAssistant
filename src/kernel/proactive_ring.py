@@ -5,7 +5,7 @@
   置锚点（None = 系统级会话）、折入 proactive 折叠态、全渠广播与逐渠道回执。
   直通提醒、任务执行环、主动性编排三个生产者都只经这里开口；
 - `ProactiveConsumer`：reminder / review_due 的消费判定（与用户轮同一条循环，
-  不同 worker 并发、不取用户会话锁）——该不该发、发什么在这里一处决定，
+  不同 worker 并发、不取全局回合锁）——该不该发、发什么在这里一处决定，
   通过则交给 Publisher。
 
 clock 只声明事实（reminder / review_due 事件），不触达渲染与广播；本模块不读
@@ -14,6 +14,7 @@ clock 只声明事实（reminder / review_due 事件），不触达渲染与广�
 
 from __future__ import annotations
 
+import inspect
 from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -55,6 +56,7 @@ _WEEKLY_REVIEW_ASK = "（周期复盘触发：本周检视，请基于本周意�
 # 消费侧据此在审查上下文与消息载荷带标注）
 _LATE_MARK = "迟到的提醒"
 _LATE_REVIEW_NOTE = "（注意：这是一条迟到的提醒——已错过 fire_at，属于崩溃/停机后的补发场景。）"
+_UNSET = object()
 
 
 class ProactiveInbox:
@@ -75,6 +77,7 @@ class ProactiveInbox:
         self._latest = None
         self._scanned = False
         self._active: str = ""
+        self._active_owner: object = _UNSET
         self._injected: set[str] = set()
 
     def note(self, event: Event) -> None:
@@ -109,7 +112,12 @@ class ProactiveInbox:
         return self._latest
 
     def begin_turn(self, session_id=None) -> None:
-        """用户轮开始：取一次全局回流提示（同一条主动消息只注入一次）。"""
+        """用户轮开始：取一次全局回流提示（同一条主动消息只注入一次）。
+
+        回流提示绑定到开启它的用户轮来源标记（单时间线主轮为 timeline 常量），
+        并发的主动行为审查（user 事件 session_id=None）读不到这份提示。
+        """
+        self._active = ""
         event = self._load_latest()
         if event is None:
             return
@@ -119,18 +127,24 @@ class ProactiveInbox:
         content = str((event.payload or {}).get("content") or "").strip()
         if not content:
             return
+        self._active_owner = session_id
         self._active = (
             "【你最近主动发给用户的话（只读参考，不是用户发言；用户可能正在回应它）】\n"
             + content[: self._max_chars]
         )
 
     def active_note(self, session_id=None) -> str:
-        """本轮 system 段追加文本（轮外/未开始 = 空串）。"""
+        """本轮 system 段追加文本（只对开启它的那一轮可见；轮外/别人 = 空串）。"""
+        if self._active_owner is _UNSET or session_id != self._active_owner:
+            return ""
         return self._active
 
     def end_turn(self, session_id=None) -> None:
         """用户轮结束：清理本轮注入（不影响已记录的「已注入」事实）。"""
+        if self._active_owner is not _UNSET and session_id != self._active_owner:
+            return
         self._active = ""
+        self._active_owner = _UNSET
 
 
 class ProactivePublisher:
@@ -356,7 +370,17 @@ class ProactiveConsumer:
         数据源），再附周期复盘审查指令（当刻视图快照语义：素材组装一次性读
         投影，接受分钟级陈旧， 错误边界）。"""
         ask = new_event("message", None, role="user", content=text, channel="terminal")
-        ctx = self._builder.build(self._publisher.fold, ask)
+        # 主动审查不是用户轮：显式禁止主动消息回流注入（即使与用户轮并发）
+        build = self._builder.build
+        try:
+            accepts = "with_proactive" in inspect.signature(build).parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in inspect.signature(build).parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts = False
+        ctx = (build(self._publisher.fold, ask, with_proactive=False)
+               if accepts else build(self._publisher.fold, ask))
         if review:
             material = self._weekly_review_material()
             if material:

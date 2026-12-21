@@ -437,10 +437,10 @@ def cmd_plan(args, *, environ=None, out=print, repo: Path = paths.REPO_ROOT) -> 
         lines += [
             f"sudo systemctl start {proxy}",
             "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/   # 期望 200（SPA）",
-            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/sessions   # 期望 200（经反代到后端）",
+            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/healthz   # 期望 200（经反代到后端）",
         ]
     lines += [
-        "# 冒烟：界面中打开既有会话（历史仍在 = 数据保留），再发一条消息并收到回复。",
+        "# 冒烟：桌面端打开对话页查看全局时间线（历史仍在 = 数据保留），再发一条消息并收到回复。",
         "",
         "## 回滚（需要时；破坏性步骤须运维者明确批准）",
         f"#  代码：git -C {q} -c advice.detachedHead=false checkout --detach {head}；"

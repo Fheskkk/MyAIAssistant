@@ -7,15 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  * 2. run_state(cancelled/failed) 到达后触发一次历史快照刷新，把流式残片
  *    原地升级为服务端落账的 incomplete 消息（historyMerge 的既有收尾分支）；
  * 3. 后面某一轮模型调用失败时，紧跟在未完成回复之后落账的失败提示（execution_failed）
- *    随认领一并显示，全局时间线窗与单会话窗一致；没有未完成回复、只落提示时同样认领占位气泡。
- * 4. 无会话首发先建会话再发送；建会话失败时用户看到发送失败提示，消息不会静默丢失。
+ *    随认领一并显示；没有未完成回复、只落提示时同样认领占位气泡。
  *
  * 只打桩 WS/语音/路由等重依赖，数据面用真实 apiRequest 替身驱动。
  */
 
 const mocks = vi.hoisted(() => ({
   apiRequest: vi.fn(),
-  createSession: vi.fn(async () => 'sess_1'),
 }))
 
 vi.mock('../src/api/client', async (importOriginal) => {
@@ -23,12 +21,10 @@ vi.mock('../src/api/client', async (importOriginal) => {
   return {
     ...actual,
     apiRequest: mocks.apiRequest,
-    createSession: mocks.createSession,
     currentApiBase: () => 'http://assistant.test/',
   }
 })
 
-/** 路由查询：缺省 = 全局时间线窗；测试在 mount 之前改成 {session} 即单会话窗。 */
 const routeState = vi.hoisted(() => ({ query: {} as Record<string, string> }))
 
 vi.mock('vue-router', () => ({
@@ -37,6 +33,10 @@ vi.mock('vue-router', () => ({
 }))
 
 const streamHandlers = vi.hoisted(() => ({ current: null as Record<string, (...args: unknown[]) => void> | null }))
+const uploadCallbacks = vi.hoisted(() => ({
+  voice: null as { onTranscribed?: (content: string, eventId: string) => void } | null,
+  image: null as { onAccepted?: (content: string, assetId: string, eventId: string) => void } | null,
+}))
 
 const FakeStreamConnection = vi.hoisted(() => {
   return class {
@@ -54,22 +54,25 @@ vi.mock('../src/ws/stream', () => ({
 }))
 
 vi.mock('../src/composables/useVoiceInput', () => ({
-  useVoiceInput: () => ({
-    state: { value: 'idle' },
-    elapsedLabel: { value: '' },
-    overlayVisible: { value: false },
-    overlayMounted: { value: false },
-    overlayFace: { value: null },
-    degraded: { value: true },
-    inlineError: { value: '' },
-    errorKind: { value: 'none' },
-    errorText: { value: '' },
-    autoStopped: { value: false },
-    interrupted: { value: false },
-    onMicClick: vi.fn(),
-    cancel: vi.fn(),
-    dispose: vi.fn(),
-  }),
+  useVoiceInput: (opts: { onTranscribed?: (content: string, eventId: string) => void }) => {
+    uploadCallbacks.voice = opts
+    return {
+      state: { value: 'idle' },
+      elapsedLabel: { value: '' },
+      overlayVisible: { value: false },
+      overlayMounted: { value: false },
+      overlayFace: { value: null },
+      degraded: { value: true },
+      inlineError: { value: '' },
+      errorKind: { value: 'none' },
+      errorText: { value: '' },
+      autoStopped: { value: false },
+      interrupted: { value: false },
+      onMicClick: vi.fn(),
+      cancel: vi.fn(),
+      dispose: vi.fn(),
+    }
+  },
 }))
 
 vi.mock('../src/composables/useVoiceSession', () => ({
@@ -87,12 +90,15 @@ vi.mock('../src/composables/useAudioCapture', () => ({
 
 vi.mock('../src/composables/useImageUpload', () => ({
   IMAGE_ACCEPT: 'image/png',
-  useImageUpload: () => ({
-    state: { value: 'idle' },
-    errorKind: { value: 'none' },
-    errorText: { value: '' },
-    dispose: vi.fn(),
-  }),
+  useImageUpload: (opts: { onAccepted?: (content: string, assetId: string, eventId: string) => void }) => {
+    uploadCallbacks.image = opts
+    return {
+      state: { value: 'idle' },
+      errorKind: { value: 'none' },
+      errorText: { value: '' },
+      dispose: vi.fn(),
+    }
+  },
 }))
 
 import ChatView from '../src/views/ChatView.vue'
@@ -115,7 +121,7 @@ async function flush(): Promise<void> {
   await nextTick()
 }
 
-// ── 对账场景脚手架：可控的 GET /history/sess_1 与可前移的时钟 ──
+// ── 对账场景脚手架：可控的 GET /history?limit=200 全局快照与可前移的时钟 ──
 
 /** 等链式微任务与一个宏任务都落定（对账要经过「等在飞请求、再发请求」多跳）。 */
 async function settle(): Promise<void> {
@@ -127,13 +133,13 @@ async function settle(): Promise<void> {
 type HistoryMode = 'ok' | 'fail' | 'hold' | 'junk'
 
 const server = {
-  /** 服务端当前已落账的 /history/sess_1 内容 */
+  /** 服务端当前已落账的全局快照内容 */
   persisted: [] as unknown[],
-  /** 后续 history/sess_1 请求的特别指令（先进先出，缺省 ok） */
+  /** 后续全局快照请求的特别指令（先进先出，缺省 ok） */
   modes: [] as HistoryMode[],
   /** 被挂起（在飞）的请求：调用即放行，返回的是请求发出那一刻的快照 */
   held: [] as Array<() => void>,
-  /** GET history/sess_N 已被调用的次数 */
+  /** 全局快照请求已被调用的次数 */
   calls: 0,
   /** POST /chat 带来的发送幂等键（按发送顺序） */
   clientMessageIds: [] as string[],
@@ -270,7 +276,8 @@ async function releaseHeld(): Promise<void> {
 
 beforeEach(() => {
   mocks.apiRequest.mockReset()
-  mocks.createSession.mockClear()
+  uploadCallbacks.voice = null
+  uploadCallbacks.image = null
 })
 
 afterEach(() => {
@@ -323,14 +330,7 @@ describe('ChatView 停止/中断后的对账', () => {
     installHistoryServer()
   })
 
-  /** 全局时间线窗（无 ?session=）与单会话窗：对账结论必须一致；通用刷新只在后者合并。 */
-  const VIEWS: Array<[string, Record<string, string>]> = [
-    ['全局时间线窗', {}],
-    ['单会话窗', { session: 'sess_1' }],
-  ]
-
-  it.each(VIEWS)('停止触发的对账请求失败：不提前收口，之后的成功快照把占位气泡原地升级（一个气泡、有标记、不丢字）（%s）', async (_view, query) => {
-    routeState.query = { ...query }
+  it('停止触发的对账请求失败：不提前收口，之后的成功快照把占位气泡原地升级（一个气泡、有标记、不丢字）', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -354,8 +354,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(badgeCount(host)).toBe(1)
   })
 
-  it('停止时已有一次快照请求在飞（单会话窗的通用刷新）：它的旧快照不收口占位气泡，在飞请求结束后的对账把它原地升级', async () => {
-    routeState.query = { session: 'sess_1' }
+  it('停止时已有一次快照请求在飞（通用刷新）：它的旧快照不收口占位气泡，在飞请求结束后的对账把它原地升级', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -380,8 +379,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(host.querySelector('.stream-caret')).toBeNull()
   })
 
-  it.each(VIEWS)('run_state 之后紧跟的 done 帧不影响对账：在飞的权威快照落地时仍原地升级占位气泡（%s）', async (_view, query) => {
-    routeState.query = { ...query }
+  it('run_state 之后紧跟的 done 帧不影响对账：在飞的权威快照落地时仍原地升级占位气泡', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -401,8 +399,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(badgeCount(host)).toBe(1)
   })
 
-  it.each(VIEWS)('停止之后发出的成功快照里仍没有回复：确认这一轮没有落账，气泡收口为普通气泡，没有标记也没有光标（%s）', async (_view, query) => {
-    routeState.query = { ...query }
+  it('停止之后发出的成功快照里仍没有回复：确认这一轮没有落账，气泡收口为普通气泡，没有标记也没有光标', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -431,8 +428,7 @@ describe('ChatView 停止/中断后的对账', () => {
     }
   }
 
-  it.each(VIEWS)('后面一轮模型调用失败（run_state failed）：未完成回复就地升级并带标记，失败提示紧跟在它后面，共两个气泡（%s）', async (_view, query) => {
-    routeState.query = { ...query }
+  it('后面一轮模型调用失败（run_state failed）：未完成回复就地升级并带标记，失败提示紧跟在它后面，共两个气泡', async () => {
     server.persistUserOnPost = true
     const host = mount()
     await flush()
@@ -452,8 +448,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(host.querySelectorAll('[data-testid="chat-message"].msg-user')).toHaveLength(1)
   })
 
-  it.each(VIEWS)('第一轮就失败（服务端只落失败提示，没有未完成回复）：提示认领占位气泡，只有一个气泡（%s）', async (_view, query) => {
-    routeState.query = { ...query }
+  it('第一轮就失败（服务端只落失败提示，没有未完成回复）：提示认领占位气泡，只有一个气泡', async () => {
     server.persistUserOnPost = true
     const host = mount()
     await flush()
@@ -471,7 +466,7 @@ describe('ChatView 停止/中断后的对账', () => {
   })
 
   // ── run_state 帧随断线丢失（WS 重连不重放）：本地气泡一直标着流式，没有待对账标记。回前台的
-  //    通用刷新在单会话窗里合并快照，认领的是仍在流式的占位气泡；它后面的失败提示要随认领就位，
+  //    通用刷新合并全局快照，认领的是仍在流式的占位气泡；它后面的失败提示要随认领就位，
   //    不能被追加到末尾、排在之后本地发出的消息后面。（全局时间线窗此时不取快照，不在这里测。）──
 
   /** 窗里全部气泡，按显示顺序：[角色, 文字]。 */
@@ -490,8 +485,7 @@ describe('ChatView 停止/中断后的对账', () => {
 
   // 这一条守认领本身（流式占位气泡原地升级、不复制）与失败提示的位置、不重复。窗里没有别的本地
   // 消息时，「随认领就位」和「追加到末尾」的结果相同，分得出两者的是下一条
-  it('run_state 丢失、回前台刷新（单会话窗）：流式占位气泡原地升级为未完成回复，失败提示紧跟其后', async () => {
-    routeState.query = { session: 'sess_1' }
+  it('run_state 丢失、回前台刷新：流式占位气泡原地升级为未完成回复，失败提示紧跟其后', async () => {
     server.persistUserOnPost = true
     const host = mount()
     await flush()
@@ -506,7 +500,6 @@ describe('ChatView 停止/中断后的对账', () => {
   })
 
   it('run_state 丢失期间用户又用 Enter 发了第二条：失败提示仍紧跟未完成回复，第二条留在最后', async () => {
-    routeState.query = { session: 'sess_1' }
     server.persistUserOnPost = true
     const host = mount()
     await flush()
@@ -529,11 +522,7 @@ describe('ChatView 停止/中断后的对账', () => {
     ['比占位气泡早 5 秒（客户端时钟偏快）', -5000],
     ['比占位气泡晚 3 秒', 3000],
   ]
-  const VIEW_STAMPS = VIEWS.flatMap(([view, query]) =>
-    REPLY_STAMPS.map(([when, offsetMs]) => [view, when, query, offsetMs] as const))
-
-  it.each(VIEW_STAMPS)('停止后按位置对账（%s）：落账回复%s，也原地升级为一个带标记的气泡', async (_view, _when, query, offsetMs) => {
-    routeState.query = { ...query }
+  it.each(REPLY_STAMPS)('停止后按位置对账：落账回复%s，也原地升级为一个带标记的气泡', async (_when, offsetMs) => {
     server.persistUserOnPost = true
     const host = mount()
     await flush()
@@ -551,8 +540,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(host.querySelectorAll('[data-testid="chat-message"].msg-user')).toHaveLength(1)
   })
 
-  it('单会话窗：停止时用户乐观条还没升级（用户消息与回复一起落账），回复比占位气泡早几秒也按位置对账', async () => {
-    routeState.query = { session: 'sess_1' }
+  it('停止时用户乐观条还没升级（用户消息与回复一起落账），回复比占位气泡早几秒也按位置对账', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -568,8 +556,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(host.querySelectorAll('[data-testid="chat-message"].msg-user')).toHaveLength(1)
   })
 
-  it.each(VIEWS)('占位气泡原地升级时保留流式期间收到的工具调用卡与知识引用（%s）', async (_view, query) => {
-    routeState.query = { ...query }
+  it('占位气泡原地升级时保留流式期间收到的工具调用卡与知识引用', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -598,8 +585,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(host.querySelectorAll('[data-testid="citation-item"]')).toHaveLength(1)
   })
 
-  it('正常完成（run_state completed）的路径不变：不触发对账请求，气泡不会被之后无关的消息顶替（单会话窗）', async () => {
-    routeState.query = { session: 'sess_1' }
+  it('正常完成（run_state completed）的路径不变：不触发对账请求，气泡不会被之后无关的消息顶替', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -624,8 +610,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(badgeCount(host)).toBe(0)
   })
 
-  it('对账失败后，下一次成功快照确认没有落账回复：同样收口，之后无关的消息追加为新气泡而不顶替它（单会话窗）', async () => {
-    routeState.query = { session: 'sess_1' }
+  it('对账失败后，下一次成功快照确认没有落账回复：同样收口，之后无关的消息追加为新气泡而不顶替它', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -649,8 +634,7 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(bubbles[1].textContent).toContain('一条新的主动消息')
   })
 
-  it.each(VIEWS)('形状不对的 200 响应不是权威快照：不收口占位气泡，之后的成功快照仍能原地升级（%s）', async (_view, query) => {
-    routeState.query = { ...query }
+  it('形状不对的 200 响应不是权威快照：不收口占位气泡，之后的成功快照仍能原地升级', async () => {
     const host = mount()
     await flush()
     await sendAndStream(host)
@@ -669,9 +653,6 @@ describe('ChatView 停止/中断后的对账', () => {
     expect(bubbles[0].textContent).toContain('刚才说到一半')
     expect(badgeCount(host)).toBe(1)
   })
-
-  // ── 全局时间线窗：窗口自己有游标分页，会话快照是整段会话历史。通用刷新在这里必须
-  //    维持原先的「不参与」；对账只认领占位气泡，不往窗口里追加别的消息 ──
 
   it('正常完成的回复不会被之后的刷新或下一次发送重复（快照按 event_id 合并）', async () => {
     server.persistUserOnPost = true
@@ -736,16 +717,15 @@ describe('ChatView 停止/中断后的对账', () => {
 
   // ── UI2 单窗口连续流：没有会话分组/会话编号/新建对话入口 ──
 
-  it.each(VIEWS)('单窗口连续消息流：不渲染会话分组、会话条与新建对话入口（%s）', async (_view, query) => {
-    routeState.query = { ...query }
+  it('单窗口连续消息流：不渲染会话分组、会话条与新建对话入口', async () => {
     const timeline = [
       {
         event_id: 'evt_a', ts: '2026-01-01T10:00:05+08:00', role: 'assistant',
-        content: '跨会话第二条', session_id: 'sess_2',
+        content: '历史第二条', session_id: 'sess_2',
       },
       {
         event_id: 'evt_u', ts: '2026-01-01T10:00:00+08:00', role: 'user',
-        content: '跨会话第一条', session_id: 'sess_1',
+        content: '历史第一条', session_id: 'sess_1',
       },
     ]
     mocks.apiRequest.mockImplementation(async (_method: string, path: string) => {
@@ -900,7 +880,7 @@ describe('ChatView 单时间线发送', () => {
     return mocks.apiRequest.mock.calls.filter(([method, path]) => method === 'POST' && path === 'chat')
   }
 
-  it('第一条消息直接 POST /chat：不携带 session_id、不先分配会话', async () => {
+  it('第一条消息直接 POST /chat：不携带 session_id', async () => {
     const host = mount()
     await flush()
 
@@ -912,7 +892,6 @@ describe('ChatView 单时间线发送', () => {
     expect(body.text).toBe('你好')
     expect(typeof body.client_message_id).toBe('string')
     expect('session_id' in body).toBe(false)
-    expect(mocks.createSession).not.toHaveBeenCalled()
   })
 
   it('发送失败：显示发送失败提示，消息不丢也不丢思考中状态', async () => {
@@ -982,7 +961,6 @@ describe('ChatView 单时间线发送', () => {
       content: '早',
       session_id: 'sess_1',
     })
-    routeState.query = { session: 'sess_1' }
     const host = mount()
     await settle()
 
@@ -996,5 +974,164 @@ describe('ChatView 单时间线发送', () => {
 
     const name = host.querySelector('.msg-user .msg-name') as HTMLElement
     expect(name.textContent, '时间只出现在操作行，不在消息头重复').not.toContain(clock)
+  })
+})
+
+describe('ChatView 上传、他端回合与锚点刷新', () => {
+  beforeEach(() => {
+    installHistoryServer()
+  })
+
+  it('图片与整段语音上传：本地条目带响应 event_id，随后刷新快照不产生重复', async () => {
+    const host = mount()
+    await flush()
+    const audioTs = new Date(Date.now() + 60_000).toISOString()
+    const imageTs = new Date(Date.now() + 61_000).toISOString()
+    server.persisted = [
+      { event_id: 'evt_audio', ts: audioTs, role: 'user', content: '语音转写', session_id: 'timeline' },
+      { event_id: 'evt_image', ts: imageTs, role: 'user', content: '图片描述', session_id: 'timeline', assets: ['ast_img'], asset_kind: 'image' },
+    ]
+    const callsBefore = server.calls
+
+    uploadCallbacks.voice?.onTranscribed?.('语音转写', 'evt_audio')
+    uploadCallbacks.image?.onAccepted?.('图片描述', 'ast_img', 'evt_image')
+    await settle()
+    await settle()
+
+    expect(server.calls, '上传后应刷新历史快照').toBeGreaterThan(callsBefore)
+    const users = host.querySelectorAll('[data-testid="chat-message"].msg-user')
+    expect(users).toHaveLength(2)
+    expect(host.textContent).toContain('语音转写')
+    expect(host.textContent).toContain('图片描述')
+  })
+
+  it('他端文本回合：首个 delta 拉快照补用户消息并进入运行态，可按 turn_ref 停止', async () => {
+    const host = mount()
+    await flush()
+    server.persisted = [{
+      event_id: 'evt_remote_u', ts: new Date(Date.now() - 10_000).toISOString(),
+      role: 'user', content: '他端的提问', session_id: 'timeline',
+    }]
+    const callsBefore = server.calls
+
+    streamHandlers.current?.onDelta?.('他端的回答')
+    await settle()
+    await settle()
+
+    expect(server.calls, '他端回合首个 delta 应触发快照刷新').toBeGreaterThan(callsBefore)
+    expect(host.textContent).toContain('他端的提问')
+    expect(host.textContent).toContain('他端的回答')
+    const stop = host.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement | null
+    expect(stop, '他端回合运行中应显示停止按钮').not.toBeNull()
+    stop?.click()
+    await settle()
+    const stopCall = mocks.apiRequest.mock.calls.find(
+      ([method, path]) => method === 'POST' && path === 'chat/stop',
+    )
+    expect(stopCall?.[2]).toEqual({ turn_ref: 'evt_remote_u' })
+  })
+
+  it('他端回合首帧后快照未到就点停止：先等快照落定再带 turn_ref 停止', async () => {
+    const host = mount()
+    await flush()
+    server.persisted = [{
+      event_id: 'evt_remote_u', ts: new Date(Date.now() - 10_000).toISOString(),
+      role: 'user', content: '他端的提问', session_id: 'timeline',
+    }]
+    server.modes.push('hold')
+
+    streamHandlers.current?.onDelta?.('他端的回答')
+    await flush()
+    const stop = host.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement | null
+    expect(stop).not.toBeNull()
+    stop?.click()
+    await flush()
+    // 快照还在飞：暂不发送 stop（没有可用的 turn_ref）
+    expect(mocks.apiRequest.mock.calls.some(
+      ([method, path]) => method === 'POST' && path === 'chat/stop',
+    )).toBe(false)
+
+    await releaseHeld()
+    await settle()
+    await settle()
+    const stopCall = mocks.apiRequest.mock.calls.find(
+      ([method, path]) => method === 'POST' && path === 'chat/stop',
+    )
+    expect(stopCall?.[2]).toEqual({ turn_ref: 'evt_remote_u' })
+  })
+
+  it('他端回合完成时本地流式回复按快照位置认领，不重复气泡', async () => {
+    const host = mount()
+    await flush()
+    server.persisted = [{
+      event_id: 'evt_remote_u', ts: new Date(Date.now() - 10_000).toISOString(),
+      role: 'user', content: '他端的提问', session_id: 'timeline',
+    }]
+
+    streamHandlers.current?.onDelta?.('完整回答')
+    await settle()
+    streamHandlers.current?.onRunState?.({ state: 'completed', sessionId: 'timeline', turnRef: 'evt_remote_u' })
+    streamHandlers.current?.onDone?.()
+    await settle()
+    // 服务端回复时间戳故意早于本地气泡：只能按快照位置认领（时钟偏差不收口）
+    server.persisted.push({
+      event_id: 'evt_remote_a', ts: new Date(Date.now() - 5_000).toISOString(),
+      role: 'assistant', content: '完整回答', session_id: 'timeline',
+    })
+    await laterRefresh()
+
+    const bubbles = assistantMessages(host)
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0].textContent).toContain('完整回答')
+  })
+
+  it('锚点旧页：回前台快照与实时 delta 不追加到旧页尾部，只提示有新消息', async () => {
+    mocks.apiRequest.mockImplementation(async (_method: string, path: string) => {
+      if (path.includes('anchor=')) {
+        return {
+          messages: [{
+            event_id: 'evt_b', ts: '2026-01-01T10:00:00+08:00', role: 'user',
+            content: '旧页目标消息', session_id: 'ses_1',
+          }],
+          has_more: false, next_before: null, total: 3, has_newer: true,
+        }
+      }
+      if (path.startsWith('history/voice')) return { messages: {} }
+      if (path.includes('limit=200')) {
+        return {
+          messages: [{
+            event_id: 'evt_new', ts: '2026-01-03T10:00:00+08:00', role: 'assistant',
+            content: '最新快照消息', session_id: 'timeline',
+          }],
+          has_more: false, next_before: null, total: 3, has_newer: false,
+        }
+      }
+      if (path.startsWith('history?limit=0')) return { messages: [], has_more: false, total: 3 }
+      return {
+        messages: [{
+          event_id: 'evt_new', ts: '2026-01-03T10:00:00+08:00', role: 'assistant',
+          content: '最新快照消息', session_id: 'timeline',
+        }],
+        has_more: false, next_before: null, total: 3, has_newer: false,
+      }
+    })
+    routeState.query = { anchor: 'evt_b' }
+    const host = mount()
+    await settle()
+    expect(host.textContent).toContain('旧页目标消息')
+
+    // 回前台触发通用快照刷新：最新消息不能拼到旧页尾部
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    expect(host.textContent).not.toContain('最新快照消息')
+    expect(host.textContent).toContain('旧页目标消息')
+
+    // 实时 delta 同样不追加到旧页
+    streamHandlers.current?.onDelta?.('实时新回答')
+    await flush()
+    expect(host.textContent).not.toContain('实时新回答')
+
+    const floater = [...host.querySelectorAll('.scroll-bottom-btn')].pop()
+    expect(floater?.textContent ?? '').toContain('回到最新')
   })
 })

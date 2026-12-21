@@ -16,7 +16,7 @@ OpenAPI operationId 的来源）。A4 起 main 是唯一装配根，本层不再
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from src.adapters.web import (
@@ -56,12 +56,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册全局历史时间线（历史检索与语音资产映射）。"""
     @app.get("/history")
     async def global_history(
+        request: Request,
         limit: str | None = None,
         before: str | None = None,
         anchor: str | None = None,
-        session_id: str | None = None,
-        before_ts: str | None = None,
-        before_id: str | None = None,
     ) -> JSONResponse:
         """GET /history：唯一历史主路径（只读分页）。
 
@@ -84,7 +82,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         错误与边界：空时间线 → 冻结空信封；before 非法 → 400（显式拒绝不猜）；
         limit 非 ASCII 数字 → 400、超限钳制 200；已下线的旧参数
         `session_id`/`before_ts`/`before_id` 只要传入 → 400 deprecated_parameter。"""
-        if session_id is not None or before_ts is not None or before_id is not None:
+        query_params = request.query_params
+        if any(name in query_params for name in ("session_id", "before_ts", "before_id")):
             return error_response(
                 "deprecated_parameter",
                 "session_id/before_ts/before_id 已下线；请使用 before=<next_before> 游标",
@@ -137,9 +136,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.get("/history/search")
     async def history_search(
+        request: Request,
         q: str | None = None,
         limit: str | None = None,
-        session_id: str | None = None,
     ) -> JSONResponse:
         """GET /history/search：全局历史关键词查找（只读，覆盖全部历史）。
 
@@ -159,7 +158,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         错误与边界：`q` 缺席/空白 → 400；`q` 超 200 字符 → 400（显式拒绝不截断）；
         `limit` 非数字 → 400、缺省 20、超 50 钳制；无命中 → 200 + 空 items
         （不是 404）。"""
-        if session_id is not None:
+        if "session_id" in request.query_params:
             return error_response(
                 "deprecated_parameter",
                 "session_id 已下线（服务端只有一条全局时间线）",

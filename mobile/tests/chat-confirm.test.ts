@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   settings: {
     serverBase: 'http://127.0.0.1:8800',
     apiToken: 'token',
-    lastSessionId: 's1',
   },
   updateSettings: vi.fn(),
   streams: [] as FakeStream[],
@@ -118,7 +117,6 @@ beforeEach(() => {
   Object.assign(mocks.settings, {
     serverBase: 'http://127.0.0.1:8800',
     apiToken: 'token',
-    lastSessionId: 's1',
   })
   mocks.updateSettings.mockImplementation(async (patch: Record<string, unknown>) => {
     Object.assign(mocks.settings, patch)

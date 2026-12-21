@@ -102,6 +102,37 @@ def test_proactive_inbox_injects_the_latest_message_once_globally():
     inbox.end_turn()
 
 
+def test_proactive_note_does_not_leak_into_concurrent_review_context():
+    """用户轮进行中并发的主动审查（session_id=None）不能读到用户回流提示。"""
+    from src.kernel.proactive_ring import ProactiveConsumer
+    from src.projections.folded import FoldedSession
+
+    inbox = ProactiveInbox(SimpleNamespace(root=None))
+    inbox.note(new_event("message", None, role="assistant",
+                         content="记得下午三点开会", proactive=True))
+    inbox.begin_turn(SID)
+
+    assert "记得下午三点开会" in inbox.active_note(SID)
+    assert inbox.active_note(None) == ""
+    assert inbox.active_note("other") == ""
+
+    builder = ContextBuilder("灵魂", proactive_source=inbox.active_note)
+    publisher = SimpleNamespace(fold=FoldedSession("timeline"))
+    consumer = ProactiveConsumer(
+        None, builder, publisher, None, lambda: None, lambda: None)
+    reminder = SimpleNamespace(event_id="evt_reminder", payload={})
+    review_ctx = consumer._review_context(reminder, "提醒到期", False)
+    assert "记得下午三点开会" not in review_ctx.system
+
+    user_ctx = builder.build(FoldedSession("timeline"), _event())
+    assert "记得下午三点开会" in user_ctx.system
+
+    inbox.end_turn("other")
+    assert "记得下午三点开会" in inbox.active_note(SID)
+    inbox.end_turn(SID)
+    assert inbox.active_note(SID) == ""
+
+
 def test_context_builder_appends_proactive_note_to_system_only():
     builder = ContextBuilder("灵魂", proactive_source=lambda sid: "刚提醒过用户开会")
     ctx = builder.build(_Session(), _event())

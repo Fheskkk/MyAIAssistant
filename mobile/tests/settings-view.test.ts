@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   settings: {
     serverBase: 'http://assistant.test:8800',
     apiToken: 'api-token',
-    lastSessionId: '',
     launchTab: 'chat',
   },
   checkLatestRelease: vi.fn(),

@@ -13,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   apiRequest: vi.fn(),
-  createSession: vi.fn(async () => 'sess_1'),
 }))
 
 vi.mock('../src/api/client', async (importOriginal) => {
@@ -21,7 +20,6 @@ vi.mock('../src/api/client', async (importOriginal) => {
   return {
     ...actual,
     apiRequest: mocks.apiRequest,
-    createSession: mocks.createSession,
     currentApiBase: () => 'http://assistant.test/',
   }
 })

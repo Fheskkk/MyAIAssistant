@@ -64,7 +64,6 @@ vi.mock('../src/stores/chat', async () => {
     status: 'open',
     banner: '',
     authError: false,
-    currentSid: 's1',
     compatBlock: null,
     imageUploading: false,
     timeline: [],

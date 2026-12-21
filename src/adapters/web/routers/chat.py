@@ -18,10 +18,10 @@ from __future__ import annotations
 
 from loguru import logger
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
-from src.adapters.web import _CLIENT_MESSAGE_ID_RE, _uplink
+from src.adapters.web import _CLIENT_MESSAGE_ID_RE, _capture, _uplink
 from src.adapters.web import ws_contract
 from src.adapters.web.errors import error_response
 from src.common.timeline import TIMELINE_SESSION_ID
@@ -153,17 +153,22 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     # ----------------------------------------------------- 后台任务
     @app.post("/tasks")
-    async def create_task(payload: dict) -> JSONResponse:
+    async def create_task(request: Request, payload: dict) -> JSONResponse:
         """POST /tasks → 接受后台任务（202，任务 id 立即可查询）。
 
         接受事实在 service.create 内先落 background_task 事件，提交成功
         后才返回 202；执行由 TaskSupervisor 异步接管，不阻塞本响应。
         单时间线：任务来源标记为服务端常量，不再接受客户端 session_id。
         """
+        body_in = payload or {}
+        if "session_id" in body_in or "session_id" in request.query_params:
+            return error_response(
+                "deprecated_parameter",
+                "session_id 已下线（服务端只有一条全局时间线）",
+            )
         service = web.task_service
         if service is None:
             return error_response("unavailable", "后台任务面缺席")
-        body_in = payload or {}
         instruction = str(body_in.get("instruction") or "").strip()
         if not instruction:
             return error_response("invalid_parameter", "instruction 必填")
@@ -195,7 +200,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         )
 
     @app.get("/tasks")
-    async def list_tasks() -> JSONResponse:
+    async def list_tasks(request: Request) -> JSONResponse:
+        if "session_id" in request.query_params:
+            return error_response(
+                "deprecated_parameter",
+                "session_id 已下线（服务端只有一条全局时间线）",
+            )
         service = web.task_service
         if service is None:
             return error_response("unavailable", "后台任务面缺席")
@@ -205,7 +215,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         )
 
     @app.get("/tasks/{task_id}")
-    async def get_task(task_id: str) -> JSONResponse:
+    async def get_task(request: Request, task_id: str) -> JSONResponse:
+        if "session_id" in request.query_params:
+            return error_response(
+                "deprecated_parameter",
+                "session_id 已下线（服务端只有一条全局时间线）",
+            )
         service = web.task_service
         if service is None:
             return error_response("unavailable", "后台任务面缺席")
@@ -215,8 +230,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         return JSONResponse(record.to_public_dict())
 
     @app.post("/tasks/{task_id}/cancel")
-    async def cancel_task(task_id: str) -> JSONResponse:
+    async def cancel_task(request: Request, task_id: str) -> JSONResponse:
         """取消被接受才返回 202；终态任务 409，未知任务 404。"""
+        if "session_id" in request.query_params:
+            return error_response(
+                "deprecated_parameter",
+                "session_id 已下线（服务端只有一条全局时间线）",
+            )
         service = web.task_service
         if service is None:
             return error_response("unavailable", "后台任务面缺席")
@@ -246,9 +266,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         → 1003 关闭。"""
         if not await web._check_ws_token(ws):
             return   #  认证拒绝：4401 已发（deny-before-accept），零注册零 accept
+        capture, client_kind = _capture.capture_declaration(ws)
         await ws.accept()
         async with web._frame_lock():
-            web.hub.register(ws)
+            web.hub.register(ws, capture=capture, client_kind=client_kind)
             await web._replay_buffer(TIMELINE_SESSION_ID, ws)
         logger.bind(session_id=TIMELINE_SESSION_ID).info("web WS 连接建立")
         try:

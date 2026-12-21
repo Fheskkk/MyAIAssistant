@@ -30,8 +30,8 @@
   回调只是展示面，任何观察失败都不改变提案状态与执行结果。窗口耗尽时由后台
   计时器主动标 expired 并回调（没有观察者则不起计时器——惰性超时判定照旧）。
 
-确认场景注册表（SCENES）：会话临时资料转长期（promote_to_permanent）随临时
-作用域一起下线——场景名只注销不再登记；dangerous_op 为唯一开通场景（kernel
+确认场景注册表（SCENES）：单时间线下会话临时资料转长期场景已下线，旧提案 id
+一律按 unknown 回执；dangerous_op 为唯一开通场景（kernel
 构造时注册 intention 高危操作执行器），config_change 保留占位（无执行器 →
 propose 返回「场景未开通」，防模板被未验证设计撑歪）。
 
@@ -55,8 +55,6 @@ import uuid
 from loguru import logger
 
 # 确认场景注册表（接口契约 SCENES 字面）。
-# promote_to_permanent 随「会话临时资料」作用域一并下线（不再登记，旧提案 id
-# 一律按 unknown 回执，零执行）。
 SCENES = frozenset({
     "config_change",
     "dangerous_op",

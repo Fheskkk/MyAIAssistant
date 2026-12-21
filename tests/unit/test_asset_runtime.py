@@ -106,6 +106,35 @@ def test_look_image_uses_runtime_asset_store(monkeypatch):
     assert store.loads == ["ast_" + "d" * 32]
 
 
+def test_look_image_scans_whole_timeline_including_legacy_sessions_and_tool_results(monkeypatch, tmp_path):
+    from src.tools import builtin, imagelook
+    from src.tools.registry import ToolRejected
+
+    png = b"\x89PNG\r\n\x1a\nlook"
+    store = FakeStore(png)
+    old_image = new_event(
+        "message", "ses_legacy", role="user", content="旧会话发图", channel="web",
+        asset_kind="image", assets=["ast_" + "1" * 32],
+    )
+    generated = new_event(
+        "tool_result", "ses_other", call_id="call_1", ok=True, result="画好了",
+        assets=["ast_" + "2" * 32],
+    )
+    monkeypatch.setattr(builtin, "_RUNTIME", {"asset_store": store, "root": tmp_path})
+    monkeypatch.setattr(imagelook, "iter_events", lambda _root: iter([old_image, generated]))
+    monkeypatch.setattr(imagelook._registry, "current_session_id", lambda: "timeline")
+    monkeypatch.setattr(imagelook, "_SLOT", {
+        "client": SimpleNamespace(transcribe=lambda *_a, **_kw: "看到了"),
+        "resolve_ref": None,
+    })
+
+    assert asyncio.run(imagelook.look_image("ast_" + "1" * 32, "内容？")) == "看到了"
+    assert asyncio.run(imagelook.look_image("ast_" + "2" * 32, "内容？")) == "看到了"
+    with pytest.raises(ToolRejected):
+        asyncio.run(imagelook.look_image("ast_" + "3" * 32, "内容？"))
+    assert store.loads == ["ast_" + "1" * 32, "ast_" + "2" * 32]
+
+
 def test_image_gen_uses_runtime_asset_store(monkeypatch):
     from src.tools import builtin, imagegen
 

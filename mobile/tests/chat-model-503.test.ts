@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   settings: {
     serverBase: 'http://127.0.0.1:8800',
     apiToken: 'token',
-    lastSessionId: 's1',
   },
   updateSettings: vi.fn(async () => {}),
   preferences: new Map<string, string>(),
@@ -95,7 +94,6 @@ describe('POST /chat 503 model_not_configured', () => {
     )
     const { chat, flushOutbox, transcript } = await import('../src/stores/chat')
     const { chatSendBlocked } = await import('../src/stores/setup')
-    chat.currentSid = 's1'
     chat.outbox = [{
       clientMessageId: 'cmid-1',
       sessionId: 's1',
@@ -130,7 +128,6 @@ describe('POST /chat 503 model_not_configured', () => {
     )
     const { chat, flushOutbox } = await import('../src/stores/chat')
     const { chatSendBlocked, setupNotice, refreshSetupStatus } = await import('../src/stores/setup')
-    chat.currentSid = 's1'
     chat.outbox = [{
       clientMessageId: 'cmid-2',
       sessionId: 's1',

@@ -195,3 +195,53 @@ def test_snapshot_v4_roundtrip_and_old_snapshot_rebuilds_safely(data_root, make_
     old_path.parent.mkdir(parents=True, exist_ok=True)
     old_path.write_text(json.dumps(old_snapshot), encoding="utf-8")
     assert state_store.read_snapshot(data_root) is None
+
+def test_replay_pairs_assistant_by_turn_ref_and_keeps_dangling_u2(data_root, make_event):
+    """单锁并发 U1,U2,A1(A1 是 U1 的回复)：按 turn_ref 精确关闭 U1，U2 仍悬空。"""
+    events = [
+        make_event("evt_u1", "message", "timeline", TS1, role="user", content="问题一", channel="web"),
+        make_event("evt_u2", "message", "timeline", TS2, role="user", content="问题二", channel="web"),
+        make_event(
+            "evt_a1", "message", "timeline", TS3, role="assistant", content="回答一",
+            model="m", channel="web", turn_ref="evt_u1",
+        ),
+    ]
+    asyncio.run(_append_all(data_root, events))
+
+    scan = scan_replay(data_root)
+
+    assert [event.event_id for _pos, event in scan.open_rounds] == ["evt_u2"]
+    assert [event.event_id for _pos, event in scan.dangling] == ["evt_u2"]
+
+
+def test_replay_fifo_fallback_for_legacy_assistant_without_turn_ref(data_root, make_event):
+    """缺失 turn_ref 的旧 assistant 回退 FIFO 关闭最旧未决轮，不是 LIFO。"""
+    events = [
+        make_event("evt_old_u1", "message", "ses_old", TS1, role="user", content="旧一", channel="web"),
+        make_event("evt_old_u2", "message", "ses_old", TS2, role="user", content="旧二", channel="web"),
+        make_event("evt_old_a1", "message", "ses_old", TS3, role="assistant", content="旧答一", model="m", channel="web"),
+    ]
+    asyncio.run(_append_all(data_root, events))
+
+    scan = scan_replay(data_root)
+
+    assert [event.event_id for _pos, event in scan.open_rounds] == ["evt_old_u2"]
+    assert [event.event_id for _pos, event in scan.dangling] == ["evt_old_u2"]
+
+
+def test_replay_ignores_task_and_proactive_user_markers_as_open_rounds(data_root, make_event):
+    """带 task_ref/proactive 的合成 user 不开启未决轮，也不被普通 assistant 关闭。"""
+    events = [
+        make_event("evt_task_u", "message", None, TS1, role="user", content="", channel="web", task_ref="tsk_1"),
+        make_event("evt_user", "message", "timeline", TS2, role="user", content="真正提问", channel="web"),
+        make_event(
+            "evt_task_a", "message", None, TS3, role="assistant", content="任务回复",
+            model="m", channel="web", task_ref="tsk_1", turn_ref="evt_task_u",
+        ),
+    ]
+    asyncio.run(_append_all(data_root, events))
+
+    scan = scan_replay(data_root)
+
+    assert [event.event_id for _pos, event in scan.open_rounds] == ["evt_user"]
+    assert [event.event_id for _pos, event in scan.dangling] == ["evt_user"]

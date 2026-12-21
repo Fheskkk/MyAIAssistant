@@ -18,7 +18,7 @@ soul/*.md 本体不经本模块（T2 写入者白名单：MD 落盘由 soul/ 管
 会话快照 session_snapshot.json 的落盘原语同归本模块——SNAPSHOT_FILE + write_snapshot
 （复用 _atomic_write_json）+ read_snapshot（缺失/损坏/version 不符/结构非法一律 None，不炸
 ——「启动永不因快照失败」）。快照是纯性能派生物，
-schema 校验（validate_snapshot，含 folded_states 条目逐条真走折叠态序列化契约
+schema 校验（validate_snapshot，含单折叠态 `folded` 真走折叠态序列化契约
 校验——不能只查键型）也归本模块：快照文件格式是 state/ 落盘格式的一部分；
 projections/folded.py 的 from_dict 复用同一校验函数（边向：projections→
 storage 合法、反向非法，校验器只能住在 storage 侧）。
@@ -149,8 +149,8 @@ def read_snapshot(root: Path) -> dict | None:
 
     「启动永不因快照失败」的存储层根基：快照是纯性能派生物，
     任何不可读形态都按无快照处理（回退全量重放），本函数对异常态留 warning
-    日志（回退留痕）。结构校验（validate_snapshot）含 folded_states 条目逐条
-    真走折叠态序列化契约校验——不能只查键型，校验失败的快照同样归 None。
+    日志（回退留痕）。结构校验（validate_snapshot）含单折叠态 `folded` 真走
+    折叠态序列化契约校验——不能只查键型，校验失败的快照同样归 None。
     只捕 ValueError：损坏形态（JSONDecodeError ⊂ ValueError）与结构/版本
     不符都是本函数自产的 ValueError；其他异常（OSError 等环境故障）原样
     上抛不吞（fail-fast）。

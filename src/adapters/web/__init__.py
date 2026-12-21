@@ -143,7 +143,7 @@ format="wav")，两者皆失败 → "(语音)" 占位）→ user message（与 /
 auto = 前端 VAD/60s 自动收尾，若转写为空（empty）则整轮丢弃——不落 message、不入
 队（零 AI 回复），WAV 与遥测保留，并补发下行 {"type":"asr_discarded"} 供 UI 立即
 重新收音；manual 与识别失败仍走既有占位契约。实时落账后补发下行
-{"type":"user_message"} 投影（主窗与 overlay 共 sid 时的上屏面，非持久化）。
+{"type":"user_message"} 投影（所有下行连接同收的上屏面，非持久化）。
 每次识别一行 speech_calls.jsonl（kind=asr，mode=stream|whole|degraded）。params.asr 以
 asr_params= 鸭子面注入（缺键回落 _ASR_PARAM_DEFAULTS）。
 
@@ -161,8 +161,8 @@ generation + speech_id 丢弃（audio*/audio_done 帧携带 speech_id/generation
 不推帧不登记；下一次用户输入/轮末解除文本丢弃闸。识别线程先于 end 产出 final（params.asr.vad=
 provider：上游断句后客户端主动 finish）→ 不等 end 即落账并以 1000 关闭上行。
 
- 截屏控制帧（细则见 _capture）：request_capture(sid) 向该会话唯一在线壳（hub
-下行连接）下发 {"type":"capture_request","request_id"}；壳以 capture_result / capture_error
+ 截屏控制帧（细则见 _capture）：request_capture() 向唯一声明支持截屏的壳
+（hub 下行连接；安卓/形象窗等不支持截屏的连接不计入歧义）下发 {"type":"capture_request","request_id"}；壳以 capture_result / capture_error
 回帧（下行常驻连接为主路径，上行文本白名单也收），按 request_id 对账收口为
 CaptureOutcome（ok/shell_offline/multi_shell/timeout/error）；零新增端点/鉴权面/配置键。
 
@@ -740,19 +740,28 @@ class StreamHub:
 
     def __init__(self) -> None:
         self._conns: set = set()
+        self._meta: dict = {}
         self._unregister_hooks: list = []
         self._ever_registered = False
         self._buffer: list[tuple[float, str]] = []
 
-    def register(self, ws) -> None:
+    def register(self, ws, *, capture=None, client_kind: str = "") -> None:
         self._conns.add(ws)
+        self._meta[ws] = {
+            "capture": capture,  # True=声明可截屏 / False=明确不支持 / None=未声明（旧客户端）
+            "client_kind": str(client_kind or ""),
+        }
         self._ever_registered = True
 
     def unregister(self, ws) -> None:
         if ws in self._conns:
             self._conns.discard(ws)
+            self._meta.pop(ws, None)
             for hook in self._unregister_hooks:
                 hook(ws)
+
+    def meta_of(self, ws) -> dict:
+        return dict(self._meta.get(ws) or {})
 
     def add_unregister_hook(self, hook) -> None:
         """连接真正离场时回调 hook(ws)（重复注销不重复回调）。"""
@@ -1137,9 +1146,10 @@ class WebAdapter:
         # 最近一次入站的降级态（degraded ack：_ingest_chat 置位，/chat
         # 路由应答读取——webhook 语义下单请求串行，调用与读取无并发窗口）
         self._last_degraded = False
-        # 幂等键查重+落盘的同会话串行锁（仅 client_message_id 请求使用；
-        # 双端同时重发同键时保证"查无 → 落盘"不交错，锁表按会话惰性增长）。
-        self._client_id_locks: dict[str, asyncio.Lock] = {}
+        # 幂等键查重+落盘的同键串行锁（仅 client_message_id 请求使用；
+        # 双端同时重发同键时保证"查无 → 落盘"不交错）。值为 [Lock, 引用数]，
+        # 最后一个使用者释放后删除条目，避免长期运行无限增长。
+        self._client_id_locks: dict[str, list] = {}
         self.hub = StreamHub()
         # 运行终态帧接线（kernel 在 turn_execution 持久化后回调；
         # 只在取消被接受/终态落账后发送，前端不得提前声称「已停止」）。
@@ -2014,7 +2024,7 @@ class WebAdapter:
         带 degraded=true）+ 事件照常入队（降级非停机）；spool 也失败 → OSError
         原样上抛（数据神圣，响应面归 ASGI 层）。
         幂等键（断线重试行）：携带 client_message_id 时先按全局键查既有事实——
-        跨设备/跨会话同键视为同一条用户消息（命中直接返回既有事件，
+        跨设备同键视为同一条全局时间线用户消息（命中直接返回既有事件，
         duplicate=True，零新事件零入队）；查重+落盘经全局键串行锁，并发重发
         也不会交错穿透。
         """
@@ -2055,17 +2065,26 @@ class WebAdapter:
 
         if not client_message_id:
             return await _append_user_message(), False
-        lock = self._client_id_locks.setdefault(client_message_id, asyncio.Lock())
-        async with lock:
-            existing = await asyncio.to_thread(
-                self._storage.find_user_message_by_client_id, client_message_id
-            )
-            if existing is not None:
-                logger.bind(session_id=sid, event_id=existing.event_id).info(
-                    "web 消息幂等命中（client_message_id 已落盘，不重复入队）"
+        slot = self._client_id_locks.get(client_message_id)
+        if slot is None:
+            slot = [asyncio.Lock(), 0]
+            self._client_id_locks[client_message_id] = slot
+        slot[1] += 1
+        try:
+            async with slot[0]:
+                existing = await asyncio.to_thread(
+                    self._storage.find_user_message_by_client_id, client_message_id
                 )
-                return existing, True
-            return await _append_user_message(), False
+                if existing is not None:
+                    logger.bind(session_id=sid, event_id=existing.event_id).info(
+                        "web 消息幂等命中（client_message_id 已落盘，不重复入队）"
+                    )
+                    return existing, True
+                return await _append_user_message(), False
+        finally:
+            slot[1] -= 1
+            if slot[1] <= 0 and self._client_id_locks.get(client_message_id) is slot:
+                self._client_id_locks.pop(client_message_id, None)
 
     async def _transcribe_or_placeholder(self, asr, audio: bytes, ext: str, *,
                                          stat: dict | None = None):
@@ -2291,7 +2310,7 @@ class WebAdapter:
                     self.hub.unregister(conn)
 
     async def _emit_user_message(self, sid: str, event, asset_id: str | None) -> None:
-        """实时语音 final 落账后的下行用户消息投影（主窗与 overlay 共 sid 的上屏面）。
+        """实时语音 final 落账后的下行用户消息投影（所有下行连接同收的上屏面）。
 
         事件已先落盘（唯一事实源），本帧只做展示投影：不落事件、不参与投递检查点、
         不重试（该会话全部下行连接；零连接即丢——与 asr_partial 同口径）。

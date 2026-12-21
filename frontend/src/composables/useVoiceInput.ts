@@ -37,9 +37,8 @@ export type VoiceInputState = 'idle' | 'recording' | 'uploading' | 'error'
 export type VoiceErrorKind = 'none' | 'upload' | 'asr-absent'
 
 export interface VoiceInputOptions {
-  /** 200 响应体 server truth 本地追加（消费侧以与文本流乐观追加同构
-   *  的动线上屏——content 逐字后端口径，含 transcribed=false 的 "(语音)" 占位直出） */
-  onTranscribed: (content: string) => void
+  /** 200 响应体 server truth 本地追加（content 逐字；eventId 用于快照按 event_id 去重） */
+  onTranscribed: (content: string, eventId: string) => void
   /** 丢弃/取消后焦点回输入框（焦点约定同构） */
   onRefocus: () => void
 }
@@ -359,11 +358,12 @@ export function useVoiceInput(opts: VoiceInputOptions) {
         state.value = 'error'
         return
       }
-      const data = (await res.json()) as { content?: unknown }
+      const data = (await res.json()) as { content?: unknown; event_id?: unknown }
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return
       // 200 响应体 server truth 本地追加——content 逐字交消费侧上屏
       // （零臆造零改写；transcribed=false 时后端回 "(语音)" 占位即原样直出）。
-      if (typeof data?.content === 'string') opts.onTranscribed(data.content)
+      const eventId = typeof data?.event_id === 'string' ? data.event_id : ''
+      if (typeof data?.content === 'string') opts.onTranscribed(data.content, eventId)
       resetTransient()
       state.value = 'idle'
     } catch {

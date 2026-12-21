@@ -1,8 +1,8 @@
 """knowledge/documents.py ——知识资料原件、提取文本与确定性 chunk 的 PostgreSQL 权威面。
 
-`/files` 上传、会话临时件与大文件域由 `knowledge.pg_collections` 写入同一组表，
-以 `scope`/`session_id`/`mode=file_search` 区分；本模块负责 /knowledge/files 的
-文档上传、版本与读面。三份权威各有唯一落点：
+`/knowledge/files` 资料与大文件域由 `knowledge.pg_collections` 写入同一组表，
+单时间线下所有资料都是普通长期资料（`scope='permanent'`，历史 `scope='session'`
+行由迁移 020 并入）；本模块负责 /knowledge/files 的文档上传、版本与读面。三份权威各有唯一落点：
 - 原件字节：本地目录 AssetStore（source="knowledge"）；
 - 提取文本：knowledge_document_versions.text；
 - 确定性 chunk：knowledge_chunks（由 knowledge.chunking 生成）。
@@ -780,6 +780,30 @@ class PGKnowledgeStore:
             "documents": int(documents or 0),
             "libraries": int(libraries or 0),
             "resurrected": int(resurrected or 0),
+        }
+
+    def legacy_scope_residue(self) -> dict:
+        """备份恢复对账：残留的非 permanent 作用域行数（文档/chunk/向量）。
+
+        单时间线迁移 020 后三者都应为 0；旧备份恢复若漏跑数据迁移，这里能发现
+        ``scope='session'`` 残留（列表可见但检索/读不可用的半迁移状态）。
+        """
+        with self._connect() as conn:
+            documents = conn.execute(
+                "SELECT count(*) FROM knowledge_documents "
+                "WHERE scope IS DISTINCT FROM 'permanent'").fetchone()[0]
+            chunks = conn.execute(
+                "SELECT count(*) FROM knowledge_chunks "
+                "WHERE metadata->>'scope' IS NOT NULL "
+                "AND metadata->>'scope' <> 'permanent'").fetchone()[0]
+            vectors = conn.execute(
+                "SELECT count(*) FROM knowledge_chunk_vectors "
+                "WHERE metadata->>'scope' IS NOT NULL "
+                "AND metadata->>'scope' <> 'permanent'").fetchone()[0]
+        return {
+            "documents": int(documents or 0),
+            "chunks": int(chunks or 0),
+            "vectors": int(vectors or 0),
         }
 
     def delete(self, doc_id: str) -> bool:

@@ -58,6 +58,7 @@ def test_audio_and_image_uploads_write_timeline_source_marker_without_session_id
     audio = client.post(
         "/audio",
         files={"file": ("voice.wav", b"RIFF....WAVE", "audio/wav")},
+        data={"session_id": "ignored-legacy-audio"},
     )
     assert audio.status_code == 200, audio.text
     audio_body = audio.json()
@@ -69,6 +70,7 @@ def test_audio_and_image_uploads_write_timeline_source_marker_without_session_id
     image = client.post(
         "/images",
         files={"file": ("photo.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16, "image/png")},
+        data={"session_id": "ignored-legacy-image"},
     )
     assert image.status_code == 200, image.text
     image_body = image.json()
@@ -101,9 +103,19 @@ def test_tasks_and_chat_contracts_no_longer_carry_session_identity(tmp_path):
     assert created.status_code == 202
     assert "session_id" not in created.json()
     task_id = created.json()["task_id"]
-    listed = client.get("/tasks", params={"session_id": "ignored-legacy-filter"}).json()
-    assert [task["task_id"] for task in listed["tasks"]] == [task_id]
-    assert "session_id" not in listed["tasks"][0]
+    listed = client.get("/tasks")
+    assert listed.status_code == 200
+    assert [task["task_id"] for task in listed.json()["tasks"]] == [task_id]
+    assert "session_id" not in listed.json()["tasks"][0]
+
+    # /tasks 的旧 session_id（query/body）统一明确 400 deprecated_parameter
+    for bad in (
+        client.get("/tasks", params={"session_id": "ses_old"}),
+        client.post("/tasks", json={"instruction": "整理", "session_id": "ses_old"}),
+        client.post("/tasks", params={"session_id": "ses_old"}, json={"instruction": "整理"}),
+    ):
+        assert bad.status_code == 400, bad.text
+        assert bad.json()["error"] == "deprecated_parameter"
 
 
 def test_removed_session_routes_are_not_found(tmp_path):

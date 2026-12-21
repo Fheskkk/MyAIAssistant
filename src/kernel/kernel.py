@@ -1,4 +1,4 @@
-"""kernel/kernel.py ——事件循环：信箱 await + 每会话串行锁 + 崩溃恢复 + 工具调用协议。
+"""kernel/kernel.py ——事件循环：信箱 await + 全局单轮锁 + 崩溃恢复 + 工具调用协议。
 
 工具调用协议序列：LLM 返回 call →
 append tool_call 事件（半条）→ tools.execute → append tool_result → 折叠态 apply
@@ -125,9 +125,10 @@ fire_at)——运行期进程内台账 + recover T0 预填双面）+ 按 recur �
 （append intention_updated = 唯一合法重算点；视图 fired 重武装由投影消费
 承担）。task_runner 角色客户端构造注入（task_llm），缺席回落对话客户端。
 
-崩溃恢复（唯一一次扫描）：判定用「会话完成度」不用 consumer offset——
-每会话串行 ⇒ user 后紧跟 assistant = 处理过；user 之后直到流尾再无 assistant
-= 悬空，原样重新入队（重调 LLM 幂等，不丢不重复）。recover 是扫描不是认知
+崩溃恢复（唯一一次扫描）：判定用「回合完成度」不用 consumer offset——
+全局单轮锁下 assistant 按 turn_ref 精确关闭对应 user 轮（旧事件缺 turn_ref
+回退 FIFO）；直到流尾仍无回复的轮 = 悬空，原样重新入队（重调 LLM 幂等，
+不丢不重复）。recover 是扫描不是认知
 循环：不调 LLM、不落 T0（只写 app 操作日志）。工具事件随流折叠（folded.apply
 的配对面）；悬空 tool_call 半条留台账待补（流级语义，补发归恢复机制）。
  ：扫描升格为"最近快照 + 增量重放"——快照在场且
@@ -205,18 +206,14 @@ def _chunk_view_text(chunk) -> str:
 
 
 class Kernel:
-    """认知内核：信箱消费者 + 每会话串行 + 悬空恢复 + 工具调用协议。
+    """认知内核：信箱消费者 + 全局单轮串行 + 悬空恢复 + 工具调用协议。
 
     构造依赖（契约序）：storage（需要 append(event) 与 root 属性——
     写走事件存储这个唯一写入口，恢复扫描的读入口 = storage.root + reader）、
     queue（信箱）、llm（LLMClient 协议鸭子面）、context_builder（组装）、
     renderer（感官交付面 render(chunk)； 另有 renderer_registry 属性 =
     渠道 → 消费者注册表，缺席渠道回退 renderer）； 追加 tools（工具执行边界
-    ToolExecutor——缺省自建，main 显式注入）；
-    追加 kb_drop
-    （session_ended 消费钩子 Callable[[str], None] | None——临时知识失效的
-    委托缝，缺省 None = 静默跳过降级面；装配根 main 接线 KnowledgeBase.
-    drop_session，kernel 不 import knowledge 单元）； 追加 guard
+    ToolExecutor——缺省自建，main 显式注入）； 追加 guard
     （轮内注入检测器，鸭子面 scan(text) -> "pass" | "flag"——缺省 None =
     降级放行，护栏不破对话主路）与 confirm_flow（高危动作确认流，ConfirmFlow
     协议鸭子面——缺省 None = interactive_action 照旧折用户消息走对话环）；
@@ -374,7 +371,7 @@ class Kernel:
         self._proactive_publisher = proactive_ring.ProactivePublisher(
             storage, self._sink, inbox=proactive_inbox,
             folded_session=self._folded)
-        # A8 主动消息回流：下一轮用户会话只读注入最近一条 proactive（每会话每条一次）
+        # A8 主动消息回流：下一轮用户会话只读注入最近一条 proactive（全局每条一次）
         self._proactive_inbox = proactive_inbox
         self.task_ring = task_ring_unit.TaskRing(
             storage, context_builder, self._tools,
@@ -586,8 +583,8 @@ class Kernel:
         """启动恢复（唯一一次扫描）→ 循环 await 取件（推模式挂起，非轮询）。
 
         每件事件派生独立 worker 协程处理（不同 session 并发不互相
-        阻塞——信箱循环本身不背处理耗时）；同 session 的串行由 per-session
-        asyncio.Lock 保证（锁等待 FIFO ⇒ 同会话处理序 = 入队序，FIFO 语义）。
+        阻塞——信箱循环本身不背处理耗时）；所有对话轮共用全局单把
+        asyncio.Lock（_turn_lock，锁等待 FIFO ⇒ 处理序 = 入队序）。
         本任务退场（监督分级：被收尾或崩溃重建）→ 在途 worker 一并收尾
         （finally）——认知环死亡其分派半程也终止，孤儿 worker 若继续跑会与
         重建实例的 recover 重入队双头处理同一轮（悬空轮已在 T0，重建实例
@@ -770,7 +767,7 @@ class Kernel:
         return self.delivery.delivered(task_id)
 
     async def deliver_background_task(self, task) -> Event | None:
-        """沉默交付入口（委托 DeliveryRing；与用户轮共用会话锁）。"""
+        """沉默交付入口（委托 DeliveryRing；与用户轮共用全局回合锁）。"""
         return await self.delivery.deliver(task)
 
     async def deliver_proactive(self, content: str, *, model: str,
@@ -1412,7 +1409,7 @@ class Kernel:
 
          加载序（冻结）：
         - 快照在场且合法（storage.read_snapshot：缺失/损坏/version 不符/结构
-          非法一律 None）→ 水合 folded_states/open_rounds/reminders/
+          非法一律 None）→ 水合 folded/open_rounds/reminders/
           proactive_refs 四件 + 自 last_applied 位点增量重放（开区间游标，
            口径）——水合的是 kernel 持有的 FoldedSession 实例，非惰性
           rebuild（启动复利债在架构层面消除的本义）；
@@ -1427,9 +1424,9 @@ class Kernel:
         不丢， 供 rebuild 对账）；悬空重入队后的再折叠由 apply 的 event_id
         幂等挡住（折叠规则 4）。
 
-        - 悬空判定（会话完成度，不用 consumer offset）：按全局流序扫 message——
-          user 开启一轮，assistant 关闭最近一轮；新一轮 user 到来时上一轮仍
-          无 assistant ⇒ 该轮被中断（流中断形态），同样记悬空；
+        - 悬空判定（回合完成度，不用 consumer offset）：按全局流序扫 message——
+          普通 user 开启一轮，assistant 按 turn_ref 精确关闭对应轮（旧事件缺
+          turn_ref 回退 FIFO）；同锁并发追加 U1,U2,A1 只关闭 U1，U2 仍悬空；
         - 重新入队按全局 (日期, 行号) 序，事件身份/载荷原样，T0 不增删改
           （重调 LLM 幂等，不丢不重复）；同一实例只重入队一次（_requeued）；
         - 全程写操作日志（恢复了多少条、每条的 event_id 锚点）。

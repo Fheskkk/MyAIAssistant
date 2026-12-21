@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../src/stores/settings', async () => {
   const { reactive } = await import('vue')
   return {
-    settings: reactive({ serverBase: '', apiToken: '', lastSessionId: '' }),
+    settings: reactive({ serverBase: '', apiToken: '',}),
     updateSettings: vi.fn(async () => {}),
   }
 })
@@ -80,7 +80,6 @@ beforeEach(() => {
     },
   })
   Object.assign(chat, {
-    currentSid: 's1',
     status: 'open',
     timeline: Array.from({ length: 30 }, (_, index) => ({
       eventId: `evt_${index}`,

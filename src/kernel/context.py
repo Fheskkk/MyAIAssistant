@@ -231,7 +231,8 @@ class ContextBuilder:
         """本次组装的时间读数（北京时区 aware；naive 按北京时区解释）。"""
         return as_aware((self._now_fn or _beijing_now)()).astimezone(SHANGHAI)
 
-    def build(self, session, event: Event, *, with_current: bool = True) -> SemanticContext:
+    def build(self, session, event: Event, *, with_current: bool = True,
+              with_proactive: bool = True) -> SemanticContext:
         """折叠态 + 当前事件 → SemanticContext。
 
         session 为折叠态（duck-typed：需要 history_budget(budget) 方法），
@@ -243,6 +244,7 @@ class ContextBuilder:
         ctx.current 置 None——选库轮的定向检索仍以事件原文为 query（注入段不丢），
         只是 translate 不再重复渲染尾部当前消息；历史窗口同时钉住该事件
         （history_budget 的 pin_event_id：它是回传轮里「正在回答的问题」，不占预算、必留）。
+        with_proactive=False：主动行为审查等非用户轮显式禁用主动消息回流注入。
 
         system 段 = 灵魂 + SYSTEM_DIRECTIVES + 当前日期行 + 今日视图 + 逐库提示词。
         """
@@ -253,7 +255,7 @@ class ContextBuilder:
         today = self._render_today(now.date())
         if today:  # 空视图（空日/缺席/降级）零注入——不追加任何分隔与占位文案
             system = f"{system}\n\n{today}"
-        proactive = self._render_proactive(event)
+        proactive = self._render_proactive(event) if with_proactive else ""
         if proactive:  # A8 主动消息回流：只读参考，不是用户发言
             system = f"{system}\n\n{proactive}"
         library_id = str((event.payload or {}).get("library_id") or "").strip() or None
@@ -493,8 +495,8 @@ class ContextBuilder:
         知识库资料由主对话经 knowledge_search / knowledge_read 按需检索与续读。
 
         `library_authorised` 为 False 时：选中的库未授权 AI
-        访问，不调用检索器，只保留 pending 注入（本会话附件，以及 default 库已
-        授权时的永久上传，见 _gate_pending）。
+        访问，不调用检索器，只保留 pending 注入（待注入资料统一受默认库授权
+        控制，见 _gate_pending）。
         """
         pending: list = []
         if self._pending_source is not None:

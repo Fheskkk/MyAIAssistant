@@ -2518,7 +2518,6 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, mcp_bridge=None,
     未启用/依赖缺失 = 零装配（HTTP/WS 面不导入 fastapi/uvicorn）。
     监听 host 透传：ASSISTANT_WEB_HOST，缺省
     "127.0.0.1" 保持安全缺省——真机局域网验证显式设 0.0.0.0。
-    kb：知识面注入（files 资料面；缺席 = /files 503 声明式缺席——web 不自装）。
     mcp_bridge：MCP 通用桥注入（mcp 管理端点族；缺席 = /mcp 端点族
     503 声明式缺席——web 不再探测进程活动桥）。
     provider_admin：provider 管理桥注入（config/providers|roles 管理
@@ -2962,7 +2961,7 @@ async def _amain() -> None:
 
     vision_marks = capabilities_unit.RuntimeMarkStore()
     capabilities_unit.set_runtime_marks_source(vision_marks.snapshot)
-    # A8 主动消息回流：最近一条 proactive 的只读注入源（每会话每条一次）；
+    # A8 主动消息回流：最近一条 proactive 的只读注入源（全局每条一次）；
     # Kernel 的 ProactivePublisher 发布后 note，ContextBuilder 在下一轮 system 段读取。
     proactive_inbox = proactive_ring_unit.ProactiveInbox(writer)
     retrieval_defaults = retrieval_config_unit.load_retrieval_config()
@@ -3173,7 +3172,7 @@ async def _amain() -> None:
 
     # 后台任务装配——持久读模型 + 有界监督器 + 主对话统一交付。
     # 事件 background_task 是权威事实；已配置 PG 时写 background_tasks 投影，
-    # 否则用内存读模型（启动时由事件重建）。任务执行不占会话锁。
+    # 否则用内存读模型（启动时由事件重建）。任务执行不占全局回合锁。
     from src.kernel.background_tasks import (  # noqa: PLC0415 — 装配根局部导入
         BackgroundTaskService,
         InMemoryTaskStore,

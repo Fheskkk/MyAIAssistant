@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * ChatView ——对话页（唯一主功能页）。
- * 单窗跨会话全局时间线（滑到顶部加载更早）+ 消息流（全局快照 + 待发 + 流式草稿合并渲染）
+ * 单窗全局时间线（滑到顶部加载更早）+ 消息流（全局快照 + 待发 + 流式草稿合并渲染）
  * + 发送/停止/确认卡 + 前台语音通话 + 跟随滚动。
  */
 import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
@@ -35,6 +35,7 @@ import {
   transcript,
 } from '../stores/chat'
 import { chatSendBlocked, setupNotice } from '../stores/setup'
+import { settings } from '../stores/settings'
 import { ApiError, searchHistory } from '../api/client'
 import type { HistorySearchHit } from '../api/client'
 
@@ -91,6 +92,7 @@ async function toggleCall(): Promise<void> {
   else await call.start()
 }
 
+const serverConfigured = computed(() => settings.serverBase.trim().length > 0)
 const statusText = computed(() => {
   switch (chat.status) {
     case 'connecting':
@@ -100,13 +102,13 @@ const statusText = computed(() => {
     case 'open':
       return ''
     default:
-      return chat.booted ? '离线' : ''
+      return chat.booted && serverConfigured.value ? '离线' : ''
   }
 })
 
 const statusClass = computed(() => ({
   warn: chat.status === 'reconnecting' || chat.status === 'connecting',
-  offline: chat.status === 'closed' && chat.booted,
+  offline: chat.status === 'closed' && chat.booted && serverConfigured.value,
 }))
 
 function isAtBottom(): boolean {

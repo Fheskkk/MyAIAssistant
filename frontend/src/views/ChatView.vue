@@ -229,6 +229,7 @@ async function loadKnowledgeLibraries(): Promise<void> {
 // 运行停止状态机（accepted ≠ stopped；终态只认 run_state 帧）
 const {
   phase: runPhase,
+  active: runActive,
   turnRef: runControlTurnRef,
   stop: stopActiveRun,
   stopError,
@@ -380,16 +381,33 @@ const visibleEntries = computed(() =>
 )
 
 // ── 单窗口连续消息流（UI2）──
-// 全局时间线窗与单会话窗渲染同一套平铺消息流：没有日期分隔、没有会话分组、
+// 单时间线窗渲染一套平铺消息流：没有日期分隔、没有会话分组、
 // 没有会话编号——历史只在同一窗口往上翻（单时间线：没有会话归属字段）。
 
 /** 搜索跳转过的窗（浮钮文案切换为「回到最新」；回到最新页后复位） */
 const jumpedAway = ref(false)
-/** 当前窗口之上是否还有更新的消息（服务端 has_newer） */
+/** 当前窗口之上是否还有更新的消息（服务端 has_newer 或锚点态收到新消息） */
 const hasNewer = ref(false)
-/** 浮钮要不要变成「回到最新」：只有「跳转看旧消息」且之上确有更新时才重拉首页；
- *  普通上滚仍是「回到底部」（重拉会丢掉已加载的更早分页，没必要）。 */
-const canReturnLatest = computed(() => jumpedAway.value && hasNewer.value)
+/** 锚点态跳过实时/快照合并后记下「有新消息」，驱动回到最新提示与计数 */
+const unseenNewer = ref(false)
+/** 浮钮要不要变成「回到最新」：跳转旧消息且之上确有更新，或锚点态跳过合并后
+ *  收到了新消息；普通上滚仍是「回到底部」（重拉会丢掉已加载的更早分页）。 */
+const canReturnLatest = computed(() =>
+  (jumpedAway.value && hasNewer.value) || unseenNewer.value)
+/** 锚点/分离窗口态：窗口停在旧页（搜索跳转）或之上有尚未合入的更新消息。
+ *  此态下最新快照与实时 delta 都不能追加到旧页尾部（否则出现旧页+断档+最新拼接），
+ *  只提示有新消息，由「回到最新」显式重拉首页。 */
+function isAnchorView(): boolean {
+  return jumpedAway.value || hasNewer.value
+}
+let skippedDeltaNoted = false
+function noteNewContent(count = 1, additive = true): void {
+  hasNewer.value = true
+  unseenNewer.value = true
+  newMsgCount.value = additive
+    ? newMsgCount.value + count
+    : Math.max(newMsgCount.value, count)
+}
 /** URL 里的锚点参数即将被清掉，且首页已由调用方重拉——watcher 不要重复拉一次 */
 let suppressAnchorReset = false
 /** 短暂高亮的目标消息（搜索跳转后约 2s 自动去掉） */
@@ -505,6 +523,10 @@ function handleDelta(delta: string): void {
 /**tool_result 资产帧 → 对应工具卡挂缩略图（按 call_id 倒序找卡；
  *  找不到 = 当前助手条目补一张卡——服务端不推工具开始帧，资产帧自带工具名） */
 function handleToolResult(event: ToolResultFrameEvent): void {
+  if (isAnchorView()) {
+    noteNewContent(1)
+    return
+  }
   hasAssistantReplied.value = true
   awaitingReply.value = false
   for (let i = transcript.value.length - 1; i >= 0; i -= 1) {
@@ -531,6 +553,10 @@ function handleToolResult(event: ToolResultFrameEvent): void {
  *  排序）。该句已经流式播放过 = 不自动播放（防重复出声）；未流式播放过则由首个
  *  资产在元素挂载时播（onAudioEl）。文本气泡不受影响——文本第一交付。 */
 function handleAudio(event: AudioFrameEvent): void {
+  if (isAnchorView()) {
+    noteNewContent(1)
+    return
+  }
   const streamed = wasStreamed(event.speechId, event.seq)
   if (streamed) playedAssets.add(event.assetId)
   hasAssistantReplied.value = true
@@ -602,6 +628,10 @@ function onInterruptSpeech(): void {
 function handleUserMessage(event: UserMessageEvent): void {
   voiceStreamPending = false
   clearAsrPartial()
+  if (isAnchorView()) {
+    noteNewContent(1)
+    return
+  }
   // 投影是权威事实：先摘掉本窗语音轮可能已补的乐观条（首 chunk 早于投影的窄竞态）
   const optimistic = transcript.value.findIndex((entry) => entry.voiceOptimistic)
   if (optimistic >= 0) transcript.value.splice(optimistic, 1)
@@ -714,11 +744,16 @@ function handleCommand(event: CommandFrameEvent): void {
 
 function handleDone(): void {
   voiceStreamPending = false //：收尾帧即本轮结束，待上屏标志不跨轮残留
+  if (isAnchorView()) {
+    // 锚点旧页不追加实时气泡，也不把旧页末尾误标成本地完成回复
+    void refreshGlobalTotal()
+    return
+  }
   const last = transcript.value[transcript.value.length - 1]
   if (last && last.role === 'assistant') {
     // 本地流式拼出的回复尚无 event_id：标成本地完成回复，快照到达时按位置配对
     // （用户消息之后的第一条回复）原地升级，避免被当作新消息重复追加。
-    if (!last.eventId) last.localReply = true
+    if (!last.eventId && last.awaitingReconcile === undefined) last.localReply = true
     last.streaming = false
   }
   // accepted ≠ stopped：取消轮保持「已停止」态，不被 done 帧改写成 completed
@@ -737,7 +772,7 @@ function handleRunState(event: RunStateEvent): void {
     awaitingReply.value = false
     sending.value = false
     const last = transcript.value[transcript.value.length - 1]
-    if (last && last.role === 'assistant') {
+    if (last && last.role === 'assistant' && !isAnchorView()) {
       // 被停止/中断的一轮可能已按「未完成回复」落账（incomplete:true）；正常完成的一轮
       // 也还只有本地流式文本、没有 event_id：占位气泡不再流式（没有光标），标成
       // 「待对账」，是 mergeServerHistory 原地升级的目标。待对账只由权威快照解除：
@@ -770,12 +805,26 @@ function activeTurnRef(): string {
 }
 
 async function onStopRun(): Promise<void> {
-  await stopActiveRun(activeTurnRef())
+  let ref = activeTurnRef()
+  if (!ref) {
+    // 他端回合的快照可能还没到：先同步一次最新快照再取 turn_ref，避免静默失败
+    await requestHistoryRefreshNow()
+    ref = activeTurnRef()
+  }
+  if (!ref) {
+    error.value = '没有可停止的运行：正在同步最新消息，请稍后重试'
+    return
+  }
+  await stopActiveRun(ref)
 }
 
 /** citations 帧 → 当前 assistant 条目的引用条（与正文分离）。
  *  空数组/零合法条目 = 零引用条（不建空容器）；引用先于 done 到达时挂流式条目。 */
 function handleCitations(citations: CitationDto[]): void {
+  if (isAnchorView()) {
+    noteNewContent(1)
+    return
+  }
   if (!citations || citations.length === 0) return
   const entry = ensureAssistantEntry()
   entry.citations = [...citations]
@@ -836,11 +885,16 @@ const voice = useVoiceInput({
   // content 逐字用响应体（含 transcribed=false 的 "(语音)" 占位直出，前端零臆造零改写），
   // 条目形态与文本流乐观追加同构（sendText 同款）；assistant 回复仍走 chunk 既有面。
   // 后端 web WS 推帧点穷举仅 chunk/emotion/audio，无 user 投影帧——WS 解析面零新增。
-  onTranscribed: (content) => {
+  onTranscribed: (content, eventId) => {
     // 自己发言必跟随（同款滚底跟随——文本发送路径同款三步）
     restoreFollow()
-    transcript.value.push({ id: nextEntryId(), role: 'user', content, timestamp: nowISO(), channel: 'web' })
+    transcript.value.push({
+      id: nextEntryId(), role: 'user', content, timestamp: nowISO(), channel: 'web',
+      eventId: eventId || undefined,
+    })
     void scrollToBottom()
+    // 上传落账后拉快照：带 event_id 去重并收口后续回复
+    void requestHistoryRefreshNow()
   },
   // 丢弃/取消焦点回输入框（与 scheduleSendRefocus 同款）
   onRefocus: () => inputEl.value?.focus(),
@@ -885,10 +939,22 @@ function handleAsrPartial(event: { text: string }): void {
 
 /** 下行 chunk：流式语音轮先补 user 条目、清回显，再走既有 delta 处理 */
 function handleStreamDelta(delta: string): void {
-  // 他端发起的回合（本地无 POST 记录）：先用服务端快照补上用户消息再上屏
-  if (runPhase.value === 'idle' && !voiceStreamPending) requestHistoryRefresh()
-  // 没有本地 POST 记录（例如其他端发起）也在首帧把运行态点亮（turn_ref 未知）
-  if (runPhase.value === 'idle') beginRun('')
+  if (isAnchorView()) {
+    // 锚点旧页：不把实时流拼到旧页尾部，只提示有新消息
+    voiceStreamPending = false
+    clearAsrPartial()
+    if (!skippedDeltaNoted) {
+      skippedDeltaNoted = true
+      noteNewContent(1, false)
+    }
+    return
+  }
+  // 未在运行态（本端上一轮已 completed/failed/cancelled 后他端发起的新回合）：
+  // 立即拉快照补用户消息并进入运行态（停止按钮可见、turn_ref 可从用户消息取）。
+  if (!runActive.value) {
+    void requestHistoryRefreshNow()
+    beginRun('')
+  }
   if (voiceStreamPending) {
     voiceStreamPending = false
     restoreFollow()
@@ -926,7 +992,7 @@ async function onMicClick(): Promise<void> {
  *  本地追加为 user 图片消息（assets=[asset_id] + assetKind=image——
  *  气泡图走 GET /assets/{ast_id}， 读面 image content-type 复用） */
 const imageUpload = useImageUpload({
-  onAccepted: (content, assetId) => {
+  onAccepted: (content, assetId, eventId) => {
     restoreFollow()
     transcript.value.push({
       id: nextEntryId(),
@@ -936,8 +1002,11 @@ const imageUpload = useImageUpload({
       channel: 'web',
       assets: [assetId],
       assetKind: 'image',
+      eventId: eventId || undefined,
     })
     void scrollToBottom()
+    // 上传落账后拉快照：带 event_id 去重并收口后续回复
+    void requestHistoryRefreshNow()
   },
 })
 const { state: imageState, errorKind: imageErrorKind, errorText: imageErrorText } = imageUpload
@@ -1040,8 +1109,8 @@ function isHistorySnapshot(data: unknown): boolean {
 }
 
 /** 当前窗口已落账条目的最旧排序键 (ts, event_id)（无 event_id = 本地条目，不参与）。
- *  快照刷新只合并「不早于窗口最旧已落账条目」的消息：比窗口更早的历史属于向上翻页
- *  （next_before 游标），不追加到窗底。 */
+ *  快照刷新只合并「不早于窗口最旧已落账条目」的消息：比窗口更旧的历史属于向上
+ *  翻页（next_before 游标），不追加到窗底；窗口内已存在的消息保留下来供位置配对。 */
 function oldestKnownKey(): [string, string] | null {
   let best: [string, string] | null = null
   for (const entry of transcript.value) {
@@ -1053,9 +1122,10 @@ function oldestKnownKey(): [string, string] | null {
 }
 
 /** GET /history 最新页快照 → 按 event_id/client_message_id 增量合并（只增不删）。
- *  单时间线：断线窗口/他端发起的回合以服务端快照补齐；只合并比当前窗口最新
- *  已落账条目更新的消息，避免把窗口之外更早的历史追加到窗底（向上翻页只由
- *  next_before 游标承担）。待对账的占位气泡（停止/中断的回复）同样由此认领。 */
+ *  单时间线：断线窗口/他端发起的回合以服务端快照补齐；只合并不早于当前窗口
+ *  最旧已落账条目的消息，避免把窗口之外更早的历史追加到窗底（向上翻页只由
+ *  next_before 游标承担）。锚点旧页态跳过快照合并，只提示有新消息。待对账的
+ *  占位气泡（停止/中断的回复）同样由此认领。 */
 async function refreshSessionHistory(): Promise<void> {
   if (historyRefreshInFlight) return
   historyRefreshInFlight = true
@@ -1070,11 +1140,19 @@ async function refreshSessionHistory(): Promise<void> {
     if (!isHistorySnapshot(data)) return // 形状不对：不合并，也不收口待对账的气泡
     // API 降序 → 合并面统一升序（与页面上滚加载顺序一致）
     const messages = normalizeMessageList(data).slice().reverse()
-    const known = new Set(
-      transcript.value
-        .map((entry) => entry.eventId)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0),
-    )
+    if (isAnchorView()) {
+      // 锚点旧页：最新快照不拼到旧页尾部（旧页+断档+最新），只提示有新消息
+      const shownIds = new Set(
+        transcript.value
+          .map((entry) => entry.eventId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      )
+      const unseen = messages.filter(
+        (message) => message.event_id && !shownIds.has(message.event_id),
+      ).length
+      if (unseen > 0) noteNewContent(unseen, false)
+      return
+    }
     const floor = oldestKnownKey()
     // 保留窗口范围内的已知消息：mergeServerHistory 内部按 event_id 去重，但位置配对
     // （占位气泡认领本轮回复）需要快照里的用户消息在场。
@@ -1085,7 +1163,6 @@ async function refreshSessionHistory(): Promise<void> {
       if (!message.ts) return false
       return message.ts > floor[0] || (message.ts === floor[0] && eventId >= floor[1])
     })
-    void known
     // 序号随合并交给纯函数：待对账气泡标记之后才发出的成功快照里仍没有人认领的，
     // 说明这一轮没有落账回复，就此收口；失败/被跳过/更早发出的快照都不会走到这里。
     const merged = mergeServerHistory(transcript.value, fresh, toEntry, {
@@ -1160,6 +1237,9 @@ async function loadGlobalFirstPage(): Promise<void> {
     setTimelineTotal(data.total)
     jumpedAway.value = false
     hasNewer.value = false
+    unseenNewer.value = false
+    skippedDeltaNoted = false
+    newMsgCount.value = 0
     void scrollToBottom()
     void loadHistoryVoiceAssets()
   } catch (e) {
@@ -1221,6 +1301,8 @@ async function jumpToAnchor(anchor: string): Promise<void> {
   // 跳到旧消息后不在底部：浮钮显形（文案切换为「回到最新」）
   following.value = false
   newMsgCount.value = 0
+  unseenNewer.value = false
+  skippedDeltaNoted = false
   jumpedAway.value = true
   try {
     const data = await apiRequest<GlobalHistoryPage>(
@@ -1249,6 +1331,8 @@ function onScrollBottomClick(): void {
   if (canReturnLatest.value) {
     jumpedAway.value = false
     hasNewer.value = false
+    unseenNewer.value = false
+    skippedDeltaNoted = false
     clearHighlight()
     highlightEventId.value = ''
     restoreFollow()
@@ -1268,6 +1352,8 @@ async function ensureLatestWindow(): Promise<void> {
   if (!jumpedAway.value && !hasNewer.value) return
   jumpedAway.value = false
   hasNewer.value = false
+  unseenNewer.value = false
+  skippedDeltaNoted = false
   clearHighlight()
   highlightEventId.value = ''
   restoreFollow()
@@ -1637,6 +1723,8 @@ function resetView(): void {
   // 复位跟随/等待态（following 复位 true、浮钮消隐、计数归零）
   restoreFollow()
   awaitingReply.value = false
+  unseenNewer.value = false
+  skippedDeltaNoted = false
   resetRun()
 }
 

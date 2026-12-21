@@ -148,7 +148,7 @@ export interface AsrPartialEvent {
   text: string
 }
 
-/**user_message（实时语音 final 落账后的服务端投影——主窗与 overlay 共 sid 的上屏面；
+/**user_message（实时语音 final 落账后的服务端投影——所有下行连接同收的上屏面；
  *  非收尾元数据帧。event_id 唯一，前端按此去重） */
 export interface UserMessageEvent {
   eventId: string
@@ -574,8 +574,17 @@ export function closeAllStreams(): void {
   liveStreams.clear()
 }
 
+export interface StreamConnectionOptions {
+  /** 是否声明本连接支持屏幕捕获（桌面主窗=true；形象窗=false）。 */
+  capture?: boolean
+  /** 客户端类型（写进 WS 握手查询参数，服务端据此识别壳/非壳）。 */
+  clientKind?: string
+}
+
 export class StreamConnection {
   private readonly handlers: StreamHandlers
+  private readonly captureEnabled: boolean
+  private readonly clientKind: string
   private ws: WebSocket | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private attempts = 0
@@ -593,8 +602,10 @@ export class StreamConnection {
   /**孤儿二进制丢弃计数（诊断面） */
   orphanBinaryCount = 0
 
-  constructor(handlers: StreamHandlers) {
+  constructor(handlers: StreamHandlers, options: StreamConnectionOptions = {}) {
     this.handlers = handlers
+    this.captureEnabled = options.capture !== false
+    this.clientKind = options.clientKind || 'pc'
     this.scope = currentProfileScope()
     this.epoch = connectionEpoch.value
     liveStreams.add(this)
@@ -628,12 +639,12 @@ export class StreamConnection {
       this.setStatus('closed')
       return
     }
+    const wsUrl = new URL(url)
+    wsUrl.searchParams.set('client_kind', this.clientKind)
+    wsUrl.searchParams.set('capture', this.captureEnabled ? '1' : '0')
     const token = readStoredApiToken()
-    if (token) {
-      const wsUrl = new URL(url)
-      wsUrl.searchParams.set('token', token)
-      url = wsUrl.href
-    }
+    if (token) wsUrl.searchParams.set('token', token)
+    url = wsUrl.href
     const socket = new WebSocket(url)
     this.ws = socket
     this.pendingAudioHeader = null

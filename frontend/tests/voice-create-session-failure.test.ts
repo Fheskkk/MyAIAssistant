@@ -82,7 +82,7 @@ afterEach(() => {
 
 describe('单时间线语音', () => {
   it('整段录音直接 POST /audio：multipart 只有 file，不提交 session_id', async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ content: '你好' }), { status: 200 }))
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ content: '你好', event_id: 'evt_audio_1' }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
     const onTranscribed = vi.fn()
     const voice = useVoiceInput({ onTranscribed, onRefocus: vi.fn() })
@@ -100,7 +100,7 @@ describe('单时间线语音', () => {
     expect(String(url)).toContain('/audio')
     expect(bodyText(init.body)).not.toContain('session_id')
     expect(bodyText(init.body)).not.toContain('session')
-    expect(onTranscribed).toHaveBeenCalledWith('你好')
+    expect(onTranscribed).toHaveBeenCalledWith('你好', 'evt_audio_1')
     voice.dispose()
   })
 

@@ -63,10 +63,11 @@ export function joinUrl(base: string, path: string): string {
 /** WS 地址派生：http(s)→ws(s)，单时间线唯一下行路径 `/stream`，附 ?token=（WS 认证走查询参数）。 */
 export function wsUrlFor(base: string, token: string): string {
   const url = joinUrl(base, 'stream').replace(/^http/i, 'ws')
-  if (!token) return url
-  const withToken = new URL(url)
-  withToken.searchParams.set('token', token)
-  return withToken.href
+  const target = new URL(url)
+  target.searchParams.set('client_kind', 'android')
+  target.searchParams.set('capture', '0')
+  if (token) target.searchParams.set('token', token)
+  return target.href
 }
 
 /**

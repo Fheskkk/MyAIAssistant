@@ -10,6 +10,10 @@ UPDATE knowledge_chunks
    SET metadata = (metadata - 'session_id') || '{"scope":"permanent"}'::jsonb
  WHERE metadata->>'scope' LIKE 'session:%';
 
+UPDATE knowledge_chunk_vectors
+   SET metadata = (metadata - 'session_id') || '{"scope":"permanent"}'::jsonb
+ WHERE metadata->>'scope' LIKE 'session:%';
+
 UPDATE knowledge_documents
    SET scope = 'permanent',
        session_id = NULL

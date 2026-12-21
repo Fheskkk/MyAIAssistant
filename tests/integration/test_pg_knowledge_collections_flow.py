@@ -143,7 +143,7 @@ def test_legacy_session_scope_rows_merge_into_permanent_without_touching_permane
         parse("已晋升的永久资料。".encode("utf-8"), "kept.txt"), "permanent")
 
     with psycopg.connect(dsn) as conn:
-        conn.execute(f'SET search_path TO "{schema}"')
+        conn.execute(f'SET search_path TO "{schema}", public')
         conn.execute(
             "INSERT INTO knowledge_documents(doc_id, filename, ext, size, sha256,"
             " status, library_id, scope, session_id, mode)"
@@ -160,6 +160,18 @@ def test_legacy_session_scope_rows_merge_into_permanent_without_touching_permane
             " '{\"scope\": \"session:s_old\", \"session_id\": \"s_old\", \"kb_id\": \"kdoc_legacy\"}'::jsonb,"
             " 'kdoc_legacy#0')"
         )
+        conn.execute(
+            "INSERT INTO vector_spaces(space_id, provider, model, dimensions, status, domain) "
+            "VALUES ('vsp_legacy_020', 'fake', 'fake-3', 3, 'active', 'knowledge') "
+            "ON CONFLICT (space_id) DO NOTHING"
+        )
+        conn.execute(
+            "INSERT INTO knowledge_chunk_vectors("
+            "space_id, doc_id, version, seq, chunk_key, text, metadata, embedding"
+            ") VALUES ('vsp_legacy_020', 'kdoc_legacy', 1, 0, 'kdoc_legacy#0:0', '遗留资料',"
+            " '{\"scope\": \"session:s_old\", \"session_id\": \"s_old\"}'::jsonb,"
+            " (SELECT array_fill(0.1, ARRAY[3])::vector))"
+        )
         migration = (REPO_ROOT / "migrations" / "020_knowledge_session_scope_merge.sql").read_text(
             encoding="utf-8")
         conn.execute(migration)
@@ -175,10 +187,15 @@ def test_legacy_session_scope_rows_merge_into_permanent_without_touching_permane
         meta = conn.execute(
             "SELECT metadata FROM knowledge_chunks WHERE doc_id = 'kdoc_legacy'"
         ).fetchone()[0]
+        vector_meta = conn.execute(
+            "SELECT metadata FROM knowledge_chunk_vectors "
+            "WHERE space_id = 'vsp_legacy_020' AND doc_id = 'kdoc_legacy'"
+        ).fetchone()[0]
 
     assert row == ("permanent", None)
     assert kept == ("permanent", None)
     assert meta.get("scope") == "permanent" and "session_id" not in meta
+    assert vector_meta.get("scope") == "permanent" and "session_id" not in vector_meta
     # 迁移后是普通资料：进入 permanent collection 与检索读面
     entries = collections.collection_all(PERMANENT_COLLECTION)
     assert {entry["doc_id"] for entry in entries} == {"kdoc_legacy", permanent_id}

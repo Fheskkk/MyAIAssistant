@@ -856,4 +856,66 @@ describe('mergeServerHistory', () => {
     const merged = mergeServerHistory(stoppedTurn(), messages.slice(0, 3), toEntry, { claimOnly: true })
     expect(merged.entries.map((item) => item.eventId)).toEqual([undefined, 'evt_r', 'evt_n'])
   })
+
+  // ── 本地已完成回复（localReply）：成功收尾后本地气泡还没有 eventId，快照里的
+  //    权威回复必须原地认领；不能只靠相邻用户消息的配对键或时间戳（客户端时钟可能更快）──
+
+  it('localReply 纯位置配对：前一条用户无键时按内容在快照里定位并原地升级，服务端时间更早也不重复', () => {
+    const local = [
+      entry({ role: 'user', content: '无键问题', timestamp: '2026-01-01T10:00:05+08:00' }),
+      entry({
+        role: 'assistant', content: '完整回答', localReply: true,
+        timestamp: '2026-01-01T10:00:10+08:00',
+      }),
+    ]
+    const snapshot = [
+      serverMessage({ role: 'user', content: '无键问题', event_id: 'evt_u', ts: '2026-01-01T10:00:04+08:00' }),
+      serverMessage({ role: 'assistant', content: '完整回答', event_id: 'evt_a', ts: '2026-01-01T10:00:06+08:00' }),
+    ]
+
+    const merged = mergeServerHistory(local, snapshot, toEntry)
+
+    expect(merged.entries.map((item) => item.content)).toEqual(['无键问题', '完整回答'])
+    expect(merged.entries.map((item) => item.eventId)).toEqual(['evt_u', 'evt_a'])
+    expect(merged.entries[1].localReply).toBeUndefined()
+  })
+
+  it('localReply 他端回合：没有本地用户消息时以最近已知条目为快照锚点认领回复（时间更早也按位置）', () => {
+    const local = [
+      entry({ role: 'assistant', content: '上一轮回答', eventId: 'evt_prev', timestamp: '2026-01-01T09:59:00+08:00' }),
+      entry({
+        role: 'assistant', content: '他端完整回答', localReply: true,
+        timestamp: '2026-01-01T10:00:10+08:00',
+      }),
+    ]
+    const snapshot = [
+      serverMessage({ role: 'assistant', content: '上一轮回答', event_id: 'evt_prev', ts: '2026-01-01T09:59:00+08:00' }),
+      serverMessage({ role: 'user', content: '他端提问', event_id: 'evt_remote_u', ts: '2026-01-01T10:00:04+08:00' }),
+      serverMessage({ role: 'assistant', content: '他端完整回答', event_id: 'evt_remote_a', ts: '2026-01-01T10:00:06+08:00' }),
+    ]
+
+    const merged = mergeServerHistory(local, snapshot, toEntry)
+
+    expect(merged.entries.map((item) => item.content)).toEqual(['上一轮回答', '他端提问', '他端完整回答'])
+    expect(merged.entries.map((item) => item.eventId)).toEqual(['evt_prev', 'evt_remote_u', 'evt_remote_a'])
+  })
+
+  it('localReply 时间戳目标：没有位置线索时按时间戳认领服务端回复', () => {
+    const local = [
+      entry({
+        role: 'assistant', content: '完整回答', localReply: true,
+        timestamp: '2026-01-01T10:00:05+08:00',
+      }),
+    ]
+    const snapshot = [
+      serverMessage({ role: 'assistant', content: '完整回答', event_id: 'evt_a', ts: '2026-01-01T10:00:06+08:00' }),
+    ]
+
+    const merged = mergeServerHistory(local, snapshot, toEntry)
+
+    expect(merged.entries).toHaveLength(1)
+    expect(merged.entries[0].eventId).toBe('evt_a')
+    expect(merged.entries[0].localReply).toBeUndefined()
+  })
+
 })
