@@ -216,12 +216,16 @@ def mirror_tree(src: Path, dst: Path) -> None:
     for entry in dst.iterdir():  # 目标清理：遗留物、排除物与源侧链接的同名物一并清除
         if entry.name in src_names:
             continue
-        if entry.is_dir() and not entry.is_symlink():
+        if entry.is_symlink():
+            entry.unlink()  # 只删链接本身，不跟随
+        elif entry.is_dir():
             shutil.rmtree(entry)
         else:
             entry.unlink()
     for entry in src_entries:
         target = dst / entry.name
+        if target.is_symlink():
+            target.unlink()  # 目标侧同名符号链接先移除，避免经链接写到外部目录
         if entry.is_dir():
             mirror_tree(entry, target)
             continue

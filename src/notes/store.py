@@ -146,6 +146,17 @@ def _too_long_text() -> str:
     return f"目标位置的路径长度超过上限（最多 {config.MAX_PATH_CHARS} 个字符）"
 
 
+def _close_quiet(fd: int, what: str, *, effective: bool = True) -> None:
+    """关闭 fd；失败只告警（effective=True 表示操作已生效，不能因收尾失败误报）。"""
+    try:
+        os.close(fd)
+    except OSError as exc:
+        if effective:
+            logger.warning("{}关闭失败（操作已生效，忽略）：{!r}", what, exc)
+        else:
+            logger.warning("{}关闭失败：{!r}", what, exc)
+
+
 def _fold(name: str) -> str:
     """重名判定口径：NFC + casefold（跨 Windows/macOS 大小写不敏感撞名）。"""
     import unicodedata
@@ -739,7 +750,10 @@ class NotesStore:
                 raise Conflict(RESTORE_MISMATCH_TEXT)
             if _parse_ts(meta.get("deleted_at")) is None:
                 raise Conflict(RESTORE_BROKEN_TEXT)
-            with self._open_trash(create=False) as (trash_fd, trash_dev):
+            restored = False
+            with self._open_trash(
+                    create=False, close_effective=lambda: restored) as (
+                    trash_fd, trash_dev):
                 try:
                     rec_fd = paths.open_subdir(
                         trash_fd, record_name, trash_dev, create=False)
@@ -792,10 +806,14 @@ class NotesStore:
                                          max_rel_depth, max_rel_chars) = (
                                             self._inspect_dir_fd(
                                                 dir_fd, trash_dev, limit=None))
-                                    except (InvalidPath, QuotaExceeded, NotFound):
+                                    except InvalidPath as exc:
+                                        if str(exc) == _too_deep_text():
+                                            raise
+                                        raise Conflict(RESTORE_BROKEN_TEXT) from None
+                                    except (QuotaExceeded, NotFound):
                                         raise Conflict(RESTORE_BROKEN_TEXT) from None
                                 finally:
-                                    os.close(dir_fd)
+                                    _close_quiet(dir_fd, "回收站目录", effective=restored)
                                 if len(parts) + max_rel_depth > config.MAX_DEPTH:
                                     raise InvalidPath(_too_deep_text())
                                 if (_entries > 0
@@ -837,24 +855,36 @@ class NotesStore:
                                             parts[-1], parts[-1],
                                             src_dir_fd=payload_parent,
                                             dst_dir_fd=parent)
-                                        os.fsync(parent)
                                     except OSError as exc:
                                         if getattr(exc, "errno", None) == errno.EXDEV:
                                             raise Unavailable(
                                                 "回收站与文档区不在同一文件系统") from None
                                         raise paths.map_os_error(exc) from None
+                                    restored = True
+                                    try:
+                                        os.fsync(parent)
+                                    except OSError as exc:
+                                        logger.warning(
+                                            "笔记恢复后的目录 fsync 失败（恢复已生效）：{!r}",
+                                            exc)
                                 finally:
-                                    os.close(parent)
+                                    _close_quiet(
+                                        parent, "笔记恢复目标目录", effective=restored)
                         finally:
-                            os.close(payload_parent)
+                            _close_quiet(
+                                payload_parent, "回收站 payload 目录", effective=restored)
                     finally:
-                        os.close(payload_fd)
+                        _close_quiet(payload_fd, "回收站 payload", effective=restored)
                 finally:
-                    os.close(rec_fd)
+                    _close_quiet(rec_fd, "回收站记录目录", effective=restored)
             shutil.rmtree(record_path, ignore_errors=True)
         deleted_at = str(meta.get("deleted_at") or "")
+        try:
+            restored_at_text = _fmt_short(_mtime_epoch(deleted_at))
+        except (OverflowError, OSError, ValueError, TypeError):
+            restored_at_text = deleted_at
         logger.info("笔记恢复：path={} 回收于={}", rel, deleted_at)
-        return f"已恢复 {rel}（回收于 {_fmt_short(_mtime_epoch(deleted_at))}）"
+        return f"已恢复 {rel}（回收于 {restored_at_text}）"
 
     def trash_list_text(self) -> str:
         """``notes_trash_list`` 的返回文本（新→旧，条数与字符数均有上限）。"""
@@ -880,14 +910,16 @@ class NotesStore:
             if rel != original:
                 invalid += 1
                 continue
-            expires = deleted + timedelta(days=config.TRASH_RETENTION_DAYS)
             try:
+                expires = deleted + timedelta(days=config.TRASH_RETENTION_DAYS)
                 deleted_ts = deleted.timestamp()
                 expires_ts = expires.timestamp()
-            except (OverflowError, OSError, ValueError):
+                deleted_text = _fmt_short(deleted_ts)
+                expires_text = _fmt_short(expires_ts)
+                remaining = max(0, math.ceil((expires_ts - now_ts) / 86400))
+            except (OverflowError, OSError, ValueError, TypeError):
                 invalid += 1
                 continue
-            remaining = max(0, math.ceil((expires_ts - now_ts) / 86400))
             size = _safe_meta_int(meta.get("bytes"), maximum=_meta_bytes_max())
             files = _safe_meta_int(meta.get("files"), maximum=_meta_files_max())
             detail = _human_bytes(size)
@@ -895,8 +927,8 @@ class NotesStore:
                 detail += f"，{files} 项"
             rows.append(
                 f"[{kind}] {rel}（{detail}）删除于 "
-                f"{_fmt_short(deleted_ts)}，剩余 {remaining} 天"
-                f"（到期 {_fmt_short(expires_ts)}）"
+                f"{deleted_text}，剩余 {remaining} 天"
+                f"（到期 {expires_text}）"
             )
         if not rows:
             return (
@@ -1233,6 +1265,10 @@ class NotesStore:
                 raise InvalidPath(DIRTY_DIR_TEXT)
             entry_rel = (*rel_prefix, name)
             entry_depth = len(entry_rel)
+            if entry_depth > config.MAX_DEPTH:
+                # 任何合法目标（目录本身至少第 1 层）都不可能容纳：提前拒绝，
+                # 同时把递归深度锁在有限层，避免极深子树触发 RecursionError。
+                raise InvalidPath(_too_deep_text())
             entry_chars = len("/".join(entry_rel))
             if entry_depth > max_rel_depth:
                 max_rel_depth = entry_depth
@@ -1338,7 +1374,12 @@ class NotesStore:
 
     def _atomic_replace(self, parent_fd: int, name: str, body: bytes,
                         notes_dev: int) -> None:
-        """临时文件 + fsync + rename + 目录 fsync（同文件系统原子替换）。"""
+        """临时文件 + fsync + rename + 目录 fsync（同文件系统原子替换）。
+
+        rename 之前的失败按写入失败处理；rename 已生效后的目录 fsync 或 fd 关闭
+        失败只记告警并视为成功——目标已是新内容，不能误报失败再让上层回滚快照。
+        """
+        moved = False
         with paths.open_root(self.tmp_root, create=True) as (tmp_fd, tmp_dev):
             if tmp_dev != notes_dev:
                 raise Unavailable("笔记临时区与文档区不在同一文件系统")
@@ -1350,25 +1391,38 @@ class NotesStore:
             except OSError as exc:
                 raise paths.map_os_error(exc) from None
             try:
-                with os.fdopen(fd, "wb", closefd=False) as stream:
-                    stream.write(body)
-                    stream.flush()
-                    os.fsync(fd)
-                os.rename(tmp_name, name, src_dir_fd=tmp_fd, dst_dir_fd=parent_fd)
-                os.fsync(parent_fd)
-            except OSError as exc:
-                if getattr(exc, "errno", None) == errno.EXDEV:
-                    raise Unavailable("笔记临时区与文档区不在同一文件系统") from None
-                raise paths.map_os_error(exc) from None
+                try:
+                    with os.fdopen(fd, "wb", closefd=False) as stream:
+                        stream.write(body)
+                        stream.flush()
+                        os.fsync(fd)
+                except OSError as exc:
+                    raise paths.map_os_error(exc) from None
+                try:
+                    os.rename(tmp_name, name, src_dir_fd=tmp_fd, dst_dir_fd=parent_fd)
+                except OSError as exc:
+                    if getattr(exc, "errno", None) == errno.EXDEV:
+                        raise Unavailable("笔记临时区与文档区不在同一文件系统") from None
+                    raise paths.map_os_error(exc) from None
+                moved = True
+                try:
+                    os.fsync(parent_fd)
+                except OSError as exc:
+                    logger.warning("笔记替换后的目录 fsync 失败（写入已生效）：{!r}", exc)
             finally:
-                os.close(fd)
+                try:
+                    os.close(fd)
+                except OSError as exc:
+                    logger.warning(
+                        "笔记临时文件关闭失败（{}）：{!r}",
+                        "写入已生效" if moved else "写入未生效", exc)
                 with contextlib.suppress(OSError):
                     os.unlink(tmp_name, dir_fd=tmp_fd)
 
     # ------------------------------------------------------------ 内部：回收站
 
     @contextlib.contextmanager
-    def _open_trash(self, *, create: bool):
+    def _open_trash(self, *, create: bool, close_effective=None):
         """安全打开回收站根：拒绝符号链接/非目录，逐段访问都不跟随链接。"""
         if create:
             try:
@@ -1396,7 +1450,8 @@ class NotesStore:
         try:
             yield fd, os.fstat(fd).st_dev
         finally:
-            os.close(fd)
+            effective = bool(close_effective()) if callable(close_effective) else False
+            _close_quiet(fd, "回收站根目录", effective=effective)
 
     def _trash_records(self) -> list[tuple[str, dict, Path]]:
         root = self.trash_root
@@ -1493,6 +1548,7 @@ class NotesStore:
             if not paths._device_matches(source_dev, trash_dev):
                 raise Unavailable("笔记与回收站不在同一文件系统")
         record_path = self._new_trash_record(meta)
+        moved = False
         try:
             with self._open_trash(create=True) as (trash_fd, trash_dev):
                 rec_fd = paths.open_subdir(
@@ -1508,20 +1564,32 @@ class NotesStore:
                                 os.rename(
                                     parts[-1], parts[-1],
                                     src_dir_fd=source_parent_fd, dst_dir_fd=dest)
-                                os.fsync(dest)
                             except OSError as exc:
                                 if getattr(exc, "errno", None) == errno.EXDEV:
                                     raise Unavailable(
                                         "笔记与回收站不在同一文件系统") from None
                                 raise paths.map_os_error(exc) from None
+                            moved = True
+                            os.fsync(dest)
                         finally:
                             os.close(dest)
                     finally:
                         os.close(payload_fd)
                 finally:
                     os.close(rec_fd)
-        except BaseException:
+        except OSError as exc:
+            if moved:
+                # rename 已生效：源已离开 notes/，回收记录必须保留；fsync/关闭
+                # 失败只告警，按「移动已生效」返回成功，绝不删除记录。
+                logger.warning(
+                    "笔记移入回收站后的收尾失败（移动已生效，保留回收记录）：{!r}",
+                    exc)
+                return
             shutil.rmtree(record_path, ignore_errors=True)
+            raise paths.map_os_error(exc) from None
+        except BaseException:
+            if not moved:
+                shutil.rmtree(record_path, ignore_errors=True)
             raise
 
     def _trash_snapshot(self, rel: str, parts: list[str], body: bytes) -> Path:

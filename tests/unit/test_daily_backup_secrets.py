@@ -103,3 +103,34 @@ def test_python_mirror_skips_symlinks_and_removes_stale_targets(tmp_path):
     assert not (target / "link.md").exists()
     assert outside_file.read_text(encoding="utf-8") == "outside"
     assert (outside_dir / "secret.txt").read_text(encoding="utf-8") == "secret"
+
+
+def test_python_mirror_does_not_follow_target_symlinks(tmp_path):
+    """目标侧同名符号链接先移除，不跟随、不写入外部目标文件。"""
+    backup = _backup_module()
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    sentinel = outside_dir / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    outside_file = tmp_path / "outside.md"
+    outside_file.write_text("outside", encoding="utf-8")
+
+    source = tmp_path / "data" / "notes_trash"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "new.md").write_text("new", encoding="utf-8")
+    (source / "file.md").write_text("source", encoding="utf-8")
+
+    target = tmp_path / "mirror" / "notes_trash"
+    target.mkdir(parents=True)
+    os.symlink(outside_dir, target / "sub")
+    os.symlink(outside_file, target / "file.md")
+
+    backup.mirror_tree(source, target)
+
+    assert not (target / "sub").is_symlink()
+    assert (target / "sub" / "new.md").read_text(encoding="utf-8") == "new"
+    assert not (target / "file.md").is_symlink()
+    assert (target / "file.md").read_text(encoding="utf-8") == "source"
+    assert list(outside_dir.iterdir()) == [sentinel]
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert outside_file.read_text(encoding="utf-8") == "outside"

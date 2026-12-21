@@ -1156,3 +1156,131 @@ def test_trash_move_rename_exdev_maps_to_unavailable(store, monkeypatch):
     assert (store.notes_root / "a.md").is_file()
     assert store._trash_records() == []
     assert list(store.trash_root.iterdir()) == []
+
+def _patch_rename_fsync(store_module, monkeypatch):
+    """让第一次 rename 后的目录 fsync 失败一次（模拟 rename 成功、fsync 失败）。"""
+    pending = [False]
+    real_rename = store_module.os.rename
+    real_fsync = store_module.os.fsync
+
+    def fake_rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        result = real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        if src_dir_fd != dst_dir_fd:
+            pending[0] = True
+        return result
+
+    def fake_fsync(fd):
+        if pending[0]:
+            pending[0] = False
+            raise OSError(errno.EIO, "模拟目录 fsync 失败")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(store_module.os, "rename", fake_rename)
+    monkeypatch.setattr(store_module.os, "fsync", fake_fsync)
+
+
+def test_trash_move_fsync_failure_after_rename_keeps_record_and_reports_success(
+        store, monkeypatch):
+    import src.notes.store as store_module
+
+    store.write("a.md", "A")
+    with monkeypatch.context() as patch:
+        _patch_rename_fsync(store_module, patch)
+        message = store.delete("a.md")
+    assert "已移入回收站" in message
+    assert not (store.notes_root / "a.md").exists()
+    records = store._trash_records()
+    assert len(records) == 1
+    assert records[0][1]["original_path"] == "a.md"
+    assert (records[0][2] / "payload" / "a.md").read_text(encoding="utf-8") == "A"
+    assert "已恢复" in store.restore("a.md")
+    assert store.read("a.md")["content"] == "A"
+
+
+def test_write_fsync_failure_after_rename_keeps_snapshot_and_reports_success(
+        store, monkeypatch):
+    import src.notes.store as store_module
+
+    old = "旧" * 4000
+    store.write("big.md", old)
+    with monkeypatch.context() as patch:
+        _patch_rename_fsync(store_module, patch)
+        message = store.write("big.md", "新内容")
+    assert "已写入" in message
+    assert store.read("big.md")["content"] == "新内容"
+    snapshots = [
+        item for item in store._trash_records()
+        if item[1].get("kind") == "prewrite"
+    ]
+    assert len(snapshots) == 1
+    _, meta, path = snapshots[0]
+    assert meta["original_path"] == "big.md"
+    assert (path / "payload" / "big.md").read_text(encoding="utf-8") == old
+
+
+def test_restore_fsync_failure_after_rename_reports_success_and_cleans_record(
+        store, monkeypatch):
+    import src.notes.store as store_module
+
+    store.write("a.md", "A")
+    store.delete("a.md")
+    with monkeypatch.context() as patch:
+        _patch_rename_fsync(store_module, patch)
+        message = store.restore("a.md")
+    assert "已恢复" in message
+    assert store.read("a.md")["content"] == "A"
+    assert store._trash_records() == []
+    assert store.trash_root.is_dir()
+    assert list(store.trash_root.iterdir()) == []
+
+
+def test_scan_rejects_excessively_deep_subtree_deterministically(store):
+    notes = store.notes_root
+    current = notes / "deep"
+    current.mkdir(parents=True)
+    for index in range(config.MAX_DEPTH + 2):
+        current = current / f"d{index}"
+        current.mkdir()
+    with pytest.raises(InvalidPath) as excinfo:
+        store.move("deep", "moved")
+    message = str(excinfo.value)
+    assert "层级" in message and message != DIRTY_DIR_TEXT
+    assert (notes / "deep" / "d0").is_dir()
+    assert not (notes / "moved").exists()
+    with pytest.raises(InvalidPath) as excinfo:
+        store.delete("deep", recursive=True)
+    assert "层级" in str(excinfo.value)
+
+
+def test_restore_deep_payload_raises_deterministic_depth_error(store):
+    rel = "deep"
+    chain = "/".join(["deep"] + [f"d{i}" for i in range(config.MAX_DEPTH + 2)])
+    _make_trash_record(store, "20261221T000001Z-aaaaaaaa", {
+        "schema_version": 1, "kind": "delete", "original_path": rel,
+        "deleted_at": "2026-12-21T00:00:01+00:00", "files": 1, "bytes": 0,
+    }, payload_dirs=(chain,))
+    with pytest.raises(InvalidPath) as excinfo:
+        store.restore(rel)
+    assert "层级" in str(excinfo.value)
+    assert str(excinfo.value) != DIRTY_DIR_TEXT
+    assert not (store.notes_root / rel).exists()
+
+
+def test_trash_list_skips_extreme_deleted_at_as_corrupt(store):
+    store.write("ok.md", "ok")
+    store.delete("ok.md")
+    for name, deleted_at in [
+        ("20991231T235959Z-aaaaaaaa", "9999-12-31T23:59:59+00:00"),
+        ("99991201T200000Z-bbbbbbbb", "9999-12-01T20:00:00+00:00"),
+    ]:
+        record = store.trash_root / name
+        (record / "payload").mkdir(parents=True)
+        (record / "meta.json").write_text(json.dumps({
+            "schema_version": 1, "kind": "delete", "original_path": "x.md",
+            "deleted_at": deleted_at, "files": 1, "bytes": 1,
+        }), encoding="utf-8")
+    text = store.trash_list_text()
+    assert "回收站共 1 条记录" in text
+    assert "ok.md" in text
+    assert "另有 2 条记录已损坏" in text
+    assert len(text) < 8000
