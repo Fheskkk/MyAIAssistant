@@ -20,13 +20,14 @@ import MineView from '../src/views/MineView.vue'
 function mount() {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const events = { settings: 0, about: 0, gallery: 0, memory: 0 }
+  const events = { settings: 0, about: 0, gallery: 0, memory: 0, knowledge: 0 }
   const app = createApp({
     render: () => h(MineView as never, {
       onOpenSettings: () => { events.settings += 1 },
       onOpenAbout: () => { events.about += 1 },
       onOpenGallery: () => { events.gallery += 1 },
       onOpenMemory: () => { events.memory += 1 },
+      onOpenKnowledge: () => { events.knowledge += 1 },
     }),
   })
   app.mount(host)
@@ -46,7 +47,7 @@ describe('MineView', () => {
     expect(host.querySelector('[data-testid="mine-knowledge"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-settings"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-about"]')).toBeTruthy()
-    // 知识库不造假页面：只说明在电脑端管理
+    // 知识库可进入只读列表；建库与改说明仍指向电脑端
     expect(host.querySelector('[data-testid="mine-knowledge"]')?.textContent)
       .toContain('电脑端')
     expect(host.textContent).toContain('192.168.1.9:8800')
@@ -60,14 +61,18 @@ describe('MineView', () => {
     ;(host.querySelector('[data-testid="mine-about"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-gallery"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-memory"]') as HTMLElement).click()
-    expect(events).toEqual({ settings: 1, about: 1, gallery: 1, memory: 1 })
+    ;(host.querySelector('[data-testid="mine-knowledge"]') as HTMLElement).click()
+    expect(events).toEqual({ settings: 1, about: 1, gallery: 1, memory: 1, knowledge: 1 })
     unmount()
   })
 
-  it('does not expose a knowledge-library management action', async () => {
+  it('opens a read-only knowledge page without management actions', async () => {
     const { host, unmount } = mount()
     await nextTick()
-    expect(host.querySelector('[data-testid="mine-knowledge"]')?.tagName).toBe('DIV')
+    const row = host.querySelector('[data-testid="mine-knowledge"]')
+    expect(row?.tagName).toBe('BUTTON')
+    expect(row?.textContent).toContain('AI 可读')
+    expect(row?.textContent).toContain('建库、改说明在电脑端')
     unmount()
   })
 })

@@ -50,7 +50,9 @@ SYSTEM_DIRECTIVES：工具使用规范（DIRECTIVES 内容未冻结，
 直接用 conversation_search / conversation_read 阅读原文；已授权的知识
 资料也由主对话用 knowledge_search / knowledge_read 直接检索与续读；A8 起意图与
 只读文件同样直调（month/year 创建与任何取消在工具内部走确认流），写入文件、联网
-搜索、MCP、claude_code 与批量任务仍经 dispatch_task 派发。
+搜索、MCP、claude_code 与批量任务仍经 dispatch_task 派发。知识库目录
+（knowledge_libraries）按需调用：目录不进 system 段、不预注入，模型不确定资料
+在哪个库时自己先列目录再检索。
 
 当前日期：SYSTEM_DIRECTIVES 之后紧跟一行
 「当前日期（北京时间）：YYYY-MM-DD 星期X」，位于今日视图与逐库提示词之前。回忆
@@ -110,7 +112,9 @@ SYSTEM_DIRECTIVES = (
     "【系统指令】用与用户相同的语言回答。无需外部操作的问题直接回答；回忆过去与用户的"
     "对话（用户说过什么、当时怎么约定、某件事的来龙去脉）时，直接用 conversation_search "
     "检索、conversation_read 阅读原文；需要引用你已获授权访问的知识资料时，直接用"
-    "knowledge_search 检索、knowledge_read 续读原文；需要查看已授权知识库目录里的文件时，"
+    "knowledge_search 检索、knowledge_read 续读原文；不确定资料在哪个库时，先用 "
+    "knowledge_libraries 看知识库目录，再按库检索；不指定库时在所有已授权库中查找。"
+    "需要查看已授权知识库目录里的文件时，"
     "直接用 list_files 列目录、read_file 读文件。以上工具都不必派发后台任务，只陈述读到"
     "的内容，证据不足就说明不确定，不要猜测补全。待办、日程与目标：直接使用 intention_list "
     "查看、intention_create 创建（today/week 直接生效；month/year 会先生成待用户确认的提案）、"

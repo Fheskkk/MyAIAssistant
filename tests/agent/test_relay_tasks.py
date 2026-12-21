@@ -880,7 +880,7 @@ def test_scheduled_task_ring_tool_surface_is_exactly_the_autonomous_whitelist(
     })
     assert task_runner.AUTONOMOUS_TOOL_WHITELIST == frozenset({
         "web_search", "read_file", "list_files", "intention_list",
-        "knowledge_search", "knowledge_read",
+        "knowledge_libraries", "knowledge_search", "knowledge_read",
     })
     exposed = {schema.name for schema in kernel._task_tools().render_schemas()}
     assert exposed == task_runner.AUTONOMOUS_TOOL_WHITELIST
@@ -894,7 +894,7 @@ def test_main_dialogue_whitelist_is_exactly_the_pinned_literal_set():
         "accounting_list_categories", "accounting_list_transactions",
         "accounting_get_stats", "accounting_add_transaction",
         "conversation_search", "conversation_read",
-        "knowledge_search", "knowledge_read",
+        "knowledge_libraries", "knowledge_search", "knowledge_read",
         # A8：意图五件 + 只读文件两件 + 预算延期一件（写与高危边界不变）
         "intention_create", "intention_update", "intention_complete",
         "intention_cancel", "intention_list",

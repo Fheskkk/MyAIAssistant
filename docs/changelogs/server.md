@@ -2,6 +2,17 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（知识库说明给 AI 看，服务端部分）：
+  * 新增只读工具 `knowledge_libraries`（无参数）：只列 `ai_access=true` 的库，每库给出 `library_id`、名称、说明、类型、文档数与更新时间；说明为空显示「（未填写）」；整段输出 ≤800 字符，超出按「文档数多 → 更新时间新」截断并注明「（还有 N 个未显示）」；没有可读库时只回一句空结果，不透露未授权库的名称、数量或存在性。目录不进 system 段，只在模型调用本工具时返回。
+  * `knowledge_search` 工具描述与 `src/kernel/context.py::SYSTEM_DIRECTIVES` 各补一句：不确定资料在哪个库时先用 `knowledge_libraries` 看目录、再用返回的库标识作为 `library_id` 检索；不指定库时在全部已授权库中查找。
+  * 工具家族：`knowledge_libraries` 进 `src/tools/families.py::KNOWLEDGE_TOOL_NAMES`，主对话白名单与定时任务执行体白名单同时可见（仍只读；未授权库既不可列也不可搜）。
+  * 权限默认值零改动：日记默认可读、图库默认关闭、新建库默认关闭，均为既有行为；目录只是同一授权面（`LibraryAccess`）的只读投影，未新增开关，也未改变任何既有 `ai_access` 判定。
+  * `GET /knowledge/libraries` 复核：库实体面在时本来就返回 `description` 与 `ai_access`（桌面/安卓可直接读）；库实体面缺席（未装配 PG）的配置回退路径补 `description: ""`（只增键），客户端读说明不再拿到 `undefined`。
+* 是否不兼容：否。新增一个只读工具（模型可见工具面扩大），HTTP 接口、事件形状、数据库结构与配置键均不变；`GET /knowledge/libraries` 只增一个键。
+* 用户操作：升级后重启后端即可，无需改配置或迁移数据。AI 只能看到已开启 AI 访问的库及其填写的说明；想调整说明在「记忆 → 知识库」里改。
+* 测试：`tests/unit/test_knowledge_catalog_tool.py`（工具注册、权限过滤、空说明、800 字符截断与剩余提示、无库空结果、后端缺席/异常降级、排序、检索结果仍带库名）、`tests/unit/test_tool_families.py`、`tests/agent/test_relay_tasks.py`（两个执行体白名单钉住新工具）。
+* 未验证项：目录工具未加真实 PG 用例（单测全部用内存替身；`GET /knowledge/libraries` 的库实体面路径已有 PG 集成用例覆盖）；未改 `frontend/`、`mobile/`，两端按 `description` / `ai_access` 展示说明与 AI 状态的界面不在本轮范围。
+
 * 变更内容（知识入口合并 + 删除不复活，A2）：
   * 唯一资料入口：`/knowledge/files*`（上传/列表/详情/删除）+ `POST /knowledge/files/{doc_id}/promote`（临时资料转长期，仍走确认流）。旧 `/files*` 四个路由只保留 410 `endpoint_gone` 声明；旧按库资料 `/knowledge/libraries/{id}/files*` 四个路由同样只保留 410（改用 `library_id` 查询参数）。两类旧路由都不读知识面、不写数据、不进 OpenAPI；下一个发布周期可删除声明变 404。
   * 身份统一：资料响应只用 `doc_id` + `library_id`；旧 `kb_id` 不再由资料入口返回（值相同）。列表保留 `limit/cursor/total/total_bytes/q/status`，游标键集分页与全量口径不变。

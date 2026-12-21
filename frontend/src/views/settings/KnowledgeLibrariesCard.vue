@@ -20,6 +20,7 @@ import {
   getLibraryIndex,
   listLibraries,
   rebuildLibraryIndex,
+  setLibraryAccess,
   updateLibrary,
 } from '../../api/knowledge'
 import type {
@@ -38,6 +39,8 @@ const libraries = ref<KnowledgeLibrary[]>([])
 const loading = ref(false)
 const errorText = ref('')
 const notice = ref('')
+/** notice 是否按「告警」色显示（例如建库成功但授权没开成，可重试）。 */
+const noticeWarn = ref(false)
 
 const selectedId = ref('')
 /** 逐库索引实时状态（列表里的 index 是列表快照，这里以 /index 为准）。 */
@@ -48,6 +51,8 @@ const showCreate = ref(false)
 const createName = ref('')
 const createDescription = ref('')
 const createType = ref<LibraryType>('text')
+/** 新建时顺手给 AI 授权：默认不勾（与「新库默认不授权」的契约一致）。 */
+const createAiAccess = ref(false)
 const creating = ref(false)
 
 const editing = ref(false)
@@ -106,6 +111,10 @@ function describeError(error: unknown): string {
     if (code === 'library_not_found') return '这个知识库已经不存在（可能已被删除）'
     if (code === 'index_job_running') return '这个库正在重建索引，等它完成后再删除'
     if (code === 'catalog_unavailable') return '知识库目录暂不可用，资料没有被删除，请稍后重试'
+    if (code === 'library_access_unavailable') {
+      return 'AI 访问授权暂不可用，库本身没问题，稍后可在「AI 开关」上重试'
+    }
+    if (code === 'unknown_library') return 'AI 授权目录里暂时找不到这个库，稍后可在「AI 开关」上重试'
     return error.message
   }
   return error instanceof Error ? error.message : '操作失败，请稍后重试'
@@ -165,6 +174,7 @@ async function selectLibrary(libraryId: string): Promise<void> {
   confirmRebuild.value = false
   errorText.value = ''
   notice.value = ''
+  noticeWarn.value = false
   await loadDetail(libraryId)
 }
 
@@ -173,6 +183,7 @@ function startCreate(): void {
   createName.value = ''
   createDescription.value = ''
   createType.value = 'text'
+  createAiAccess.value = false
   errorText.value = ''
 }
 
@@ -191,8 +202,22 @@ async function submitCreate(): Promise<void> {
       type: createType.value,
     })
     showCreate.value = false
-    notice.value = `已创建知识库「${created.name}」`
     selectedId.value = created.library_id
+    if (createAiAccess.value) {
+      // 授权单独走 AI 访问接口：失败不回滚建库，只提示可重试（下方 AI 开关）。
+      try {
+        await setLibraryAccess(created.library_id, true)
+        noticeWarn.value = false
+        notice.value = `已创建知识库「${created.name}」，AI 可以读这个库`
+      } catch (error) {
+        noticeWarn.value = true
+        notice.value = `已创建知识库「${created.name}」，但没能开启 AI 访问：`
+          + `${describeError(error)}。可在下方 AI 开关上重试。`
+      }
+    } else {
+      noticeWarn.value = false
+      notice.value = `已创建知识库「${created.name}」`
+    }
     await loadLibraries(true)
   } catch (error) {
     errorText.value = describeError(error)
@@ -230,6 +255,7 @@ async function submitEdit(): Promise<void> {
     if (editType.value !== row.type) payload.type = editType.value
     await updateLibrary(row.library_id, payload)
     editing.value = false
+    noticeWarn.value = false
     notice.value = '已保存'
     await loadLibraries(true)
   } catch (error) {
@@ -249,6 +275,7 @@ async function toggleAccess(next: boolean): Promise<void> {
   errorText.value = ''
   try {
     const updated = await updateLibrary(row.library_id, { ai_access: next })
+    noticeWarn.value = false
     notice.value = next
       ? `已允许 AI 检索「${updated.name}」`
       : `已关闭 AI 对「${updated.name}」的访问`
@@ -269,6 +296,7 @@ async function submitDelete(): Promise<void> {
     const removed = numericCount(result.documents_removed)
     const assets = numericCount(result.assets_removed)
     // 旧服务端仍是软删除应答（无这两个计数）：只报结果，不拿 0 冒充。
+    noticeWarn.value = false
     notice.value = removed !== null && assets !== null
       ? `已永久删除「${row.name}」：移除 ${removed} 份资料、清理 ${assets} 个原件，`
         + '空间已释放；不可恢复。'
@@ -298,6 +326,7 @@ async function submitRebuild(): Promise<void> {
   try {
     const job = await rebuildLibraryIndex(row.library_id, rebuildMode.value)
     confirmRebuild.value = false
+    noticeWarn.value = false
     notice.value = `已开始重建「${row.name}」（${job.mode === 'full' ? '全量重嵌' : '补缺失向量'}），只影响这个库`
     await loadDetail(row.library_id)
     // 重建会改索引状态与资料行：通知记忆页让资料表回到第一页重新加载。
@@ -339,6 +368,9 @@ onMounted(() => {
       <label class="library-field">
         <span>说明</span>
         <input v-model="createDescription" class="library-input" maxlength="200" placeholder="这个库放什么（可选）" />
+        <em class="library-hint">
+          AI 会读这段判断该不该查这个库，例如「读书笔记与论文摘录」「工作周报与会议记录」
+        </em>
       </label>
       <label class="library-field">
         <span>类型</span>
@@ -347,6 +379,17 @@ onMounted(() => {
             {{ option.label }} · {{ option.hint }}
           </option>
         </select>
+      </label>
+      <label class="library-switch library-create-access">
+        <input
+          v-model="createAiAccess"
+          type="checkbox"
+          data-testid="library-create-ai-access"
+        />
+        <span>
+          让 AI 可以读这个库
+          <em class="library-hint">默认不勾；建好后也能随时打开</em>
+        </span>
       </label>
       <div class="library-actions">
         <button type="button" class="btn-sm" @click="showCreate = false">取消</button>
@@ -357,7 +400,7 @@ onMounted(() => {
     </form>
 
     <ErrorBanner v-if="errorText" :message="errorText" />
-    <div v-if="notice" class="library-notice" data-testid="library-notice">{{ notice }}</div>
+    <div v-if="notice" class="library-notice" :class="{ warn: noticeWarn }" data-testid="library-notice">{{ notice }}</div>
     <div v-if="loading && !libraries.length" class="placeholder-hint">知识库加载中…</div>
 
     <div v-else class="library-layout">
@@ -381,7 +424,7 @@ onMounted(() => {
               {{
               (row.index && INDEX_TEXT[row.index.state]) || STATUS_TEXT[row.status]
             }}
-              · {{ row.ai_access ? 'AI 可读' : 'AI 未开' }}
+              · {{ row.ai_access ? 'AI 可以读' : 'AI 看不到' }}
             </span>
           </span>
         </button>
@@ -413,6 +456,9 @@ onMounted(() => {
           <label class="library-field">
             <span>说明</span>
             <input v-model="editDescription" class="library-input" maxlength="200" />
+            <em class="library-hint">
+              AI 会读这段判断该不该查这个库，例如「读书笔记与论文摘录」「工作周报与会议记录」
+            </em>
           </label>
           <label class="library-field">
             <span>
@@ -467,13 +513,19 @@ onMounted(() => {
             data-testid="library-ai-access"
             @change="toggleAccess(($event.target as HTMLInputElement).checked)"
           />
-          <span>
-            允许 AI 检索这个库
+          <span data-testid="library-ai-access-label">
+            {{ selected.ai_access ? 'AI 可以读这个库' : 'AI 看不到这个库' }}
             <em class="library-hint">
-              （与下方「知识库 AI 访问」卡是同一开关；默认关闭，图库也默认关闭）
+              （与下方「知识库 AI 访问」卡是同一开关；默认关闭）
             </em>
           </span>
         </label>
+        <em v-if="selected.builtin === 'diary'" class="library-hint" data-testid="library-diary-access-hint">
+          日记库默认可读；不想让 AI 看到，关掉这个开关即可。
+        </em>
+        <em v-else-if="selected.builtin === 'gallery'" class="library-hint" data-testid="library-gallery-access-hint">
+          图库默认关闭；保持关闭时 AI 看不到图库。
+        </em>
 
         <div class="library-index" data-testid="library-index">
           <div class="library-index-head">
@@ -767,5 +819,9 @@ onMounted(() => {
   font-size: 12px;
   color: var(--success);
   margin-bottom: 8px;
+}
+/* 建库成功但 AI 授权没开成：用告警色，避免看成完全成功 */
+.library-notice.warn {
+  color: var(--warn);
 }
 </style>

@@ -114,6 +114,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             {
                 "library_id": plan.library_id,
                 "name": plan.name,
+                # 库实体面缺席（无 PG）时没有可读的说明：给空串而不是缺键，
+                # 客户端读 description 不必判 undefined（增量键，旧客户端不受影响）。
+                "description": "",
                 "retrieval": asdict(plan.retrieval),
                 "generation": asdict(plan.generation),
                 "ai_access": plan.library_id in authorised,

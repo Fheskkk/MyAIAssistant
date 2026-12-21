@@ -198,6 +198,73 @@ export async function listKnowledgeFiles(
   }
 }
 
+/** 知识库清单条目（「我的 → 知识库」只读展示）。 */
+export interface KnowledgeLibraryRow {
+  library_id: string
+  name: string
+  /** 服务端说明；缺失/空串都按「未填写」展示（不编造）。 */
+  description: string | null
+  /** AI 是否可读；字段缺失时为 null（界面显示「状态未知」）。 */
+  ai_access: boolean | null
+  /** `?include=index` 的资料数；旧服务端没有 index 时为 null。 */
+  documents: number | null
+  /** 库更新时间；旧服务端没有该键时为 null。 */
+  updated_at: string | null
+}
+
+export interface KnowledgeLibraryCatalog {
+  libraries: KnowledgeLibraryRow[]
+}
+
+function textField(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+function booleanField(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null
+}
+
+function normalizeLibrary(value: unknown): KnowledgeLibraryRow | null {
+  if (!value || typeof value !== 'object') return null
+  const row = value as Record<string, unknown>
+  const libraryId = textField(row.library_id)
+  if (!libraryId) return null
+  const index = row.index && typeof row.index === 'object'
+    ? row.index as Record<string, unknown>
+    : null
+  return {
+    library_id: libraryId,
+    name: textField(row.name) ?? libraryId,
+    description: textField(row.description),
+    ai_access: booleanField(row.ai_access),
+    documents: numeric(row.documents) ?? numeric(index?.documents),
+    updated_at: textField(row.updated_at),
+  }
+}
+
+/**
+ * 知识库清单（只读）：`GET /knowledge/libraries?include=index`。
+ *
+ * 字段缺失按「未知」降级，不猜默认值：旧服务端没有 `description` /
+ * `updated_at` / `index` 时显示「说明未填写」并隐藏资料数与更新时间；
+ * `ai_access` 缺失显示「状态未知」。移动端不建库、不删库、不选库。
+ */
+export async function listKnowledgeLibraries(): Promise<KnowledgeLibraryCatalog> {
+  let raw: Record<string, unknown>
+  try {
+    raw = await apiRequest<Record<string, unknown>>(
+      'GET', 'knowledge/libraries?include=index')
+  } catch (error) {
+    throw asKnowledgeError(error)
+  }
+  const libraries = Array.isArray(raw?.libraries)
+    ? raw.libraries
+      .map(normalizeLibrary)
+      .filter((row): row is KnowledgeLibraryRow => row !== null)
+    : []
+  return { libraries }
+}
+
 export interface KnowledgeDeleteResult {
   deleted: boolean
   /** 服务端状态标记（当前恒为 `ok`）；缺失按 `ok` 处理。 */

@@ -173,10 +173,11 @@ def _recall_fold_text(result: dict | None, call: dict | None) -> str | None:
     return None
 
 
-# 知识库检索/续读往返的折叠：机制同回忆往返。工具名与 src/tools/builtin 的
-# KNOWLEDGE_TOOL_NAMES 逐值一致（projections 不横向依赖 tools，同值性由 tests/unit/
-# test_knowledge_fold.py 断言）；命中头行、续读头行与段落标记的版式来自 src/main 的
-# _knowledge_search_backend / _render_knowledge_window，同一个测试文件用真实渲染器守住。
+# 知识库检索/续读往返的折叠：机制同回忆往返。只折叠会产生命中片段/段落正文的
+# knowledge_search / knowledge_read（知识库目录 knowledge_libraries 的输出只有
+# 库名与说明、没有定位行，本就简短，不参与折叠）；命中头行、续读头行与段落标记的
+# 版式来自 src/main 的 _knowledge_search_backend / _render_knowledge_window，
+# 同一个测试文件用真实渲染器守住。
 _KNOWLEDGE_TOOL_NAMES = frozenset({"knowledge_search", "knowledge_read"})
 _KNOWLEDGE_FOLD_FLAG = "folded_knowledge"
 _KNOWLEDGE_FOLD_NOTE = "（正文已折叠；需要时可用 knowledge_read 按 位置 再次阅读）"

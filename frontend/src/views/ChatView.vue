@@ -204,10 +204,20 @@ const router = useRouter()
 const transcript = ref<ChatEntry[]>([])
 const inputText = ref(readScopedState('chatDraft'))
 const sending = ref(false)
-// 知识库范围（可选；空 = 全部知识库）。接口缺席/失败 = 选择器隐藏，聊天照常。
-interface KnowledgeLibrary { library_id: string; name: string; ai_access?: boolean }
+// 知识库范围（可选；空 = 不限定，让 AI 自己找）。接口缺席/失败 = 选择器隐藏，聊天照常。
+interface KnowledgeLibrary {
+  library_id: string
+  name: string
+  description?: string
+  ai_access?: boolean
+}
 const knowledgeLibraries = ref<KnowledgeLibrary[]>([])
 const libraryId = ref('')
+/** 选中某个库时在下拉下方显示它的一句说明（空 = 不显示）。 */
+const selectedLibraryDescription = computed(() => {
+  const lib = knowledgeLibraries.value.find((item) => item.library_id === libraryId.value)
+  return (lib?.description || '').trim()
+})
 
 async function loadKnowledgeLibraries(): Promise<void> {
   try {
@@ -2220,7 +2230,7 @@ onUnmounted(() => {
             class="chat-library-select"
             aria-label="知识库范围"
           >
-            <option value="">全部知识库</option>
+            <option value="">不限定（AI 自己找）</option>
             <option
               v-for="lib in knowledgeLibraries"
               :key="lib.library_id"
@@ -2229,6 +2239,15 @@ onUnmounted(() => {
               {{ lib.name }}
             </option>
           </select>
+        </div>
+        <!-- 选中某个库时补一句它的说明（单行截断，不撑高输入区） -->
+        <div
+          v-if="selectedLibraryDescription"
+          class="chat-library-desc"
+          data-testid="chat-library-desc"
+          :title="selectedLibraryDescription"
+        >
+          {{ selectedLibraryDescription }}
         </div>
         <!-- 浏览器自动播放拦截（AudioContext suspended）→ 可见提示，点击恢复 -->
         <button
@@ -2471,6 +2490,16 @@ onUnmounted(() => {
   color: var(--text-dim);
 }
 .chat-library-label { white-space: nowrap; }
+/* 选中库的说明：单行截断，完整内容在 title 里（不推动输入区高度） */
+.chat-library-desc {
+  margin: -2px 0 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
 /* 缺对话模型的发送拦截说明（输入区上方一行；不挤占输入框高度预算） */
 .chat-send-blocked {
   margin: 0 0 6px;

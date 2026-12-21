@@ -87,6 +87,26 @@ def knowledge_read_backend() -> Callable | None:
     return _kread_backend
 
 
+# --------------------------------------------------- knowledge_libraries 装配槽
+#
+# 知识库目录工具：只读列出 AI 访问已开启的库（名称/说明/类型/文档数/更新时间）。
+# 装配根登记回调，工具运行期取用；未登记 = 可解释降级文案（目录不常驻 system 段，
+# 只在模型调用本工具时返回）。
+
+_klibs_backend: Callable | None = None
+
+
+def set_knowledge_libraries_backend(backend: Callable) -> None:
+    """登记 knowledge_libraries 目录回调（装配根；最新登记者生效）。"""
+    global _klibs_backend
+    _klibs_backend = backend
+
+
+def knowledge_libraries_backend() -> Callable | None:
+    """knowledge_libraries 运行期取目录后端；未登记 → None（工具降级说明文案）。"""
+    return _klibs_backend
+
+
 # --------------------------------------------------- file_search 库授权槽位
 #
 # file_search 检索长期保存的大文件（scope=

@@ -809,6 +809,21 @@ def test_libraries_list_route_keeps_legacy_shape_with_service(tmp_path):
     first = body["libraries"][0]
     for key in ("library_id", "name", "retrieval", "generation", "ai_access"):
         assert key in first
+    # 客户端要能读到「说明」与 AI 访问状态（ai_access 为布尔，说明为字符串）
+    assert isinstance(first["description"], str)
+    assert isinstance(first["ai_access"], bool)
+
+
+def test_libraries_list_fallback_still_reports_description_and_ai_access(tmp_path):
+    """库实体面缺席（配置回退路径）也返回 description 与 ai_access 键。"""
+    client = _client(tmp_path)  # 不注入 library_service
+
+    body = client.get("/knowledge/libraries", headers=AUTH).json()
+
+    assert body["libraries"]
+    for row in body["libraries"]:
+        assert row["description"] == ""
+        assert row["ai_access"] is False
 
 
 def test_library_store_is_constructible_with_schema_guard():

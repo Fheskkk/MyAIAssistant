@@ -514,6 +514,14 @@ _UNAUTHORISED_LIBRARY_TEXT = "（该知识库未授权 AI 访问；需要时请�
 _NO_KNOWLEDGE_HIT_TEXT = "（没有检索到相关知识。）"
 _NO_SUCH_DOCUMENT_TEXT = "（没有找到这份资料。）"
 
+# knowledge_libraries 工具的输出预算（接口契约：目录总长 ≤800 字符）。
+# 超出按「文档数多 → 更新时间新」截断，并注明剩余库数；说明为空显示「（未填写）」。
+LIBRARY_CATALOG_BUDGET_CHARS = 800
+_UNFILLED_DESCRIPTION = "（未填写）"
+_LIBRARY_TYPE_LABELS = {"text": "文本", "image": "图片", "mixed": "混合"}
+_EMPTY_LIBRARY_CATALOG_TEXT = (
+    "（没有开启 AI 访问的知识库；需要时请用户在「记忆 → 知识库」里打开 AI 访问。）")
+
 
 def _build_ingest_library_registry(data_root, cfg=None):
     """摄取库登记表：调度器、授权目录与读取闸共用的唯一 `LibraryRegistry` 实例。
@@ -778,6 +786,110 @@ def _knowledge_status_backend(diary_service, access):
         return render_status(build_diary_status(diary_service))
 
     return _run
+
+
+def _knowledge_libraries_backend(library_service):
+    """`knowledge_libraries` 工具后端：只读列出 AI 访问已开启的库。
+
+    `library_service`（``LibraryService`` 鸭子面：``list_libraries``）缺席时返回可解释
+    降级文案。授权口径不在这里重写：``list_libraries`` 的 ``ai_access`` 来自
+    ``LibraryAccess``（唯一权威），本后端只做「只留 true」的过滤与排版；读取失败不
+    编造库名与说明。目录本身不进 system 段，只在模型调用本工具时返回。
+    """
+
+    def _run() -> str:
+        if library_service is None:
+            return (
+                "（知识库目录未接入：当前无法列出知识库；请基于已知信息回答，"
+                "不要编造库名与说明。）")
+        try:
+            body = library_service.list_libraries(include_index=True)
+        except Exception as exc:  # noqa: BLE001 — 目录读取失败 = 可解释降级
+            logger.warning("knowledge_libraries 目录读取失败（降级说明）：{!r}", exc)
+            return f"（知识库目录读取失败：{exc.__class__.__name__}；请勿编造库名与说明。）"
+        rows = [
+            _library_catalog_row(row)
+            for row in (body.get("libraries") or [])
+            if row.get("ai_access") is True
+        ]
+        return _render_library_catalog(rows)
+
+    return _run
+
+
+def _library_catalog_row(row: dict) -> dict:
+    """库行 → 目录工具字段（doc_count 取索引聚合的 ready 文档数）。"""
+    index = row.get("index") if isinstance(row.get("index"), dict) else {}
+    try:
+        doc_count = int(index.get("documents") or 0)
+    except (TypeError, ValueError):
+        doc_count = 0
+    return {
+        "library_id": str(row.get("library_id") or ""),
+        "name": str(row.get("name") or row.get("library_id") or ""),
+        "description": str(row.get("description") or ""),
+        "type": str(row.get("type") or "text"),
+        "doc_count": doc_count,
+        "updated_at": row.get("updated_at"),
+    }
+
+
+def _render_library_catalog(rows, *, budget: int = LIBRARY_CATALOG_BUDGET_CHARS) -> str:
+    """知识库目录输出（≤budget 字符；超出按文档数/更新时间截断并注明剩余数量）。
+
+    排序（接口契约）：文档数多的在前；文档数相同按最近更新在前；两者都相同保持
+    服务层原有顺序（稳定排序）。没有已授权库时只回一句空结果——不列未授权库的名字、
+    数量或存在性。
+    """
+    items = sorted(
+        rows, key=lambda row: str(row.get("updated_at") or ""), reverse=True)
+    items = sorted(items, key=lambda row: -int(row.get("doc_count") or 0))
+    total = len(items)
+    if not total:
+        return _EMPTY_LIBRARY_CATALOG_TEXT
+    header = f"知识库目录（仅 AI 访问已开启的库，共 {total} 个）："
+    lines = [header]
+    used = len(header)
+    shown = 0
+    for row in items:
+        remaining = total - shown - 1
+        reserve = len(f"\n（还有 {remaining} 个未显示）") if remaining else 0
+        block = _library_catalog_block(row)
+        if used + 1 + len(block) + reserve > budget:
+            break
+        lines.append(block)
+        used += 1 + len(block)
+        shown += 1
+    if shown < total:
+        note = f"（还有 {total - shown} 个未显示）"
+        if shown == 0:
+            # 单条就超出预算（说明极长）：裁到还能放下提示；仍保留库标识与名称开头。
+            # 拼接后总长 = used + 1 + (room + 1) + 1 + len(note)（"…" 占 1 字）。
+            room = budget - used - len(note) - 3
+            if room >= 16:
+                lines.append(_library_catalog_block(items[0])[:room] + "…")
+        lines.append(note)
+    return "\n".join(lines)
+
+
+def _library_catalog_block(row: dict) -> str:
+    """一个库的两行输出：定位行（标识/名称/类型/文档数/更新）+ 说明行。"""
+    library_id = str(row.get("library_id") or "")
+    name = str(row.get("name") or library_id)
+    type_label = _LIBRARY_TYPE_LABELS.get(str(row.get("type") or "text"), "文本")
+    doc_count = int(row.get("doc_count") or 0)
+    updated = _library_updated_text(row.get("updated_at"))
+    description = str(row.get("description") or "").strip() or _UNFILLED_DESCRIPTION
+    return (
+        f"- 库={library_id} · 名称={name} · 类型={type_label} · 文档={doc_count} · "
+        f"更新={updated}\n  说明：{description}"
+    )
+
+
+def _library_updated_text(value) -> str:
+    """更新时间只给日期（ISO 串取前 10 位）；没有记录时写「未知」。"""
+    text = str(value or "").strip()
+    return text[:10] if len(text) >= 10 else (text or "未知")
 
 
 def _render_knowledge_window(window: dict) -> str:
@@ -3017,6 +3129,10 @@ async def _amain() -> None:
         logger.warning("知识库实体面装配失败（A9a 端点按 503 缺席）：{!r}", exc)
         library_service = None
         gallery_service = None
+    # knowledge_libraries 工具后端：库实体面缺席时也让槽位有明确降级文案
+    # （只列 ai_access=true 的库，授权口径仍在 LibraryAccess）。
+    extension_unit.set_knowledge_libraries_backend(
+        _knowledge_libraries_backend(library_service))
     renderer_pairs, multichannel_factories = _wire_multichannel_sensory(
         writer, queue, brain, sensory, kb=kb, mcp_bridge=mcp_bridge,
         tts_client=tts_client, asr_client=asr_client, #  直通（避免 web 分支二次装载）
