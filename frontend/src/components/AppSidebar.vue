@@ -2,25 +2,29 @@
 import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 
+import { brand } from '../stores/brand'
 import { connectionState, type ConnectionState } from '../stores/connection'
 import { openMessageSearch, refreshTimelineTotal, timelineTotal } from '../stores/messageSearch'
+import { notesTitle } from '../lib/notesTitle'
 
-export type AppSection = 'chat' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'soul' | 'settings' | 'companion'
+export type AppSection = 'chat' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'notes' | 'soul' | 'settings' | 'companion'
 
 defineProps<{ active: AppSection }>()
 defineEmits<{ select: [section: AppSection] }>()
 
-const navItems: Array<{ id: AppSection; label: string; icon: string; section: string }> = [
+/** 笔记入口标签跟随品牌里的助手名（「<助手名> 的笔记」，取不到名时「助手笔记」）。 */
+const navItems = computed<Array<{ id: AppSection; label: string; icon: string; section: string }>>(() => [
   { id: 'chat', label: '对话', icon: '💬', section: '日常' },
   { id: 'memory', label: '记忆', icon: '🧠', section: '日常' },
   { id: 'diary', label: '日记', icon: '📔', section: '日常' },
   { id: 'gallery', label: '图库', icon: '🖼', section: '日常' },
   { id: 'accounting', label: '账本', icon: '💰', section: '日常' },
+  { id: 'notes', label: notesTitle(brand.value.ai_name), icon: '🗒', section: '日常' },
   { id: 'soul', label: '灵魂', icon: '🌙', section: '日常' },
-]
+])
 /** A7 起观测只有一个入口（设置 → 监测），侧栏「观测看板」退场；空分组不渲染。 */
 const sections = computed(() =>
-  ['日常', '系统'].filter((section) => navItems.some((item) => item.section === section)))
+  ['日常', '系统'].filter((section) => navItems.value.some((item) => item.section === section)))
 
 /** 后端连接状态文案（悬停提示与读屏共用；状态面见 stores/connection）。 */
 const STATUS_LABELS: Record<ConnectionState, string> = {
@@ -66,6 +70,7 @@ const statusClass = computed(() => {
         :key="item.id"
         class="nav-item"
         :class="{ active: active === item.id }"
+        :title="item.label"
         :aria-current="active === item.id ? 'page' : undefined"
         @click="$emit('select', item.id)"
       >

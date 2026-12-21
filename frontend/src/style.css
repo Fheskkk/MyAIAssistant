@@ -514,6 +514,8 @@ body {
 }
 .nav-item:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
 .nav-icon { width: 18px; text-align: center; font-size: 15px; }
+/* 笔记入口标签含助手名，可能很长：单行截断，完整名字看悬停标题。 */
+.nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-section-label {
   font-size: 11px;
   text-transform: uppercase;

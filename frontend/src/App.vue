@@ -39,12 +39,12 @@ const showCompanionDock = computed(() => overlayMode.value)
 
 const SECTION_BY_ROUTE: Record<string, AppSection> = {
   chat: 'chat', memory: 'memory', diary: 'diary', gallery: 'gallery',
-  accounting: 'accounting', soul: 'soul',
+  accounting: 'accounting', notes: 'notes', soul: 'soul',
   settings: 'settings', companion: 'companion',
 }
 const SECTION_TO_PATH: Record<AppSection, string> = {
   chat: '/', memory: '/memory', diary: '/diary', gallery: '/gallery',
-  accounting: '/accounting', soul: '/soul',
+  accounting: '/accounting', notes: '/notes', soul: '/soul',
   settings: '/settings', companion: '/companion',
 }
 const activeSection = computed<AppSection>(() => {

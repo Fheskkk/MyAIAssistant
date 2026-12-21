@@ -21,6 +21,7 @@ import DiaryView from '../views/DiaryView.vue'
 import GalleryView from '../views/GalleryView.vue'
 import AccountingView from '../views/AccountingView.vue'
 import MemoryView from '../views/MemoryView.vue'
+import NotesView from '../views/NotesView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import SoulView from '../views/SoulView.vue'
 import SettingsAppearancePage from '../views/settings/SettingsAppearancePage.vue'
@@ -42,6 +43,8 @@ export function createAppRouter() {
       // A9b：图库（内置知识库「图库」的主界面；聊天图片需显式「存入图库」才进来）
       { path: '/gallery', name: 'gallery', component: GalleryView },
       { path: '/accounting', name: 'accounting', component: AccountingView },
+      // 只读：AI 自己维护的 Markdown 笔记（GET /notes/tree、GET /notes/file）
+      { path: '/notes', name: 'notes', component: NotesView },
       { path: '/soul', name: 'soul', component: SoulView },
       // A7：观测只有一个入口（设置 → 监测）。旧 /observability 深链接重定向过去。
       { path: '/observability', redirect: '/settings/monitor' },
