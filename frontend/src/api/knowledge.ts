@@ -354,6 +354,8 @@ export function listGalleryItems(
   libraryId: string,
   options?: {
     album_id?: string
+    /** 只看「未整理」（无相册）；与 `album_id` 互斥（同时传服务端 400 invalid_filter）。 */
+    unfiled?: boolean
     tag?: string
     q?: string
     limit?: number
@@ -364,6 +366,7 @@ export function listGalleryItems(
     'GET',
     `${libraryPath(libraryId)}/items${query({
       album_id: options?.album_id,
+      unfiled: options?.unfiled ? 1 : undefined,
       tag: options?.tag,
       q: options?.q,
       limit: options?.limit,
@@ -438,11 +441,37 @@ export function batchGalleryItems(
     'POST', `${libraryPath(libraryId)}/items/batch`, payload)
 }
 
+/** 图库搜索响应：保留 `query/items/count`，追加 `total` 与 `next_cursor`。 */
+export interface GallerySearchPage extends GalleryPage {
+  query: string
+  total?: number
+}
+
+export interface GallerySearchOptions {
+  limit?: number
+  cursor?: string | null
+  album_id?: string
+  unfiled?: boolean
+  tag?: string
+}
+
+/** 图库文本检索（按相关度排序、游标分页；`match` 标出命中字段）。 */
 export function searchGallery(
-  libraryId: string, q: string, limit = 50,
-): Promise<{ query: string; items: GalleryItem[]; count: number }> {
-  return apiRequest<{ query: string; items: GalleryItem[]; count: number }>(
-    'GET', `${libraryPath(libraryId)}/search${query({ q, limit })}`)
+  libraryId: string,
+  q: string,
+  options?: GallerySearchOptions,
+): Promise<GallerySearchPage> {
+  return apiRequest<GallerySearchPage>(
+    'GET',
+    `${libraryPath(libraryId)}/search${query({
+      q,
+      limit: options?.limit,
+      cursor: options?.cursor,
+      album_id: options?.album_id,
+      unfiled: options?.unfiled ? 1 : undefined,
+      tag: options?.tag,
+    })}`,
+  )
 }
 
 export function galleryStorage(libraryId: string): Promise<GalleryStorage> {

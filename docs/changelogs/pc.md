@@ -6,6 +6,15 @@
 * 是否不兼容：否。只新增桌面端只读页面、`/intentions` 路由与侧栏入口，消费服务端既有的 `GET /intentions/overview`，不改接口、配置与数据。
 * 用户操作：无需操作。想看 AI 给自己排了什么，点侧栏「日常 → 安排」；要改就在对话里说。
 * 影响范围：新增 `frontend/src/api/intentions.ts`（只导出 GET 封装）与 `frontend/src/views/IntentionsView.vue`；侧栏入口（`frontend/src/components/AppSidebar.vue`）、路由（`frontend/src/router/index.ts`）与侧栏高亮映射（`frontend/src/App.vue`）。新增/更新测试覆盖三区与行内容、状态与计划层级标签、逾期弱化、已完成折叠、刷新与截断、加载/空/失败三态、去对话跳转、聚焦/可见刷新、请求竞态、卸载保护、硬性只读断言及侧栏/路由高亮。
+* 变更内容（图库未整理筛选、搜索分页与真缩略图）：
+  * 相册侧栏新增「未整理」（显示无相册张数），点选后由服务端 `?unfiled=1` 过滤并回到第一页；与相册/标签/关键词筛选联动，空结果显示「没有符合条件的照片」。
+  * 图库关键词搜索改走 `GET .../search`：结果按相关度排序，支持「加载更多」游标翻页，筛选条显示命中总数；清除筛选同时清空关键词、相册与未整理。
+  * 网格/列表缩略图改从服务端切图端点带认证头取图，仍直接显示图片字节；条目详情大图改看原件 `/assets/{ast_id}`。
+  * `listGalleryItems` 新增 `unfiled` 参数，`searchGallery` 支持 `cursor/limit/album_id/tag/unfiled` 并返回 `total/next_cursor`。
+* 是否不兼容：否。依赖服务端同批图库收尾改动（`unfiled`、搜索分页/相关度、缩略图直出字节），建议桌面端与服务端同批升级。连旧服务端时，FastAPI 会忽略未知查询参数：`unfiled` 被忽略导致「未整理」退化为显示全部照片，搜索只返回首批且没有 `total`/`next_cursor`（不报错，界面不显示命中总数、没有「加载更多」）。旧版桌面端连新服务端时，详情预览走 thumbnail 端点会拿到 480px 缩略图而不是原图；新版桌面端详情大图改取 `/assets/{ast_id}` 原图，不受影响。
+* 用户操作：无需操作，升级桌面端即可；新桌面端详情大图仍是原图，网格/列表缩略图加载更快。点击「未整理」后若仍显示全部照片，说明服务端尚未升级到同批版本。
+* 影响范围：`frontend/src/api/knowledge.ts`、`frontend/src/views/GalleryView.vue`（相册侧栏、搜索与分页、缩略图、详情大图）；聊天页与其他页面不变。
+* 测试：`frontend/tests/gallery-view.test.ts`（未整理筛选与空态、搜索端点与加载更多、失败提示、网格/列表请求 `/knowledge/libraries/gallery/items/<doc_id>/thumbnail`、详情大图请求 `/assets/<asset_id>`、缩略图失败占位）、`frontend/tests/knowledge-api-contract.test.ts`（`unfiled` 与 `searchGallery` 参数）。
 
 * 变更内容（AI 的笔记页）：侧栏「日常」新增「<助手名> 的笔记」只读页（`/notes`），左侧目录树、右侧 Markdown 正文预览（窄窗为目录/正文二选一）。数据只来自服务端两个只读接口 `GET /notes/tree` 与 `GET /notes/file?path=`，页面没有新建、编辑、删除、恢复或上传入口，只有刷新、重试、复制正文与目录/文件选择；标题取当前助手名，取不到时显示「助手笔记」。Markdown 以先转义再放行安全子集的规则渲染，引用块正常显示。
 * 是否不兼容：否。只新增桌面端只读页面与 `/notes` 路由，不改接口、配置与数据。

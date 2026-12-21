@@ -19,7 +19,7 @@ import asyncio
 from loguru import logger
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, Response
 
 from src.adapters.web import _MAX_IMAGE_BYTES
 from src.adapters.web.errors import error_response
@@ -178,16 +178,17 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.get("/knowledge/libraries/{library_id}/items")
     async def library_items_list(library_id: str, album_id: str | None = None,
-                                 tag: str | None = None, q: str | None = None,
-                                 limit: int = 50, cursor: str | None = None
-                                 ) -> JSONResponse:
+                                 unfiled: bool = False, tag: str | None = None,
+                                 q: str | None = None, limit: int = 50,
+                                 cursor: str | None = None) -> JSONResponse:
+        """GET items：条目列表（unfiled=true 只看无相册；与 album_id 互斥）。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
         try:
             page = await _call(
-                gallery.list_items, library_id, album_id=album_id, tag=tag,
-                query=q, limit=limit, cursor=cursor)
+                gallery.list_items, library_id, album_id=album_id,
+                unfiled=unfiled, tag=tag, query=q, limit=limit, cursor=cursor)
         except GalleryError as exc:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
@@ -338,34 +339,41 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return error_response("pg_failed", "图库条目删除失败")
 
     @app.get("/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail")
-    async def library_item_thumbnail(library_id: str, doc_id: str):
-        """缩略图：302 到 `/assets/{ast_id}`（A9a 不做服务端缩放）。"""
+    async def library_item_thumbnail(library_id: str, doc_id: str) -> Response:
+        """缩略图：服务端切图并缓存（最长边 480px，不放大）；超大像素/损坏/不支持格式回退原图。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
         try:
-            asset_id = await _call(gallery.thumbnail, library_id, doc_id)
+            data, media_type = await _call(
+                gallery.thumbnail_image, library_id, doc_id)
         except GalleryError as exc:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("图库缩略图解析失败（{}）：{!r}", doc_id, exc)
-            return error_response("pg_failed", "缩略图解析失败")
-        if not asset_id:
-            return error_response("item_not_found", "条目没有关联原件")
-        return RedirectResponse(f"/assets/{asset_id}", status_code=302)
+            logger.warning("图库缩略图生成失败（{}）：{!r}", doc_id, exc)
+            return error_response("pg_failed", "缩略图读取失败")
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/knowledge/libraries/{library_id}/search")
     async def library_search(library_id: str, q: str | None = None,
-                             limit: int = 20, album_id: str | None = None,
-                             tag: str | None = None) -> JSONResponse:
-        """GET search：图库文本检索（备注/标签/画面描述/标题，不做以图搜图）。"""
+                             limit: int = 20, cursor: str | None = None,
+                             album_id: str | None = None, tag: str | None = None,
+                             unfiled: bool = False) -> JSONResponse:
+        """GET search：图库文本检索（相关度排序、游标分页；不做以图搜图）。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
         try:
             return JSONResponse(await _call(
                 gallery.search, library_id, q or "", limit=limit,
-                album_id=album_id, tag=tag))
+                cursor=cursor, album_id=album_id, tag=tag, unfiled=unfiled))
         except GalleryError as exc:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001

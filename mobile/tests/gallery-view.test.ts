@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   listGalleryItems: vi.fn(),
+  searchGalleryItems: vi.fn(),
   listGalleryAlbums: vi.fn(),
   listGalleryTags: vi.fn(),
   getGalleryStorage: vi.fn(),
@@ -27,12 +28,15 @@ const api = vi.hoisted(() => ({
   deleteGalleryTag: vi.fn(),
 }))
 
-vi.mock('../src/api/gallery', () => ({ GALLERY_LIBRARY: 'gallery', ...api }))
-vi.mock('../src/api/assets', () => ({
+const assets = vi.hoisted(() => ({
   loadAssetUrl: vi.fn(async () => null),
+  loadGalleryThumbUrl: vi.fn(async () => 'blob:thumb'),
   playAsset: vi.fn(async () => true),
   playingAssetId: { value: '' },
 }))
+
+vi.mock('../src/api/gallery', () => ({ GALLERY_LIBRARY: 'gallery', ...api }))
+vi.mock('../src/api/assets', () => assets)
 vi.mock('@capacitor/app', () => ({
   App: { addListener: vi.fn(async () => ({ remove: vi.fn(async () => {}) })) },
 }))
@@ -49,6 +53,12 @@ import { gallery } from '../src/stores/gallery'
 async function flush(): Promise<void> {
   for (let index = 0; index < 10; index += 1) await Promise.resolve()
   await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+}
+
+/** fake timers 下的微任务刷新（不依赖真实 setTimeout）。 */
+async function flushMicro(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) await Promise.resolve()
   await nextTick()
 }
 
@@ -84,8 +94,10 @@ function resetGallery(): void {
     imports: [],
     viewMode: 'grid',
     albumFilter: '',
+    unfiledFilter: false,
     tagFilter: '',
     keyword: '',
+    searchTotal: null,
     storage: null,
     aiAccess: null,
   })
@@ -95,6 +107,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   document.body.innerHTML = ''
   resetGallery()
+  assets.loadGalleryThumbUrl.mockResolvedValue('blob:thumb')
+  assets.loadAssetUrl.mockResolvedValue(null)
   api.listGalleryItems.mockResolvedValue({
     items: [
       {
@@ -105,6 +119,13 @@ beforeEach(() => {
     ],
     next_cursor: null,
     count: 2,
+  })
+  api.searchGalleryItems.mockResolvedValue({
+    query: '海',
+    items: [{ doc_id: 'd1', asset_id: 'a1', filename: 'one.png' }],
+    next_cursor: null,
+    count: 1,
+    total: 1,
   })
   api.listGalleryAlbums.mockResolvedValue({ albums: [{ album_id: 'alb1', name: '旅行', item_count: 1 }], count: 1 })
   api.listGalleryTags.mockResolvedValue({ tags: [{ tag_id: 't1', name: '海', item_count: 1 }], count: 1 })
@@ -133,17 +154,97 @@ describe('GalleryView', () => {
     expect(host.textContent).toContain('存入图库')
   })
 
-  it('渲染网格条目，点开后进入详情', async () => {
+  it('渲染网格条目，缩略图走服务端 thumbnail 端点，点开后进入详情', async () => {
     const host = mount()
     await flush()
 
     const cards = host.querySelectorAll('.gallery-card')
     expect(cards.length).toBe(2)
+    expect(assets.loadGalleryThumbUrl).toHaveBeenCalledWith('d1')
+    expect(assets.loadGalleryThumbUrl).toHaveBeenCalledWith('d2')
     ;(cards[0] as HTMLElement).click()
     await flush()
 
     expect(host.querySelector('.detail-sheet')).toBeTruthy()
     expect(host.querySelector('.detail-sheet')?.textContent).toContain('画面描述')
+  })
+
+  it('「未整理」是服务端筛选入口：传 unfiled=true、回到第一页，空态提示筛选无结果', async () => {
+    const host = mount()
+    await flush()
+
+    chip(host, '相册：').click()
+    await flush()
+    ;(host.querySelector('[data-testid="gallery-unfiled-filter"]') as HTMLElement).click()
+    await flush()
+
+    const call = api.listGalleryItems.mock.calls.at(-1)
+    expect(call?.[1]).toMatchObject({ unfiled: true, album_id: undefined, cursor: null })
+    expect(chip(host, '相册：').textContent).toContain('未整理')
+
+    api.listGalleryItems.mockResolvedValue({ items: [], next_cursor: null, count: 0 })
+    chip(host, '相册：').click()
+    await flush()
+    ;(host.querySelector('[data-testid="gallery-unfiled-filter"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('.gallery-empty')?.textContent).toContain('没有符合条件的照片')
+  })
+
+  it('搜索走 search 端点并支持加载更多，结果不重复，命中总数在网格上方', async () => {
+    api.searchGalleryItems
+      .mockResolvedValueOnce({
+        query: '海', items: [{ doc_id: 's1', asset_id: 'a1' }],
+        next_cursor: 'p2', count: 1, total: 2,
+      })
+      .mockResolvedValueOnce({
+        query: '海', items: [{ doc_id: 's2', asset_id: 'a2' }],
+        next_cursor: null, count: 1, total: 2,
+      })
+    const host = mount()
+    await flush()
+
+    vi.useFakeTimers()
+    try {
+      const input = host.querySelector('[data-testid="gallery-search"]') as HTMLInputElement
+      input.value = '海'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(400)
+      await flushMicro()
+
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[0]).toBe('gallery')
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[1]).toBe('海')
+      const total = host.querySelector('[data-testid="gallery-search-total"]')
+      expect(total?.textContent).toContain('找到 2 张')
+      const grid = host.querySelector('.gallery-grid')
+      expect(grid).not.toBeNull()
+      // 命中总数在网格上方（文档顺序里 total 先于 grid）
+      expect(total!.compareDocumentPosition(grid!) & Node.DOCUMENT_POSITION_FOLLOWING)
+        .toBeTruthy()
+      expect(host.querySelectorAll('.gallery-card')).toHaveLength(1)
+
+      const more = host.querySelector('.load-more') as HTMLButtonElement
+      expect(more).toBeTruthy()
+      more.click()
+      await flushMicro()
+
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[2]).toMatchObject({ cursor: 'p2' })
+      expect(host.querySelectorAll('.gallery-card')).toHaveLength(2)
+      expect(host.querySelector('.load-more')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('缩略图加载失败时显示「预览失败」占位', async () => {
+    assets.loadGalleryThumbUrl.mockResolvedValue(null)
+    const host = mount()
+    await flush()
+    await flush()
+
+    const placeholders = host.querySelectorAll('.gallery-thumb .thumb-placeholder')
+    expect(placeholders).toHaveLength(2)
+    expect(placeholders[0]?.textContent).toContain('预览失败')
   })
 
   it('进入选择模式后批量条出现，点条目计数', async () => {

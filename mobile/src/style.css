@@ -1448,6 +1448,13 @@ textarea:focus {
   font-size: 13.5px;
 }
 
+.gallery-result-count {
+  margin: 0 2px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+
 .gallery-empty .empty-icon {
   color: var(--accent-warm);
 }
