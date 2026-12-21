@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -553,7 +554,9 @@ def test_pa_reload_hook_swaps_disabled_soul_review_and_compress_holders(monkeypa
     import src.main as main
 
     doc = _main_doc()
+    doc["roles"]["soul_refine"] = "alpha/chat-model"
     doc["roles"]["soul_review"] = "alpha/chat-model"
+    doc["providers"]["alpha"]["api_key"] = "${MISSING_ALPHA_KEY}"
     doc["providers"]["alpha"]["enabled"] = False
     doc["model_library"]["beta/vision-model"]["enabled"] = False
     pa = SimpleNamespace(merged_document=lambda: doc)
@@ -573,6 +576,9 @@ def test_pa_reload_hook_swaps_disabled_soul_review_and_compress_holders(monkeypa
     main._pa_reload_hook(cells)()
 
     assert isinstance(swapped.get("chat"), llm_providers.UnconfiguredChatClient)
+    assert isinstance(swapped.get("soul_refine"), llm_providers.UnconfiguredChatClient)
+    assert swapped["soul_refine"].role == "soul_refine"
+    assert "已停用" in swapped["soul_refine"].reason
     assert isinstance(swapped.get("soul_review"), llm_providers.UnconfiguredChatClient)
     assert isinstance(swapped.get("compress"), llm_providers.UnconfiguredChatClient)
     assert swapped.get("task_runner").role == "task_runner"
@@ -591,3 +597,421 @@ def test_pa_reload_hook_swaps_disabled_soul_review_and_compress_holders(monkeypa
     assert main._pa_swap_client_inner(cells, "compress", compress) is True
     assert kernel.compressor.llm is compress
     assert summary_refiner._llm is compress
+
+
+def test_disabled_binding_wins_over_missing_api_key_at_load(tmp_path):
+    doc = _base_doc()
+    doc["providers"]["alpha"]["api_key"] = "${MISSING_ALPHA_KEY}"
+    doc["providers"]["alpha"]["enabled"] = False
+    path = _write(tmp_path, doc)
+
+    with pytest.raises(ModelDisabledError) as info:
+        llm_providers.load_chat_config(path, role="chat")
+
+    assert info.value.reason == "渠道 alpha 已停用"
+    assert "MISSING_ALPHA_KEY" not in str(info.value)
+
+    doc2 = _base_doc()
+    doc2["providers"]["alpha"]["api_key"] = "${MISSING_ALPHA_KEY}"
+    doc2["model_library"]["alpha/chat-model"]["enabled"] = False
+    path2 = _write(tmp_path, doc2, "models-model-missing-key.yaml")
+    with pytest.raises(ModelDisabledError) as info2:
+        llm_providers.load_chat_config(path2, role="chat")
+    assert info2.value.reason == "模型 alpha/chat-model 已停用"
+
+
+def test_pa_helpers_check_disabled_before_key_expansion():
+    import src.main as main
+
+    doc = _main_doc()
+    doc["providers"]["alpha"]["api_key"] = "${MISSING_ALPHA_KEY}"
+    doc["providers"]["alpha"]["enabled"] = False
+
+    with pytest.raises(ModelDisabledError) as info:
+        main._pa_config_from_doc(doc, "chat")
+    assert info.value.reason == "渠道 alpha 已停用"
+    with pytest.raises(ModelDisabledError):
+        main._pa_config_from_ref(doc, "alpha/chat-model")
+    client = main._pa_build_client("chat", doc)
+    assert isinstance(client, llm_providers.UnconfiguredChatClient)
+    assert "渠道 alpha 已停用" in client.reason
+
+
+def test_startup_task_runner_and_soul_review_disabled_with_missing_key_use_placeholders(
+        tmp_path, monkeypatch):
+    import src.main as main
+
+    doc = _main_doc()
+    doc["roles"]["soul_review"] = "alpha/chat-model"
+    doc["providers"]["alpha"]["api_key"] = "${MISSING_ALPHA_KEY}"
+    doc["providers"]["alpha"]["enabled"] = False
+    path = _write(tmp_path, doc)
+    monkeypatch.setenv("ASSISTANT_MODELS_YAML", path)
+    monkeypatch.setenv("ASSISTANT_LOCAL_CONFIG_DIR", str(tmp_path / "configs"))
+
+    task = main._build_task_runner_client()
+    assert isinstance(task, llm_providers.UnconfiguredChatClient)
+    assert task.role == "task_runner" and "已停用" in task.reason
+    review = main._soul_review_client_or_none()
+    assert isinstance(review, llm_providers.UnconfiguredChatClient)
+    assert review.role == "soul_review" and "已停用" in review.reason
+
+
+def test_rerank_binding_reports_model_disabled_even_with_missing_key(monkeypatch):
+    import src.main as main
+
+    monkeypatch.setattr(
+        main.retrieval_config_unit, "load_retrieval_config",
+        lambda *args, **kwargs: RetrievalConfig(rerank=True, rerank_protocol="cohere"))
+    doc = _main_doc()
+    doc["providers"]["alpha"]["api_key"] = "${MISSING_ALPHA_KEY}"
+    doc["providers"]["alpha"]["enabled"] = False
+
+    assert main._rerank_binding(SimpleNamespace(view_models=lambda: []), doc=doc) == (
+        None, "model_disabled", "rerank-model", None)
+
+
+def test_invalid_enabled_rejected_on_merged_paths_and_setup_status(tmp_path, monkeypatch):
+    import src.main as main
+
+    # 未绑定条目上的非法 enabled：解析 chat 的路径与 setup-status 都按同一口径拒绝
+    unbound_bad = _main_doc()
+    unbound_bad["providers"]["beta"]["enabled"] = "false"
+    with pytest.raises(RuntimeError) as info:
+        main._pa_config_from_doc(unbound_bad, "chat")
+    assert not isinstance(info.value, ModelDisabledError)
+    assert "providers.beta.enabled" in str(info.value)
+    with pytest.raises(RuntimeError):
+        main._pa_config_from_ref(unbound_bad, "alpha/chat-model")
+    with pytest.raises(RuntimeError):
+        main._pa_build_client("chat", unbound_bad)
+    status = setup_unit.build_setup_status(doc=unbound_bad)
+    assert status["ready"] is False
+    assert all(
+        item["code"] == "config_invalid" and "enabled" in item["reason"]
+        for item in status["items"])
+
+    lib_bad = _main_doc()
+    lib_bad["model_library"]["alpha/unbound-model"] = {"category": "文本", "enabled": "no"}
+    with pytest.raises(RuntimeError) as lib_info:
+        main._pa_config_from_ref(lib_bad, "alpha/chat-model")
+    assert "model_library[alpha/unbound-model].enabled" in str(lib_info.value)
+    lib_status = setup_unit.build_setup_status(doc=lib_bad)
+    assert all(
+        item["code"] == "config_invalid" and "enabled" in item["reason"]
+        for item in lib_status["items"])
+
+    # 装载器拒绝后，_pa_role_config 的合并视图兜底也不能把非法值静默当 true
+    path = _write(tmp_path, unbound_bad)
+    monkeypatch.setenv("ASSISTANT_MODELS_YAML", path)
+    monkeypatch.setenv("ASSISTANT_LOCAL_CONFIG_DIR", str(tmp_path / "configs"))
+    with pytest.raises(RuntimeError) as role_info:
+        main._pa_role_config("chat", pa=SimpleNamespace(merged_document=lambda: unbound_bad))
+    assert "enabled" in str(role_info.value)
+
+
+def test_guard_hot_swap_updates_kernel_and_web_caption_guard(tmp_path):
+    from src.adapters.web import WebAdapter
+    import src.main as main
+
+    class Guard:
+        def __init__(self):
+            self.calls = 0
+
+        async def scan(self, text):
+            self.calls += 1
+            return "flag"
+
+    old = Guard()
+    adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path)
+    adapter.guard = old
+    assert asyncio.run(adapter._caption_guard_flag("测试 caption")) is True
+    assert old.calls == 1
+    kernel = SimpleNamespace(guard=old)
+    cells = {"kernel": kernel, "web": adapter}
+
+    assert main._pa_swap_client_inner(cells, "injection_guard", None) is True
+    assert cells["guard"] is None
+    assert kernel.guard is None and adapter.guard is None
+    assert asyncio.run(adapter._caption_guard_flag("测试 caption")) is False
+    assert old.calls == 1, "停用后旧 caption 护栏不应再被调用"
+
+    new = Guard()
+    assert main._pa_swap_client_inner(cells, "injection_guard", new) is True
+    assert cells["guard"] is new
+    assert kernel.guard is new and adapter.guard is new
+    assert asyncio.run(adapter._caption_guard_flag("测试 caption")) is True
+    assert new.calls == 1
+
+
+def test_task_runner_hot_swap_updates_live_slot_for_kernel_rebuild():
+    import src.main as main
+
+    old = object()
+    kernel = SimpleNamespace(task_llm=old)
+    cells = {"kernel": kernel}
+    placeholder = llm_providers.unconfigured_client("task_runner", "停用")
+    assert main._pa_swap_client_inner(cells, "task_runner", placeholder) is True
+    assert kernel.task_llm is placeholder
+    assert cells["task_llm"] is placeholder
+
+
+def test_sync_retrieval_enhancers_stops_embedding_and_syncs_holders(monkeypatch):
+    import src.main as main
+
+    doc = _main_doc()
+    doc["providers"]["alpha"]["enabled"] = False
+    recall_swapped = []
+    generated_cache = {"task_runner": object()}
+
+    class _Admin:
+        def __init__(self):
+            self.embedder = object()
+            self.calls = []
+
+        def set_embedder(self, client):
+            self.embedder = client
+            self.calls.append(client)
+
+    class _Retriever:
+        def __init__(self):
+            self.embedding_admin = _Admin()
+            self.calls = []
+
+        def set_embedder(self, client):
+            self.calls.append(client)
+
+    class _Diary:
+        def __init__(self):
+            self.embedder = object()
+            self.calls = []
+
+        def set_embedder(self, client):
+            self.embedder = client
+            self.calls.append(client)
+
+    retriever = _Retriever()
+    diary = _Diary()
+    reranker = SimpleNamespace(
+        client=object(), reason=None, bound_model="rerank-model",
+        reset_cooldown=lambda: None)
+    cells = {
+        "bridge": SimpleNamespace(merged_document=lambda: doc),
+        "reranker": reranker,
+        "embedding": SimpleNamespace(model="old-embed"),
+        "recall_indexer": SimpleNamespace(set_embedder=recall_swapped.append),
+        "knowledge_retriever": retriever,
+        "diary_indexer": diary,
+        "library_generation_cache": generated_cache,
+    }
+    monkeypatch.setattr(main, "_build_embedding_client", lambda pa=None: None)
+    monkeypatch.setattr(
+        main, "_rerank_binding",
+        lambda pa=None, doc=None: (None, "model_disabled", "rerank-model", None))
+
+    main._sync_retrieval_enhancers(cells)
+
+    assert cells["embedding"] is None
+    assert recall_swapped == [None]
+    assert retriever.embedding_admin.calls == [None]
+    assert retriever.calls == [None]
+    assert diary.calls == [None]
+    assert generated_cache == {}
+    assert reranker.client is None and reranker.reason == "model_disabled"
+
+
+def test_disabled_embedding_retriever_reports_unavailable_and_sends_no_requests():
+    from src.knowledge.config import GenerationPlan, LibraryPlan, RetrievalPlan
+    from src.knowledge.retrieve_pg import PgKnowledgeRetriever
+
+    class _Embedder:
+        model = "fake-embed"
+        dim = 2
+        batch_size = 2
+
+        def __init__(self):
+            self.calls = 0
+
+        def embed(self, texts):
+            self.calls += 1
+            return [[0.1, 0.2] for _ in texts]
+
+    class _VectorStore:
+        space_id = "sp_active"
+
+        def __init__(self, embedder):
+            self.embedder = embedder
+
+        def existing_keys(self):
+            return set()
+
+        def upsert(self, chunks, vectors):
+            return len(chunks)
+
+        def search(self, *args, **kwargs):
+            return []
+
+        def space_info(self):
+            return {"space_id": self.space_id}
+
+    class _Store:
+        def iter_chunks(self):
+            return [{
+                "doc_id": "doc_1", "version": 1, "seq": 0,
+                "text": "服务器维护定在午夜", "library_id": "default",
+                "filename": "ops.txt", "metadata": {},
+            }]
+
+    plans = {"default": LibraryPlan(
+        library_id="default", name="默认知识库",
+        retrieval=RetrievalPlan(), generation=GenerationPlan(),
+    )}
+    embedder = _Embedder()
+    current = {"store": _VectorStore(embedder)}
+    retriever = PgKnowledgeRetriever(
+        _Store(), None, None,
+        plans=plans, vector_store_provider=lambda: current["store"])
+    assert retriever.retrieval_status()["vector_search"] == "ready"
+    retriever.reindex()
+    retriever.retrieve("服务器维护")
+    calls_before = embedder.calls
+    assert calls_before >= 1
+
+    # 热载停用：向量空间 provider 不再返回有效 store，检索器同步清空旧引用
+    current["store"] = None
+    retriever.set_embedder(None)
+    assert retriever.retrieval_status()["embedding_configured"] is False
+    assert retriever.retrieval_status()["vector_search"] == "unavailable"
+    assert "关键词" in retriever.retrieval_status()["embedding_reason"]
+    assert retriever.space_info() is None
+    report = retriever.reindex()
+    assert report["space_id"] is None and report["embedded"] == 0
+    hits = retriever.retrieve("服务器维护")
+    assert [hit.metadata["doc_id"] for hit in hits] == ["doc_1"]  # BM25 仍可用
+    assert embedder.calls == calls_before, "停用后检索/补嵌不得再调用 embedding"
+
+
+def test_embedding_space_gate_blocks_cached_store_and_embedder(monkeypatch):
+    import threading
+
+    import src.storage.pg_embedding_spaces as spaces
+
+    service = object.__new__(spaces.EmbeddingSpaceService)
+    service.dsn = "postgresql://u:p@127.0.0.1:1/db"
+    service.schema = "public"
+    service._stores = {"sp": SimpleNamespace(embedder=object(), space_id="sp")}
+    service._stores_guard = threading.Lock()
+    service.embedder = object()
+    service.embedder_factory = None
+    service.embedder_enabled = lambda provider, model: False
+    monkeypatch.setattr(spaces, "load_space", lambda dsn, *, schema, space_id: {
+        "space_id": space_id, "provider": "alpha", "model": "embed",
+        "dimensions": 2, "metric": "cosine", "normalization": "none",
+        "preprocess_version": "v1",
+    })
+
+    with pytest.raises(ValueError) as info:
+        service.vector_store("sp")
+    assert str(info.value) == "embedder_unavailable"
+    assert service._stores == {}, "停用后缓存里的旧 embedder store 必须清掉"
+    assert service._make_embedder("alpha", "embed", 2) is None
+
+    service.embedder_enabled = lambda provider, model: True
+    monkeypatch.setattr(
+        spaces, "PgVectorStore",
+        lambda *args, **kwargs: SimpleNamespace(
+            embedder=kwargs.get("embedder"), space_id=kwargs.get("space_id")))
+    store = service.vector_store("sp")
+    assert store.embedder is service.embedder
+    assert service.vector_store("sp") is store
+    service.set_embedder(None)
+    assert service.embedder is None and service._stores == {}
+
+
+def test_embedding_allowed_probe_tracks_enabled_and_invalid_values():
+    import src.main as main
+
+    doc = _main_doc()
+    probe = main._embedding_allowed_probe(SimpleNamespace(merged_document=lambda: doc))
+    assert probe("alpha", "chat-model") is True
+    doc["providers"]["alpha"]["enabled"] = False
+    assert probe("alpha", "chat-model") is False
+    doc["providers"]["alpha"]["enabled"] = "false"
+    assert probe("alpha", "chat-model") is False
+    assert main._embedding_allowed_probe(None) is None
+
+
+def test_roles_availability_marks_dangling_binding_disabled():
+    import src.main as main
+
+    doc = _main_doc()
+    pa = SimpleNamespace(
+        merged_document=lambda: doc,
+        view_roles=lambda: {
+            "chat": "ghost/model",
+            "embedding": "beta/embed-model",
+        },
+    )
+
+    roles = main._roles_availability(pa)
+
+    assert roles["chat"]["state"] == "disabled"
+    assert "不存在" in roles["chat"]["reason"]
+    assert roles["embedding"]["state"] == "enabled"
+
+
+def test_library_generation_client_disabled_returns_placeholder_not_chat_fallback(monkeypatch):
+    import src.main as main
+
+    def _disabled(*args, **kwargs):
+        raise ModelDisabledError("task_runner", "alpha", "m", "渠道 alpha 已停用")
+
+    monkeypatch.setattr(main, "_pa_build_role_client", _disabled)
+    cache = {}
+    built = main._build_library_generation_client("task_runner", cache=cache)
+    assert isinstance(built, llm_providers.UnconfiguredChatClient)
+    assert built.role == "task_runner" and "已停用" in built.reason
+    assert cache["task_runner"] is built
+    assert main._build_library_generation_client("chat", cache=cache) is None
+
+
+def test_proactive_orchestrator_reads_live_llm_provider():
+    from src.proactive.orchestrator import ProactiveOrchestrator
+
+    class _Old:
+        model = "old"
+
+        def chat(self, ctx):
+            raise AssertionError("停用后不应调用启动期旧客户端")
+
+    class _New:
+        model = "task-new"
+
+        async def chat(self, ctx):
+            yield SimpleNamespace(delta="你好", call=None)
+
+    class _Disabled:
+        model = ""
+
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, ctx):
+            self.calls += 1
+            raise RuntimeError("model disabled")
+            yield  # pragma: no cover
+
+    current = {"llm": _New()}
+    orchestrator = ProactiveOrchestrator(
+        None, None, _Old(), None,
+        policy=SimpleNamespace(enabled=True, interval_minutes=1),
+        llm_provider=lambda: current["llm"])
+    decision = SimpleNamespace(source="intention", topic_key="intention:1")
+    event = SimpleNamespace(event_id="evt_1")
+    assert asyncio.run(orchestrator._compose(decision, event, "问候")) == "你好"
+
+    disabled = _Disabled()
+    current["llm"] = disabled
+    with pytest.raises(RuntimeError):
+        asyncio.run(orchestrator._compose(decision, event, "问候"))
+    assert disabled.calls == 1

@@ -104,7 +104,7 @@ budgets: # 调用预算（每次调用必带 budget + timeout；本段可整段�
 #   # 远期语义（enabled=true 时按 roles 能力声明与任务类型路由；消费者未实现，
 #   # 现在开 = 装载即拒——防误开守卫）；隐私分级（敏感内容走 local_* provider）同段扩展
 
-# model_library: # 模型库段（设置页「模型库」写面；装载器不读取，仅管理/展示与用途改绑校验）
+# model_library: # 模型库段（设置页「模型库」写面；装载器只读取 enabled 启停字段，其余仅管理/展示与用途改绑校验）
 #   # 由设置页写入覆盖层 models.local.yaml；模型名即调用参数名（不做展示名映射）。
 #   # 用途配置只能改绑到本段已有的 provider/model；手工维护的 roles 绑定不会被自动改写。
 #   # ref = "provider/模型名"；price 单位：元 / 百万 tokens；null = 未定价（显示「—」）。

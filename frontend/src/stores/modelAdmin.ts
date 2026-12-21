@@ -527,14 +527,16 @@ export async function saveProviderEnabled(name: string, enabled: boolean): Promi
   await loadProviders()
 }
 
-/** 模型启停（PUT /config/models 整条 upsert，带齐标签/价格避免被覆盖）：成功后才重载。 */
+/** 模型启停（PUT /config/models 整条 upsert，带齐标签/价格避免被覆盖；手工条目
+ *  缺模态时回落到分类默认模态，避免服务端 400）：成功后才重载。 */
 export async function saveModelEnabled(model: LibraryModel, enabled: boolean): Promise<void> {
+  const defaults = defaultModalities(model.category)
   await apiRequest('PUT', 'config/models', {
     provider: model.provider,
     model: model.model,
     category: model.category,
-    input_modalities: model.input_modalities,
-    output_modalities: model.output_modalities,
+    input_modalities: model.input_modalities.length ? model.input_modalities : defaults.input,
+    output_modalities: model.output_modalities.length ? model.output_modalities : defaults.output,
     price: model.price,
     enabled,
   })
@@ -619,16 +621,6 @@ export function isChatCapable(model: LibraryModel): boolean {
   return true
 }
 
-/** 渠道是否启用（缺省 true；显式 false 才是停用）。 */
-export function providerEnabled(row: ModelProviderRow | undefined): boolean {
-  return row?.enabled !== false
-}
-
-/** 模型是否启用（缺省 true）。 */
-export function modelEnabled(model: LibraryModel | undefined): boolean {
-  return model?.enabled !== false
-}
-
 /**
  * 渠道不可用原因（顶栏整组置灰与设置页展示共用）：渠道已停用 > 密钥未设 >
  * 运行期健康为 error/paused；空串 = 可用。
@@ -640,10 +632,6 @@ export function channelUnavailableReason(row: ModelProviderRow | undefined): str
   const status = row.health?.status
   if (status === 'error' || status === 'paused') return '渠道异常'
   return ''
-}
-
-export function channelUnavailable(row: ModelProviderRow | undefined): boolean {
-  return channelUnavailableReason(row) !== ''
 }
 
 function groupByProvider(models: LibraryModel[]): RoleCandidateGroup[] {

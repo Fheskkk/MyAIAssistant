@@ -143,13 +143,6 @@ def _disabled_item(spec: RoleSpec, code: str, reason: str, *,
     )
 
 
-def _enabled_issue(enabled: object, where: str) -> tuple[str, str] | None:
-    """enabled 字段校验 → (code, reason)；None = 合法（缺省 true）。"""
-    if not isinstance(enabled, bool):
-        return (_CODE_CONFIG_INVALID, f"{where} 的 enabled 必须是布尔值（true/false）")
-    return None
-
-
 def _ready_item(spec: RoleSpec, provider: str, model: str, reason: str = "已就绪") -> dict:
     return {
         "role": spec.role,
@@ -253,25 +246,15 @@ def _role_item(spec: RoleSpec, *, roles: Mapping, providers: Mapping,
         return _missing_item(
             spec, _CODE_ROLE_INVALID, "模型绑定无法解析（请写成 provider/模型名）")
     body = providers.get(provider)
-    if isinstance(body, Mapping) and "enabled" in body:
-        enabled_issue = _enabled_issue(body.get("enabled"), f"渠道 {provider}")
-        if enabled_issue is not None:
-            return _missing_item(
-                spec, enabled_issue[0], enabled_issue[1], provider=provider, model=model)
-        if body.get("enabled") is False:
-            return _disabled_item(
-                spec, _CODE_PROVIDER_DISABLED, f"绑定的渠道 {provider} 已停用",
-                provider=provider, model=model)
+    if isinstance(body, Mapping) and body.get("enabled") is False:
+        return _disabled_item(
+            spec, _CODE_PROVIDER_DISABLED, f"绑定的渠道 {provider} 已停用",
+            provider=provider, model=model)
     lib_entry = model_library.get(f"{provider}/{model}")
-    if isinstance(lib_entry, Mapping) and "enabled" in lib_entry:
-        enabled_issue = _enabled_issue(lib_entry.get("enabled"), f"模型 {provider}/{model}")
-        if enabled_issue is not None:
-            return _missing_item(
-                spec, enabled_issue[0], enabled_issue[1], provider=provider, model=model)
-        if lib_entry.get("enabled") is False:
-            return _disabled_item(
-                spec, _CODE_MODEL_DISABLED, f"绑定的模型 {provider}/{model} 已停用",
-                provider=provider, model=model)
+    if isinstance(lib_entry, Mapping) and lib_entry.get("enabled") is False:
+        return _disabled_item(
+            spec, _CODE_MODEL_DISABLED, f"绑定的模型 {provider}/{model} 已停用",
+            provider=provider, model=model)
     key_issue = _provider_key_issue(providers.get(provider), provider, environ, secret_store)
     if key_issue is not None:
         return _missing_item(spec, key_issue[0], key_issue[1], provider=provider, model=model)
@@ -302,7 +285,14 @@ def build_setup_status(*, doc: Mapping | None = None, environ: Mapping[str, str]
     roles = _roles(doc if isinstance(doc, Mapping) else {})
     raw_library = doc.get("model_library") if isinstance(doc, Mapping) else None
     model_library: Mapping = raw_library if isinstance(raw_library, Mapping) else {}
-    library_invalid = raw_library is not None and not isinstance(raw_library, Mapping)
+    enabled_problem: str | None = None
+    if load_error is None and isinstance(doc, Mapping):
+        try:
+            from src.llm import providers as _llm_providers
+
+            _llm_providers.validate_enabled_document(doc)
+        except Exception as exc:  # noqa: BLE001 — 非法 enabled / 段形状 = config_invalid
+            enabled_problem = str(exc) or exc.__class__.__name__
     default_provider = (doc or {}).get("default_provider") if isinstance(doc, Mapping) else None
     secret_store = _runtime_secrets.RuntimeSecretStore(
         _paths.local_config_dir(env) / "secrets.local.yaml")
@@ -314,10 +304,10 @@ def build_setup_status(*, doc: Mapping | None = None, environ: Mapping[str, str]
                 spec, _CODE_CONFIG_INVALID,
                 f"模型配置文件不可用或格式错误（{load_error}）",
             ))
-        elif library_invalid:
+        elif enabled_problem is not None:
             items.append(_missing_item(
                 spec, _CODE_CONFIG_INVALID,
-                "模型配置格式错误（model_library 段必须是映射）",
+                f"模型配置格式错误（{enabled_problem}）",
             ))
         elif not providers:
             items.append(_missing_item(

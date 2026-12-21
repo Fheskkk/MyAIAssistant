@@ -360,7 +360,7 @@ class ConversationIndexer:
             else ("unavailable" if embedder is None else "initializing")
         )
         if embedder is None:
-            stats["embedding_reason"] = "向量模型未配置（记忆检索降级为关键词）"
+            stats["embedding_reason"] = "向量模型未配置或已停用（记忆检索降级为关键词）"
         stats["pending_messages"] = int(stats.get("latest_message_seq", 0)) > int(
             stats.get("cursor", 0))
         return stats

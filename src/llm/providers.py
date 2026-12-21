@@ -343,15 +343,29 @@ def _validate_enabled_flag(where: str, value: object) -> None:
         raise RuntimeError(f"{where} 必须是布尔（true/false），得到 {value!r}")
 
 
-def _validate_model_library(raw: dict) -> None:
-    """model_library 段启停字段装载校验（段缺席合法；非映射/非法值拒绝）。"""
-    section = raw.get("model_library")
+def validate_enabled_document(doc: Mapping | None) -> None:
+    """校验整个 models 文档里 providers / model_library 的 enabled 字段。
+
+    缺省合法（true），任何已声明值必须是布尔——装载器、装配根合并视图路径与
+    setup-status 共用同一拒绝口径（不把 "false"/0/1 静默当 true）；读面视图
+    不调用（宽容显示旧/手写配置）。deleted 墓碑 provider 不参与校验。
+    """
+    if not isinstance(doc, Mapping):
+        return
+    providers = doc.get("providers")
+    if isinstance(providers, Mapping):
+        for name, body in providers.items():
+            if not isinstance(body, Mapping) or body.get("deleted"):
+                continue
+            if "enabled" in body:
+                _validate_enabled_flag(f"providers.{name}.enabled", body.get("enabled"))
+    section = doc.get("model_library")
     if section is None:
         return
-    if not isinstance(section, dict):
+    if not isinstance(section, Mapping):
         raise RuntimeError("models.yaml 的 model_library 段必须是映射（ref → 元数据）")
     for ref, entry in section.items():
-        if isinstance(entry, dict) and "enabled" in entry:
+        if isinstance(entry, Mapping) and "enabled" in entry:
             _validate_enabled_flag(f"model_library[{ref}].enabled", entry["enabled"])
 
 
@@ -395,9 +409,13 @@ def _parse_provider(raw: object, name: str) -> tuple[str, str]:
     return base_url, str(raw.get("api_key") or "")
 
 
-def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]],
-               default_provider: str | None) -> ChatModelConfig:
-    """roles.<role> → provider 绑定：显式 "provider/model" 或裸 model → default。
+def _resolve_role_binding(value: object, role: str,
+                          providers: Mapping[str, tuple[str, str]],
+                          default_provider: str | None) -> tuple[str, str, str, str]:
+    """roles.<role> → (provider, model, base_url, 原始密钥引用)。
+
+    只解析绑定、**不展开密钥**：调用方先判渠道/模型是否停用（disabled 优先于
+    缺环境变量/密钥，抛 ModelDisabledError），通过后再调 `_expand_api_key`。
 
     悬空绑定诚实错误：显式形态引用的渠道
     不在（墓碑过滤后）providers 表 → RuntimeError 点名角色与渠道，不落裸名
@@ -420,8 +438,7 @@ def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]
     provider_key, _, rest = model_ref.partition("/")
     if rest and provider_key in providers:  # 显式绑定：首段命中 provider 键即成（其余全归 model 名）
         base_url, raw_key = providers[provider_key]
-        return ChatModelConfig(provider=provider_key, base_url=base_url,
-                               api_key=_expand_api_key(raw_key, provider_key), model=rest)
+        return provider_key, rest, base_url, raw_key
     if rest:
         # 显式形态但渠道不在（过滤后）providers 表：悬空绑定诚实错误
         # ——点名角色与渠道，不自动改绑（单 provider
@@ -452,8 +469,16 @@ def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]
             f"{default_provider!r} 解析，但其不在 providers（{sorted(providers)}）"
         )
     base_url, raw_key = providers[default_provider]
-    return ChatModelConfig(provider=default_provider, base_url=base_url,
-                           api_key=_expand_api_key(raw_key, default_provider), model=model_ref)
+    return default_provider, model_ref, base_url, raw_key
+
+
+def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]],
+               default_provider: str | None) -> ChatModelConfig:
+    """roles.<role> → provider 绑定（解析 + 展开密钥；见 _resolve_role_binding）。"""
+    provider, model, base_url, raw_key = _resolve_role_binding(
+        value, role, providers, default_provider)
+    return ChatModelConfig(provider=provider, base_url=base_url,
+                           api_key=_expand_api_key(raw_key, provider), model=model)
 
 
 def _lookup_caps(raw: dict, provider: str, model: str) -> dict:
@@ -573,7 +598,7 @@ def load_chat_config(path: str | Path | None = None, role: str = _DEFAULT_ROLE) 
     带可操作信息——配置错误在装配时尽早暴露，不降级不猜测。
     """
     raw = _load_effective(path)
-    _validate_model_library(raw)
+    validate_enabled_document(raw)
     raw_providers = raw.get("providers")
     if not isinstance(raw_providers, dict) or not raw_providers:
         raise RuntimeError("models.yaml 缺第一段 providers（非空映射）")
@@ -596,11 +621,15 @@ def load_chat_config(path: str | Path | None = None, role: str = _DEFAULT_ROLE) 
     default_provider = raw.get("default_provider")
     if default_provider is not None:
         default_provider = str(default_provider)
-    bound = _bind_role(raw_roles[role], role, providers, default_provider)
-    disabled_reason = disabled_binding_reason(raw, bound.provider, bound.model)
+    provider_key, model_name, base_url, raw_key = _resolve_role_binding(
+        raw_roles[role], role, providers, default_provider)
+    disabled_reason = disabled_binding_reason(raw, provider_key, model_name)
     if disabled_reason is not None:
         raise _errors.ModelDisabledError(
-            role, bound.provider, bound.model, disabled_reason)
+            role, provider_key, model_name, disabled_reason)
+    bound = ChatModelConfig(
+        provider=provider_key, base_url=base_url,
+        api_key=_expand_api_key(raw_key, provider_key), model=model_name)
     # 能力声明（实测）：绑定完成后按 "provider/模型名" 取 model_caps
     # 条目（未声明 = 空 dict = 无裁剪依据）。显式构造而非 dataclasses.replace
     # ——静态面把 replace 词面识别为文件系统变更原语（llm/ 红线）。

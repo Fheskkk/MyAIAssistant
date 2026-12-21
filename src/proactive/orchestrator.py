@@ -113,10 +113,14 @@ class ProactiveOrchestrator:
                  deliver: Callable[..., Awaitable[Event]], *,
                  policy: ProactivePolicy, now: Callable[[], datetime] | None = None,
                  sleep: Callable[[float], Awaitable[None]] | None = None,
-                 context: Callable[[], DecisionContext] | None = None) -> None:
+                 context: Callable[[], DecisionContext] | None = None,
+                 llm_provider=None) -> None:
         self._writer = writer
         self._view = intention_view
         self._llm = llm
+        # 可选活客户端解析器（装配根注入）：每次造句调用现取当前 task_runner 客户端，
+        # 热载停用/改绑后不会再用启动期旧客户端（None = 固定 llm，兼容既有调用）。
+        self._llm_provider = llm_provider
         self._deliver = deliver
         self.policy = policy
         self.now = now or _default_now
@@ -124,6 +128,11 @@ class ProactiveOrchestrator:
         self._context = context or DecisionContext
         self._throttle = ThrottleView()
         self._rebuilt = False
+
+    def _llm_for_call(self):
+        if self._llm_provider is not None:
+            return self._llm_provider()
+        return self._llm
 
     @property
     def interval_seconds(self) -> float:
@@ -174,9 +183,10 @@ class ProactiveOrchestrator:
 
     async def _speak(self, decision: Decision, decision_event: Event, topic: str,
                      now: datetime) -> None:
-        model = str(getattr(self._llm, "model", "") or "unknown")
+        llm = self._llm_for_call()
+        model = str(getattr(llm, "model", "") or "unknown")
         try:
-            content = await self._compose(decision, decision_event, topic)
+            content = await self._compose(decision, decision_event, topic, llm)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — 造句失败 = 追记拒绝（宁失话不扰人）
@@ -197,8 +207,10 @@ class ProactiveOrchestrator:
                     message_id=getattr(message, "event_id", None)).info(
             "主动性巡检放行并投递：候选 {}", decision.candidate_ref)
 
-    async def _compose(self, decision: Decision, decision_event: Event, topic: str) -> str:
+    async def _compose(self, decision: Decision, decision_event: Event, topic: str,
+                       llm=None) -> str:
         """task_runner 角色造句（流式拼接）。ctx 为 SemanticContext 鸭子面——不落 T0。"""
+        client = llm if llm is not None else self._llm_for_call()
         ctx = SimpleNamespace(
             system=PROACTIVE_SYSTEM_TEMPLATE.format(source=decision.source, topic=topic),
             history=[], injected=[], tools=[], current_parts=[],
@@ -207,11 +219,11 @@ class ProactiveOrchestrator:
         )
         started = time.monotonic()
         parts: list[str] = []
-        async for chunk in self._llm.chat(ctx):
+        async for chunk in client.chat(ctx):
             delta = getattr(chunk, "delta", None)
             if isinstance(delta, str):
                 parts.append(delta)
-        log_llm_call(model=str(getattr(self._llm, "model", "") or "unknown"),
+        log_llm_call(model=str(getattr(client, "model", "") or "unknown"),
                      session_id=None, event_id=decision_event.event_id, role="task_runner",
                      purpose="proactive", latency_ms=round((time.monotonic() - started) * 1000, 1),
                      completion_chars=sum(len(p) for p in parts))

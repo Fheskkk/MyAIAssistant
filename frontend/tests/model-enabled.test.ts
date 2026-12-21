@@ -6,6 +6,7 @@ import {
   library,
   providers,
   roles,
+  saveModelEnabled,
   type LibraryModel,
   type ModelProviderRow,
 } from '../src/stores/modelAdmin'
@@ -225,6 +226,115 @@ describe('ModelChannelsPanel 渠道/模型启停', () => {
 
     app.unmount()
   })
+
+  it('启停请求在途时同组所有开关禁用，完成后恢复', async () => {
+    providers.value = [
+      providerRow('alpha', { enabled: true }),
+      providerRow('beta', { enabled: true }),
+    ]
+    library.value = [
+      textModel('alpha/m-one', true),
+      textModel('alpha/m-two', true),
+    ]
+    let releaseProvider: () => void = () => {}
+    let releaseModel: () => void = () => {}
+    let providerPending: Promise<void> | null = null
+    let modelPending: Promise<void> | null = null
+    mockedRequest.mockImplementation(async (method: string, path: string) => {
+      if (method === 'GET' && path === 'config/providers') return { providers: providers.value }
+      if (method === 'GET' && path === 'config/models') return { models: library.value }
+      if (method === 'PUT' && path === 'config/providers/alpha') {
+        providerPending = new Promise<void>((resolve) => { releaseProvider = resolve })
+        await providerPending
+        return { status: 'ok' }
+      }
+      if (method === 'PUT' && path === 'config/models') {
+        modelPending = new Promise<void>((resolve) => { releaseModel = resolve })
+        await modelPending
+        return { status: 'ok' }
+      }
+      throw new Error(`unexpected ${method} ${path}`)
+    })
+    const { host, app } = mount(ModelChannelsPanel)
+    await flush()
+
+    const alphaToggle = host.querySelector(
+      '[data-testid="channel-enabled-toggle-alpha"]',
+    ) as HTMLButtonElement
+    const betaToggle = host.querySelector(
+      '[data-testid="channel-enabled-toggle-beta"]',
+    ) as HTMLButtonElement
+    alphaToggle.click()
+    await flush()
+    expect(providerPending).not.toBeNull()
+    expect(alphaToggle.disabled, '当前渠道开关在途禁用').toBe(true)
+    expect(betaToggle.disabled, '同组其它渠道开关在途也禁用').toBe(true)
+    releaseProvider()
+    await flush()
+    expect(
+      (host.querySelector('[data-testid="channel-enabled-toggle-alpha"]') as HTMLButtonElement).disabled,
+    ).toBe(false)
+    expect(
+      (host.querySelector('[data-testid="channel-enabled-toggle-beta"]') as HTMLButtonElement).disabled,
+    ).toBe(false)
+
+    ;(host.querySelector('[data-testid="channel-models-toggle-alpha"]') as HTMLButtonElement).click()
+    await flush()
+    const modelOne = host.querySelector(
+      '[data-testid="model-enabled-toggle-alpha/m-one"]',
+    ) as HTMLButtonElement
+    modelOne.click()
+    await flush()
+    expect(modelPending).not.toBeNull()
+    expect(
+      (host.querySelector('[data-testid="model-enabled-toggle-alpha/m-one"]') as HTMLButtonElement).disabled,
+      '当前模型开关在途禁用',
+    ).toBe(true)
+    expect(
+      (host.querySelector('[data-testid="model-enabled-toggle-alpha/m-two"]') as HTMLButtonElement).disabled,
+      '同组其它模型开关在途也禁用',
+    ).toBe(true)
+    releaseModel()
+    await flush()
+    expect(
+      (host.querySelector('[data-testid="model-enabled-toggle-alpha/m-one"]') as HTMLButtonElement).disabled,
+    ).toBe(false)
+    expect(
+      (host.querySelector('[data-testid="model-enabled-toggle-alpha/m-two"]') as HTMLButtonElement).disabled,
+    ).toBe(false)
+
+    app.unmount()
+  })
+})
+
+describe('saveModelEnabled', () => {
+  it('手工条目缺输入/输出模态时按分类默认模态提交，避免服务端 400', async () => {
+    const requests: Array<{ method: string; path: string; body?: unknown }> = []
+    mockedRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
+      requests.push({ method, path, body })
+      if (method === 'GET' && path === 'config/models') return { models: [] }
+      if (method === 'PUT' && path === 'config/models') return { status: 'ok' }
+      throw new Error(`unexpected ${method} ${path}`)
+    })
+
+    await saveModelEnabled({
+      ...textModel('manual/visual', false),
+      category: '视觉',
+      input_modalities: [],
+      output_modalities: [],
+    }, true)
+
+    const put = requests.find((call) => call.method === 'PUT')
+    expect(put?.body).toEqual({
+      provider: 'manual',
+      model: 'visual',
+      category: '视觉',
+      input_modalities: ['文本', '图片'],
+      output_modalities: ['文本'],
+      price: { input: 1, output: 2, cache_write: null, cache_hit_5m: null, cache_hit_1h: null },
+      enabled: true,
+    })
+  })
 })
 
 // ------------------------------------------------------------------ 顶栏选择器
@@ -393,6 +503,89 @@ describe('ModelPurposesPanel / RoleModelSelect 停用项不可选', () => {
     expect(off?.disabled).toBe(true)
     expect(off?.getAttribute('aria-selected')).toBe('true')
     expect(off?.textContent).toContain('已停用')
+
+    app.unmount()
+  })
+
+  it('搜索只命中模型名后仍保留停用渠道/模型状态，不可选', async () => {
+    providers.value = [
+      providerRow('alpha', { enabled: false }),
+      providerRow('beta'),
+    ]
+    library.value = [
+      textModel('alpha/alpha-model', true),
+      textModel('beta/beta-off', false),
+      textModel('beta/beta-ok', true),
+    ]
+    roles.value = { chat: 'alpha/alpha-model' }
+    const { host, app } = mount(ModelPurposesPanel)
+    await flush()
+
+    ;(host.querySelector('[data-testid="role-select-chat"]') as HTMLButtonElement).click()
+    await flush()
+    const search = host.querySelector('[data-testid="role-search-chat"]') as HTMLInputElement
+
+    // 只命中模型名：属于停用渠道 alpha 的模型仍禁用、仍标已停用
+    search.value = 'alpha-model'
+    search.dispatchEvent(new Event('input'))
+    await flush()
+    const alphaChannel = [...host.querySelectorAll<HTMLButtonElement>('.dd-channel')]
+      .find((item) => item.textContent?.includes('alpha'))
+    expect(alphaChannel?.disabled, '搜索后停用渠道仍不可选').toBe(true)
+    expect(alphaChannel?.classList.contains('is-off')).toBe(true)
+    expect(alphaChannel?.textContent).toContain('已停用')
+    const alphaOption = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((item) => item.textContent?.includes('alpha-model'))
+    expect(alphaOption?.disabled, '搜索后停用渠道的模型仍不可选').toBe(true)
+    expect(alphaOption?.classList.contains('is-off')).toBe(true)
+    expect(alphaOption?.textContent).toContain('已停用')
+    alphaOption?.click()
+    await flush()
+    expect(purposeRequests.some((call) => call.method === 'PUT')).toBe(false)
+
+    // 只命中模型名：停用模型仍禁用、仍标已停用
+    search.value = 'beta-off'
+    search.dispatchEvent(new Event('input'))
+    await flush()
+    const betaChannel = [...host.querySelectorAll<HTMLButtonElement>('.dd-channel')]
+      .find((item) => item.textContent?.includes('beta'))
+    expect(betaChannel?.disabled).toBe(false)
+    const offOption = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((item) => item.textContent?.includes('beta-off'))
+    expect(offOption?.disabled, '搜索后停用模型仍不可选').toBe(true)
+    expect(offOption?.classList.contains('is-off')).toBe(true)
+    expect(offOption?.textContent).toContain('已停用')
+    offOption?.click()
+    await flush()
+    expect(purposeRequests.some((call) => call.method === 'PUT')).toBe(false)
+
+    app.unmount()
+  })
+
+  it('切换渠道后回车选中第一个可用模型（跳过停用首模型）', async () => {
+    providers.value = [providerRow('alpha'), providerRow('beta')]
+    library.value = [
+      textModel('alpha/start-model', true),
+      textModel('beta/off-first', false),
+      textModel('beta/ok-second', true),
+    ]
+    roles.value = { chat: 'alpha/start-model' }
+    const { host, app } = mount(ModelPurposesPanel)
+    await flush()
+
+    ;(host.querySelector('[data-testid="role-select-chat"]') as HTMLButtonElement).click()
+    await flush()
+    const betaChannel = [...host.querySelectorAll<HTMLButtonElement>('.dd-channel')]
+      .find((item) => item.textContent?.includes('beta'))
+    betaChannel?.click()
+    await flush()
+    const search = host.querySelector('[data-testid="role-search-chat"]') as HTMLInputElement
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await flush()
+
+    expect(purposeRequests).toContainEqual({
+      method: 'PUT', path: 'config/roles/chat', body: { model: 'beta/ok-second' },
+    })
 
     app.unmount()
   })

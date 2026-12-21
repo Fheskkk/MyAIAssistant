@@ -459,7 +459,7 @@ async function confirmDeleteModel(): Promise<void> {
             :aria-pressed="row.enabled !== false ? 'true' : 'false'"
             :aria-label="row.enabled !== false ? `停用渠道 ${providerDisplayName(row)}` : `启用渠道 ${providerDisplayName(row)}`"
             :title="row.enabled !== false ? '点击停用渠道（保留配置与用途绑定，运行期不可用）' : '点击启用渠道'"
-            :disabled="providerToggleBusy === providerId(row)"
+            :disabled="providerToggleBusy !== ''"
             @click="toggleProvider(row)"
           >
             <i class="mm-switch-dot" aria-hidden="true"></i>
@@ -564,7 +564,7 @@ async function confirmDeleteModel(): Promise<void> {
                   :aria-pressed="model.enabled !== false ? 'true' : 'false'"
                   :aria-label="model.enabled !== false ? `停用模型 ${model.ref}` : `启用模型 ${model.ref}`"
                   :title="model.enabled !== false ? '停用该模型（保留标签与用途绑定，运行期不可用）' : '启用该模型'"
-                  :disabled="modelToggleBusy === model.ref"
+                  :disabled="modelToggleBusy !== ''"
                   @click="toggleModel(model)"
                 >
                   <i class="mm-switch-dot" aria-hidden="true"></i>

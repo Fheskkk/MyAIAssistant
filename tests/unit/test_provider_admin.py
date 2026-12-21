@@ -654,7 +654,7 @@ def test_model_enabled_toggle_persists_and_only_changed_toggle_reloads(tmp_path)
         health.configure(None)
 
 
-@pytest.mark.parametrize("bad", ["false", 0, 1, None])
+@pytest.mark.parametrize("bad", ["false", 0, 1, None, [], {}])
 def test_model_enabled_rejects_non_boolean_without_write_or_reload(tmp_path, bad):
     bridge, callbacks = _bridge(tmp_path)
     callbacks.clear()

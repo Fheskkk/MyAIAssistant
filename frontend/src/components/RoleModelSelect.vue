@@ -7,15 +7,7 @@
  * 显示命中数，空态说明原因。样式沿用既有 .dd-* 下拉面板，不使用原生 select。
  */
 import { computed, nextTick, onUnmounted, ref } from 'vue'
-
-export interface RoleCandidateGroup {
-  provider: string
-  models: string[]
-  /** 渠道已停用：整组置灰、不可选（仍展示，便于看清当前绑定归属）。 */
-  disabled?: boolean
-  /** 该渠道下已停用的模型名：置灰、不可选。 */
-  disabledModels?: string[]
-}
+import type { RoleCandidateGroup } from '../stores/modelAdmin'
 
 const props = defineProps<{
   token: string
@@ -53,7 +45,7 @@ const filteredGroups = computed<RoleCandidateGroup[]>(() => {
     .map((group) => {
       if (group.provider.toLowerCase().includes(q)) return group
       return {
-        provider: group.provider,
+        ...group,
         models: group.models.filter((model) => model.toLowerCase().includes(q)),
       }
     })
@@ -135,7 +127,8 @@ function toggleDropdown(): void {
 
 function pickProvider(provider: string): void {
   selectedProvider.value = provider
-  activeIndex.value = 0
+  const group = filteredGroups.value.find((item) => item.provider === provider) ?? null
+  activeIndex.value = firstSelectableIndex(group, group?.models ?? [])
 }
 
 function choose(model: string): void {

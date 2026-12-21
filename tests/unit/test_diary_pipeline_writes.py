@@ -171,3 +171,23 @@ def test_upload_persist_ready_goes_through_pipeline(monkeypatch):
     rows = writes.calls[2][3]
     assert [row.text for row in rows] == ["切片一", "切片二"]
     assert rows[0].metadata["source"] == "upload"
+
+
+def test_disabled_embedder_pauses_diary_index_without_calling_embed(monkeypatch):
+    writes = FakeWrites()
+    indexer = _indexer(monkeypatch, writes)
+    calls = []
+
+    class CountingEmbedder:
+        def embed(self, texts):
+            calls.append(list(texts))
+            return [[0.1, 0.2] for _ in texts]
+
+    indexer.set_embedder(CountingEmbedder())
+    indexer.set_embedder(None)
+
+    result = indexer.index("2026-01-06", "今天写下正文内容。", "sha-paused")
+
+    assert result == {"status": "pending", "error": "embedding_unavailable"}
+    assert calls == [], "embedding 停用期间日记索引不得向上游发请求"
+    assert [call[0] for call in writes.calls] == ["indexed_sha"]
