@@ -1,7 +1,8 @@
 """历史 channel="terminal" 事件的读取与内核处理回归保护。
 
 终端对话模式已移除，但历史事件里可能仍保留 channel="terminal"：
-读取面（GET /history）与内核处理面（无缺省 renderer、空注册表）都必须正常兼容。
+读取面（GET /history 经真实 event reader）与内核处理面（无缺省 renderer、
+空注册表下走 _run_turn）都必须正常兼容且不落 delivery 回执。
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from src.kernel.kernel import Kernel
 from tests._memory_event_store import MemoryEventStore
 
 
-def test_history_reads_events_with_legacy_terminal_channel(tmp_path):
+def test_history_reads_events_with_legacy_terminal_channel(tmp_path, monkeypatch):
     event = Event(
         event_id="evt_terminal",
         ts="2026-12-18T09:00:00+08:00",
@@ -28,8 +29,9 @@ def test_history_reads_events_with_legacy_terminal_channel(tmp_path):
         content_hash="",
         prev_hash=None,
     )
+    monkeypatch.setattr(
+        "src.storage.reader.iter_events", lambda _root: iter([event]))
     adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path)
-    adapter._global_timeline_messages = lambda: [event]  # type: ignore[method-assign]
     client = TestClient(adapter.app)
 
     response = client.get("/history?limit=10")
@@ -61,7 +63,8 @@ class _LLM:
 
 
 def test_kernel_processes_legacy_terminal_message_without_renderer(tmp_path):
-    """无缺省 renderer、注册表为空：terminal 渠道消息轮正常产出回复且不崩溃/不落回执。"""
+    """无缺省 renderer、注册表为空：terminal 渠道消息轮经 _run_turn 正常产出回复，
+    不崩溃且不落 delivery 回执。"""
 
     async def scenario():
         writer = MemoryEventStore(tmp_path)
@@ -70,12 +73,13 @@ def test_kernel_processes_legacy_terminal_message_without_renderer(tmp_path):
             "message", "ses_legacy", role="user", content="旧终端输入",
             channel="terminal",
         )
-        chunks = [chunk async for chunk in kernel.handle_message(event)]
-        return chunks, list(writer.iter_events())
+        await kernel._run_turn(event)
+        return list(writer.iter_events())
 
-    chunks, events = asyncio.run(scenario())
+    events = asyncio.run(scenario())
 
-    assert "".join(getattr(chunk, "delta", "") or "" for chunk in chunks) == "历史终端回复"
     assert any(event.type == "message" and event.payload.get("channel") == "terminal"
                for event in events)
+    assert any(event.type == "message" and event.payload.get("role") == "assistant"
+               and event.payload.get("content") == "历史终端回复" for event in events)
     assert all(event.type != "delivery" for event in events)

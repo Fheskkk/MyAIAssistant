@@ -31,8 +31,7 @@ export default defineConfig({
       '/images': 'http://127.0.0.1:8800', //  图片入站（POST /images）
       '/mcp': 'http://127.0.0.1:8800',
       '/companion': 'http://127.0.0.1:8800',
-      // dev 设施面：只读端点族同源转发（端点缺席时 SPA 回退返回 HTML →
-      // 前端 JSON 解析报错横幅）
+      // dev 设施面：只读端点族同源转发（端点缺席时服务端返回 404 JSON）
       '/memory': 'http://127.0.0.1:8800',
       '/diary': 'http://127.0.0.1:8800', // 内置日记知识库（/diary 路由族）
       '/notes': 'http://127.0.0.1:8800', // AI 的笔记（只读 /notes/tree、/notes/file）

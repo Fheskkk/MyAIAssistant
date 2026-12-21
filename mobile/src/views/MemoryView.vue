@@ -87,7 +87,7 @@ const loadingMore = ref(false)
 const loadMoreFailed = ref(false)
 const refreshing = ref(false)
 const loadedOnce = ref(false)
-/** 列表失败分类：410 旧入口只提示升级，不给「重试」误导。 */
+/** 列表失败分类：只读库不重试，其余失败可重试。 */
 const filesFailure = ref<KnowledgeFailure | null>(null)
 /** 待二次确认删除的条目（null = 无确认框）。 */
 const pendingDelete = ref<KnowledgeDocumentRow | null>(null)

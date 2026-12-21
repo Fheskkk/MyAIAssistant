@@ -333,6 +333,7 @@ def test_knowledge_embedding_probe_route_maps_success_failure_and_errors(
     adapter.embedding_probe_source = broken
     assert client.post("/knowledge/embeddings/spaces/sp_1/probe").status_code == 503
 
+
 def test_knowledge_embedding_job_switch_and_retry_routes_map_success_and_errors(
         tmp_path, monkeypatch):
     """规范 /knowledge/embeddings/* 的作业/切换/重试路由：未装配 503；

@@ -172,7 +172,7 @@ export async function listKnowledgeFiles(
       })}`,
     )
   } catch (error) {
-    // 410 旧入口 / 403 只读库：分类上抛，界面据此换文案且不重试。
+    // 403 只读库 / 404·410 已不存在 / 503 等：分类上抛，界面据此分支。
     throw asKnowledgeError(error)
   }
   const documents = Array.isArray(raw?.documents)

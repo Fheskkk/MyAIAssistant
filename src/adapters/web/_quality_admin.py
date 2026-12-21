@@ -147,7 +147,7 @@ def register(app, adapter):
 
     @app.get('/knowledge/embeddings/spaces')
     async def knowledge_embedding_spaces():
-        """GET /knowledge/embeddings/spaces：向量空间清单（规范路径，A7 起）。"""
+        """GET /knowledge/embeddings/spaces：向量空间清单。"""
         return spaces_body()
 
     @app.post('/knowledge/embeddings/spaces')

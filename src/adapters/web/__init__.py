@@ -1655,7 +1655,7 @@ class WebAdapter:
         history.register(app, self)
         config.register(app, self)
         knowledge.register(app, self)
-        # A9a：库级与图库端点，注册在资料面之后（旧路由逐条不动）。
+        # A9a：库级与图库端点，注册在资料面之后。
         knowledge_libraries.register(app, self)
         diary.register(app, self)
         accounting.register(app, self)
