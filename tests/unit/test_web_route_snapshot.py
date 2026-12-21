@@ -211,6 +211,8 @@ ROUTE_SNAPSHOT = [
     # AI 文档区（AI 的笔记）：只读两条，末尾追加（注册顺序 = 快照顺序）
     ('APIRoute', 'GET', '/notes/tree', 'notes_tree'),
     ('APIRoute', 'GET', '/notes/file', 'notes_file'),
+    # 待办/日程只读总览：末尾追加（投影缺席 = 503，端点恒注册）
+    ('APIRoute', 'GET', '/intentions/overview', 'intentions_overview'),
 ]
 
 
@@ -244,5 +246,5 @@ def test_snapshot_covers_every_router_domain():
     for prefix in ("/chat", "/history", "/files", "/knowledge", "/diary",
                    "/accounting", "/assets", "/audio", "/images", "/mcp",
                    "/config", "/memory", "/soul", "/monitor", "/companion",
-                   "/notes"):
+                   "/notes", "/intentions"):
         assert any(p == prefix or p.startswith(prefix + "/") for p in paths), prefix

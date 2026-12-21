@@ -5531,6 +5531,79 @@
         ]
       }
     },
+    "/intentions/overview": {
+      "get": {
+        "description": "GET /intentions/overview?limit=N：待办与日程的只读总览（今天/接下来/已完成三区）。\n\n每区缺省 50 条、上限 200；不翻页，超出用 truncated 标记；只读，无写入口。",
+        "operationId": "intentions_overview_intentions_overview_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Intentions Overview",
+        "tags": [
+          "安排"
+        ]
+      }
+    },
     "/knowledge/access": {
       "get": {
         "description": "GET /knowledge/access：库级 AI 访问授权视图（见 LibraryAccess.view）。",
@@ -11799,6 +11872,10 @@
     {
       "description": "未归入以上域的接口",
       "name": "其他"
+    },
+    {
+      "description": "待办、日程与目标的只读视图",
+      "name": "安排"
     }
   ]
 }
