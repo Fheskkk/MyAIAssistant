@@ -141,12 +141,20 @@ function daysLeft(expiresAt: string | null | undefined): number | null {
   return Math.max(0, Math.ceil(diff / 86_400_000))
 }
 
-/** 缩略图地址：A9a 的 302 端点（失败由 AuthedImage 显示占位，不破版）。 */
-function thumbUrl(item: GalleryItem): string {
+/** 缩略图地址：在架条目走 A9a 的 302 端点；最近删除条目走回收目录预览端点
+ *  （失败由 AuthedImage 显示占位，不破版）。 */
+function thumbUrl(item: GalleryItem, trashed = false): string {
   try {
+    const base = `knowledge/libraries/${GALLERY_LIBRARY}`
+    if (trashed || item.trash === true) {
+      return joinUrl(
+        currentApiBase(),
+        `${base}/trash/${encodeURIComponent(item.doc_id)}/thumbnail`,
+      )
+    }
     return joinUrl(
       currentApiBase(),
-      `knowledge/libraries/${GALLERY_LIBRARY}/items/${encodeURIComponent(item.doc_id)}/thumbnail`,
+      `${base}/items/${encodeURIComponent(item.doc_id)}/thumbnail`,
     )
   } catch {
     return ''
@@ -1010,7 +1018,7 @@ onMounted(() => {
             </div>
             <article v-for="item in trash.items" :key="item.doc_id" class="gallery-trash-row">
               <div class="gallery-thumb-small">
-                <AuthedImage :src="thumbUrl(item)" :alt="itemTitle(item)" loading="lazy" />
+                <AuthedImage :src="thumbUrl(item, true)" :alt="itemTitle(item)" loading="lazy" />
               </div>
               <div class="gallery-trash-main">
                 <div class="gallery-card-title">{{ itemTitle(item) }}</div>

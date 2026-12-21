@@ -10,7 +10,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { App as CapacitorApp } from '@capacitor/app'
 import type { PluginListenerHandle } from '@capacitor/core'
 
-import { loadAssetUrl } from '../api/assets'
+import { loadAssetUrl, loadTrashThumbnailUrl } from '../api/assets'
 import type { GalleryItem } from '../api/gallery'
 import {
   daysUntil, formatBytes, formatDate, itemLabel, tagNames,
@@ -73,6 +73,8 @@ const batchAlbumId = ref('')
 const batchTags = ref('')
 const thumbs = reactive<Record<string, string>>({})
 const thumbFailed = reactive<Record<string, boolean>>({})
+const trashThumbs = reactive<Record<string, string>>({})
+const trashThumbFailed = reactive<Record<string, boolean>>({})
 
 let backHandle: PluginListenerHandle | null = null
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -110,10 +112,28 @@ function ensureThumb(assetId: string): void {
   })
 }
 
+/** 最近删除条目的原件已挪进回收目录：预览走回收目录缩略图端点，不再请求 /assets。 */
+function ensureTrashThumb(item: GalleryItem): void {
+  const docId = String(item.doc_id || '')
+  if (!docId || trashThumbs[docId] || trashThumbFailed[docId]) return
+  void loadTrashThumbnailUrl(item.library_id || 'gallery', docId).then((url) => {
+    if (url) trashThumbs[docId] = url
+    else trashThumbFailed[docId] = true
+  })
+}
+
 watch(
-  () => [gallery.items, gallery.trashItems] as const,
+  () => gallery.items,
   () => {
-    for (const item of [...gallery.items, ...gallery.trashItems]) ensureThumb(item.asset_id)
+    for (const item of gallery.items) ensureThumb(item.asset_id)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => gallery.trashItems,
+  () => {
+    for (const item of gallery.trashItems) ensureTrashThumb(item)
   },
   { immediate: true },
 )
@@ -523,8 +543,10 @@ onUnmounted(() => {
         <div v-else class="gallery-grid">
           <div v-for="item in trashItems" :key="item.doc_id" class="gallery-card trash-card">
             <span class="gallery-thumb">
-              <img v-if="thumbs[item.asset_id]" :src="thumbs[item.asset_id]" alt="" loading="lazy" />
-              <span v-else class="thumb-placeholder">…</span>
+              <img v-if="trashThumbs[item.doc_id]" :src="trashThumbs[item.doc_id]" alt="" loading="lazy" />
+              <span v-else class="thumb-placeholder">
+                {{ trashThumbFailed[item.doc_id] ? '预览失败' : '…' }}
+              </span>
             </span>
             <span class="trash-days">{{ expiresLabel(item) }}</span>
             <button class="mini-btn restore-btn" type="button" @click="restoreOne(item.doc_id)">

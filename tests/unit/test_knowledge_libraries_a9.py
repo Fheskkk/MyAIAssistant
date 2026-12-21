@@ -483,6 +483,20 @@ def test_delete_rejects_directory_managed_library():
     assert trash.calls == []
 
 
+def test_retired_directory_entry_does_not_block_delete():
+    store = _Store([_row("lib_a", name="项目")])
+    trash = _Trash()
+    service = _service(
+        store=store, trash_service=trash,
+        registry={"lib_a": {"name": "项目", "path": "lib_a", "retired": True}},
+    )
+
+    result = service.delete_library("lib_a", confirm="lib_a")
+
+    assert result["mode"] == "trash" and result["restorable"] is True
+    assert trash.calls == [("trash_library", "lib_a", False)]
+
+
 def test_restore_library_delegates_to_trash_and_returns_view():
     store = _Store([_row("lib_a", name="项目")])
     trash = _Trash()
@@ -853,6 +867,34 @@ def test_unified_trash_routes_are_absent_without_service(tmp_path):
     assert client.get("/knowledge/trash", headers=AUTH).status_code == 503
     assert client.post("/knowledge/trash/kdoc_1/restore", headers=AUTH).status_code == 503
     assert client.delete("/knowledge/trash?confirm=1", headers=AUTH).status_code == 503
+
+
+def test_trash_thumbnail_route_serves_recycled_bytes_with_auth(tmp_path):
+    from src.knowledge.gallery import GalleryError
+
+    class _Gallery(_GalleryRoutes):
+        def trash_thumbnail(self, library_id, doc_id):
+            self.calls.append(("trash_thumbnail", library_id, doc_id))
+            if doc_id == "missing":
+                raise GalleryError("item_not_found", 404, "最近删除里没有该条目")
+            return b"\x89PNG\r\n\x1a\nrecycled", "image/png"
+
+    gallery = _Gallery()
+    client = _client(tmp_path, library_service=_service(), gallery_service=gallery)
+    url = "/knowledge/libraries/gallery/trash/kdoc_1/thumbnail"
+
+    response = client.get(url, headers=AUTH)
+    assert response.status_code == 200
+    assert response.content == b"\x89PNG\r\n\x1a\nrecycled"
+    assert response.headers["content-type"].startswith("image/png")
+    assert gallery.calls[-1] == ("trash_thumbnail", "gallery", "kdoc_1")
+
+    missing = client.get("/knowledge/libraries/gallery/trash/missing/thumbnail",
+                         headers=AUTH)
+    assert missing.status_code == 404
+    assert missing.json()["error"] == "item_not_found"
+    # 预览同样受访问令牌保护。
+    assert client.get(url).status_code == 401
 
 
 def test_upload_route_blocks_audio_video_with_explicit_reason(tmp_path):

@@ -375,7 +375,8 @@ class GalleryService:
         row = self._row(library_id)
         key = str(row["library_id"])
         trash = self._require_trash()
-        page = trash.list_items(library_id=key, limit=limit, cursor=cursor)
+        page = trash.list_items(
+            library_id=key, limit=limit, cursor=cursor, item_types=("gallery",))
         items: list[dict] = []
         for entry in page.get("items") or []:
             doc_id = entry.get("doc_id")
@@ -422,7 +423,8 @@ class GalleryService:
         key = str(row["library_id"])
         trash = self._require_trash()
         try:
-            stats = trash.purge_trash(confirm=confirm, library_id=key)
+            stats = trash.purge_trash(
+                confirm=confirm, library_id=key, item_types=("gallery",))
         except TrashError as exc:
             raise self._translate(exc) from exc
         return {
@@ -432,7 +434,22 @@ class GalleryService:
             "assets_purged": int(stats.get("assets_purged") or 0),
             "files_removed": int(stats.get("files_removed") or 0),
             "bytes_freed": int(stats.get("bytes_freed") or 0),
+            "cleanup_failed": int(stats.get("cleanup_failed") or 0),
         }
+
+    def trash_thumbnail(self, library_id: str, doc_id: str) -> tuple[bytes, str]:
+        """最近删除条目预览：从回收目录（或旧数据仍留在资产目录的原件）读字节。"""
+        row = self._row(library_id)
+        key = str(row["library_id"])
+        trash = self._require_trash()
+        try:
+            result = trash.read_trash_file(
+                doc_id, expected_library_id=key, item_types=("gallery",))
+        except TrashError as exc:
+            raise self._translate(exc) from exc
+        if result is None:
+            raise GalleryError("item_not_found", 404, f"最近删除里没有该条目：{doc_id}")
+        return result
 
     # ------------------------------------------------------------- 相册/标签
 

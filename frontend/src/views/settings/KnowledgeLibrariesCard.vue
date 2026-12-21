@@ -347,6 +347,8 @@ async function submitRebuild(): Promise<void> {
 onMounted(() => {
   void loadLibraries(false)
 })
+
+defineExpose({ reload: () => loadLibraries(true) })
 </script>
 
 <template>

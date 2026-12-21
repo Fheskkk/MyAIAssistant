@@ -119,6 +119,12 @@ function mockBackend(overrides: Overrides = {}): void {
       if (overrides.gallery instanceof Error) throw overrides.gallery
       return overrides.gallery ?? GALLERY_STORAGE
     }
+    if (method === 'POST' && /^knowledge\/libraries\/[^/]+\/trash\/restore$/.test(path)) {
+      return {
+        restored: true, item_type: 'library', library_id: 'lib_old',
+        name: '旧项目', ai_access: true, documents_restored: 2,
+      }
+    }
     if (path.startsWith('knowledge/libraries/') && path.endsWith('/index')) {
       if (overrides.libraryIndex instanceof Error) throw overrides.libraryIndex
       return overrides.libraryIndex ?? LIBRARIES[0].index
@@ -333,6 +339,39 @@ describe('记忆页资料表与入口', () => {
 })
 
 describe('记忆页保留的授权卡', () => {
+  it('从最近删除恢复整库后刷新知识库管理卡、AI 授权卡与资料表', async () => {
+    const libraryItem = {
+      trash_id: 'tr_lib', item_type: 'library', doc_id: null,
+      library_id: 'lib_old', library_name: '旧项目', filename: '旧项目',
+      size: 2048, asset_id: null, trash_path: null,
+      deleted_at: '2026-12-19T08:00:00Z', expires_at: '2027-01-18T08:00:00Z',
+      retention_days: 30, days_remaining: 28, document_count: 2,
+    }
+    mockBackend({
+      trash: {
+        items: [libraryItem], next_cursor: null, count: 1,
+        retention_days: 30, purged_expired: 0,
+      },
+    })
+    const host = mountPage()
+    await flush()
+    const count = (prefix: string): number => mockedRequest.mock.calls.filter(
+      (call) => String(call[1]).startsWith(prefix)).length
+    const librariesBefore = count('knowledge/libraries')
+    const accessBefore = count('knowledge/access')
+    const filesBefore = count('knowledge/files')
+
+    ;(host.querySelector('[data-testid="trash-restore"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+
+    expect(mockedRequest.mock.calls.some((call) => call[0] === 'POST'
+      && call[1] === 'knowledge/libraries/lib_old/trash/restore')).toBe(true)
+    expect(count('knowledge/libraries')).toBeGreaterThan(librariesBefore)
+    expect(count('knowledge/access')).toBeGreaterThan(accessBefore)
+    expect(count('knowledge/files')).toBeGreaterThan(filesBefore)
+  })
+
   it('知识库授权卡：渲染开关并带 expected_revision 切换', async () => {
     const host = mountPage()
     await flush()

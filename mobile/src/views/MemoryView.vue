@@ -974,7 +974,7 @@ onMounted(() => {
         <p v-if="trashNotice" class="files-note" data-testid="memory-trash-notice">{{ trashNotice }}</p>
         <p v-if="trashError" class="files-warn" data-testid="memory-trash-error">{{ trashError }}</p>
         <p v-if="trashLoading && !trashItems.length" class="files-hint">正在读取最近删除…</p>
-        <p v-else-if="!trashItems.length" class="files-hint" data-testid="memory-trash-empty">
+        <p v-else-if="!trashItems.length && !trashError" class="files-hint" data-testid="memory-trash-empty">
           最近删除是空的。
         </p>
         <template v-else>

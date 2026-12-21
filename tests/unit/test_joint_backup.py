@@ -46,6 +46,7 @@ def test_joint_backup_table_order_respects_foreign_keys():
     assert order.index("vector_spaces") < order.index("conversation_vector_rejects")
     assert order.index("knowledge_documents") < order.index("knowledge_document_versions")
     assert order.index("knowledge_document_versions") < order.index("knowledge_chunks")
+    assert order.index("knowledge_trash_items") < order.index("knowledge_trash_files")
 
 
 def test_joint_backup_tables_cover_all_migrations():

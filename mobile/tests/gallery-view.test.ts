@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   listGalleryTags: vi.fn(),
   getGalleryStorage: vi.fn(),
   getGalleryLibrary: vi.fn(),
+  getGalleryRetentionDays: vi.fn(),
   listGalleryTrash: vi.fn(),
   restoreGalleryItem: vi.fn(),
   purgeGalleryTrash: vi.fn(),
@@ -30,6 +31,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../src/api/gallery', () => ({ GALLERY_LIBRARY: 'gallery', ...api }))
 vi.mock('../src/api/assets', () => ({
   loadAssetUrl: vi.fn(async () => null),
+  loadTrashThumbnailUrl: vi.fn(async () => null),
   playAsset: vi.fn(async () => true),
   playingAssetId: { value: '' },
 }))
@@ -45,6 +47,10 @@ vi.mock('@capacitor/preferences', () => ({
 
 import GalleryView from '../src/views/GalleryView.vue'
 import { gallery } from '../src/stores/gallery'
+import { loadAssetUrl, loadTrashThumbnailUrl } from '../src/api/assets'
+
+const mockedLoadAssetUrl = vi.mocked(loadAssetUrl)
+const mockedLoadTrashThumb = vi.mocked(loadTrashThumbnailUrl)
 
 async function flush(): Promise<void> {
   for (let index = 0; index < 10; index += 1) await Promise.resolve()
@@ -81,6 +87,7 @@ function resetGallery(): void {
     trashItems: [],
     trashCursor: null,
     trashLoading: false,
+    retentionDays: 30,
     imports: [],
     viewMode: 'grid',
     albumFilter: '',
@@ -113,6 +120,7 @@ beforeEach(() => {
     albums: [], unfiled: { items: 1, bytes: 1024 },
   })
   api.getGalleryLibrary.mockResolvedValue({ library_id: 'gallery', ai_access: false, index: { state: 'ready' } })
+  api.getGalleryRetentionDays.mockResolvedValue(30)
   api.listGalleryTrash.mockResolvedValue({
     items: [{ doc_id: 'd9', asset_id: 'a9', filename: 'gone.png', expires_at: null }],
     next_cursor: null,
@@ -186,5 +194,38 @@ describe('GalleryView', () => {
     expect(api.purgeGalleryTrash).toHaveBeenCalledTimes(1)
     expect(gallery.notice).toContain('永久删除')
     expect(gallery.notice).toContain('释放')
+  })
+
+  it('最近删除条目预览走回收目录缩略图端点，不请求已移走的 /assets 原件', async () => {
+    const host = mount()
+    await flush()
+    mockedLoadTrashThumb.mockClear()
+    mockedLoadAssetUrl.mockClear()
+
+    chip(host, '最近删除').click()
+    await flush()
+
+    expect(mockedLoadTrashThumb).toHaveBeenCalledWith('gallery', 'd9')
+    expect(mockedLoadAssetUrl).not.toHaveBeenCalledWith('a9')
+  })
+
+  it('进入图库读取服务端保留天数：自定义 7 天时删除确认文案使用真实天数', async () => {
+    api.getGalleryRetentionDays.mockResolvedValue(7)
+    api.trashGalleryItem.mockResolvedValue({
+      action: 'delete', requested: 1, succeeded: 1, failed: [],
+    })
+    const host = mount()
+    await flush()
+
+    expect(gallery.retentionDays).toBe(7)
+    ;(host.querySelector('.gallery-card') as HTMLElement).click()
+    await flush()
+    const deleteButton = Array.from(host.querySelectorAll<HTMLElement>('button'))
+      .find((node) => (node.textContent || '').includes('删除（移入最近删除）'))
+    expect(deleteButton).toBeTruthy()
+    deleteButton?.click()
+    await flush()
+
+    expect(host.querySelector('.gallery-dialog')?.textContent).toContain('保留 7 天')
   })
 })

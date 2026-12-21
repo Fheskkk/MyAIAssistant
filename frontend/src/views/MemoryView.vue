@@ -84,6 +84,9 @@ const loadedOnce = ref(false)
 const filesTable = ref<{ reload: () => Promise<void> } | null>(null)
 /** 最近删除卡片句柄：资料/库删除或恢复后让它刷新。 */
 const trashCard = ref<{ reload: () => Promise<void> } | null>(null)
+/** 知识库管理卡与 AI 访问授权卡句柄：从最近删除恢复整库后同步刷新。 */
+const librariesCard = ref<{ reload: () => Promise<void> } | null>(null)
+const accessCard = ref<{ reload: () => Promise<void> } | null>(null)
 
 function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -164,10 +167,11 @@ async function refresh(): Promise<void> {
 
 const initialLoading = computed(() => refreshing.value && !loadedOnce.value)
 
-/** 知识库卡片重建索引/删库后：资料表回到第一页、最近删除与数字卡一起刷新。 */
+/** 知识库卡片重建索引/删库后：资料表回到第一页、最近删除、授权卡与数字卡一起刷新。 */
 function onLibrariesChanged(): void {
   void filesTable.value?.reload()
   void trashCard.value?.reload()
+  void accessCard.value?.reload()
   void refresh()
 }
 
@@ -177,16 +181,20 @@ function onFilesChanged(): void {
   void refresh()
 }
 
-/** 最近删除恢复/清空后：资料表与数字卡刷新。 */
+/** 最近删除恢复/清空后：资料表、知识库管理卡、AI 授权卡与数字卡全部刷新。 */
 function onTrashChanged(): void {
   void filesTable.value?.reload()
+  void librariesCard.value?.reload()
+  void accessCard.value?.reload()
   void refresh()
 }
 
-/** 手动刷新：数字卡、资料表、最近删除全部重新读取。 */
+/** 手动刷新：数字卡、资料表、最近删除、知识库管理与授权卡全部重新读取。 */
 function refreshAll(): void {
   void filesTable.value?.reload()
   void trashCard.value?.reload()
+  void librariesCard.value?.reload()
+  void accessCard.value?.reload()
   void refresh()
 }
 
@@ -423,7 +431,7 @@ onMounted(() => {
         @changed="onFilesChanged"
       />
 
-      <KnowledgeLibrariesCard @changed="onLibrariesChanged" />
+      <KnowledgeLibrariesCard ref="librariesCard" @changed="onLibrariesChanged" />
 
       <KnowledgeTrashCard
         ref="trashCard"
@@ -431,7 +439,7 @@ onMounted(() => {
         @changed="onTrashChanged"
       />
 
-      <KnowledgeLibraryAccessCard />
+      <KnowledgeLibraryAccessCard ref="accessCard" />
     </div>
   </div>
 </template>

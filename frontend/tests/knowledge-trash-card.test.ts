@@ -243,6 +243,57 @@ describe('最近删除面板', () => {
     expect(rows(host)).toHaveLength(1)
   })
 
+  it('加载失败显示错误并可重试；恢复失败保留条目并给出原因', async () => {
+    api.listKnowledgeTrash.mockRejectedValueOnce(new ApiError(
+      'http', 503, '最近删除读取失败', undefined, { error: 'pg_failed' }))
+    const { host } = mount()
+    await flush()
+
+    expect(host.querySelector('[data-testid="error-banner"]')?.textContent)
+      .toContain('最近删除读取失败')
+    expect(rows(host)).toHaveLength(0)
+
+    api.listKnowledgeTrash.mockResolvedValue(page([DOC_ITEM]))
+    ;(host.querySelector('[data-testid="trash-retry"]') as HTMLButtonElement).click()
+    await flush()
+    expect(rows(host)).toHaveLength(1)
+    expect(host.querySelector('[data-testid="error-banner"]')).toBeNull()
+
+    api.restoreKnowledgeTrashItem.mockRejectedValue(new ApiError(
+      'http', 404, '最近删除里没有该资料', undefined,
+      { error: 'document_not_found' }))
+    ;(rows(host)[0].querySelector('[data-testid="trash-restore"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(host.querySelector('.trash-card')?.textContent).toContain('最近删除记录已不存在')
+    expect(rows(host)).toHaveLength(1)
+  })
+
+  it('恢复进行中按钮禁用并显示恢复中…，完成后移除条目', async () => {
+    let resolveRestore: ((value: unknown) => void) | null = null
+    api.restoreKnowledgeTrashItem.mockReturnValue(new Promise((resolve) => {
+      resolveRestore = resolve
+    }) as ReturnType<typeof api.restoreKnowledgeTrashItem>)
+    const { host } = mount()
+    await flush()
+
+    const button = rows(host)[0].querySelector(
+      '[data-testid="trash-restore"]') as HTMLButtonElement
+    button.click()
+    await flush()
+
+    expect(button.disabled).toBe(true)
+    expect(button.textContent).toContain('恢复中')
+    expect(rows(host)).toHaveLength(2)
+
+    resolveRestore?.({ restored: true, doc_id: 'kdoc_doc', library_id: 'default' })
+    await flush()
+
+    expect(rows(host)).toHaveLength(1)
+    expect(host.querySelector('[data-testid="trash-notice"]')?.textContent)
+      .toContain('已恢复')
+  })
+
   it('分页加载更多并去重', async () => {
     const second = { ...DOC_ITEM, trash_id: 'tr_doc_2', doc_id: 'kdoc_2', filename: '第二份.md' }
     api.listKnowledgeTrash

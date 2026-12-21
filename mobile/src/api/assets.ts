@@ -52,39 +52,57 @@ export function resetAssetCache(): void {
   releaseAll()
 }
 
-/** 取附件 Blob URL（带 Authorization）；失败返回 null，由调用方降级展示。 */
-export async function loadAssetUrl(assetId: string): Promise<string | null> {
-  if (!assetId) return null
+async function loadProtectedBlobUrl(cacheKey: string, path: string): Promise<string | null> {
+  if (!cacheKey || !path) return null
   const base = settings.serverBase
   if (!base) return null
   if (base !== activeBase) resetAssetCache()
 
-  const cached = objectUrls.get(assetId)
+  const cached = objectUrls.get(cacheKey)
   if (cached) return cached
-  const pending = inFlight.get(assetId)
+  const pending = inFlight.get(cacheKey)
   if (pending) return pending
 
   const current = generation
   const request = (async (): Promise<string | null> => {
     try {
       const token = settings.apiToken.trim()
-      const response = await fetch(joinUrl(base, `assets/${encodeURIComponent(assetId)}`), {
+      const response = await fetch(joinUrl(base, path), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       })
       if (!response.ok) return null
       const blob = await response.blob()
       if (current !== generation || base !== settings.serverBase) return null
       const url = URL.createObjectURL(blob)
-      objectUrls.set(assetId, url)
+      objectUrls.set(cacheKey, url)
       return url
     } catch {
       return null
     } finally {
-      inFlight.delete(assetId)
+      inFlight.delete(cacheKey)
     }
   })()
-  inFlight.set(assetId, request)
+  inFlight.set(cacheKey, request)
   return request
+}
+
+/** 取附件 Blob URL（带 Authorization）；失败返回 null，由调用方降级展示。 */
+export async function loadAssetUrl(assetId: string): Promise<string | null> {
+  if (!assetId) return null
+  return loadProtectedBlobUrl(`asset:${assetId}`, `assets/${encodeURIComponent(assetId)}`)
+}
+
+/** 最近删除图库条目的预览图（后端从回收目录读原件并校验鉴权）；失败返回 null。 */
+export async function loadTrashThumbnailUrl(
+  libraryId: string,
+  docId: string,
+): Promise<string | null> {
+  if (!libraryId || !docId) return null
+  const key = `trash:${libraryId}:${docId}`
+  return loadProtectedBlobUrl(
+    key,
+    `knowledge/libraries/${encodeURIComponent(libraryId)}/trash/${encodeURIComponent(docId)}/thumbnail`,
+  )
 }
 
 /** 点击语音条：同一资产再点一次 = 暂停；换一条 = 抢占上一条。 */

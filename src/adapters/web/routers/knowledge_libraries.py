@@ -25,7 +25,7 @@ import asyncio
 from loguru import logger
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from src.adapters.web import _MAX_IMAGE_BYTES, valid_library_id
 from src.adapters.web.errors import error_response
@@ -386,7 +386,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.delete("/knowledge/libraries/{library_id}/items/{doc_id}")
     async def library_item_delete(library_id: str, doc_id: str) -> JSONResponse:
-        """DELETE 条目：进「最近删除」（30 天，可恢复）。"""
+        """DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
@@ -613,6 +613,22 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("最近删除清空失败（{}）：{!r}", library_id, exc)
             return error_response("pg_failed", "清空失败")
+
+    @app.get("/knowledge/libraries/{library_id}/trash/{doc_id}/thumbnail")
+    async def library_trash_item_thumbnail(library_id: str, doc_id: str):
+        """GET trash/{doc_id}/thumbnail：最近删除条目预览（鉴权后从回收目录取原件字节）。"""
+        gallery = _gallery(web)
+        if gallery is None:
+            return _absent("图库面")
+        try:
+            result = await _call(gallery.trash_thumbnail, library_id, doc_id)
+        except GalleryError as exc:
+            return _error(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("最近删除缩略图读取失败（{}）：{!r}", doc_id, exc)
+            return error_response("pg_failed", "缩略图读取失败")
+        data, media_type = result
+        return Response(content=data, media_type=media_type)
 
     @app.get("/knowledge/trash")
     async def knowledge_trash_list(library_id: str | None = None, limit: int = 50,

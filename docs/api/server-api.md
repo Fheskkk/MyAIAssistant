@@ -65,7 +65,7 @@
 | POST | `/knowledge/libraries/{library_id}/images` | POST images：上传图片入图库（caption 当正文 → 切块 → 可检索）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Detail | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Update | 200, 401, 404, 422, 500 |
-| DELETE | `/knowledge/libraries/{library_id}/items/{doc_id}` | DELETE 条目：进「最近删除」（30 天，可恢复）。 | 200, 401, 404, 422, 500 |
+| DELETE | `/knowledge/libraries/{library_id}/items/{doc_id}` | DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail` | 缩略图：302 到 `/assets/{ast_id}`（A9a 不做服务端缩放）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/search` | GET search：图库文本检索（备注/标签/画面描述/标题，不做以图搜图）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/storage` | GET storage：存储占用（在架/最近删除/按相册/未整理）。 | 200, 401, 404, 422, 500 |
@@ -80,6 +80,7 @@
 | GET | `/knowledge/libraries/{library_id}/trash` | GET trash：图库最近删除（统一回收站；保留 N 天；进入时惰性清理到期条目）。 | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}/trash` | DELETE trash：清空图库最近删除（永久删除文档/切片/向量与原件，释放空间）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/trash/{doc_id}/restore` | POST trash/{doc_id}/restore：恢复图库最近删除里的条目（补索引）。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/libraries/{library_id}/trash/{doc_id}/thumbnail` | GET trash/{doc_id}/thumbnail：最近删除条目预览（鉴权后从回收目录取原件字节）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/trash` | GET /knowledge/trash：统一最近删除（资料 / 图库 / 自建库）。 | 200, 401, 422, 500 |
 | DELETE | `/knowledge/trash` | DELETE /knowledge/trash：清空最近删除（永久删除原件并释放空间）。 | 200, 401, 422, 500 |
 | POST | `/knowledge/trash/{doc_id}/restore` | POST /knowledge/trash/{doc_id}/restore：恢复最近删除里的资料或图库条目。 | 200, 401, 404, 422, 500 |

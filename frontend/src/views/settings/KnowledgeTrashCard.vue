@@ -314,7 +314,16 @@ defineExpose({ reload, loadMore, restoreItem, purgeAll })
       不可恢复；确定后再点「确认清空（永久删除）」。
     </div>
 
-    <ErrorBanner :message="errorText" />
+    <div v-if="errorText" class="trash-error-row">
+      <ErrorBanner :message="errorText" />
+      <button
+        type="button"
+        class="btn-sm"
+        data-testid="trash-retry"
+        :disabled="loading"
+        @click="reload"
+      >重试</button>
+    </div>
     <div v-if="notice" class="trash-notice" data-testid="trash-notice">{{ notice }}</div>
 
     <div v-if="loading && !loaded" class="placeholder-hint" data-testid="trash-loading">
@@ -429,6 +438,12 @@ defineExpose({ reload, loadMore, restoreItem, purgeAll })
 .trash-notice {
   font-size: 12px;
   color: var(--success);
+  margin-bottom: 8px;
+}
+.trash-error-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 8px;
 }
 .trash-list {

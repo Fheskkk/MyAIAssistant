@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import mimetypes
 import os
 import re
 import secrets
@@ -40,6 +41,7 @@ from src.common.library import (
 )
 from src.knowledge.config import TRASH_RETENTION_DAYS
 from src.knowledge.trash.store import TrashStore
+from src.storage.assets import image_media_type
 
 DEFAULT_RETENTION_DAYS = TRASH_RETENTION_DAYS
 
@@ -107,14 +109,18 @@ def _library_component(library_id: str) -> str:
 
 
 def _safe_filename(value, fallback: str) -> str:
-    """回收目录内文件名：去目录分隔符与控制字符，保留原名；空/非法用 fallback。"""
+    """回收目录内文件名：去目录分隔符/控制字符/前导点，保留原名；空/非法用 fallback。
+
+    前导点会被联合备份的目录复制（跳过隐藏文件/目录）漏掉，因此回收目录里的
+    物理文件名一律不以点开头（文档元数据里的原始 filename 不变，恢复不受影响）。
+    """
     text = str(value or "").replace("\\", "/").split("/")[-1]
     text = "".join(ch for ch in text if ord(ch) >= 32 and ord(ch) != 127)
     for bad in _UNSAFE_FILENAME_CHARS:
         text = text.replace(bad, "_")
-    text = text.rstrip(". ")
+    text = text.lstrip(".").rstrip(". ")
     if not text or text in (".", ".."):
-        text = str(fallback or "data")
+        text = str(fallback or "data").lstrip(".").rstrip(". ") or "data"
     if len(text) > 150:
         stem, dot, ext = text.rpartition(".")
         if dot and 0 < len(ext) <= 16:
@@ -122,6 +128,15 @@ def _safe_filename(value, fallback: str) -> str:
         else:
             text = text[:150]
     return text
+
+
+def _media_type(ext: str) -> str:
+    key = str(ext or "").lower().lstrip(".")
+    return (
+        image_media_type(key)
+        or mimetypes.guess_type(f"file.{key}")[0]
+        or "application/octet-stream"
+    )
 
 
 def _db_file(op: dict) -> dict:
@@ -352,28 +367,31 @@ class TrashService:
             raise TrashError("asset_store_missing", 503, "资产存储未装配")
         return path
 
-    def _unlink_path(self, path: Path | None) -> int | None:
+    def _unlink_path(self, path: Path | None) -> tuple[bool, int | None]:
+        """删除回收副本：返回 (是否失败, 释放字节数)。缺失不算失败。"""
         if path is None:
-            return None
+            return False, None
         try:
             if path.is_symlink() or not path.is_file():
-                return None
+                return False, None
             size = path.stat().st_size
             path.unlink()
-            return int(size)
+            return False, int(size)
         except OSError as exc:
-            logger.warning("回收文件删除失败（{}）：{}", path.name, exc.__class__.__name__)
-            return None
+            logger.warning(
+                "回收文件删除失败（{}）：{}（留待对账/重试）",
+                path.name, exc.__class__.__name__)
+            return True, None
 
-    def _unlink_trash_file(self, library_id: str, trash_path) -> int | None:
+    def _unlink_trash_file(self, library_id: str, trash_path) -> tuple[bool, int | None]:
         if not trash_path:
-            return None
+            return False, None
         try:
             base = self._trash_lib_dir(library_id)
             path = self._safe_path(base, trash_path)
         except TrashError as exc:
             logger.warning("回收文件路径非法（{}）：{}", trash_path, exc.detail)
-            return None
+            return True, None
         return self._unlink_path(path)
 
     def _trigger_reindex(self, library_id: str) -> None:
@@ -487,7 +505,11 @@ class TrashService:
     # ------------------------------------------------------------- 整库删除
 
     def trash_library(self, library_id: str, *, ai_access: bool = False) -> dict:
-        """把自建知识库整体移入最近删除（库归档 + 全部资料/原件进回收目录）。"""
+        """把自建知识库整体移入最近删除（库归档 + 全部资料/原件进回收目录）。
+
+        库里已单独在回收站的文档/图库条目由 `TrashStore.trash_library` 在同一事务
+        （锁库行后）吸收并合并原件清单与文档状态，这里不再在事务外快照旧条目。
+        """
         key = str(library_id or "").strip()
         lib = self._store.library(key)
         if lib is None:
@@ -508,15 +530,6 @@ class TrashService:
             raise TrashError(
                 "library_directory_managed", 409,
                 "目录同步的知识库由源目录管理，不能移入最近删除")
-        existing_items = {
-            str(item.get("doc_id")): item
-            for item in self._store.doc_trash_items_for_library(key)
-            if item.get("doc_id")
-        }
-        existing_files = {
-            doc_id: self._store.trash_files(str(item["trash_id"]))
-            for doc_id, item in existing_items.items()
-        }
         now = self._now()
         expires = now + timedelta(days=self._retention_days)
         trash_id = _new_trash_id()
@@ -527,36 +540,14 @@ class TrashService:
         try:
             for doc in docs:
                 doc_id = str(doc.get("doc_id"))
-                prior = existing_items.get(doc_id)
-                if prior is not None:
-                    previous = str(
-                        (prior.get("metadata") or {}).get("previous_status")
-                        or "ready")
-                    doc_statuses[doc_id] = (
-                        previous if previous != "deleted" else "ready")
-                    for row in existing_files.get(doc_id, []):
-                        op = {
-                            "doc_id": doc_id,
-                            "library_id": key,
-                            "asset_id": row.get("asset_id"),
-                            "ext": row.get("ext"),
-                            "original_filename": row.get("original_filename"),
-                            "trash_path": row.get("trash_path"),
-                            "size": row.get("size"),
-                            "storage": row.get("storage"),
-                            "reused": True,
-                        }
-                        ops.append(op)
-                        files.append(_db_file(op))
-                else:
-                    previous = str(doc.get("status") or "ready")
-                    doc_statuses[doc_id] = (
-                        previous if previous != "deleted" else "ready")
-                    op = self._make_file_op(
-                        doc, library_id=key, exclude_doc_ids=doc_ids)
-                    if op is not None:
-                        ops.append(op)
-                        files.append(_db_file(op))
+                previous = str(doc.get("status") or "ready")
+                doc_statuses[doc_id] = (
+                    previous if previous != "deleted" else "ready")
+                op = self._make_file_op(
+                    doc, library_id=key, exclude_doc_ids=doc_ids)
+                if op is not None:
+                    ops.append(op)
+                    files.append(_db_file(op))
             metadata = {
                 "library_name": str(lib.get("name") or key),
                 "description": str(lib.get("description") or ""),
@@ -634,13 +625,15 @@ class TrashService:
         }
 
     def list_items(self, *, library_id: str | None = None, limit: int = 50,
-                   cursor: str | None = None) -> dict:
+                   cursor: str | None = None, item_types=None) -> dict:
         """统一最近删除列表（进入时惰性清理到期条目）。"""
         now = self._now()
         purged = self.purge_expired(now=now, library_id=library_id)
         size = max(1, min(50 if limit is None else int(limit), 200))
+        types = [str(item) for item in (item_types or ()) if str(item).strip()]
         rows = self._store.list_items(
-            library_id=library_id, limit=size + 1, before=decode_cursor(cursor))
+            library_id=library_id, limit=size + 1,
+            before=decode_cursor(cursor), item_types=types or None)
         page = rows[:size]
         items = [self._public_item(row, now=now) for row in page]
         next_cursor = None
@@ -655,6 +648,147 @@ class TrashService:
             "retention_days": self._retention_days,
             "purged_expired": purged,
         }
+
+    def read_trash_file(self, doc_id: str, *, expected_library_id=None,
+                        item_types=("gallery",)) -> tuple[bytes, str] | None:
+        """读取回收站里某条目的原件字节（供最近删除预览，不恢复/不删除）。"""
+        item = self._store.trash_item_for_doc(doc_id)
+        allowed_types = tuple(item_types or ("gallery",))
+        if item is None or item.get("item_type") not in allowed_types:
+            raise TrashError(
+                "document_not_found", 404, f"最近删除里没有该条目：{doc_id}")
+        if expected_library_id is not None and (
+                str(item.get("library_id")) != str(expected_library_id)):
+            raise TrashError(
+                "document_not_found", 404, f"最近删除里没有该条目：{doc_id}")
+        expires_at = _parse_time(item.get("expires_at"))
+        if expires_at is not None and expires_at <= self._now():
+            self._purge_items([item])
+            raise TrashError(
+                "document_not_found", 404, f"该条目在最近删除里已到期并被清理：{doc_id}")
+        files = self._store.trash_files(str(item["trash_id"]))
+        for row in files:
+            base = self._trash_lib_dir(str(item["library_id"]))
+            path = self._safe_path(base, row.get("trash_path"))
+            if not path.is_file():
+                continue
+            try:
+                data = path.read_bytes()
+            except OSError as exc:
+                raise TrashError(
+                    "storage_failed", 503,
+                    f"回收原件读取失败：{exc.__class__.__name__}") from exc
+            ext = str(row.get("ext") or path.suffix.lstrip(".") or "bin")
+            return data, _media_type(ext)
+        # 旧图库软删除迁移条目没有回收文件行：原件仍在资产目录里。
+        asset_id = str(item.get("asset_id") or "")
+        if not files and asset_id and self._asset_store is not None:
+            try:
+                loaded = self._asset_store.load(asset_id)
+            except Exception as exc:  # noqa: BLE001
+                raise TrashError(
+                    "storage_failed", 503,
+                    f"原件读取失败：{exc.__class__.__name__}") from exc
+            if loaded is not None:
+                data, ext = loaded
+                return data, _media_type(ext)
+        raise TrashError(
+            "document_not_found", 404, f"回收站里没有该条目的原件：{doc_id}")
+
+    def reconcile(self) -> dict:
+        """轻量对账（只读 + 日志）：记录回收站缺失原件、孤儿文件与非法路径。"""
+        report = {
+            "items": 0, "files": 0,
+            "missing_files": [], "orphan_files": [], "unsafe_paths": [],
+        }
+        try:
+            items = self._store.all_items()
+        except Exception as exc:  # noqa: BLE001 — 对账失败只告警不阻断
+            logger.warning("知识回收站对账读取条目失败：{!r}", exc)
+            return report
+        report["items"] = len(items)
+        referenced: set[tuple[str, str]] = set()
+        for item in items:
+            library_id = str(item.get("library_id") or "")
+            try:
+                files = self._store.trash_files(str(item.get("trash_id") or ""))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("知识回收站对账读取文件清单失败：{!r}", exc)
+                continue
+            if not files:
+                asset_id = str(item.get("asset_id") or "")
+                if asset_id and self._asset_store is not None:
+                    try:
+                        exists = self._asset_store.find(asset_id) is not None
+                    except Exception:  # noqa: BLE001
+                        exists = False
+                    if not exists:
+                        report["missing_files"].append({
+                            "trash_id": item.get("trash_id"),
+                            "doc_id": item.get("doc_id"),
+                            "library_id": library_id,
+                            "trash_path": item.get("trash_path"),
+                            "asset_id": asset_id,
+                        })
+                continue
+            for row in files:
+                report["files"] += 1
+                trash_path = str(row.get("trash_path") or "")
+                try:
+                    base = self._trash_lib_dir(library_id)
+                    path = self._safe_path(base, trash_path)
+                except TrashError as exc:
+                    report["unsafe_paths"].append({
+                        "trash_id": item.get("trash_id"),
+                        "library_id": library_id,
+                        "trash_path": trash_path,
+                        "reason": exc.detail,
+                    })
+                    continue
+                referenced.add((base.name, trash_path))
+                if not path.is_file():
+                    report["missing_files"].append({
+                        "trash_id": item.get("trash_id"),
+                        "doc_id": row.get("doc_id"),
+                        "library_id": library_id,
+                        "trash_path": trash_path,
+                        "asset_id": row.get("asset_id"),
+                    })
+        root = self._trash_root
+        if root.is_dir() and not root.is_symlink():
+            for library_dir in sorted(root.iterdir()):
+                if library_dir.is_symlink():
+                    report["unsafe_paths"].append({
+                        "library_id": library_dir.name,
+                        "trash_path": None,
+                        "reason": "回收目录不能是符号链接",
+                    })
+                    continue
+                if not library_dir.is_dir():
+                    report["orphan_files"].append(library_dir.name)
+                    continue
+                for path in sorted(library_dir.rglob("*")):
+                    if path.is_dir():
+                        continue
+                    relative = path.relative_to(root).as_posix()
+                    if path.is_symlink():
+                        report["unsafe_paths"].append({
+                            "library_id": library_dir.name,
+                            "trash_path": path.relative_to(library_dir).as_posix(),
+                            "reason": "回收文件不能是符号链接",
+                        })
+                        continue
+                    key = (library_dir.name,
+                           path.relative_to(library_dir).as_posix())
+                    if key not in referenced:
+                        report["orphan_files"].append(relative)
+        if (report["missing_files"] or report["orphan_files"]
+                or report["unsafe_paths"]):
+            logger.warning(
+                "知识回收站对账：缺失原件 {} 个，孤儿文件 {} 个，非法路径 {} 个",
+                len(report["missing_files"]), len(report["orphan_files"]),
+                len(report["unsafe_paths"]))
+        return report
 
     # ------------------------------------------------------------- 恢复
 
@@ -680,6 +814,7 @@ class TrashService:
                 "document_not_found", 404, f"该资料在最近删除里已到期并被清理：{doc_id}")
         files = self._store.trash_files(str(item["trash_id"]))
         paths: list[Path] = []
+        cleanup_failed = 0
         for row in files:
             path = self._restore_file_op(row, str(item["library_id"]))
             if path is not None:
@@ -693,7 +828,9 @@ class TrashService:
             raise TrashError(
                 "document_not_found", 404, f"最近删除里没有该资料：{doc_id}")
         for path in paths:
-            self._unlink_path(path)
+            failed, _freed = self._unlink_path(path)
+            if failed:
+                cleanup_failed += 1
         self._trigger_reindex(str(item["library_id"]))
         restore_result = {
             "restored": True,
@@ -701,6 +838,7 @@ class TrashService:
             "doc_id": str(doc_id),
             "library_id": str(item["library_id"]),
             "title": str(item.get("filename") or ""),
+            "cleanup_failed": cleanup_failed,
         }
         return restore_result
 
@@ -727,6 +865,7 @@ class TrashService:
                 f"已有同名知识库「{name}」，请先改名后再恢复")
         files = self._store.trash_files(str(item["trash_id"]))
         paths: list[Path] = []
+        cleanup_failed = 0
         for row in files:
             path = self._restore_file_op(row, key)
             if path is not None:
@@ -749,7 +888,9 @@ class TrashService:
             raise TrashError(
                 "library_not_found", 404, f"知识库不在最近删除里：{library_id}")
         for path in paths:
-            self._unlink_path(path)
+            failed, _freed = self._unlink_path(path)
+            if failed:
+                cleanup_failed += 1
         restored_access = bool(metadata.get("ai_access"))
         if restored_access and self._access is not None:
             try:
@@ -767,6 +908,7 @@ class TrashService:
             "documents_restored": len(doc_statuses)
             if isinstance(doc_statuses, dict) else 0,
             "ai_access": restored_access,
+            "cleanup_failed": cleanup_failed,
         }
 
     # ------------------------------------------------------------- 清空/到期
@@ -775,6 +917,7 @@ class TrashService:
         stats = {
             "purged": 0, "documents_removed": 0, "libraries_removed": 0,
             "assets_purged": 0, "files_removed": 0, "bytes_freed": 0,
+            "cleanup_failed": 0,
         }
         for item in items or ():
             trash_id = str(item.get("trash_id") or "")
@@ -798,11 +941,13 @@ class TrashService:
             for row in result.get("files") or ():
                 if row.get("asset_id"):
                     asset_ids.append(str(row["asset_id"]))
-                freed = self._unlink_trash_file(
+                failed, freed = self._unlink_trash_file(
                     str(item.get("library_id") or row.get("library_id") or ""),
                     row.get("trash_path"),
                 )
-                if freed is not None:
+                if failed:
+                    stats["cleanup_failed"] += 1
+                elif freed is not None:
                     stats["files_removed"] += 1
                     stats["bytes_freed"] += int(freed)
             if self._asset_store is None:
@@ -836,15 +981,18 @@ class TrashService:
                 stats["purged"], stats["documents_removed"], stats["bytes_freed"])
         return int(stats["purged"])
 
-    def purge_trash(self, *, confirm=None, library_id: str | None = None) -> dict:
-        """手动清空最近删除（全部或指定库）：永久删除原件并释放空间。"""
+    def purge_trash(self, *, confirm=None, library_id: str | None = None,
+                    item_types=None) -> dict:
+        """手动清空最近删除（全部或指定库/类型）：永久删除原件并释放空间。"""
         token = str(confirm if confirm is not None else "").strip()
         allowed = {"1", "true", "yes"}
         if library_id:
             allowed.add(str(library_id))
         if token not in allowed:
             raise TrashError("confirm_required", 400, "清空最近删除需要 ?confirm=1")
-        rows = self._store.all_items(library_id=library_id)
+        types = [str(item) for item in (item_types or ()) if str(item).strip()]
+        rows = self._store.all_items(library_id=library_id,
+                                     item_types=types or None)
         return self._purge_items(rows)
 
 

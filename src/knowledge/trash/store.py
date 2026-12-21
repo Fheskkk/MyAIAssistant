@@ -247,13 +247,27 @@ class TrashStore:
         ).fetchall()
         return [_file(row) for row in rows]
 
+    def _files_for_trash_ids(self, conn, trash_ids: list[str]) -> list[dict]:
+        if not trash_ids:
+            return []
+        rows = conn.execute(
+            f"SELECT {_FILE_COLUMNS} FROM knowledge_trash_files "
+            "WHERE trash_id = ANY(%s) ORDER BY trash_id, file_id",
+            (list(trash_ids),),
+        ).fetchall()
+        return [_file(row) for row in rows]
+
     def list_items(self, *, library_id: str | None = None, limit: int = 50,
-                   before=None) -> list[dict]:
+                   before=None, item_types=None) -> list[dict]:
         clauses: list[str] = []
         params: list = []
         if library_id:
             clauses.append("t.library_id = %s")
             params.append(str(library_id))
+        types = [str(item) for item in (item_types or ()) if str(item).strip()]
+        if types:
+            clauses.append("t.item_type = ANY(%s)")
+            params.append(types)
         if before:
             clauses.append("(t.deleted_at, t.trash_id) < (%s::timestamptz, %s)")
             params.extend([str(before[0]), str(before[1])])
@@ -270,14 +284,23 @@ class TrashStore:
             for row in rows
         ]
 
-    def all_items(self, library_id: str | None = None) -> list[dict]:
-        where = " WHERE t.library_id = %s" if library_id else ""
-        params = (str(library_id),) if library_id else ()
+    def all_items(self, library_id: str | None = None,
+                  item_types=None) -> list[dict]:
+        clauses: list[str] = []
+        params: list = []
+        if library_id:
+            clauses.append("t.library_id = %s")
+            params.append(str(library_id))
+        types = [str(item) for item in (item_types or ()) if str(item).strip()]
+        if types:
+            clauses.append("t.item_type = ANY(%s)")
+            params.append(types)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._connect() as conn:
             rows = conn.execute(
                 f"{_LIST_SELECT}{where} "
                 "ORDER BY t.deleted_at DESC, t.trash_id DESC",
-                params,
+                tuple(params),
             ).fetchall()
         return [
             _item(row[: len(_ITEM_KEYS)], library_name=row[len(_ITEM_KEYS)])
@@ -305,7 +328,11 @@ class TrashStore:
 
     def asset_referenced_excluding(self, asset_id: str,
                                    exclude_doc_ids=()) -> bool:
-        """原件是否仍被在用文档（非 deleted）或对话事件引用。"""
+        """原件是否仍被引用：在用文档、对话事件、或回收站里其他条目/原件。
+
+        回收站里的单据条目与 legacy 迁移条目（无 files 行、原件仍在 assets）都算
+        引用，避免别的库误删/搬走它们待恢复/待预览的原件。
+        """
         exclude = [str(item) for item in (exclude_doc_ids or ())]
         with self._connect() as conn:
             if exclude:
@@ -323,6 +350,26 @@ class TrashStore:
                 ).fetchone()
             if row is not None:
                 return True
+            for sql_exclude, params_exclude in (
+                ("AND NOT (doc_id = ANY(%s))", (str(asset_id), exclude)),
+                ("", (str(asset_id),)),
+            ):
+                if sql_exclude and not exclude:
+                    continue
+                item = conn.execute(
+                    "SELECT 1 FROM knowledge_trash_items "
+                    f"WHERE asset_id = %s {sql_exclude} LIMIT 1",
+                    params_exclude,
+                ).fetchone()
+                if item is not None:
+                    return True
+                file_row = conn.execute(
+                    "SELECT 1 FROM knowledge_trash_files "
+                    f"WHERE asset_id = %s {sql_exclude} LIMIT 1",
+                    params_exclude,
+                ).fetchone()
+                if file_row is not None:
+                    return True
             event = conn.execute(
                 "SELECT 1 FROM events WHERE payload->'assets' ? %s LIMIT 1",
                 (str(asset_id),),
@@ -369,9 +416,27 @@ class TrashStore:
                        filename: str, library_id: str, size: int, asset_id,
                        trash_path, deleted_at, expires_at, metadata: dict,
                        files=(), reason: str = "document_trashed") -> bool:
-        """同事务：文档标 deleted、写墓碑、摘向量、写回收条目与原件清单。"""
+        """同事务：文档标 deleted、写墓碑、摘向量、写回收条目与原件清单。
+
+        先锁所属库行再锁文档行（与 `trash_library` 的加锁顺序一致），把单文档
+        删除与整库回收串行化：整库事务提交后这里的文档已是 deleted，返回 False。
+        """
         with self._connect() as conn:
             with conn.transaction():
+                scope_row = conn.execute(
+                    "SELECT library_id FROM knowledge_documents WHERE doc_id = %s",
+                    (str(doc_id),),
+                ).fetchone()
+                if scope_row is None:
+                    return False
+                doc_library = str(scope_row[0] or DEFAULT_LIBRARY_ID)
+                lib = conn.execute(
+                    "SELECT status FROM knowledge_libraries "
+                    "WHERE library_id = %s FOR UPDATE",
+                    (doc_library,),
+                ).fetchone()
+                if lib is not None and str(lib[0] or "") == "archived":
+                    return False
                 row = conn.execute(
                     "SELECT doc_id, library_id, status, sha256, scope "
                     "FROM knowledge_documents WHERE doc_id = %s FOR UPDATE",
@@ -445,8 +510,10 @@ class TrashStore:
                       files=()) -> bool:
         """同事务：库行归档、全部文档标 deleted + 写墓碑、摘向量、写库回收条目。
 
-        库里原先已单独在回收站的文档条目一并吸收进库条目（删掉旧文档条目行，
-        原件清单由调用方按复用记录重新传入），保证同一文档只有一条回收记录。
+        库里原先已单独在回收站的文档/图库条目在同一事务里（锁库行与条目行后）
+        吸收进库条目：把事务内查到的旧原件清单与调用方新准备的清单合并去重，
+        并按旧条目的 ``previous_status`` 合并 ``doc_statuses``；不依赖调用方在
+        事务外拍的快照，避免并发单文档删除产生孤儿文件或恢复缺原件。
         """
         key = str(library_id)
         with self._connect() as conn:
@@ -464,11 +531,62 @@ class TrashStore:
                     (key,),
                 ).fetchone() is not None:
                     return False
+                existing_rows = conn.execute(
+                    f"{_BASE_SELECT} WHERE library_id = %s "
+                    "AND item_type IN ('document', 'gallery') FOR UPDATE",
+                    (key,),
+                ).fetchall()
+                existing_items = [_item(row) for row in existing_rows]
+                existing_ids = [item["trash_id"] for item in existing_items]
+                existing_files = self._files_for_trash_ids(conn, existing_ids)
                 docs = conn.execute(
-                    "SELECT doc_id, library_id, sha256, scope "
+                    "SELECT doc_id, library_id, sha256, scope, size, status "
                     "FROM knowledge_documents WHERE library_id = %s",
                     (key,),
                 ).fetchall()
+                merged_metadata = dict(metadata or {})
+                doc_statuses = dict(merged_metadata.get("doc_statuses") or {})
+                by_doc = {str(item["doc_id"]): item for item in existing_items
+                          if item.get("doc_id")}
+                for doc_id, item in by_doc.items():
+                    previous = str(
+                        item["metadata"].get("previous_status") or "ready")
+                    doc_statuses[doc_id] = (
+                        previous if previous != "deleted" else "ready")
+                for doc in docs:
+                    doc_id = str(doc[0])
+                    if doc_id not in doc_statuses:
+                        status = str(doc[5] or "ready")
+                        doc_statuses[doc_id] = (
+                            status if status != "deleted" else "ready")
+                merged_metadata["doc_statuses"] = doc_statuses
+                merged_metadata["document_count"] = len(docs)
+                merged_files: list[dict] = []
+                seen_files: set[tuple] = set()
+                for row in existing_files:
+                    marker = (str(row.get("doc_id") or ""),
+                              str(row.get("trash_path") or ""))
+                    if marker in seen_files:
+                        continue
+                    seen_files.add(marker)
+                    merged_files.append({
+                        "doc_id": row.get("doc_id"),
+                        "library_id": row.get("library_id") or key,
+                        "asset_id": row.get("asset_id"),
+                        "ext": row.get("ext"),
+                        "original_filename": row.get("original_filename"),
+                        "trash_path": row.get("trash_path"),
+                        "size": row.get("size"),
+                        "storage": row.get("storage"),
+                    })
+                for row in files or ():
+                    marker = (str(row.get("doc_id") or ""),
+                              str(row.get("trash_path") or ""))
+                    if marker in seen_files:
+                        continue
+                    seen_files.add(marker)
+                    merged_files.append(row)
+                total_size = sum(int(doc[4] or 0) for doc in docs)
                 conn.execute(
                     """
                     INSERT INTO knowledge_library_tombstones(
@@ -507,19 +625,20 @@ class TrashStore:
                     """,
                     (key,),
                 )
-                conn.execute(
-                    "DELETE FROM knowledge_trash_items "
-                    "WHERE library_id = %s "
-                    "AND item_type IN ('document', 'gallery')",
-                    (key,),
-                )
+                if existing_ids:
+                    conn.execute(
+                        "DELETE FROM knowledge_trash_items "
+                        "WHERE trash_id = ANY(%s)",
+                        (existing_ids,),
+                    )
                 self._insert_item(
                     conn, trash_id=trash_id, item_type="library",
-                    library_id=key, doc_id=None, filename=filename, size=size,
-                    asset_id=None, trash_path=None, deleted_at=deleted_at,
-                    expires_at=expires_at, metadata=metadata,
+                    library_id=key, doc_id=None, filename=filename,
+                    size=total_size, asset_id=None, trash_path=None,
+                    deleted_at=deleted_at, expires_at=expires_at,
+                    metadata=merged_metadata,
                 )
-                self._insert_files(conn, trash_id, key, files)
+                self._insert_files(conn, trash_id, key, merged_files)
         return True
 
     def restore_library(self, trash_id: str, *, doc_statuses=None) -> dict | None:

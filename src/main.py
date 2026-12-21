@@ -1310,6 +1310,45 @@ def _recall_heartbeat_sync(indexer):
     return sync
 
 
+# 知识回收站维护（到期清理 + 轻量对账）在时钟心跳里的节流间隔（滴答数；约 15 分钟 @45s）
+TRASH_MAINTENANCE_EVERY_TICKS = 20
+
+
+def _trash_maintenance_sync(trash_service, recall_indexer=None):
+    """时钟心跳用的维护：对话原文索引追平 + 知识最近删除到期清理/对账（节流）。
+
+    复用 clock 的既有周期驱动（工作线程执行、不重入）：首个滴答与之后每
+    ``TRASH_MAINTENANCE_EVERY_TICKS`` 个滴答清理到期条目并跑一次只读对账；
+    失败只告警，不影响原文索引同步与启动。`trash_service` 缺席时只做原文索引同步。
+    """
+    recall = _recall_heartbeat_sync(recall_indexer) if recall_indexer is not None else None
+    state = {"ticks": 0}
+
+    def sync() -> dict:
+        result = recall() if recall is not None else {}
+        if trash_service is not None:
+            state["ticks"] += 1
+            if (state["ticks"] == 1
+                    or state["ticks"] % max(1, TRASH_MAINTENANCE_EVERY_TICKS) == 0):
+                try:
+                    purged = trash_service.purge_expired()
+                    report = trash_service.reconcile()
+                    if (purged or report.get("missing_files")
+                            or report.get("orphan_files")
+                            or report.get("unsafe_paths")):
+                        logger.warning(
+                            "知识回收站维护：清理到期 {} 条，缺失原件 {} 个，"
+                            "孤儿文件 {} 个，非法路径 {} 个",
+                            purged, len(report.get("missing_files") or []),
+                            len(report.get("orphan_files") or []),
+                            len(report.get("unsafe_paths") or []))
+                except Exception as exc:  # noqa: BLE001 — 维护失败只告警，下轮重试
+                    logger.warning("知识回收站维护失败（下轮重试）：{!r}", exc)
+        return result
+
+    return sync
+
+
 def _build_recall_runtime(settings, embedding_client):
     """装配对话原文库：store → indexer(embedder) → retriever → service，并绑定回忆工具。
 
@@ -3112,6 +3151,21 @@ async def _amain() -> None:
                 library_ids=[library_id]),
             trash_service=trash_service,  # 图库最近删除走统一回收站
         )
+        # 启动时清理已到期的最近删除条目并跑一次只读对账；失败只告警，不影响启动。
+        try:
+            startup_purged = trash_service.purge_expired()
+            startup_report = trash_service.reconcile()
+            if (startup_purged or startup_report.get("missing_files")
+                    or startup_report.get("orphan_files")
+                    or startup_report.get("unsafe_paths")):
+                logger.info(
+                    "启动时知识回收站维护：清理到期 {} 条，缺失原件 {} 个，"
+                    "孤儿文件 {} 个，非法路径 {} 个",
+                    startup_purged, len(startup_report.get("missing_files") or []),
+                    len(startup_report.get("orphan_files") or []),
+                    len(startup_report.get("unsafe_paths") or []))
+        except Exception as exc:  # noqa: BLE001 — 维护失败不影响启动
+            logger.warning("启动时知识回收站维护失败（不影响启动）：{!r}", exc)
     except Exception as exc:  # noqa: BLE001 — 实体面缺席不拦启动
         logger.warning("知识库实体面装配失败（A9a 端点按 503 缺席）：{!r}", exc)
         library_service = None
@@ -3323,10 +3377,12 @@ async def _amain() -> None:
                     logger.warning("夜间日记索引对账失败（下轮重试）：{!r}", exc)
 
         clock.ingest_runner = _nightly_ingest_and_diary
-        if recall_indexer is not None:
-            # 对话原文索引后台追平：每个滴答一次（Clock 内部丢线程池、上一轮未完则跳过、
-            # 失败只记日志），绝不占用心跳。原文库装配降级 = 不挂。
-            clock.recall_sync = _recall_heartbeat_sync(recall_indexer)
+        if trash_service is not None or recall_indexer is not None:
+            # 对话原文索引后台追平 + 知识最近删除到期清理/对账（节流）：
+            # 每个滴答一次（Clock 内部丢线程池、上一轮未完则跳过、失败只记日志），
+            # 绝不占用心跳。
+            clock.recall_sync = _trash_maintenance_sync(
+                trash_service, recall_indexer)
         return asyncio.create_task(clock.run(), name="clock")
 
     def diary_factory(*_mailbox) -> asyncio.Task:

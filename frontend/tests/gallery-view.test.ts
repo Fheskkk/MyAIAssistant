@@ -42,7 +42,15 @@ vi.mock('../src/api/knowledge', async () => {
   }
 })
 
+vi.mock('../src/composables/useAuthenticatedAssets', () => ({
+  loadAssetUrl: vi.fn(async (url: string) => url),
+  cachedAssetUrl: vi.fn(() => ''),
+}))
+
+import { loadAssetUrl as loadAuthedImage } from '../src/composables/useAuthenticatedAssets'
+
 const api = vi.mocked(knowledgeApi)
+const mockedLoadImage = vi.mocked(loadAuthedImage)
 
 const ITEM: GalleryItem = {
   doc_id: 'kdoc_a',
@@ -205,15 +213,25 @@ describe('图库主界面', () => {
     expect(tags.value).toBe('风景、夏天')
   })
 
-  it('缩略图走 A9a 的 thumbnail 端点', async () => {
+  it('缩略图走 A9a 的 thumbnail 端点；最近删除条目改走回收目录预览端点', async () => {
     const { host } = mount()
     await flush()
 
     const thumbs = host.querySelectorAll('.gallery-thumb')
     expect(thumbs.length).toBe(2)
-    // 组件把所有图片交给 AuthedImage 取 Blob，DOM 里不直接出现后端地址；
-    // 这里用数据面确认请求路径由 thumbnail 端点派生（见 thumbUrl 的 URL 形态）。
+    // 在架条目走既有 items/{doc_id}/thumbnail 端点（组件交给 AuthedImage 带认证取回）。
+    expect(mockedLoadImage).toHaveBeenCalledWith(
+      'http://assistant.test/knowledge/libraries/gallery/items/kdoc_a/thumbnail')
     expect(String(api.listGalleryItems.mock.calls[0]?.[0])).toBe('gallery')
+
+    mockedLoadImage.mockClear()
+    ;(host.querySelector('[data-testid="gallery-trash-tab"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(mockedLoadImage).toHaveBeenCalledWith(
+      'http://assistant.test/knowledge/libraries/gallery/trash/kdoc_a/thumbnail')
+    expect(mockedLoadImage).not.toHaveBeenCalledWith(
+      expect.stringContaining('/assets/ast_'))
   })
 
   it('AI 访问默认关闭时明确提示模型检索不到图库', async () => {

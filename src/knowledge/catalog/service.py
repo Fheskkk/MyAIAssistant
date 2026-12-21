@@ -566,7 +566,12 @@ class LibraryService:
             registry = dict(self._registry() or {})
         except Exception:  # noqa: BLE001 — 登记表不可读时交给回收站按文档 mode 兜底
             return False
-        return key in registry
+        entry = registry.get(key)
+        if entry is None:
+            return False
+        if isinstance(entry, dict) and entry.get("retired"):
+            return False
+        return True
 
     def _set_access(self, library_id: str, ai_access: bool) -> None:
         if self._access is None:

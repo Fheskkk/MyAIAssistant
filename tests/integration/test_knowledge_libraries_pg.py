@@ -15,6 +15,7 @@ import socket
 import subprocess
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -481,6 +482,14 @@ def test_migrated_legacy_gallery_trash_is_seen_by_gallery_and_restorable(
             )
         apply_migrations(postgres_dsn, schema)
         apply_migrations(postgres_dsn, schema)  # 幂等：重复应用零变更
+        # 不依赖 schema_migrations 跳过：直接重复执行 018 SQL 两遍仍幂等、无报错。
+        migration_sql = (
+            REPO_ROOT / "migrations" / "018_knowledge_trash.sql"
+        ).read_text(encoding="utf-8")
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'SET search_path TO "{schema}"')
+            for _ in range(2):
+                conn.execute(migration_sql)
 
         with psycopg.connect(postgres_dsn) as conn:
             conn.execute(f'SET search_path TO "{schema}"')
@@ -518,9 +527,32 @@ def test_migrated_legacy_gallery_trash_is_seen_by_gallery_and_restorable(
             GalleryStore(postgres_dsn, schema=schema), libraries,
             asset_store=assets, trash_service=trash)
 
+        # 旧回收条目（无 files 行、原件还在 assets）也算共享资产引用：
+        # 另一库文档删除时只复制不搬走，清空另一库也不物理清理该原件。
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'SET search_path TO "{schema}"')
+            conn.execute(
+                """
+                INSERT INTO knowledge_documents(
+                    doc_id, filename, content_type, ext, size, sha256, asset_id,
+                    status, library_id, modality
+                ) VALUES ('kdoc_other', 'copy.png', NULL, 'png', 4, 'sha_other',
+                          %s, 'ready', 'default', 'text')
+                """,
+                (old_asset,),
+            )
+        other_trashed = trash.trash_document("kdoc_other")
+        assert other_trashed["library_id"] == "default"
+        assert assets.find(old_asset) is not None
+        purged = trash.purge_trash(confirm="1", library_id="default")
+        assert purged["purged"] == 1
+        assert assets.find(old_asset) is not None
+
         page = gallery.trash("gallery")
         assert [row["doc_id"] for row in page["items"]] == ["kdoc_old"]
         assert page["items"][0]["filename"] == "old.png"
+        data, media_type = gallery.trash_thumbnail("gallery", "kdoc_old")
+        assert data == b"\x89PNG\r\n\x1a\nold" and media_type == "image/png"
         restored = gallery.restore("gallery", "kdoc_old")
         assert restored["item"]["doc_id"] == "kdoc_old"
         assert assets.find(old_asset) is not None  # 旧数据原件一直在 assets，不丢
@@ -559,3 +591,144 @@ def test_rebuild_only_touches_its_own_library(env):
     assert job["state"] == "ready"
     assert after["vectors"] == before["vectors"]
     assert service.index_status(notes["library_id"])["state"] == "ready"
+
+
+def test_library_trash_restore_with_documents_files_and_purge(env):
+    """真实 PG + 文件：整库删除/恢复/清空（原件进回收目录、恢复挪回、清空释放）。"""
+    service = env["libraries"]
+    store = env["store"]
+    assets = env["assets"]
+    trash = env["trash"]
+    access = env["access"]
+
+    created = service.create_library({"name": "资料库"})
+    lib_id = created["library_id"]
+    access.set_access(lib_id, True)
+    first_text = "资料库第一份正文内容。".encode("utf-8")
+    second_text = "资料库第二份正文内容。".encode("utf-8")
+    first = store.ingest("a.md", first_text, library_id=lib_id)
+    second = store.ingest("b.md", second_text, library_id=lib_id)
+    assert first["status"] == second["status"] == "ready"
+    asset_ids = [first["asset_id"], second["asset_id"]]
+    trash_dir = env["data_root"] / "knowledge_trash" / lib_id
+
+    deleted = service.delete_library(lib_id, confirm=lib_id)
+
+    assert deleted["mode"] == "trash" and deleted["restorable"] is True
+    assert deleted["document_count"] == 2 and deleted["item_type"] == "library"
+    assert sorted(path.name for path in trash_dir.iterdir()) == ["a.md", "b.md"]
+    assert (trash_dir / "a.md").read_bytes() == first_text
+    assert (trash_dir / "b.md").read_bytes() == second_text
+    for asset_id in asset_ids:
+        assert assets.find(asset_id) is None
+    assert store.get(first["doc_id"]) is None
+    assert store.list_documents(lib_id) == []
+    assert env["library_store"].get(lib_id)["status"] == "archived"
+    assert lib_id not in access.authorised
+    page = trash.list_items(library_id=lib_id)
+    assert page["count"] == 1 and page["items"][0]["item_type"] == "library"
+    assert page["items"][0]["document_count"] == 2
+
+    restored = service.restore_library(lib_id)
+
+    assert restored["restored"] is True and restored["ai_access"] is True
+    assert restored["documents_restored"] == 2
+    assert lib_id in access.authorised
+    assert not trash_dir.exists() or not any(trash_dir.iterdir())
+    for asset_id in asset_ids:
+        assert assets.find(asset_id) is not None
+    assert store.get(first["doc_id"]) is not None
+    assert {row["doc_id"] for row in store.list_documents(lib_id)} == {
+        first["doc_id"], second["doc_id"]}
+
+    # 再次删除并清空：库行、文档/切片/向量与回收原件都清理，墓碑保留。
+    service.delete_library(lib_id, confirm=lib_id)
+    purged = trash.purge_trash(confirm="1", library_id=lib_id)
+
+    assert purged["purged"] == 1 and purged["libraries_removed"] == 1
+    assert purged["documents_removed"] == 2 and purged["files_removed"] == 2
+    assert purged["bytes_freed"] == len(first_text) + len(second_text)
+    assert purged["cleanup_failed"] == 0
+    assert env["library_store"].get(lib_id) is None
+    for doc_id in (first["doc_id"], second["doc_id"]):
+        assert store.get(doc_id) is None
+    for asset_id in asset_ids:
+        assert assets.find(asset_id) is None
+    assert not trash_dir.exists() or not any(trash_dir.iterdir())
+    with store._connect() as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM knowledge_documents WHERE library_id = %s",
+            (lib_id,),
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
+            (lib_id,),
+        ).fetchone() is not None
+        assert conn.execute(
+            "SELECT count(*) FROM knowledge_document_tombstones WHERE library_id = %s",
+            (lib_id,),
+        ).fetchone()[0] == 2
+
+
+def test_library_trash_absorbs_pretrashed_document_without_duplicate_files(env):
+    """整库回收吸收库内已在回收站的单文档条目：文件清单不重复、恢复时原件都回来。"""
+    service = env["libraries"]
+    store = env["store"]
+    assets = env["assets"]
+    trash = env["trash"]
+
+    created = service.create_library({"name": "先删一份"})
+    lib_id = created["library_id"]
+    first = store.ingest("one.md", "第一份先删的正文。".encode(), library_id=lib_id)
+    second = store.ingest("two.md", "第二份后删的正文。".encode(), library_id=lib_id)
+    trash.trash_document(first["doc_id"])
+
+    service.delete_library(lib_id, confirm=lib_id)
+
+    page = trash.list_items(library_id=lib_id)
+    assert page["count"] == 1 and page["items"][0]["item_type"] == "library"
+    files = trash._store.trash_files(page["items"][0]["trash_id"])
+    assert sorted(row["trash_path"] for row in files) == ["one.md", "two.md"]
+    assert len(files) == 2  # 不因事务外快照重复记录同一原件
+    restored = service.restore_library(lib_id)
+    assert restored["restored"] is True
+    assert store.get(first["doc_id"]) is not None
+    assert store.get(second["doc_id"]) is not None
+    assert assets.find(first["asset_id"]) is not None
+    assert assets.find(second["asset_id"]) is not None
+
+
+def test_trash_library_transaction_merges_existing_items_without_service_snapshot(env):
+    """事务内吸收并发/已存在的单文档回收条目与状态（模拟调用方快照过期）。"""
+    service = env["libraries"]
+    store = env["store"]
+    trash = env["trash"]
+
+    created = service.create_library({"name": "事务库"})
+    lib_id = created["library_id"]
+    first = store.ingest("old.md", "事务内合并第一份。".encode(), library_id=lib_id)
+    second = store.ingest("new.md", "事务内合并第二份。".encode(), library_id=lib_id)
+    trash.trash_document(first["doc_id"])
+    now = datetime.now(timezone.utc)
+
+    # 调用方（模拟事务外快照过期的服务）只带第二份的状态与空文件清单，
+    # 事务内必须合并已存在的第一份条目、文件行与原始状态。
+    TrashStore(store.dsn, schema=env["schema"]).trash_library(
+        lib_id, trash_id="tr_tx_merge", filename="事务库", size=0,
+        deleted_at=now, expires_at=now + timedelta(days=30),
+        metadata={"library_name": "事务库",
+                  "doc_statuses": {second["doc_id"]: "ready"}},
+        files=[],
+    )
+
+    page = trash.list_items(library_id=lib_id)
+    assert page["count"] == 1 and page["items"][0]["trash_id"] == "tr_tx_merge"
+    files = trash._store.trash_files("tr_tx_merge")
+    assert [row["doc_id"] for row in files] == [first["doc_id"]]
+    assert files[0]["trash_path"] == "old.md"
+    item_meta = trash._store.trash_item("tr_tx_merge")["metadata"]
+    assert item_meta["doc_statuses"] == {
+        first["doc_id"]: "ready", second["doc_id"]: "ready"}
+    assert item_meta["document_count"] == 2
+    assert store.get(first["doc_id"]) is None
+    assert store.get(second["doc_id"]) is None

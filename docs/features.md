@@ -23,7 +23,7 @@
 知识资料保存于 PostgreSQL，原件保存在本地资产目录。记忆页「知识资料」显示真实状态、chunk 数与失败原因。
 
 - **最近删除（统一回收站）**：删除资料文件、图库照片或整个自建知识库时，原件会从资产目录挪进 `data/knowledge_trash/<library_id>/`（保留原文件名；同库重名自动加序号；仍被其他文档或对话引用的共享原件只复制一份，不挪走别人正在用的文件），并写入删除墓碑，列表与检索里立即消失。保留天数由 `knowledge.trash.retention_days` 配置（默认 30 天），期间可在记忆页「最近删除」区域或图库最近删除里恢复：资料/照片恢复后回到原库并自动补索引，整库恢复会还原库名、说明、类型、AI 授权、全部资料与原件（与在用库重名时返回 409 `library_name_conflict`，数据留在最近删除里不丢）。
-- 到期或手动清空（需要二次确认）才**永久删除**回收目录原件并清理不再被引用的资产，释放磁盘空间；清空/到期后墓碑保留，重建索引、目录同步与旧备份恢复不会把已删内容复活。
+- 到期（打开最近删除时惰性清理；后端启动与周期维护也会清理到期条目）或手动清空（需要二次确认）才**永久删除**回收目录原件并清理不再被引用的资产，释放磁盘空间；清空/到期后墓碑保留，重建索引、目录同步与旧备份恢复不会把已删内容复活。回收副本删除失败会在响应里报告 `cleanup_failed` 并留待对账（启动/周期对账会记录缺失原件、孤儿文件与非法路径）。
 - 内置库（默认 / 日记 / 图库）不可删除；日记资料只读；目录同步来的知识库与目录摄取资料由源目录管理，不能移入最近删除。
 - 资料与图库接口：`DELETE /knowledge/files/{doc_id}` 与 `DELETE /knowledge/libraries/{library_id}/items/{doc_id}` 改为移入最近删除并返回 `retention_days` / `expires_at`；统一接口 `GET /knowledge/trash`、`POST /knowledge/trash/{doc_id}/restore`、`DELETE /knowledge/trash?confirm=1`（可带 `library_id`），整库恢复为 `POST /knowledge/libraries/{library_id}/trash/restore`。
 

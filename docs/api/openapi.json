@@ -7974,7 +7974,7 @@
     },
     "/knowledge/libraries/{library_id}/items/{doc_id}": {
       "delete": {
-        "description": "DELETE 条目：进「最近删除」（30 天，可恢复）。",
+        "description": "DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。",
         "operationId": "library_item_delete_knowledge_libraries__library_id__items__doc_id__delete",
         "parameters": [
           {
@@ -9232,6 +9232,91 @@
           }
         ],
         "summary": "Library Trash Restore",
+        "tags": [
+          "知识库"
+        ]
+      }
+    },
+    "/knowledge/libraries/{library_id}/trash/{doc_id}/thumbnail": {
+      "get": {
+        "description": "GET trash/{doc_id}/thumbnail：最近删除条目预览（鉴权后从回收目录取原件字节）。",
+        "operationId": "library_trash_item_thumbnail_knowledge_libraries__library_id__trash__doc_id__thumbnail_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "library_id",
+            "required": true,
+            "schema": {
+              "title": "Library Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "资源不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Library Trash Item Thumbnail",
         "tags": [
           "知识库"
         ]

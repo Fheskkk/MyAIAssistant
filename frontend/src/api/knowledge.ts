@@ -102,6 +102,8 @@ export interface GalleryItem {
   url?: string | null
   /** 最近删除列表额外给出的到期时刻。 */
   expires_at?: string | null
+  /** 最近删除条目为 true：缩略图改走回收目录预览端点。 */
+  trash?: boolean
 }
 
 /** 条目标签的两种形状（A9a 实际返回对象数组，客户端必须两种都认）。 */
@@ -183,6 +185,8 @@ export interface TrashPurgeResult {
   assets_purged: number
   files_removed: number
   bytes_freed: number
+  /** 回收副本删除失败数（记录已删、文件留作孤儿，由对账告警）。 */
+  cleanup_failed?: number
 }
 
 /** 资料条目（`/knowledge/files` 的 `Document` 形状，服务端分页）。 */

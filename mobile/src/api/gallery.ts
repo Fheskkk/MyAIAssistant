@@ -278,6 +278,18 @@ export function deleteGalleryTag(
     'DELETE', `${libraryPath(libraryId)}/tags/${encodeURIComponent(tagId)}`)
 }
 
+/** 最近删除保留天数（`GET /knowledge/trash?limit=1` 的 `retention_days`；失败返回 null）。 */
+export async function getGalleryRetentionDays(): Promise<number | null> {
+  try {
+    const body = await apiRequest<{ retention_days?: unknown }>(
+      'GET', `knowledge/trash${query({ limit: 1 })}`)
+    const days = Number(body?.retention_days)
+    return Number.isFinite(days) && days > 0 ? Math.floor(days) : null
+  } catch {
+    return null
+  }
+}
+
 /** 最近删除列表（服务端进入时惰性清理到期条目）。 */
 export function listGalleryTrash(options?: {
   limit?: number
@@ -311,6 +323,7 @@ export function purgeGalleryTrash(libraryId = GALLERY_LIBRARY): Promise<{
   assets_purged: number
   files_removed: number
   bytes_freed: number
+  cleanup_failed?: number
 }> {
   return apiRequest(
     'DELETE', `${libraryPath(libraryId)}/trash${query({ confirm: 1 })}`)

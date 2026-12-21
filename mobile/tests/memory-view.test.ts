@@ -64,6 +64,7 @@ interface FakeTrashItem {
 
 let trashItems: FakeTrashItem[] = []
 let trashCalls: { method: string; path: string }[] = []
+let trashListOutcome: { status: number; code: string; detail: string } | null = null
 let trashRestoreOutcome: { status: number; code: string; detail: string } | null = null
 let trashPurgeOutcome: { status: number; code: string; detail: string } | null = null
 let trashPurgeResult = {
@@ -117,10 +118,19 @@ async function fakeApi(method: string, path: string): Promise<unknown> {
   if (path.startsWith('knowledge/trash')) {
     trashCalls.push({ method, path })
     if (method === 'GET') {
+      if (trashListOutcome) {
+        throw fakeError(trashListOutcome.status, trashListOutcome.code,
+          trashListOutcome.detail)
+      }
+      const params = new URLSearchParams(
+        path.includes('?') ? path.slice(path.indexOf('?') + 1) : '')
+      const limit = Number(params.get('limit') || String(PAGE_SIZE))
+      const start = Number(params.get('cursor') || '0')
+      const page = trashItems.slice(start, start + limit)
       return {
-        items: trashItems.slice(),
-        next_cursor: null,
-        count: trashItems.length,
+        items: page,
+        next_cursor: start + limit < trashItems.length ? String(start + limit) : null,
+        count: page.length,
         retention_days: 30,
         purged_expired: 0,
       }
@@ -242,6 +252,7 @@ beforeEach(() => {
   deleteOutcome = null
   trashItems = []
   trashCalls = []
+  trashListOutcome = null
   trashRestoreOutcome = null
   trashPurgeOutcome = null
   trashPurgeResult = {
@@ -785,6 +796,58 @@ describe('MemoryView 最近删除（统一回收站覆盖层）', () => {
 
     expect(host.querySelector('[data-testid="memory-trash-error"]')?.textContent)
       .toContain('显式确认')
+    expect(trashRows(host)).toHaveLength(2)
+  })
+
+  it('最近删除分页：先加载第一页，点显示更多按游标累积且末页移除按钮', async () => {
+    trashItems = Array.from({ length: 60 }, (_, index) => ({
+      trash_id: `tr_${index}`,
+      item_type: 'document',
+      doc_id: `doc-${index}`,
+      library_id: 'default',
+      library_name: '默认知识库',
+      filename: `file-${String(index).padStart(3, '0')}.md`,
+      size: 1024,
+      deleted_at: '2026-12-20T12:00:00Z',
+      expires_at: '2027-01-19T12:00:00Z',
+      retention_days: 30,
+      days_remaining: 29,
+      document_count: 1,
+    }))
+    const host = mount()
+    await flush()
+    await openTrash(host)
+
+    expect(trashRows(host)).toHaveLength(50)
+    const more = host.querySelector('[data-testid="memory-trash-more"]') as HTMLElement
+    expect(more).not.toBeNull()
+    more.click()
+    await flush()
+
+    expect(trashRows(host)).toHaveLength(60)
+    expect(host.querySelector('[data-testid="memory-trash-more"]')).toBeNull()
+    const listCalls = trashCalls.filter((call) => call.method === 'GET')
+    expect(listCalls).toHaveLength(2)
+    expect(listCalls[1].path).toContain('cursor=50')
+  })
+
+  it('最近删除加载失败：显示错误与重试，不显示空态；重试成功后恢复列表', async () => {
+    seedTrash()
+    trashListOutcome = { status: 503, code: 'pg_failed', detail: '最近删除读取失败' }
+    const host = mount()
+    await flush()
+    await openTrash(host)
+
+    expect(host.querySelector('[data-testid="memory-trash-error"]')?.textContent)
+      .toContain('暂时不可用')
+    expect(host.querySelector('[data-testid="memory-trash-empty"]')).toBeNull()
+    expect(trashRows(host)).toHaveLength(0)
+
+    trashListOutcome = null
+    ;(host.querySelector('[data-testid="memory-trash-refresh"]') as HTMLElement).click()
+    await flush()
+
+    expect(host.querySelector('[data-testid="memory-trash-error"]')).toBeNull()
     expect(trashRows(host)).toHaveLength(2)
   })
 })

@@ -19,6 +19,7 @@ import {
   deleteGalleryAlbum,
   deleteGalleryTag,
   getGalleryLibrary,
+  getGalleryRetentionDays,
   getGalleryStorage,
   listGalleryAlbums,
   listGalleryItems,
@@ -146,12 +147,19 @@ export function describeError(error: unknown): string {
 
 // ── 列表与元信息 ──
 
+/** 读取服务端真实保留天数（进入图库/元信息刷新时）；失败保留当前值。 */
+export async function refreshRetentionDays(): Promise<number> {
+  const days = await getGalleryRetentionDays().catch(() => null)
+  if (days) gallery.retentionDays = days
+  return Number(gallery.retentionDays || 30)
+}
+
 export async function refreshAll(): Promise<void> {
   const epoch = ++loadEpoch
   gallery.loading = true
   gallery.error = ''
   try {
-    const [page, albumBody, tagBody, storageBody, meta] = await Promise.all([
+    const [page, albumBody, tagBody, storageBody, meta, retention] = await Promise.all([
       listGalleryItems(GALLERY_LIBRARY, {
         album_id: gallery.albumFilter || undefined,
         tag: gallery.tagFilter || undefined,
@@ -163,6 +171,7 @@ export async function refreshAll(): Promise<void> {
       listGalleryTags().catch(() => null),
       getGalleryStorage().catch(() => null),
       getGalleryLibrary().catch(() => null),
+      getGalleryRetentionDays().catch(() => null),
     ])
     if (epoch !== loadEpoch) return
     gallery.items = page.items || []
@@ -170,6 +179,7 @@ export async function refreshAll(): Promise<void> {
     if (albumBody) gallery.albums = albumBody.albums || []
     if (tagBody) gallery.tags = tagBody.tags || []
     if (storageBody) gallery.storage = storageBody
+    if (retention) gallery.retentionDays = retention
     if (meta) {
       gallery.aiAccess = Boolean(meta.ai_access)
       gallery.indexState = String(meta.index?.state || '')
@@ -184,15 +194,17 @@ export async function refreshAll(): Promise<void> {
 /** 只刷新相册/标签/占用/库元信息（导入完成、批量后调用，不动当前列表）。 */
 export async function refreshMeta(): Promise<void> {
   try {
-    const [albumBody, tagBody, storageBody, meta] = await Promise.all([
+    const [albumBody, tagBody, storageBody, meta, retention] = await Promise.all([
       listGalleryAlbums(),
       listGalleryTags(),
       getGalleryStorage(),
       getGalleryLibrary().catch(() => null),
+      getGalleryRetentionDays().catch(() => null),
     ])
     gallery.albums = albumBody.albums || []
     gallery.tags = tagBody.tags || []
     gallery.storage = storageBody
+    if (retention) gallery.retentionDays = retention
     if (meta) {
       gallery.aiAccess = Boolean(meta.ai_access)
       gallery.indexState = String(meta.index?.state || '')
@@ -374,7 +386,8 @@ export async function deleteItem(docId: string): Promise<SaveResult> {
   try {
     await trashGalleryItem(docId)
     gallery.items = gallery.items.filter((item) => item.doc_id !== docId)
-    gallery.notice = `已移入最近删除，${Number(gallery.retentionDays || 30)} 天内可以恢复`
+    const days = await refreshRetentionDays()
+    gallery.notice = `已移入最近删除，${days} 天内可以恢复`
     gallery.failures = []
     void refreshMeta()
     return { ok: true, error: '' }

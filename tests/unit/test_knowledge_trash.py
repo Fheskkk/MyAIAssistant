@@ -38,6 +38,7 @@ class _FakeTrashStore:
         self.vectors: set[str] = set()
         self.event_assets: set[str] = set()
         self.calls: list = []
+        self.fail_writes = False
         self._file_seq = 0
 
     # ---- 准备数据
@@ -165,9 +166,11 @@ class _FakeTrashStore:
     def trash_files(self, trash_id):
         return [dict(row) for row in self.files.get(str(trash_id), [])]
 
-    def _ordered(self, library_id=None, before=None):
+    def _ordered(self, library_id=None, before=None, item_types=None):
+        types = {str(item) for item in (item_types or ()) if str(item).strip()}
         rows = [item for item in self.items.values()
-                if not library_id or item["library_id"] == str(library_id)]
+                if (not library_id or item["library_id"] == str(library_id))
+                and (not types or item["item_type"] in types)]
         rows.sort(key=lambda item: (item["deleted_at"], item["trash_id"]), reverse=True)
         if before is not None:
             ts = datetime.fromisoformat(str(before[0]).replace("Z", "+00:00"))
@@ -175,12 +178,14 @@ class _FakeTrashStore:
                     if (item["deleted_at"], item["trash_id"]) < (ts, str(before[1]))]
         return rows
 
-    def list_items(self, *, library_id=None, limit=50, before=None):
-        rows = self._ordered(library_id=library_id, before=before)[: int(limit)]
+    def list_items(self, *, library_id=None, limit=50, before=None, item_types=None):
+        rows = self._ordered(
+            library_id=library_id, before=before, item_types=item_types)[: int(limit)]
         return [self._view(item) for item in rows]
 
-    def all_items(self, library_id=None):
-        return [self._view(item) for item in self._ordered(library_id=library_id)]
+    def all_items(self, library_id=None, item_types=None):
+        return [self._view(item) for item in self._ordered(
+            library_id=library_id, item_types=item_types)]
 
     def expired_items(self, now, *, library_id=None):
         return [self._view(item) for item in self.items.values()
@@ -195,6 +200,15 @@ class _FakeTrashStore:
             if (doc.get("asset_id") == asset_id and doc.get("status") != "deleted"
                     and doc["doc_id"] not in excluded):
                 return True
+        for item in self.items.values():
+            if (item.get("asset_id") == asset_id
+                    and str(item.get("doc_id") or "") not in excluded):
+                return True
+        for rows in self.files.values():
+            for row in rows:
+                if (row.get("asset_id") == asset_id
+                        and str(row.get("doc_id") or "") not in excluded):
+                    return True
         return False
 
     # ---- 写
@@ -202,6 +216,8 @@ class _FakeTrashStore:
                        library_id, size, asset_id, trash_path, deleted_at,
                        expires_at, metadata, files=(), reason="document_trashed"):
         self.calls.append(("trash_document", doc_id))
+        if self.fail_writes:
+            raise RuntimeError("simulated db failure")
         row = self.docs.get(str(doc_id))
         if row is None or row["status"] == "deleted":
             return False
@@ -238,6 +254,8 @@ class _FakeTrashStore:
 
     def trash_library(self, library_id, *, trash_id, filename, size,
                       deleted_at, expires_at, metadata, files=()):
+        if self.fail_writes:
+            raise RuntimeError("simulated db failure")
         key = str(library_id)
         lib = self.libraries.get(key)
         if lib is None or lib["status"] == "archived":
@@ -245,6 +263,46 @@ class _FakeTrashStore:
         if self.library_trash_item(key) is not None:
             return False
         docs = [doc for doc in self.docs.values() if doc["library_id"] == key]
+        existing_items = [row for row in self.items.values()
+                          if row["library_id"] == key
+                          and row["item_type"] in ("document", "gallery")]
+        existing_files = []
+        for item in existing_items:
+            existing_files.extend(self.files.get(item["trash_id"], []))
+        merged_metadata = dict(metadata or {})
+        doc_statuses = dict(merged_metadata.get("doc_statuses") or {})
+        for item in existing_items:
+            if item.get("doc_id"):
+                previous = str(
+                    (item.get("metadata") or {}).get("previous_status") or "ready")
+                doc_statuses[item["doc_id"]] = (
+                    previous if previous != "deleted" else "ready")
+        for doc in docs:
+            if doc["doc_id"] not in doc_statuses:
+                doc_statuses[doc["doc_id"]] = (
+                    doc["status"] if doc["status"] != "deleted" else "ready")
+        merged_metadata["doc_statuses"] = doc_statuses
+        merged_metadata["document_count"] = len(docs)
+        merged_files = []
+        seen = set()
+        for row in existing_files:
+            marker = (str(row.get("doc_id") or ""), str(row.get("trash_path") or ""))
+            if marker in seen:
+                continue
+            seen.add(marker)
+            merged_files.append({
+                "doc_id": row.get("doc_id"), "library_id": row.get("library_id") or key,
+                "asset_id": row.get("asset_id"), "ext": row.get("ext"),
+                "original_filename": row.get("original_filename"),
+                "trash_path": row.get("trash_path"), "size": row.get("size"),
+                "storage": row.get("storage"),
+            })
+        for row in files or ():
+            marker = (str(row.get("doc_id") or ""), str(row.get("trash_path") or ""))
+            if marker in seen:
+                continue
+            seen.add(marker)
+            merged_files.append(row)
         self.lib_tombstones.add(key)
         for doc in docs:
             self.doc_tombstones.add(doc["doc_id"])
@@ -252,18 +310,16 @@ class _FakeTrashStore:
             doc["status"] = "deleted"
         lib["status"] = "archived"
         lib["revision"] = int(lib.get("revision") or 0) + 1
-        for old_id in [row["trash_id"] for row in list(self.items.values())
-                       if row["library_id"] == key
-                       and row["item_type"] in ("document", "gallery")]:
+        for old_id in [row["trash_id"] for row in existing_items]:
             self.items.pop(old_id, None)
             self.files.pop(old_id, None)
         self._new_item(
             trash_id=trash_id, item_type="library", library_id=key,
             doc_id=None, filename=filename, size=size, asset_id=None,
             trash_path=None, deleted_at=deleted_at, expires_at=expires_at,
-            metadata=metadata,
+            metadata=merged_metadata,
         )
-        self._put_files(trash_id, key, files)
+        self._put_files(trash_id, key, merged_files)
         return True
 
     def restore_library(self, trash_id, *, doc_statuses=None):
@@ -511,6 +567,7 @@ def test_purge_truly_deletes_original_frees_space_and_keeps_tombstone(tmp_path):
     assert stats == {
         "purged": 1, "documents_removed": 1, "libraries_removed": 0,
         "assets_purged": 0, "files_removed": 1, "bytes_freed": len(content),
+        "cleanup_failed": 0,
     }
     assert not (tmp_path / "knowledge_trash" / "default" / "gone.md").exists()
     assert doc["doc_id"] not in store.docs
@@ -814,6 +871,335 @@ def test_trash_list_filters_by_library_and_paginates(tmp_path):
     assert second["count"] == 1 and second["next_cursor"] is None
     seen = [row["doc_id"] for row in first["items"] + second["items"]]
     assert len(set(seen)) == 3
+
+
+# ---------------------------------------------------------------- 安全、回滚、对账与维护
+
+
+def test_leading_dot_filename_is_sanitized_and_copied_by_backup(tmp_path):
+    service, store, assets, *_ = _setup(tmp_path)
+    content = b"hidden notes"
+    doc = _doc(store, assets, filename=".notes.md", content=content)
+
+    service.trash_document(doc["doc_id"])
+
+    base = tmp_path / "knowledge_trash" / "default"
+    assert sorted(path.name for path in base.iterdir()) == ["notes.md"]
+    assert (base / "notes.md").read_bytes() == content
+
+    # 联合备份的目录复制会跳过点开头文件；回收目录里的实际文件名已去前导点，能进包。
+    from src.storage.joint_backup import _copy_tree
+
+    summary = _copy_tree(tmp_path / "knowledge_trash", tmp_path / "backup-trash")
+    assert summary["files"] == 1
+    assert (tmp_path / "backup-trash" / "default" / "notes.md").read_bytes() == content
+
+    service.restore_document(doc["doc_id"])
+    assert assets.load(doc["asset_id"]) == (content, "md")
+    assert store.docs[doc["doc_id"]]["filename"] == ".notes.md"
+
+
+def test_legacy_trash_item_asset_counts_as_reference_for_other_library_delete(tmp_path):
+    service, store, assets, *_ = _setup(tmp_path)
+    store.add_library("other", name="Other")
+    content = b"legacy shared original"
+    legacy = _doc(store, assets, library_id="gallery", filename="old.png",
+                  content=content, ext="png", gallery=True)
+    store.docs[legacy["doc_id"]]["status"] = "deleted"
+    store.doc_tombstones.add(legacy["doc_id"])
+    store._new_item(
+        trash_id="tr_mig_share", item_type="gallery", library_id="gallery",
+        doc_id=legacy["doc_id"], filename="old.png", size=len(content),
+        asset_id=legacy["asset_id"], trash_path=None,
+        deleted_at=datetime(2026, 12, 1, tzinfo=UTC),
+        expires_at=datetime(2026, 12, 31, tzinfo=UTC),
+        metadata={"previous_status": "ready"},
+    )
+    store._put_files("tr_mig_share", "gallery", [])
+    other = _doc(store, assets, library_id="other", filename="copy.png",
+                 content=content, ext="png")
+    assert other["asset_id"] == legacy["asset_id"]
+
+    service.trash_document(other["doc_id"])
+
+    assert assets.find(legacy["asset_id"]) is not None  # 旧回收条目仍在引用，不搬走
+    item = service.list_items(library_id="other")["items"][0]
+    assert store.trash_files(item["trash_id"])[0]["storage"] == "copied"
+    stats = service.purge_trash(confirm="1", library_id="other")
+    assert stats["purged"] == 1
+    assert assets.find(legacy["asset_id"]) is not None  # 清空其他库也不清理旧条目原件
+
+    # 旧条目恢复时原件仍在资产目录，可直接恢复并清墓碑。
+    restored = service.restore_document(legacy["doc_id"])
+    assert restored["restored"] is True
+    assert assets.load(legacy["asset_id"]) == (content, "png")
+
+
+def test_db_failure_rolls_back_moved_and_copied_originals(tmp_path):
+    service, store, assets, *_ = _setup(tmp_path)
+    doc = _doc(store, assets, filename="rollback.md", content=b"only owner")
+    store.fail_writes = True
+
+    with pytest.raises(TrashError) as excinfo:
+        service.trash_document(doc["doc_id"])
+
+    assert excinfo.value.code == "pg_failed"
+    assert assets.load(doc["asset_id"]) == (b"only owner", "md")
+    assert not (tmp_path / "knowledge_trash" / "default" / "rollback.md").exists()
+    assert store.docs[doc["doc_id"]]["status"] == "ready"
+
+    # 共享资产（复制进回收目录）在 DB 失败后也清理副本，原资产不受影响。
+    store.fail_writes = False
+    store.add_library("other", name="Other")
+    shared = b"shared rollback"
+    first = _doc(store, assets, filename="shared.md", content=shared)
+    _doc(store, assets, library_id="other", filename="shared.md", content=shared)
+    store.fail_writes = True
+
+    with pytest.raises(TrashError):
+        service.trash_document(first["doc_id"])
+
+    assert assets.load(first["asset_id"]) == (shared, "md")
+    assert not (tmp_path / "knowledge_trash" / "default" / "shared.md").exists()
+    assert store.docs[first["doc_id"]]["status"] == "ready"
+
+    # 整库回收 DB 失败同样回滚已搬运的原件。
+    store.fail_writes = False
+    store.add_library("lib_rb", name="回滚库")
+    lib_doc = _doc(store, assets, library_id="lib_rb", filename="lib.md",
+                   content=b"library rollback")
+    store.fail_writes = True
+    with pytest.raises(TrashError) as lib_exc:
+        service.trash_library("lib_rb")
+    assert lib_exc.value.code == "pg_failed"
+    assert assets.load(lib_doc["asset_id"]) == (b"library rollback", "md")
+    assert store.libraries["lib_rb"]["status"] == "active"
+    assert not (tmp_path / "knowledge_trash" / "lib_rb" / "lib.md").exists()
+
+
+def test_path_safety_rejects_illegal_paths_and_symlinks(tmp_path):
+    service, store, assets, *_ = _setup(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(b"untouched")
+
+    doc = _doc(store, assets, filename="safe.md", content=b"safe")
+    service.trash_document(doc["doc_id"])
+    item = service.list_items()["items"][0]
+    trash_id = item["trash_id"]
+
+    # 非法 trash_path（路径穿越）：恢复拒绝，清空不删越界文件并报告清理失败。
+    store.files[trash_id][0]["trash_path"] = "../outside.md"
+    with pytest.raises(TrashError) as excinfo:
+        service.restore_document(doc["doc_id"])
+    assert excinfo.value.code == "storage_failed"
+    assert outside.read_bytes() == b"untouched"
+    assert store.docs[doc["doc_id"]]["status"] == "deleted"
+    stats = service.purge_trash(confirm="1")
+    assert stats["cleanup_failed"] == 1
+    assert outside.read_bytes() == b"untouched"
+
+    # 符号链接：回收目录里的文件是符号链接时，恢复/读取都不跟随链接。
+    try:
+        link = tmp_path / "knowledge_trash" / "default" / "link.md"
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("当前平台不支持创建符号链接")
+    link_doc = _doc(store, assets, filename="link.md", content=b"link")
+    service.trash_document(link_doc["doc_id"])
+    link_item = service.list_items()["items"][0]
+    store.files[link_item["trash_id"]][0]["trash_path"] = "link.md"
+    with pytest.raises(TrashError) as link_exc:
+        service.restore_document(link_doc["doc_id"])
+    assert link_exc.value.code == "storage_failed"
+    with pytest.raises(TrashError) as read_exc:
+        service.read_trash_file(
+            link_doc["doc_id"], item_types=("document", "gallery"))
+    assert read_exc.value.code == "storage_failed"
+    assert outside.read_bytes() == b"untouched"
+
+    # 回收目录本身是符号链接：拒绝写入（不跟随到目录外）。
+    store.add_library("lib_link", name="链接库")
+    target_dir = tmp_path / "outside-dir"
+    target_dir.mkdir()
+    try:
+        (tmp_path / "knowledge_trash" / "lib_link").symlink_to(target_dir)
+    except (OSError, NotImplementedError):
+        pytest.skip("当前平台不支持创建符号链接")
+    lib_doc = _doc(store, assets, library_id="lib_link", filename="x.md",
+                   content=b"x")
+    with pytest.raises(TrashError) as dir_exc:
+        service.trash_document(lib_doc["doc_id"])
+    assert dir_exc.value.code == "storage_failed"
+    assert list(target_dir.iterdir()) == []
+
+
+def test_cleanup_failure_is_reported_and_reconcile_lists_orphans(tmp_path, monkeypatch):
+    service, store, assets, *_ = _setup(tmp_path)
+    doc = _doc(store, assets, filename="stuck.md", content=b"stuck")
+    service.trash_document(doc["doc_id"])
+    monkeypatch.setattr(service, "_unlink_path", lambda path: (True, None))
+
+    stats = service.purge_trash(confirm="1")
+
+    assert stats["purged"] == 1 and stats["cleanup_failed"] == 1
+    stuck = tmp_path / "knowledge_trash" / "default" / "stuck.md"
+    assert stuck.is_file()  # 记录已删、文件删除失败：留作孤儿，由对账告警
+    report = service.reconcile()
+    assert "default/stuck.md" in report["orphan_files"]
+
+    # 恢复时回收副本删不掉：恢复仍成功，但返回 cleanup_failed 告警，回收副本留作孤儿。
+    other = _doc(store, assets, filename="restore-stuck.md", content=b"restore")
+    service.trash_document(other["doc_id"])
+    restored = service.restore_document(other["doc_id"])
+    assert restored["restored"] is True and restored["cleanup_failed"] == 1
+    assert (tmp_path / "knowledge_trash" / "default" / "restore-stuck.md").is_file()
+    assert "default/restore-stuck.md" in service.reconcile()["orphan_files"]
+
+
+def test_reconcile_reports_missing_and_unsafe_paths(tmp_path):
+    service, store, assets, *_ = _setup(tmp_path)
+    doc = _doc(store, assets, filename="missing.md", content=b"missing")
+    service.trash_document(doc["doc_id"])
+    (tmp_path / "knowledge_trash" / "default" / "missing.md").unlink()
+
+    legacy = _doc(store, assets, filename="legacy.bin", content=b"legacy",
+                  ext="bin")
+    store.docs[legacy["doc_id"]]["status"] = "deleted"
+    assets_legacy_path = assets.find(legacy["asset_id"])
+    if assets_legacy_path is not None:
+        assets_legacy_path.unlink()
+    store._new_item(
+        trash_id="tr_missing_legacy", item_type="document", library_id="default",
+        doc_id=legacy["doc_id"], filename="legacy.bin", size=6,
+        asset_id=legacy["asset_id"], trash_path=None,
+        deleted_at=datetime(2026, 12, 1, tzinfo=UTC),
+        expires_at=datetime(2026, 12, 31, tzinfo=UTC),
+        metadata={"previous_status": "ready"},
+    )
+    store._put_files("tr_missing_legacy", "default", [])
+    (tmp_path / "knowledge_trash" / "default" / "orphan.md").write_bytes(b"orphan")
+
+    report = service.reconcile()
+
+    assert len(report["missing_files"]) == 2
+    assert {entry["trash_path"] for entry in report["missing_files"]} == {
+        "missing.md", None}
+    assert "default/orphan.md" in report["orphan_files"]
+
+
+def test_read_trash_file_returns_bytes_and_handles_expiry(tmp_path):
+    service, store, assets, *_ = _setup(tmp_path)
+    content = b"\x89PNG\r\n\x1a\noriginal"
+    doc = _doc(store, assets, library_id="gallery", filename="pic.png",
+               content=content, ext="png", gallery=True)
+    service.trash_document(doc["doc_id"])
+
+    data, media_type = service.read_trash_file(doc["doc_id"],
+                                               expected_library_id="gallery")
+
+    assert data == content and media_type == "image/png"
+    with pytest.raises(TrashError) as wrong_lib:
+        service.read_trash_file(doc["doc_id"], expected_library_id="default")
+    assert wrong_lib.value.code == "document_not_found"
+
+    # 过期条目读取时按到期清理并返回不存在。
+    store.items[service.list_items()["items"][0]["trash_id"]]["expires_at"] = (
+        datetime(2020, 1, 1, tzinfo=UTC))
+    with pytest.raises(TrashError) as expired:
+        service.read_trash_file(doc["doc_id"])
+    assert expired.value.code == "document_not_found"
+    assert doc["doc_id"] not in store.docs
+
+
+def test_purge_expired_removes_only_expired_and_keeps_fresh(tmp_path):
+    service, store, assets, _access, _reindex, clock = _setup(
+        tmp_path, retention_days=1)
+    expired = _doc(store, assets, filename="old.md", content=b"old")
+    service.trash_document(expired["doc_id"])
+    clock[0] = clock[0] + timedelta(hours=12)
+    fresh = _doc(store, assets, filename="fresh.md", content=b"fresh")
+    service.trash_document(fresh["doc_id"])
+
+    clock[0] = clock[0] + timedelta(hours=13)
+    purged = service.purge_expired(now=clock[0])
+
+    assert purged == 1
+    assert expired["doc_id"] not in store.docs
+    assert not (tmp_path / "knowledge_trash" / "default" / "old.md").exists()
+    assert fresh["doc_id"] in store.docs
+    assert (tmp_path / "knowledge_trash" / "default" / "fresh.md").is_file()
+    page = service.list_items()
+    assert [row["doc_id"] for row in page["items"]] == [fresh["doc_id"]]
+
+
+def test_item_types_filter_limits_list_and_purge_to_gallery(tmp_path):
+    service, store, assets, *_ = _setup(tmp_path)
+    store.add_library("mixed_lib", name="混合", type_="mixed")
+    text_doc = _doc(store, assets, library_id="mixed_lib", filename="a.md",
+                    content=b"text doc")
+    image_doc = _doc(store, assets, library_id="mixed_lib", filename="b.png",
+                     content=b"\x89PNG\r\n\x1a\nimg", ext="png", gallery=True)
+    service.trash_document(text_doc["doc_id"])
+    service.trash_document(image_doc["doc_id"])
+
+    page = service.list_items(library_id="mixed_lib", item_types=("gallery",))
+    assert [row["doc_id"] for row in page["items"]] == [image_doc["doc_id"]]
+
+    stats = service.purge_trash(confirm="1", library_id="mixed_lib",
+                                item_types=("gallery",))
+    assert stats["purged"] == 1
+    assert image_doc["doc_id"] not in store.docs
+    assert text_doc["doc_id"] in store.docs
+    remaining = service.list_items(library_id="mixed_lib")
+    assert [row["doc_id"] for row in remaining["items"]] == [text_doc["doc_id"]]
+
+
+def test_trash_maintenance_sync_runs_first_tick_throttled_and_keeps_recall():
+    import src.main as main
+
+    class _Trash:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def purge_expired(self):
+            self.calls.append("purge")
+            return 1
+
+        def reconcile(self):
+            self.calls.append("reconcile")
+            return {"missing_files": [], "orphan_files": [], "unsafe_paths": []}
+
+    class _Indexer:
+        def __init__(self) -> None:
+            self.calls: list[bool] = []
+
+        def sync(self, blocking=True):
+            self.calls.append(blocking)
+            return {"processed": 1}
+
+    trash = _Trash()
+    indexer = _Indexer()
+    sync = main._trash_maintenance_sync(trash, indexer)
+    every = max(1, main.TRASH_MAINTENANCE_EVERY_TICKS)
+
+    for _ in range(every):
+        sync()
+
+    assert indexer.calls == [False] * every  # 原文索引同步每个滴答都跑（非阻塞锁）
+    assert trash.calls == ["purge", "reconcile", "purge", "reconcile"]
+    # 维护失败只告警，不影响原文索引同步返回值。
+    class _Broken:
+        def purge_expired(self):
+            raise RuntimeError("db down")
+
+        def reconcile(self):
+            raise AssertionError("不应调用")
+
+    broken_sync = main._trash_maintenance_sync(_Broken(), indexer)
+    assert broken_sync() == {"processed": 1}
+    # 只挂维护、没有原文索引时也照常工作。
+    only_trash = main._trash_maintenance_sync(_Trash(), None)
+    assert only_trash() == {}
 
 
 # ---------------------------------------------------------------- 配置
