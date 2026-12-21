@@ -19,4 +19,13 @@ KNOWLEDGE_TOOL_NAMES = frozenset({
     "knowledge_libraries", "knowledge_search", "knowledge_read",
 })
 
-__all__ = ["KNOWLEDGE_TOOL_NAMES"]
+# AI 文档区（笔记）工具：主对话可写，任务体/定时环只读（见 docs/design/ai-workspace.md §3.4）。
+# 写类工具集 = NOTES_TOOL_NAMES - NOTES_READ_TOOL_NAMES，权限矩阵从这里取，不在
+# 执行体白名单里手写名字。
+NOTES_TOOL_NAMES = frozenset({
+    "notes_list", "notes_read", "notes_write", "notes_mkdir",
+    "notes_move", "notes_delete", "notes_restore",
+})
+NOTES_READ_TOOL_NAMES = frozenset({"notes_list", "notes_read"})
+
+__all__ = ["KNOWLEDGE_TOOL_NAMES", "NOTES_TOOL_NAMES", "NOTES_READ_TOOL_NAMES"]

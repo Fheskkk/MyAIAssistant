@@ -15,11 +15,11 @@ A8 起直调集合分两层：
 
 from __future__ import annotations
 
-from src.tools import accounting_tools, builtin as tools_builtin, recall_tools
+from src.tools import accounting_tools, builtin as tools_builtin, notes_tools, recall_tools
 
 # 主对话直调工具（不经 dispatch_task）：账本、对话原文回忆、知识库检索/续读、
-# 意图五件、只读文件两件与预算延期。它们的结果必须回传给同一个模型继续生成，
-# 所以对话轮与接力交付轮的 runner 都把它们列为「继续」工具。
+# 意图五件、只读文件两件、预算延期与 AI 文档区（笔记）七件。它们的结果必须回传给
+# 同一个模型继续生成，所以对话轮与接力交付轮的 runner 都把它们列为「继续」工具。
 DIRECT_TOOL_NAMES = (
     accounting_tools.ACCOUNTING_TOOL_NAMES
     | recall_tools.RECALL_TOOL_NAMES
@@ -27,15 +27,18 @@ DIRECT_TOOL_NAMES = (
     | tools_builtin.INTENTION_TOOL_NAMES
     | tools_builtin.FILE_READ_TOOL_NAMES
     | tools_builtin.BUDGET_TOOL_NAMES
+    | notes_tools.NOTES_TOOL_NAMES
 )
 
 # 直调工具里只读、不产生任何会进待办/意图视图的事件的那部分（账本工具会写账，
-# 意图写四件会写事件，都不在此列）：工具轮后不必刷新待办视图。
+# 意图写四件会写事件，都不在此列）：工具轮后不必刷新待办视图。笔记工具写的是
+# 文件系统而不是事件流，也不改待办/意图视图。
 READ_ONLY_DIRECT_TOOL_NAMES = (
     recall_tools.RECALL_TOOL_NAMES
     | tools_builtin.KNOWLEDGE_TOOL_NAMES
     | tools_builtin.FILE_READ_TOOL_NAMES
     | tools_builtin.BUDGET_TOOL_NAMES
+    | notes_tools.NOTES_TOOL_NAMES
     | frozenset({"intention_list"})
 )
 

@@ -309,6 +309,11 @@
               "no_active_run",
               "not_found",
               "not_retryable",
+              "notes_invalid_path",
+              "notes_not_found",
+              "notes_too_large",
+              "notes_unavailable",
+              "notes_unsupported_type",
               "parse_failed",
               "pg_failed",
               "probe_failed",
@@ -10758,6 +10763,118 @@
         ]
       }
     },
+    "/notes/file": {
+      "get": {
+        "description": "AI 笔记的单文件正文（只读；path 为相对笔记区的 .md 路径）。",
+        "operationId": "notes_file_notes_file_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Notes File",
+        "tags": [
+          "笔记"
+        ]
+      }
+    },
+    "/notes/tree": {
+      "get": {
+        "description": "AI 笔记的整棵目录树（只读，由 AI 维护）。",
+        "operationId": "notes_tree_notes_tree_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Notes Tree",
+        "tags": [
+          "笔记"
+        ]
+      }
+    },
     "/recall/status": {
       "get": {
         "description": "GET /recall/status（接口契约，A7 起的规范路径）：只读状态卡，只有\nconversation_index 一个键（对话原文索引状态）；数据源缺席或读取失败 =\n键缺席，body 为 {}。不读取任何记忆表——PG 里没有记忆表时照常 200。\n零写入零新事件类型。命名收口见 docs/design/observability.md。",
@@ -11666,6 +11783,10 @@
     {
       "description": "存储、事件流、任务与遥测只读观测",
       "name": "监测"
+    },
+    {
+      "description": "AI 自有文档区（只读）",
+      "name": "笔记"
     },
     {
       "description": "资产读取、语音与图片入站",

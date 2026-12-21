@@ -236,6 +236,15 @@ MCP 服务管理。
 | GET | `/monitor/proactive` | GET /monitor/proactive：主动性判定复盘（落账）。 | 200, 401, 500 |
 | GET | `/monitor/speech` | GET /monitor/speech?limit=N：speech_calls.jsonl | 200, 401, 422, 500 |
 
+### 笔记
+
+AI 自有文档区（只读）。
+
+| 方法 | 路径 | 说明 | 声明状态码 |
+| --- | --- | --- | --- |
+| GET | `/notes/tree` | AI 笔记的整棵目录树（只读，由 AI 维护）。 | 200, 401, 500 |
+| GET | `/notes/file` | AI 笔记的单文件正文（只读；path 为相对笔记区的 .md 路径）。 | 200, 401, 422, 500 |
+
 ### 媒体
 
 资产读取、语音与图片入站。
@@ -353,6 +362,11 @@ MCP 服务管理。
 | `no_active_run` | 409 | 当前没有进行中的回复 |
 | `not_found` | 404 | 请求的资源不存在 |
 | `not_retryable` | 400 | 该作业不可重试 |
+| `notes_invalid_path` | 400 | 笔记路径不合法 |
+| `notes_not_found` | 404 | 笔记不存在 |
+| `notes_too_large` | 413 | 笔记超过大小上限 |
+| `notes_unavailable` | 503 | 笔记区暂时不可用 |
+| `notes_unsupported_type` | 415 | 只支持 Markdown 文件 |
 | `parse_failed` | 422 | 文档解析失败 |
 | `pg_failed` | 503 | 数据库暂时不可用 |
 | `probe_failed` | 503 | 自检失败 |

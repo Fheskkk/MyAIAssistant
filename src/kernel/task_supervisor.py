@@ -53,6 +53,9 @@ _PROGRESS = {
 #   （工具本身仍注册，只是不给接力任务；定时任务环与主对话各有自己的白名单，不受影响）。
 RELAY_TASK_BLOCKED_TOOL_NAMES = frozenset({
     "dispatch_task", "resolve_delivery", "accounting_add_transaction", "claude_code",
+    # AI 文档区（笔记）写类工具：接力任务与派发任务同口径只读，只留
+    # notes_list / notes_read（工具本身仍注册）。
+    "notes_write", "notes_mkdir", "notes_move", "notes_delete", "notes_restore",
 })
 
 

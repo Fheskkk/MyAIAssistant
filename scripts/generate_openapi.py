@@ -35,6 +35,7 @@ from src.adapters.web.openapi_contract import (  # noqa: E402
     TAG_DEFINITIONS,
     error_code_rows,
 )
+from src.notes import NotesStore  # noqa: E402
 
 OPENAPI_PATH = REPO_ROOT / "docs" / "api" / "openapi.json"
 REFERENCE_PATH = REPO_ROOT / "docs" / "api" / "server-api.md"
@@ -58,6 +59,7 @@ def build_spec() -> dict:
             asyncio.Queue(),
             assets_root=root,
             knowledge_store=_Knowledge(),
+            notes_service=NotesStore(root),
         )
         spec = adapter.app.openapi()
     _annotate_binary_uploads(spec)

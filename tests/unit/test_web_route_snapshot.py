@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from src.adapters.web import WebAdapter
+from src.notes import NotesStore
 
 
 class _Knowledge:
@@ -207,6 +208,9 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'DELETE', '/companion/avatars/{avatar_id}', 'companion_avatar_delete'),
     ('APIRoute', 'POST', '/companion/avatars/deactivate', 'companion_avatar_deactivate'),
     ('APIRoute', 'GET', '/companion/avatars/{avatar_id}/files/{file_path:path}', 'companion_avatar_file'),
+    # AI 文档区（AI 的笔记）：只读两条，末尾追加（注册顺序 = 快照顺序）
+    ('APIRoute', 'GET', '/notes/tree', 'notes_tree'),
+    ('APIRoute', 'GET', '/notes/file', 'notes_file'),
 ]
 
 
@@ -214,6 +218,7 @@ def _route_rows(tmp_path: Path) -> list[tuple[str, str, str, str]]:
     adapter = WebAdapter(
         SimpleNamespace(root=tmp_path), asyncio.Queue(),
         assets_root=tmp_path, knowledge_store=_Knowledge(),
+        notes_service=NotesStore(tmp_path),
     )
     rows = []
     for route in adapter.app.routes:
@@ -238,5 +243,6 @@ def test_snapshot_covers_every_router_domain():
     paths = {row[2] for row in ROUTE_SNAPSHOT}
     for prefix in ("/chat", "/history", "/files", "/knowledge", "/diary",
                    "/accounting", "/assets", "/audio", "/images", "/mcp",
-                   "/config", "/memory", "/soul", "/monitor", "/companion"):
+                   "/config", "/memory", "/soul", "/monitor", "/companion",
+                   "/notes"):
         assert any(p == prefix or p.startswith(prefix + "/") for p in paths), prefix

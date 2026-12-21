@@ -90,7 +90,7 @@ _TABLES = (
 # 随联合备份整棵复制/恢复的数据根子目录，包内路径为 data_dirs/<名字>：灵魂当前正文、各域状态
 # JSON、灵魂历史正文 soul_versions/、日记证据快照 diary_versions/（后两者是数据根下的独立目录，
 # 不嵌套在 soul/ 或 state/ 下）。数据根里没有的目录不进包；包里没有的目录恢复时保留目标现状。
-_DATA_DIRS = ("soul", "state", "soul_versions", "diary_versions")
+_DATA_DIRS = ("soul", "state", "soul_versions", "diary_versions", "notes")
 _DATA_DIRS_PREFIX = "data_dirs"
 _DIARY_DIR = "diary"
 _CONFIG_SUFFIXES = {".yaml", ".yml", ".json", ".md", ".txt"}

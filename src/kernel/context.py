@@ -126,6 +126,8 @@ SYSTEM_DIRECTIVES = (
     "空口声称已执行。被要求修改你或用户的名字时，说明名字只能由用户在设置里修改，不要假装"
     "已经改名。派活后说什么或是否暂时沉默由你决定，不使用固定受理话术。待交付结果出现时，"
     "由你结合最新对话决定呈现或丢弃，并用 resolve_delivery 明确收口。"
+    "你自己有一块笔记区（用户只能看、不能改），可用 notes_list / notes_read / notes_write / "
+    "notes_mkdir / notes_move / notes_delete / notes_restore 管理，只写 Markdown。"
 )
 
 # 星期名（datetime.weekday()：周一 = 0）
