@@ -6119,7 +6119,7 @@
     },
     "/knowledge/files": {
       "get": {
-        "description": "GET /knowledge/files：资料列表（唯一主路径，游标分页）。\n\n`?library_id=` 精确过滤某个逻辑库（缺省 = 全部普通资料，内置日记库与\n图库不出现）；传了才按库查（`library_id=diary` 可只读查看日记索引，\n`library_id=gallery` 可查看图库条目文档）。`?q=` 在服务端按文件名模糊\n搜索、`?status=` 精确过滤状态，两者与分页同时生效，`total` 与\n`total_bytes` 始终是过滤后的全量口径（不是当前页）。翻页用响应里的\n`next_cursor` 原样回传，直到其为 `null`；游标不透明、非法游标按第一页\n降级。`limit` 缺省 50，收口到 1..200。契约见 docs/design/knowledge-api.md §2.1。",
+        "description": "GET /knowledge/files：资料列表（唯一主路径，游标分页）。\n\n`?library_id=` 精确过滤某个逻辑库（缺省 = 全部普通资料，内置日记库与\n图库不出现）；传了才按库查（`library_id=diary` 可只读查看日记索引，\n`library_id=gallery` 可查看图库条目文档）。`?q=` 在服务端按文件名模糊\n搜索、`?status=` 精确过滤状态，两者与分页同时生效，`total` 与\n`total_bytes` 始终是过滤后的全量口径（不是当前页）。翻页用响应里的\n`next_cursor` 原样回传，直到其为 `null`；游标不透明、非法游标按第一页\n降级。`limit` 缺省 50，收口到 1..200。",
         "operationId": "knowledge_files_list_knowledge_files_get",
         "parameters": [
           {
@@ -10950,7 +10950,7 @@
     },
     "/recall/status": {
       "get": {
-        "description": "GET /recall/status（接口契约，A7 起的规范路径）：只读状态卡，只有\nconversation_index 一个键（对话原文索引状态）；数据源缺席或读取失败 =\n键缺席，body 为 {}。不读取任何记忆表——PG 里没有记忆表时照常 200。\n零写入零新事件类型。命名收口见 docs/design/observability.md。",
+        "description": "GET /recall/status（接口契约，A7 起的规范路径）：只读状态卡，只有\nconversation_index 一个键（对话原文索引状态）；数据源缺席或读取失败 =\n键缺席，body 为 {}。不读取任何记忆表——PG 里没有记忆表时照常 200。\n零写入零新事件类型。",
         "operationId": "recall_status_recall_status_get",
         "responses": {
           "200": {
@@ -11087,7 +11087,7 @@
     "/sessions/{session_id}": {
       "delete": {
         "deprecated": true,
-        "description": "DELETE /sessions/{sid}（结束动作面，内部接口；OpenAPI deprecated）：\n显式结束会话 → session_ended 事件落 T0 → 入队（kernel 消费 →\nkb_drop 临时知识失效）。reason 透传：请求携带值原样入\npayload.reason（body JSON 的 reason 键优先，query 形态兜底，均缺省\n用默认事由）；会话存在性不校验——空会话结束（ended 先于任何消息）\n是合法事件序列（错误与边界，kb_drop 幂等承接）；进程重启\n不产 ended（不视为结束）。先落盘后入队；\n降级分支同 _ingest_chat 口径（spool 保全 + degraded 标记）。\n\n客户端面：单窗口产品的客户端不提供「结束会话」按钮，两端均不调用；\n本端点保留为内部/运维面（清理临时知识、脚本化收尾），语义与失败\n方向不变。生命周期结论见 docs/design/conversation-history.md。",
+        "description": "DELETE /sessions/{sid}（结束动作面，内部接口；OpenAPI deprecated）：\n显式结束会话 → session_ended 事件落 T0 → 入队（kernel 消费 →\nkb_drop 临时知识失效）。reason 透传：请求携带值原样入\npayload.reason（body JSON 的 reason 键优先，query 形态兜底，均缺省\n用默认事由）；会话存在性不校验——空会话结束（ended 先于任何消息）\n是合法事件序列（错误与边界，kb_drop 幂等承接）；进程重启\n不产 ended（不视为结束）。先落盘后入队；\n降级分支同 _ingest_chat 口径（spool 保全 + degraded 标记）。\n\n客户端面：单窗口产品的客户端不提供「结束会话」按钮，两端均不调用；\n本端点保留为内部/运维面（清理临时知识、脚本化收尾），语义与失败\n方向不变。",
         "operationId": "end_session_sessions__session_id__delete",
         "parameters": [
           {

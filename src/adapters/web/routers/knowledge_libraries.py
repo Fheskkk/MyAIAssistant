@@ -4,7 +4,7 @@
 知识文档面，把结果映射成 HTTP 形状。我不是：业务实现（保护位、软删除、最近
 删除、索引重建都在知识域服务里；caption 与图片魔数嗅探在适配器的图片支路）。
 
-契约见 docs/design/knowledge-gallery.md。资料入口已收口到 `/knowledge/files*`；
+契约见 .agent/docs/notes/design/knowledge-gallery.md。资料入口已收口到 `/knowledge/files*`；
 旧 `/files` 族与旧按库资料 `/knowledge/libraries/{id}/files*` 都只留 410 声明。
 本模块只提供库级与图库端点。删库不可恢复（硬删除 + 原件物理清理），restore 固定 410。
 

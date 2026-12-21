@@ -3,7 +3,7 @@
 -- 只增不改：新表（库实体 / 逐库索引作业 / 图库条目·相册·标签）、新列
 -- （knowledge_documents.modality）、内置库种子与旧数据回填。
 -- 既有列语义、既有部分唯一索引与既有端点行为均不改动；契约见
--- docs/design/knowledge-gallery.md 与 docs/design/knowledge-libraries-architecture.md §4.9。
+-- .agent/docs/notes/design/knowledge-gallery.md 与 .agent/docs/notes/design/knowledge-libraries-architecture.md §4.9。
 --
 -- 回滚：本迁移只做加法。回退代码后新表与新列可原样保留（旧代码不读它们）；
 -- 如需彻底清理，先确认没有图库数据，再手动 DROP 五张新表并 DROP COLUMN modality。

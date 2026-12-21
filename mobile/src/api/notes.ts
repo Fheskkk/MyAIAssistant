@@ -1,7 +1,7 @@
 /**
  * api/notes ——AI 笔记（AI 自己维护的 Markdown 文档）的只读接口层。
  *
- * 只有两条 GET，契约见 `docs/design/ai-workspace.md` §5：
+ * 只有两条 GET，契约见 `.agent/docs/notes/design/ai-workspace.md` §5：
  * - `GET /notes/tree`：整棵目录树 + 全量统计（空文档区 = 200 空树，不是 404）；
  * - `GET /notes/file?path=`：单文件元信息 + 完整正文（≤ 256 KiB，不截断）。
  *

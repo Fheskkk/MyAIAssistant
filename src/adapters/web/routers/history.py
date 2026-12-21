@@ -298,7 +298,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         客户端面：单窗口产品的客户端不提供「结束会话」按钮，两端均不调用；
         本端点保留为内部/运维面（清理临时知识、脚本化收尾），语义与失败
-        方向不变。生命周期结论见 docs/design/conversation-history.md。"""
+        方向不变。"""
         reason_value = (
             str((payload or {}).get("reason") or reason or "").strip()
             or "web 显式结束"

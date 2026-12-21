@@ -3,7 +3,7 @@
 ## 未发布（0.10.0 之后）
 
 * 变更内容（AI 文档区「AI 的笔记」，服务端）：
-  * 新增 AI 私有 Markdown 文档树：落盘 `data/notes/`，**文件系统即唯一权威**（不建索引、不写 PostgreSQL、不发事件）；回收站 `data/notes_trash/`（30 天）与原子写临时区 `data/notes_tmp/` 都在文档根之外。设计见 `docs/design/ai-workspace.md`。
+  * 新增 AI 私有 Markdown 文档树：落盘 `data/notes/`，**文件系统即唯一权威**（不建索引、不写 PostgreSQL、不发事件）；回收站 `data/notes_trash/`（30 天）与原子写临时区 `data/notes_tmp/` 都在文档根之外。
   * AI 工具新增 7 个 `notes_*`：`notes_list` / `notes_read` / `notes_write`（`create|replace|append`）/ `notes_mkdir` / `notes_move` / `notes_delete`（目录需 `recursive`，子树 > 50 项要求分批）/ `notes_restore`。主对话可读可写；派发任务体与定时/自主执行环**只读**（`notes_list`/`notes_read`），接力任务同样只读。
   * 只允许 `.md`；允许中文与空格；拒绝点开头、Windows 保留名、`..`、绝对路径、盘符、UNC、符号链接与跨设备挂载点。路径一律按目录 fd 逐段 `openat + O_NOFOLLOW` 打开并校验 `st_dev`。
   * 上限（安全属性，写死不可配）：单次写入 32 KiB、单文件 256 KiB、总量 20 MiB、500 个文件、200 个目录、6 层、单段 60 字符、整路径 300 字符；UTF-8；原子写（`notes_tmp` + fsync + rename + 目录 fsync）；覆盖前把旧内容（≥ 8 KiB）快照进回收站；跨进程写锁有界非阻塞（预算 2 秒）。
@@ -12,7 +12,7 @@
   * 备份：`scripts/backup.py` 的日常镜像源与 `src/storage/joint_backup.py` 的 `data_dirs/` 各追加 `notes`（不升备份格式版本）；`notes_trash/` 属临时可恢复窗口，不进备份。
   * 系统提示只追加一句「你有自己的笔记区…用 notes_* 管理，只写 Markdown」，不注入目录树。
 * 是否不兼容：否。全部是新增工具与新增只读端点；既有路由、事件形状、数据库结构零变化（无迁移）。任务体可见工具集新增两个只读笔记工具，属能力增量。`GET /notes/*` 在未装配笔记存储时返回 404（不注册），老部署不受影响。
-* 用户操作：升级后重启后端即可；`data/notes/` 在 AI 第一次写笔记时自动创建，不写就一直是空态。客户端（桌面/安卓）的只读页面在后续版本提供，本服务端改动不需要用户做任何配置。
+* 用户操作：升级后重启后端即可；`data/notes/` 在 AI 第一次写笔记时自动创建，不写就一直是空态。客户端（桌面/安卓）的只读页面见对应端更新日志，本服务端改动不需要用户做任何配置。
 
 * 变更内容（清理：飞书端下线 + 浏览器网页版残留移除）：
   * 飞书端整体下线：删除 `src/adapters/feishu/`（webhook 验签、消息转译、卡片渲染、`/new` 会话轮换、`FeishuAPI` 薄客户端），`src/main.py` 不再装配/启动飞书感官（`ASSISTANT_ENABLE_FEISHU`、`ASSISTANT_FEISHU_*` 全部失效并移除）；`configs/channel_capabilities.yaml` 删除 `feishu` 渠道行；`configs/event_registry.yaml` 中 `delivery` / `session_started` / `message` / `interactive_action` 的写者注释改为单一 web/terminal 口径（表结构与事件形状不变）。

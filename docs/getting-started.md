@@ -60,9 +60,9 @@ python -m src.common.config_lifecycle check
 - `POST /chat` 返回 503 `model_not_configured`，不落用户消息、不吐堆栈；
 - 缺向量模型时对话仍可用，知识库与记忆检索降级为关键词检索并在状态里标注。
 
-在桌面端/安卓端「设置 → 模型设置」补齐渠道、用途绑定与密钥后，无需重启服务，
-提示会自动消失。字段与客户端对接说明见
-[配置状态契约](design/setup-status.md)。
+在桌面端「设置 → 模型设置」补齐渠道、用途绑定与密钥后，无需重启服务，
+提示会自动消失；安卓端没有模型设置入口，缺少模型时会提示到电脑端完成配置。
+字段说明见[服务端接口说明](api/server-api.md)。
 
 出厂默认对话模型是 `openai/gpt-4o`；如果你使用其它服务商，在
 `configs/models.local.yaml`（或运行根的 `configs/models.local.yaml`）写差异键，

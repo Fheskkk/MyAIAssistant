@@ -34,7 +34,7 @@ python -m src.common.config_lifecycle check
 - `providers`：厂商与 OpenAI 兼容接口地址，默认预置 `openai`、`dashscope`，密钥分别引用 `.env` 中的 `OPENAI_API_KEY`、`DASHSCOPE_API_KEY`。
 - `providers.<name>.display_name`（可选）：设置页展示名，支持中文、可随时修改，缺省等于 `<name>`。`<name>` 是内部 ID，创建后不可改——配置键、密钥键（`runtime:providers/<name>`）、模型 ref（`<name>/模型名`）、健康状态键与向量空间身份都用它；改显示名不会换向量空间，也不触发重载。
 - 预设渠道：`configs/channel_presets.yaml`（tracked 数据层，零密钥）平铺列出来源地址与候选模型：Kimi API、Kimi Code、DeepSeek API、Qwen API、Qwen Coding、GLM API、GLM Coding（按量 API 与 Coding Plan 套餐同数组，只靠 `label` 的「API / Code」区分，前端只显示 `label` 与 `base_url`；不设说明或推荐字段，套餐也不默认选中），经 `GET /config/channel-presets` 只读消费；自定义卡由前端固定排第一。
-- `roles`：全局角色到模型的绑定，例如 `chat`（对话）、`soul_refine`（灵魂提炼）、`soul_review`（灵魂修改复核）、`compress`（上下文压缩）、`injection_guard`（注入检测）、`task_runner`（定时任务）、`vision`（图片理解，出厂缺席）、`embedding`（检索向量，需显式绑定）、`rerank`（检索重排，出厂缺席；**必须是模型库里分类为「重排」的专用重排模型**，走标准 Rerank 协议，不回退聊天模型）。
+- `roles`：全局角色到模型的绑定，例如 `chat`（对话）、`soul_refine`（灵魂提炼）、`soul_review`（灵魂修改复核）、`compress`（上下文压缩）、`injection_guard`（注入检测）、`task_runner`（定时任务）、`vision`（图片理解，出厂缺席）、`embedding`（检索向量，需显式绑定）、`rerank`（检索重排，出厂缺席；**必须是渠道模型清单里分类为「重排」的专用重排模型**，走标准 Rerank 协议，不回退聊天模型）。
 - `budgets`：各角色的最大输出 token 与超时，缺省使用程序内置值（重排不走 chat/completions，超时归 `memory.yaml retrieval.rerank_timeout`）。
 
 **重排（Rerank）配置**：默认开启但需要显式绑定才生效。绑定后还要能解析出协议——`configs/memory.yaml` 的 `retrieval.rerank_protocol`（`cohere` → `{base}/v1/rerank`，`tei` → `{base}/rerank`），或注册表按模型名登记的重排协议（`rerank-*`、`jina-reranker-*`、`bge-reranker-*`、`gte-rerank*` 走 `results` 回包）。协议/路径/鉴权可用 `retrieval.rerank_path`、`rerank_auth`、`rerank_auth_header` 覆盖。未绑定、协议未配置、模型分类不符都**不做重排**（`GET /config/rerank` 的 `state=unconfigured` 并给出原因），不会偷偷改用聊天模型打分，也不会发 `/chat/completions`。
@@ -44,7 +44,7 @@ python -m src.common.config_lifecycle check
 `GET /config/setup-status` 会逐项说明缺什么，`POST /chat` 返回 503
 `model_not_configured`；缺向量模型时对话可用、知识库与记忆检索降级为关键词检索
 并在状态里标注。补齐配置后无需重启（设置页写入覆盖层后热载），提示即消失。
-完整字段与客户端对接说明见 `docs/design/setup-status.md`。
+完整字段与客户端对接说明见[服务端接口说明](api/server-api.md)。
 
 后端只使用 PostgreSQL/pgvector 检索，没有内置 embedding 模型，所以**要获得完整
 检索能力仍需绑定 `roles.embedding`**。在本机覆盖层 `configs/models.local.yaml`
@@ -65,12 +65,12 @@ roles:
 复制 tracked 默认）；`python -m src.common.config_lifecycle init --all` 会在覆盖层
 缺席时创建它（只补缺、永不覆盖）。
 
-后端启动后，桌面端「设置 → 模型设置」提供可视化配置：模型渠道、模型库、用途绑定、向量空间管理与重排开关。更换 embedding 模型后，在新向量空间构建完成进度可查看，并可切换；旧空间归档只读保留。
+后端启动后，桌面端「设置 → 模型设置」提供可视化配置：分区为「渠道管理」（渠道与渠道内的模型）和「用途配置」（先选渠道、再选模型的用途绑定），另有向量空间管理、重排开关与语音服务配置。更换 embedding 模型后，在新向量空间构建完成进度可查看，并可切换；旧空间归档只读保留。
 
 ## 知识库与检索
 
 - 全局检索与生成默认值在 `configs/knowledge.yaml` 的 `knowledge.retrieval` / `knowledge.generation`；`knowledge.libraries.<library_id>` 可按知识库覆盖差异键（例如关闭 rerank、限制 top_k、绑定独立生成角色与提示词）。
-- 聊天输入区可选择知识库范围；未选择时使用全局默认，并且只在已授权 AI 访问的库内检索。AI 访问授权在桌面端「记忆」页逐库管理，新建或新上传到的库默认不授权。
+- 桌面端对话输入区的知识库范围默认「不限定（AI 自己找）」，只列出已授权 AI 访问的库；选中某个库时显示该库说明并使用该库的检索与生成方案，未选择时使用全局默认并在全部已授权库内检索。AI 访问授权与库说明在桌面端「记忆」页逐库管理，新建知识库默认不授权（新建时可勾选「让 AI 可以读这个库」）。
 - 上传资料时可指定 `library_id`（缺省 `default`）；对话临时件与长期资料由服务端按 `scope` 区分，清理与转长期在同一事务面完成。
 - embedding 调用不可用时，检索降级为关键词检索；单个向量空间不可用时同样降级为同一 PostgreSQL 文本的关键词检索。
 - 手动重建对话原文索引：`python -m src.main --reindex-conversations`。

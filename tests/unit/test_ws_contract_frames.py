@@ -1,7 +1,7 @@
 """WS 实时消息契约：黄金帧列表、必填字段、确认终态与出站帧校验。
 
 只用合成数据；不读仓库 data/、不联网、不依赖 PostgreSQL。
-契约文档：docs/design/ws-protocol.md；常量唯一源：src/adapters/web/ws_contract.py。
+契约文档：.agent/docs/notes/design/ws-protocol.md；常量唯一源：src/adapters/web/ws_contract.py。
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """A7 命名收口：新旧路径等价、deprecated 标记与内部诊断面行为。
 
-契约见 docs/design/observability.md：
+契约见 .agent/docs/notes/design/observability.md：
 - `GET /recall/status` 为规范路径，`GET /memory/status` 保留为 deprecated 兼容面；
 - `/knowledge/embeddings/*` 为规范路径，`/memory/embedding/*` 保留为 deprecated 兼容面；
 - `/memory/sensitive/*` 保留为内部诊断/运维面（不新增用户入口、不发明删除行为）。

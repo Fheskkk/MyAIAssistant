@@ -13,7 +13,7 @@ None），但 ``app.openapi()`` 仍可离线生成；本模块把它补成可用
 
 我不是：路由实现或运行时文档服务。静态说明书由 ``scripts/generate_openapi.py``
 生成到 ``docs/api/``，CI 用 ``--check`` 校验文档与代码一致
-（docs/design/api-contract-audit.md P1-2）。
+（.agent/docs/notes/design/api-contract-audit.md P1-2）。
 """
 
 from __future__ import annotations

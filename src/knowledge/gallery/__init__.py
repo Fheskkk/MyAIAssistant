@@ -5,7 +5,7 @@
   最近删除与存储占用。
 
 图库是内置知识库 ``gallery``（类型 image），AI 访问默认关闭；契约见
-docs/design/knowledge-gallery.md。
+.agent/docs/notes/design/knowledge-gallery.md。
 """
 
 from __future__ import annotations

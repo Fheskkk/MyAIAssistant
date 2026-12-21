@@ -9,7 +9,7 @@
 各 router 调本模块翻译；本模块不 import knowledge/llm/speech，避免适配器
 反向依赖域单元。
 
-设计约束（docs/design/api-contract-audit.md P1-1 / P1-5 / P1-6）：
+设计约束（.agent/docs/notes/design/api-contract-audit.md P1-1 / P1-5 / P1-6）：
 - ``error`` 永远是稳定码（ASCII，可枚举，见 ``ERROR_SPECS``），中文只进
   ``detail``；``detail`` 恒非空（注册表给默认值），客户端可直接展示。
 - 每个错误体带 ``request_id``，与响应头 ``X-Request-ID`` 同值；编号由

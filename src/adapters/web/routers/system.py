@@ -47,7 +47,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """GET /recall/status（接口契约，A7 起的规范路径）：只读状态卡，只有
         conversation_index 一个键（对话原文索引状态）；数据源缺席或读取失败 =
         键缺席，body 为 {}。不读取任何记忆表——PG 里没有记忆表时照常 200。
-        零写入零新事件类型。命名收口见 docs/design/observability.md。"""
+        零写入零新事件类型。"""
         return await conversation_index_body()
 
     @app.get("/memory/status", deprecated=True)

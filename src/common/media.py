@@ -8,7 +8,7 @@
 我不是什么：不是格式识别服务，不做解码、不读元数据、不判断图片是否合法
 （图片仍走 `storage.assets.sniff_image_ext`）。目录摄取的音频（mp3/m4a/wav →
 ASR）是既有遗留能力，**不经过本模块**，见
-docs/design/knowledge-libraries-architecture.md §3.8。
+.agent/docs/notes/design/knowledge-libraries-architecture.md §3.8。
 """
 
 from __future__ import annotations

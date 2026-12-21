@@ -7,7 +7,7 @@
  * - GET /knowledge/libraries?include=index → 逐库索引计数；
  * - GET /knowledge/files → 知识资料列表（服务端已排除日记与图库），键集游标分页。
  *
- * 分页口径（docs/design/knowledge-api.md §2.1.1）：
+ * 分页口径（.agent/docs/notes/design/knowledge-api.md §2.1.1）：
  * - 列表按 next_cursor 逐页累积，末页（next_cursor=null）停止；筛选交给服务端
  *   （library_id / q / status），不对已加载页本地过滤/统计；
  * - 「共 N 条」读 total、「失败 N 件」读 status=failed 的 total、「存储占用」用

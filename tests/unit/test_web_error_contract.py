@@ -1,6 +1,6 @@
 """统一错误契约（P1-1 / P1-5）：所有 HTTP 错误同一信封 + 稳定可枚举错误码。
 
-契约见 docs/design/api-contract-audit.md：
+契约见 .agent/docs/notes/design/api-contract-audit.md：
 ``{"error": "<稳定错误码>", "detail": "<给用户看的中文提示>"}``，
 不再出现 FastAPI 默认 ``{"detail": [...]}`` / ``{"detail": "Not Found"}`` /
 text/plain 500。本测试同时扫描源码，守住「全仓只有一处装配错误体」。

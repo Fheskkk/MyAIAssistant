@@ -10,7 +10,7 @@
  * 帧解析覆盖文字对话与前台通话所需事件：chunk（文本增量）、done、run_state、
  * confirm_request/confirm_result、user_message、emotion，以及 ASR、流式/整段音频
  * 和打断确认。其余帧（citations、tool_、capture_ 系列）忽略——未知 type、未知字段、
- * 畸形帧一律丢弃且不断流（docs/design/ws-protocol.md §8）。
+ * 畸形帧一律丢弃且不断流（.agent/docs/notes/design/ws-protocol.md §8）。
  */
 
 export type StreamStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'

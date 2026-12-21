@@ -7,7 +7,7 @@ AI 访问授权（`knowledge.access.LibraryAccess` 仍是唯一权威）。
 两条产品默认在这里落地：
 - **内置库不可删除**、类型不可改（`default` / `diary` / `gallery`）；
 - **删库不可恢复**：文档/切片/向量/库行与原件一起硬删除，删除事实写墓碑，
-  重建索引、目录同步与备份恢复对账都不得复活（见 docs/design/knowledge-api.md §4）。
+  重建索引、目录同步与备份恢复对账都不得复活（见 .agent/docs/notes/design/knowledge-api.md §4）。
 """
 
 from __future__ import annotations

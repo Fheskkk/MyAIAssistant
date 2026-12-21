@@ -1,7 +1,7 @@
 /**
  * AI 笔记只读接口层：两条 GET、路径只编码一次、notes_* 错误分类。
  *
- * 契约来源 `docs/design/ai-workspace.md` §5：客户端的全部数据面就是
+ * 契约来源 `.agent/docs/notes/design/ai-workspace.md` §5：客户端的全部数据面就是
  * `GET /notes/tree` 与 `GET /notes/file?path=`；写接口为零。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'

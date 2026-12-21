@@ -1,6 +1,6 @@
 """WS 帧契约的行为面：流式、工具、确认、重连、畸形帧与关闭码。
 
-契约见 docs/design/ws-protocol.md；每个出站帧都用 ws_contract.frame_spec_errors
+契约见 .agent/docs/notes/design/ws-protocol.md；每个出站帧都用 ws_contract.frame_spec_errors
 校验，防止字段漂移。只用 tmp_path 合成数据；不联网、不依赖 PostgreSQL。
 """
 

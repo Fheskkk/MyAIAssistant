@@ -256,7 +256,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         逐 delta 帧推送；断连即注销（曾连接后不缓冲不重放）。：注册与首连前
         缓冲回放在帧锁内一步完成（回放帧严格先于此后的实时帧）。
 
-        上行帧契约（docs/design/ws-protocol.md）：只认 JSON 文本帧
+        上行帧契约（.agent/docs/notes/design/ws-protocol.md）：只认 JSON 文本帧
         interrupt / capture_result / capture_error；未知 type、非 JSON 文本
         一律忽略且保持连接（前向兼容）；二进制帧不接受 → 1003 关闭。"""
         if not await web._check_ws_token(ws):

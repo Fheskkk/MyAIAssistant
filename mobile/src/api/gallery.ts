@@ -1,11 +1,11 @@
 /**
  * api/gallery ——安卓端图库调用层（只封装 A9a 冻结的端点，不加新端点）。
  *
- * 契约来源：`docs/design/knowledge-gallery.md` §4.3–§4.6、`docs/design/knowledge-api.md` §9。
+ * 契约来源：`.agent/docs/notes/design/knowledge-gallery.md` §4.3–§4.6、`.agent/docs/notes/design/knowledge-api.md` §9。
  * 与桌面 `frontend/src/api/knowledge.ts` 同一套路径，裁剪到图库需要的部分：
  * 库元信息（只读 AI 访问/索引状态）、条目、上传/收藏、批量、相册、标签、最近删除、占用。
  *
- * 两处有意的客户端取舍（见 `docs/design/android-gallery-ui.md` §7）：
+ * 两处有意的客户端取舍（见 `.agent/docs/notes/design/android-gallery-ui.md` §7）：
  * 1. 单张删除走 `POST .../items/batch`（`action=delete`），语义与
  *    `DELETE .../items/{doc_id}` 相同，但不依赖跨域预检对 DELETE 的支持；
  * 2. 搜索复用条目列表的 `?q=`（可分页），不调用不分页的 `.../search`。

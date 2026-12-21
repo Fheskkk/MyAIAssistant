@@ -8,7 +8,7 @@
 4. 请求日志绑定同一个编号，非法输入不进入日志（防日志注入）；
 5. 并发请求各自持有自己的编号，不串号。
 
-契约见 ``docs/design/api-contract-audit.md`` P1-5 / P1-6 与
+契约见 ``.agent/docs/notes/design/api-contract-audit.md`` P1-5 / P1-6 与
 ``src/adapters/web/request_id.py``。
 """
 

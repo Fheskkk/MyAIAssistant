@@ -9,11 +9,11 @@ knowledge/llm——只做请求校验 + 结果信封。
 桌面端与安卓端当前均不调用；设置页的向量空间与精排管理走 `/config/*` 顶层
 端点。保留供运维排查与内部工具使用，不是客户端功能承诺。
 
-A7 命名收口（docs/design/observability.md）：知识向量空间端点的规范路径是
+A7 命名收口（.agent/docs/notes/design/observability.md）：知识向量空间端点的规范路径是
 `/knowledge/embeddings/*`；`/memory/embedding/*` 保留为 deprecated 兼容面
 （同一实现、同一响应形状），至少一个发布周期。
 
-向量空间构建的暂停语义（docs/design/knowledge-libraries-architecture.md §1.5）：
+向量空间构建的暂停语义（.agent/docs/notes/design/knowledge-libraries-architecture.md §1.5）：
 构建失败于渠道级原因（超时/鉴权/限流/5xx）后空间进入「已暂停」，构建与重试
 都被拒绝（400 `embedding_paused`），只有本组的 `.../spaces/{space_id}/probe`
 （手动检测）成功才解除。检测失败返回 200 + `ok=false` + 原因，不是服务端故障。
@@ -68,7 +68,7 @@ def register(app, adapter):
     # ------------------------------------------- 向量空间生命周期 / 构建作业
     # A7 命名收口：/knowledge/embeddings/* 是规范路径；/memory/embedding/* 保留为
     # deprecated 兼容面（同一实现、同一响应形状、同一错误码），至少一个发布周期。
-    # 映射与弃用窗口见 docs/design/observability.md。
+    # 映射与弃用窗口见 .agent/docs/notes/design/observability.md。
     def spaces_body() -> JSONResponse:
         runner = source('embedding_spaces_source')
         if runner is None:

@@ -11,7 +11,7 @@
 
 为什么需要它：OpenAPI 只在 ``app.openapi()`` 时惰性生成，运行时文档面出厂
 关闭，代码改了没人发现文档漂移。本脚本把生成结果落成受版本控制的文件，
-CI 用 ``--check`` 做「代码 ↔ 文档」一致性闸（docs/design/api-contract-audit.md
+CI 用 ``--check`` 做「代码 ↔ 文档」一致性闸（.agent/docs/notes/design/api-contract-audit.md
 P1-2）。
 """
 

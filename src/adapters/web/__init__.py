@@ -31,7 +31,7 @@ before=上页 next_before 的不透明严格更旧游标；session_id=可选会�
 取代客户端对 GET /history/{sid} 的调用）——前端裸开对话即历史；本包零
 写入零新事件类型，条目复用 _message_view 冻结形态。旧 /history/{sid}、
 /sessions、DELETE /sessions/{sid} 保留为 deprecated 兼容/内部面（契约见
-docs/design/conversation-history.md）。
+.agent/docs/notes/design/conversation-history.md）。
 
 WS 分发（错误与边界）：render(chunk) 是注册表消费入口——chunk
 附着的 session_id 定位连接（缺席 = 全渠广播，proactive 通知语义）；按会话广播
@@ -123,7 +123,7 @@ brand.ai_name > 中性「AI助手」）。记录缺席/损坏时 read_names 内�
 GET /recall/status + GET /soul 两只读端点——全族零写入零新事件类型。
 /recall/status 只报 conversation_index（对话原文索引状态；数据源缺席/读取失败 = 键缺席、
 body 为 {}），不读任何记忆表，PG 里没有记忆表也照常 200；/memory/status 为 A7 起的
-deprecated 兼容路径（同一实现，弃用窗口见 docs/design/observability.md）。/soul：三文件查询期直读
+deprecated 兼容路径（同一实现，弃用窗口见 .agent/docs/notes/design/observability.md）。/soul：三文件查询期直读
 零缓存（缺席/IO 错 = 条目整体缺席 + 日志不连坐；wire path = data/soul/... 部署布局
 冻结字面）+ 状态卡（iter_events 扫 soul_rewritten 派生 rewrite_count/last_rewrite_ts，
 零条 0/null——soul_cursor 不进）。灵魂页只读，没有写路由；GET /soul/history*、
@@ -278,7 +278,7 @@ monitor / companion / middleware），本模块只保留 WebAdapter 本体（依
 鉴权与静态托管、render/flush 流分发、语音运行时）。_register_routes() 按固定
 顺序委托各 router——路径、方法、handler 名与注册顺序逐条不变（快照测试守护）。
 依赖一律由装配根 main 注入：知识面 / MCP 桥 / 灵魂管理服务的运行时自装路径已删除，
-缺席 = 对应端点族声明式 503（模块图与装配见 docs/design/web-adapters.md）。
+缺席 = 对应端点族声明式 503（模块图与装配见 .agent/docs/notes/design/web-adapters.md）。
 """
 
 from __future__ import annotations
@@ -462,7 +462,7 @@ def _load_docs_enabled_env() -> bool:
 
 
 # WS 实时消息契约（唯一事实源 = ws_contract.py；字段/顺序/重连/错误语义见
-# docs/design/ws-protocol.md）。本文件只留短别名，禁止另写帧类型字面量。
+# .agent/docs/notes/design/ws-protocol.md）。本文件只留短别名，禁止另写帧类型字面量。
 # 不缓冲不重放：连接注销即丢，无重放队列。
 _FRAME_KIND_CHUNK = ws_contract.FRAME_CHUNK
 _FRAME_KIND_AUDIO = ws_contract.FRAME_AUDIO

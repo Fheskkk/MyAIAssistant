@@ -7,7 +7,7 @@
 我不是：业务标识。``request_id`` 只用于日志/排障关联，不参与权限、幂等或
 对账；业务请求标识（如敏感内容治理的 ``request_id``）是另一套语义。
 
-规则（docs/design/api-contract-audit.md P1-5）：
+规则（.agent/docs/notes/design/api-contract-audit.md P1-5）：
 - 客户端可传 ``X-Request-ID``；合法（8–64 字符，``[A-Za-z0-9._-]``）则沿用，
   否则服务端生成 ``req_<32 位小写十六进制>``。
 - 长度与字符集受限，且非法值不写日志——防止日志注入（换行/控制字符/超长）。

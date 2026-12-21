@@ -87,7 +87,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 ## 备份与恢复
 
 - `scripts/backup.py` 普通模式只是文件镜像，不含 PostgreSQL；日常定时备份使用 `scripts/scheduled_joint_backup.py`（包含 PostgreSQL 逻辑备份、包校验与保留期），需要部署者自行用 cron、systemd 定时器或其他调度工具定时运行，参数与运行规则见[联合备份与干净环境恢复](../deploy/backup-restore.md)。
-- 切换或回滚前使用停写联合备份（PostgreSQL/pgvector、本地资产目录、日记原文、`avatars/`、服务端身份、非密钥配置、`soul/` / `state/` / 历史版本目录与账本 SQLite）：
+- 切换或回滚前使用停写联合备份（PostgreSQL/pgvector、本地资产目录、日记原文、`avatars/`、服务端身份、非密钥配置、`soul/` / `state/` / 历史版本目录、AI 笔记正文 `notes/` 与账本 SQLite；笔记回收站 `notes_trash/` 不进备份）：
 
   ```bash
   python scripts/backup.py --joint --root data --configs configs --out /path/to/joint-backup
@@ -122,6 +122,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 - **音频资产**：STT 原始录音、实时语音 WAV 与 TTS 单句音频走同一资产落盘步骤；资产落盘失败只丢音频，文本回答与消息主路保留，不生成伪造资产引用。
 - **知识资料**：原件保存在本地资产目录，PostgreSQL 保存文档、版本、提取文本、chunk 与向量；对话上传的永久资料、会话临时件与长期文件按 `scope` 区分。
+- **AI 的笔记**：正文保存在 `data/notes/`，回收站 `data/notes_trash/` 与临时区 `data/notes_tmp/` 位于文档根之外；正文随日常镜像备份与联合备份保存，回收站不进备份。
 - **监测**：设置页「监测」通过 `GET /monitor/storage` 显示 PostgreSQL、pgvector、投影状态、本地资产目录和当前权威后端；`GET /monitor/tasks` 显示任务运行摘要；语音块显示持久化成功/失败计数与 `persist_ms` p50/p90 分位；`GET /monitor/eventstream` 提供事件流聚合。
 
 ## 发布通道与版本号
@@ -136,7 +137,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 ## 接口面说明（客户端 / 内部）
 
-- **客户端功能接口**：桌面端与安卓端实际使用的接口（`/chat`、`/history`、`/knowledge/*`、`/accounting/*` 等）。`GET /history` 是唯一历史主路径（`session_id` 作用域 + `before`/`next_before` 游标，契约见 `docs/design/conversation-history.md`）。高危操作的确认请求经 WebSocket `confirm_request` 帧下发，客户端以 `POST /chat` 的 `interactive_action` 回传确认或拒绝。
+- **客户端功能接口**：桌面端与安卓端实际使用的接口（`/chat`、`/history`、`/knowledge/*`、`/accounting/*` 等）。`GET /history` 是唯一历史主路径（`session_id` 作用域 + `before`/`next_before` 游标，接口清单见[服务端接口说明](api/server-api.md)）。高危操作的确认请求经 WebSocket `confirm_request` 帧下发，客户端以 `POST /chat` 的 `interactive_action` 回传确认或拒绝。
 - **内部 / 运维接口**：`GET /sessions`、`DELETE /sessions/{sid}`（单窗口产品不向客户端暴露会话列表与结束入口）、`GET /config/capabilities`、`/memory/sensitive/*`（治理与诊断面）。保留给排查脚本与内部工具使用，不承诺长期稳定，客户端不得依赖；`GET /sessions` 与 `DELETE /sessions/{sid}` 已在 OpenAPI 标记 `deprecated`。
-- **已废弃接口**：`POST /files`、`GET /files/{kb_id}`、`DELETE /files/{kb_id}` 在 `/openapi.json` 中标记为 `deprecated`，资料管理请改用 `/knowledge/files`；`POST /files/{kb_id}/promote`（会话临时件转长期）仍在使用，未废弃。`GET /history/{session_id}` 同样标记 `deprecated`，新客户端改用 `GET /history?session_id=`，旧端点保留至少一个发布周期。
+- **已下线旧入口**：旧 `/files*`、`/knowledge/libraries/{library_id}/files*` 与 `POST /knowledge/libraries/{library_id}/restore` 只返回 410 `endpoint_gone` 且不在 OpenAPI 中；资料管理统一使用 `/knowledge/files*`，会话临时件转长期使用 `POST /knowledge/files/{doc_id}/promote`。`GET /history/{session_id}` 与 `GET /sessions`、`DELETE /sessions/{session_id}` 仍保留并标记 `deprecated`，新客户端使用 `GET /history?session_id=` 与单窗口时间线，旧端点保留至少一个发布周期。
 - **资产读取**：`GET /assets/{ast_id}` 支持 `Authorization: Bearer <token>`；桌面端 `<img>` / `<a>` 等无法附加请求头的场景可用 `?token=<token>`（仅该读路径生效，其余接口仍只认请求头）。

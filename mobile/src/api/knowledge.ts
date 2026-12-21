@@ -1,7 +1,7 @@
 /**
  * api/knowledge ——知识资料列表与删除（唯一资料入口 `/knowledge/files*`）。
  *
- * 契约来源：`docs/design/knowledge-api.md` §2 / §4（A2 唯一资料入口 + 硬删除）：
+ * 契约来源：`.agent/docs/notes/design/knowledge-api.md` §2 / §4（A2 唯一资料入口 + 硬删除）：
  * - 唯一入口是 `/knowledge/files`；旧 `/files*`、
  *   `/knowledge/libraries/{id}/files*`、`/knowledge/libraries/{id}/restore` 一律
  *   410 `endpoint_gone`，客户端不再调用；

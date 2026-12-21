@@ -146,7 +146,7 @@ class PGKnowledgeStore:
 
         `library_id` 缺省 = 默认逻辑库；非法标识只返回结构化失败，不写库。
         内置只读库（日记）返回 ``library_readonly`` 结构化失败：日记条目只能由
-        日记页写原文后经索引器落库（见 docs/design/knowledge-api.md）。
+        日记页写原文后经索引器落库（见 .agent/docs/notes/design/knowledge-api.md）。
         """
         name = str(filename or "").strip() or "未命名资料"
         raw = bytes(data or b"")
@@ -166,7 +166,7 @@ class PGKnowledgeStore:
             )
         # 库类型闸：图库只收图片条目（POST /knowledge/libraries/gallery/images
         # 或 .../items），文本资料不能落进去；与「图库条目不能当普通资料上传」
-        # 互为反面，两侧都由库类型决定（见 docs/design/knowledge-gallery.md）。
+        # 互为反面，两侧都由库类型决定（见 .agent/docs/notes/design/knowledge-gallery.md）。
         if library in IMAGE_ONLY_LIBRARY_IDS:
             return self._invalid(
                 name, digest,
@@ -434,7 +434,7 @@ class PGKnowledgeStore:
 
         ``library_id`` 在场 = 精确过滤该库；缺省 = 全部可展示库。
         内置日记库默认**不列出**（日记只在日记页操作，见
-        docs/design/knowledge-api.md）；``include_diary=True`` 只服务恢复对账
+        .agent/docs/notes/design/knowledge-api.md）；``include_diary=True`` 只服务恢复对账
         （计数口径与 A1 前一致）。软删除（``status='deleted'``）的图库条目不出现。
         """
         return self._list_rows(

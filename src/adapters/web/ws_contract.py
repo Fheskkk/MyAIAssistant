@@ -1,6 +1,6 @@
 """adapters/web/ws_contract.py ——WS 实时消息契约的唯一常量源。
 
-契约文档：`docs/design/ws-protocol.md`（字段、顺序、重连、错误与关闭语义）。
+契约文档：`.agent/docs/notes/design/ws-protocol.md`（字段、顺序、重连、错误与关闭语义）。
 本模块只放「协议事实」：帧类型、必填字段、确认终态、关闭码与出站帧校验；
 不放发送逻辑（发送面在 `__init__.py` 与 `_capture.py`，常量一律从本模块引用）。
 
