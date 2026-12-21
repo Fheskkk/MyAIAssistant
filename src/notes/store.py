@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import math
@@ -89,9 +90,60 @@ def _parse_ts(value) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value.strip())
-    except ValueError:
+    except (TypeError, ValueError, OverflowError):
         return None
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _safe_meta_int(value, *, maximum: int) -> int:
+    """回收站 ``meta.json`` 数字字段 → 0..maximum 的 int（坏值按 0，不抛异常）。
+
+    ``json.loads`` 默认接受 ``Infinity``/``NaN`` 与超长数字；``int()`` 对它们
+    可能抛 ``OverflowError``/``ValueError``/``TypeError``。这里统一兜底并封顶，
+    避免单条损坏记录阻断列表、清理或后续写入。
+    """
+    if value is None or isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            return 0
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text or len(text) > 20:
+            return 0
+        try:
+            parsed = int(text, 10)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    else:
+        return 0
+    if parsed < 0:
+        return 0
+    cap = max(1, int(maximum))
+    return min(parsed, cap)
+
+
+def _meta_bytes_max() -> int:
+    return max(int(config.TRASH_MAX_BYTES), int(config.MAX_TOTAL_BYTES), 1)
+
+
+def _meta_files_max() -> int:
+    return max(int(config.TRASH_MAX_ENTRIES), int(config.MAX_FILES),
+               int(config.DELETE_MAX_ENTRIES), 1)
+
+
+def _too_deep_text() -> str:
+    return f"目标位置的目录层级超过上限（最多 {config.MAX_DEPTH} 层）"
+
+
+def _too_long_text() -> str:
+    return f"目标位置的路径长度超过上限（最多 {config.MAX_PATH_CHARS} 个字符）"
 
 
 def _fold(name: str) -> str:
@@ -486,11 +538,21 @@ class NotesStore:
                             f"{_human_bytes(config.MAX_TOTAL_BYTES)}），请先删除一些笔记"
                         )
                     self._collision_check(parent, parts[-1], allow_same=existed)
+                    snapshot_path = None
                     if existed and len(old) >= config.PREWRITE_MIN_BYTES:
                         # 覆盖前快照（P0 安全措施）：旧内容进回收站，可 notes_restore
-                        self._trash_snapshot(rel, parts, old)
-                        self._trim_prewrite(rel)
-                    self._atomic_replace(parent, parts[-1], body, dev)
+                        snapshot_path = self._trash_snapshot(rel, parts, old)
+                    try:
+                        self._atomic_replace(parent, parts[-1], body, dev)
+                    except BaseException:
+                        if snapshot_path is not None:
+                            shutil.rmtree(snapshot_path, ignore_errors=True)
+                        raise
+                    if snapshot_path is not None:
+                        try:
+                            self._trim_prewrite(rel)
+                        except Exception as exc:  # noqa: BLE001 — 清理旧快照失败不影响已完成的写入
+                            logger.warning("笔记旧覆盖快照清理失败（本次跳过）：{!r}", exc)
                     written = paths.stat_entry(parent, parts[-1])
                     assert written is not None
                 finally:
@@ -533,8 +595,11 @@ class NotesStore:
         """移动/重命名文件或目录（目标必须不存在，不自动建父级）。
 
         只操作合规条目：先用 fd 安全 lstat 源条目判断真实类型，再按类型校验
-        源/目标路径（普通文件必须是合规 ``.md``，目录不能以 ``.md`` 结尾）；
-        符号链接、设备、FIFO 等特殊条目一律拒绝。
+        源/目标路径：只允许文件与文件互移（合规 ``.md``）、目录与目录互移
+        （不得以 ``.md`` 结尾）；源目录含不合规条目（非 ``.md``、不合规名字、
+        符号链接、特殊文件等）时拒绝；符号链接、设备、FIFO 等特殊条目一律
+        拒绝。目录按目标位置的层级与整路径长度重新校验整棵子树，超限拒绝且
+        源位置不动。
         """
         src_rel, src_parts = paths.normalize_relative(from_path, kind="any")
         with self._write_guard():
@@ -555,9 +620,6 @@ class NotesStore:
                         if src_parts[-1].lower().endswith(config.MARKDOWN_SUFFIX):
                             raise InvalidPath(
                                 f"目录名不能以 {config.MARKDOWN_SUFFIX} 结尾")
-                        self._inspect_subtree(
-                            src_parent, src_parts[-1], dev, len(src_parts),
-                            limit=None)
                         dst_rel, dst_parts = paths.normalize_relative(to_path, kind="dir")
                         is_dir = True
                     else:
@@ -579,6 +641,16 @@ class NotesStore:
                         if paths.stat_entry(dst_parent, dst_parts[-1]) is not None:
                             raise Conflict(f"目标已存在：{dst_rel}")
                         self._collision_check(dst_parent, dst_parts[-1], allow_same=False)
+                        if is_dir:
+                            (_entries, _dirs, _files, _size,
+                             max_rel_depth, max_rel_chars) = self._inspect_subtree(
+                                src_parent, src_parts[-1], dev, limit=None)
+                            if len(dst_parts) + max_rel_depth > config.MAX_DEPTH:
+                                raise InvalidPath(_too_deep_text())
+                            if (_entries > 0
+                                    and len(dst_rel) + 1 + max_rel_chars
+                                    > config.MAX_PATH_CHARS):
+                                raise InvalidPath(_too_long_text())
                         try:
                             os.rename(
                                 src_parts[-1], dst_parts[-1],
@@ -614,14 +686,19 @@ class NotesStore:
                             raise InvalidPath(
                                 f"目录名不能以 {config.MARKDOWN_SUFFIX} 结尾")
                         if not _truthy(recursive):
-                            raise Conflict(
-                                "目标是非空目录，删除目录需要 recursive=true")
-                        count, _dirs, _files, size = self._inspect_subtree(
-                            parent, parts[-1], dev, len(parts),
-                            limit=config.DELETE_MAX_ENTRIES)
+                            raise Conflict("目标是目录，删除目录需要 recursive=true")
+                        (count, _dirs, _files, size,
+                         max_rel_depth, max_rel_chars) = self._inspect_subtree(
+                            parent, parts[-1], dev, limit=config.DELETE_MAX_ENTRIES)
                         if count > config.DELETE_MAX_ENTRIES:
                             raise Conflict(
                                 f"目录太大（{count} 项），请先分批删除")
+                        if len(parts) + max_rel_depth > config.MAX_DEPTH:
+                            raise InvalidPath(DIRTY_DIR_TEXT)
+                        if (count > 0
+                                and len(rel) + 1 + max_rel_chars
+                                > config.MAX_PATH_CHARS):
+                            raise InvalidPath(DIRTY_DIR_TEXT)
                         self._trash_move(rel, parts, parent, count, size)
                     elif stat.S_ISREG(info.st_mode):
                         if (not parts[-1].lower().endswith(config.MARKDOWN_SUFFIX)
@@ -711,14 +788,20 @@ class NotesStore:
                                     raise Conflict(RESTORE_BROKEN_TEXT) from None
                                 try:
                                     try:
-                                        _entries, sub_dirs, sub_files, sub_bytes = (
+                                        (_entries, sub_dirs, sub_files, sub_bytes,
+                                         max_rel_depth, max_rel_chars) = (
                                             self._inspect_dir_fd(
-                                                dir_fd, trash_dev, len(parts),
-                                                limit=None))
+                                                dir_fd, trash_dev, limit=None))
                                     except (InvalidPath, QuotaExceeded, NotFound):
                                         raise Conflict(RESTORE_BROKEN_TEXT) from None
                                 finally:
                                     os.close(dir_fd)
+                                if len(parts) + max_rel_depth > config.MAX_DEPTH:
+                                    raise InvalidPath(_too_deep_text())
+                                if (_entries > 0
+                                        and len(rel) + 1 + max_rel_chars
+                                        > config.MAX_PATH_CHARS):
+                                    raise InvalidPath(_too_long_text())
                                 added_dirs = 1 + sub_dirs
                                 added_files = sub_files
                                 added_bytes = sub_bytes
@@ -756,6 +839,9 @@ class NotesStore:
                                             dst_dir_fd=parent)
                                         os.fsync(parent)
                                     except OSError as exc:
+                                        if getattr(exc, "errno", None) == errno.EXDEV:
+                                            raise Unavailable(
+                                                "回收站与文档区不在同一文件系统") from None
                                         raise paths.map_os_error(exc) from None
                                 finally:
                                     os.close(parent)
@@ -795,21 +881,22 @@ class NotesStore:
                 invalid += 1
                 continue
             expires = deleted + timedelta(days=config.TRASH_RETENTION_DAYS)
-            remaining = max(0, math.ceil((expires.timestamp() - now_ts) / 86400))
             try:
-                size = max(0, int(meta.get("bytes") or 0))
-            except (TypeError, ValueError):
-                size = 0
-            raw_files = meta.get("files")
-            files = (raw_files if isinstance(raw_files, int)
-                     and not isinstance(raw_files, bool) and raw_files > 0 else 0)
+                deleted_ts = deleted.timestamp()
+                expires_ts = expires.timestamp()
+            except (OverflowError, OSError, ValueError):
+                invalid += 1
+                continue
+            remaining = max(0, math.ceil((expires_ts - now_ts) / 86400))
+            size = _safe_meta_int(meta.get("bytes"), maximum=_meta_bytes_max())
+            files = _safe_meta_int(meta.get("files"), maximum=_meta_files_max())
             detail = _human_bytes(size)
             if kind == "delete" and files > 1:
                 detail += f"，{files} 项"
             rows.append(
                 f"[{kind}] {rel}（{detail}）删除于 "
-                f"{_fmt_short(deleted.timestamp())}，剩余 {remaining} 天"
-                f"（到期 {_fmt_short(expires.timestamp())}）"
+                f"{_fmt_short(deleted_ts)}，剩余 {remaining} 天"
+                f"（到期 {_fmt_short(expires_ts)}）"
             )
         if not rows:
             return (
@@ -842,8 +929,8 @@ class NotesStore:
         return "\n".join(lines)
 
     def trash_empty(self, confirm=False) -> str:
-        """永久清空回收站（需显式 ``confirm=true``；同时清理临时区残留）。"""
-        if not _truthy(confirm):
+        """永久清空回收站（需显式布尔 ``confirm=True``；同时清理临时区残留）。"""
+        if confirm is not True:
             raise Conflict(
                 "清空回收站需要显式确认：请传 confirm=true（本次未删除任何内容）")
         with self._write_guard():
@@ -963,19 +1050,19 @@ class NotesStore:
 
     def _maybe_purge(self) -> None:
         """机会式清理：距上次清理超过 1 小时才真正扫回收站（不新增时钟任务）。"""
-        state = self._read_state()
-        last = _parse_ts(state.get("last_purge_at"))
-        now = self._clock()
-        if last is not None and (now - last).total_seconds() < config.PURGE_INTERVAL_S:
-            return
         try:
+            state = self._read_state()
+            last = _parse_ts(state.get("last_purge_at"))
+            now = self._clock()
+            if last is not None and (now - last).total_seconds() < config.PURGE_INTERVAL_S:
+                return
             self._purge_trash(now)
             from src.storage import governance
 
             governance.write_state(
                 self.root, config.STATE_NAME,
                 {"last_purge_at": now.isoformat(timespec="seconds")})
-        except (NotesError, OSError) as exc:  # 清理失败不阻塞本次写入
+        except Exception as exc:  # noqa: BLE001 — 清理失败（含坏记录）不阻塞本次写入
             logger.warning("笔记回收站清理失败（本次跳过）：{!r}", exc)
 
     def purge_now(self) -> None:
@@ -988,12 +1075,16 @@ class NotesStore:
         records = self._trash_records()
         kept: list[tuple[str, dict, Path, int]] = []
         for name, meta, path in records:
-            deleted = _parse_ts(meta.get("deleted_at"))
-            size = int(meta.get("bytes") or 0)
-            if deleted is not None and deleted < cutoff:
-                shutil.rmtree(path, ignore_errors=True)
+            try:
+                deleted = _parse_ts(meta.get("deleted_at"))
+                size = _safe_meta_int(meta.get("bytes"), maximum=_meta_bytes_max())
+                if deleted is not None and deleted < cutoff:
+                    shutil.rmtree(path, ignore_errors=True)
+                    continue
+                kept.append((name, meta, path, size))
+            except Exception as exc:  # noqa: BLE001 — 单条坏记录不阻断清理
+                logger.warning("笔记回收站清理跳过坏记录：{!r}", exc)
                 continue
-            kept.append((name, meta, path, size))
         while len(kept) > config.TRASH_MAX_ENTRIES:
             _, _, path, _ = kept.pop(0)
             shutil.rmtree(path, ignore_errors=True)
@@ -1094,29 +1185,39 @@ class NotesStore:
                 rows.append((name, info, False))
         return rows
 
-    def _inspect_subtree(self, parent_fd: int, name: str, root_dev: int,
-                         depth: int, *, limit: int | None
-                         ) -> tuple[int, int, int, int]:
+    def _inspect_subtree(self, parent_fd: int, name: str, root_dev: int, *,
+                         limit: int | None
+                         ) -> tuple[int, int, int, int, int, int]:
         """打开目录条目（``O_NOFOLLOW``）并扫描整棵子树；任何不合规条目即拒绝。"""
         try:
             fd = paths.open_subdir(parent_fd, name, root_dev, create=False)
         except NotesError:
             raise InvalidPath(DIRTY_DIR_TEXT) from None
         try:
-            return self._inspect_dir_fd(fd, root_dev, depth, limit=limit)
+            return self._inspect_dir_fd(fd, root_dev, limit=limit)
         finally:
             os.close(fd)
 
-    def _inspect_dir_fd(self, dir_fd: int, root_dev: int, depth: int, *,
-                        limit: int | None) -> tuple[int, int, int, int]:
-        """扫描已打开目录的子树，返回 (entries, dirs, files, bytes)。
+    def _inspect_dir_fd(self, dir_fd: int, root_dev: int, *,
+                        limit: int | None
+                        ) -> tuple[int, int, int, int, int, int]:
+        """扫描已打开目录的子树，返回
+        (entries, dirs, files, bytes, 最大相对层级, 最长相对子路径字符数)。
 
         只接受合规目录与合规 ``.md`` 普通文件；符号链接、非 ``.md``、隐藏名、
-        保留名、特殊文件、跨设备条目、超深或超单文件上限的条目一律抛
-        ``InvalidPath(DIRTY_DIR_TEXT)``。``limit`` 非 None 时条目数超过即早退
-        （只用于删除目录的分批上限判断）。
+        保留名、特殊文件、跨设备条目或超单文件上限的条目一律抛
+        ``InvalidPath(DIRTY_DIR_TEXT)``。层级与整路径长度由调用方按目标位置
+        校验（这样历史上超深的目录可以移到浅层恢复）。``limit`` 非 None 时
+        条目数超过即早退（只用于删除目录的分批上限判断）。
         """
+        return self._scan_dir_fd(dir_fd, root_dev, (), limit=limit)
+
+    def _scan_dir_fd(self, dir_fd: int, root_dev: int,
+                     rel_prefix: tuple[str, ...], *,
+                     limit: int | None) -> tuple[int, int, int, int, int, int]:
         entries = dirs = files = size = 0
+        max_rel_depth = 0
+        max_rel_chars = 0
         try:
             names = sorted(os.listdir(dir_fd))
         except OSError as exc:
@@ -1130,34 +1231,44 @@ class NotesStore:
                 raise paths.map_os_error(exc) from None
             if stat.S_ISLNK(info.st_mode) or info.st_dev != root_dev:
                 raise InvalidPath(DIRTY_DIR_TEXT)
+            entry_rel = (*rel_prefix, name)
+            entry_depth = len(entry_rel)
+            entry_chars = len("/".join(entry_rel))
+            if entry_depth > max_rel_depth:
+                max_rel_depth = entry_depth
+            if entry_chars > max_rel_chars:
+                max_rel_chars = entry_chars
             if stat.S_ISDIR(info.st_mode):
                 if name.lower().endswith(config.MARKDOWN_SUFFIX):
-                    raise InvalidPath(DIRTY_DIR_TEXT)
-                if depth + 1 > config.MAX_DEPTH:
                     raise InvalidPath(DIRTY_DIR_TEXT)
                 entries += 1
                 dirs += 1
                 if limit is not None and entries > limit:
-                    return entries, dirs, files, size
+                    return (entries, dirs, files, size,
+                            max_rel_depth, max_rel_chars)
                 try:
                     child_fd = paths.open_subdir(dir_fd, name, root_dev, create=False)
                 except NotesError:
                     raise InvalidPath(DIRTY_DIR_TEXT) from None
                 try:
-                    sub_entries, sub_dirs, sub_files, sub_size = self._inspect_dir_fd(
-                        child_fd, root_dev, depth + 1, limit=limit)
+                    (sub_entries, sub_dirs, sub_files, sub_size,
+                     sub_depth, sub_chars) = self._scan_dir_fd(
+                        child_fd, root_dev, entry_rel, limit=limit)
                 finally:
                     os.close(child_fd)
                 entries += sub_entries
                 dirs += sub_dirs
                 files += sub_files
                 size += sub_size
+                if sub_depth > max_rel_depth:
+                    max_rel_depth = sub_depth
+                if sub_chars > max_rel_chars:
+                    max_rel_chars = sub_chars
                 if limit is not None and entries > limit:
-                    return entries, dirs, files, size
+                    return (entries, dirs, files, size,
+                            max_rel_depth, max_rel_chars)
             elif stat.S_ISREG(info.st_mode):
                 if not name.lower().endswith(config.MARKDOWN_SUFFIX):
-                    raise InvalidPath(DIRTY_DIR_TEXT)
-                if depth + 1 > config.MAX_DEPTH:
                     raise InvalidPath(DIRTY_DIR_TEXT)
                 if int(info.st_size) > config.MAX_FILE_BYTES:
                     raise InvalidPath(DIRTY_DIR_TEXT)
@@ -1165,10 +1276,11 @@ class NotesStore:
                 files += 1
                 size += int(info.st_size)
                 if limit is not None and entries > limit:
-                    return entries, dirs, files, size
+                    return (entries, dirs, files, size,
+                            max_rel_depth, max_rel_chars)
             else:
                 raise InvalidPath(DIRTY_DIR_TEXT)
-        return entries, dirs, files, size
+        return entries, dirs, files, size, max_rel_depth, max_rel_chars
 
     def _collect_search_files(self, dir_fd: int, root_dev: int,
                               base_parts: tuple[str, ...], depth: int,
@@ -1245,6 +1357,8 @@ class NotesStore:
                 os.rename(tmp_name, name, src_dir_fd=tmp_fd, dst_dir_fd=parent_fd)
                 os.fsync(parent_fd)
             except OSError as exc:
+                if getattr(exc, "errno", None) == errno.EXDEV:
+                    raise Unavailable("笔记临时区与文档区不在同一文件系统") from None
                 raise paths.map_os_error(exc) from None
             finally:
                 os.close(fd)
@@ -1288,15 +1402,21 @@ class NotesStore:
         root = self.trash_root
         try:
             root_info = os.lstat(root)
-        except OSError:
+        except FileNotFoundError:
             return []
+        except OSError as exc:
+            logger.warning("笔记回收站目录不可读：{!r}", exc)
+            raise Unavailable(TRASH_UNAVAILABLE_TEXT) from None
         if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
-            return []
+            raise Unavailable(TRASH_UNAVAILABLE_TEXT)
         records: list[tuple[str, dict, Path]] = []
         try:
             entries = list(os.scandir(root))
-        except OSError:
+        except FileNotFoundError:
             return []
+        except OSError as exc:
+            logger.warning("笔记回收站目录列举失败：{!r}", exc)
+            raise Unavailable(TRASH_UNAVAILABLE_TEXT) from None
         for entry in entries:
             if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                 continue
@@ -1305,7 +1425,7 @@ class NotesStore:
                 continue
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except Exception:  # noqa: BLE001 — 单条损坏/异常 meta 跳过，不影响其余记录
                 continue
             if isinstance(meta, dict):
                 records.append((entry.name, meta, Path(entry.path)))
@@ -1316,19 +1436,25 @@ class NotesStore:
     def _new_trash_record(self, meta: dict) -> Path:
         stamp = self._clock().strftime("%Y%m%dT%H%M%SZ")
         record = f"{stamp}-{uuid.uuid4().hex[:8]}"
+        record_path = self.trash_root / record
         with self._open_trash(create=True) as (trash_fd, trash_dev):
             try:
                 os.mkdir(record, 0o700, dir_fd=trash_fd)
             except OSError as exc:
                 raise paths.map_os_error(exc) from None
-            rec_fd = paths.open_subdir(trash_fd, record, trash_dev, create=False)
             try:
-                payload_fd = paths.open_subdir(rec_fd, "payload", trash_dev, create=True)
-                os.close(payload_fd)
-                self._write_meta(rec_fd, meta)
-            finally:
-                os.close(rec_fd)
-        return self.trash_root / record
+                rec_fd = paths.open_subdir(trash_fd, record, trash_dev, create=False)
+                try:
+                    payload_fd = paths.open_subdir(
+                        rec_fd, "payload", trash_dev, create=True)
+                    os.close(payload_fd)
+                    self._write_meta(rec_fd, meta)
+                finally:
+                    os.close(rec_fd)
+            except BaseException:
+                shutil.rmtree(record_path, ignore_errors=True)
+                raise
+        return record_path
 
     def _write_meta(self, rec_fd: int, meta: dict) -> None:
         body = json.dumps(meta, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -1350,7 +1476,7 @@ class NotesStore:
 
     def _trash_move(self, rel: str, parts: list[str], source_parent_fd: int,
                     files: int, size: int) -> None:
-        """把目标（文件或整棵子树）原样 rename 进回收站。"""
+        """把目标（文件或整棵子树）原样 rename 进回收站；失败时清理刚建的记录。"""
         meta = {
             "schema_version": 1,
             "kind": "delete",
@@ -1359,32 +1485,50 @@ class NotesStore:
             "files": int(files),
             "bytes": int(size),
         }
+        try:
+            source_dev = os.fstat(source_parent_fd).st_dev
+        except OSError as exc:
+            raise paths.map_os_error(exc) from None
+        with self._open_trash(create=True) as (_trash_fd, trash_dev):
+            if not paths._device_matches(source_dev, trash_dev):
+                raise Unavailable("笔记与回收站不在同一文件系统")
         record_path = self._new_trash_record(meta)
-        with self._open_trash(create=True) as (trash_fd, trash_dev):
-            rec_fd = paths.open_subdir(
-                trash_fd, record_path.name, trash_dev, create=False)
-            try:
-                payload_fd = paths.open_subdir(rec_fd, "payload", trash_dev, create=False)
+        try:
+            with self._open_trash(create=True) as (trash_fd, trash_dev):
+                rec_fd = paths.open_subdir(
+                    trash_fd, record_path.name, trash_dev, create=False)
                 try:
-                    dest = paths.open_dir_chain(
-                        payload_fd, trash_dev, parts[:-1], create=True)
+                    payload_fd = paths.open_subdir(
+                        rec_fd, "payload", trash_dev, create=False)
                     try:
+                        dest = paths.open_dir_chain(
+                            payload_fd, trash_dev, parts[:-1], create=True)
                         try:
-                            os.rename(
-                                parts[-1], parts[-1],
-                                src_dir_fd=source_parent_fd, dst_dir_fd=dest)
-                            os.fsync(dest)
-                        except OSError as exc:
-                            raise paths.map_os_error(exc) from None
+                            try:
+                                os.rename(
+                                    parts[-1], parts[-1],
+                                    src_dir_fd=source_parent_fd, dst_dir_fd=dest)
+                                os.fsync(dest)
+                            except OSError as exc:
+                                if getattr(exc, "errno", None) == errno.EXDEV:
+                                    raise Unavailable(
+                                        "笔记与回收站不在同一文件系统") from None
+                                raise paths.map_os_error(exc) from None
+                        finally:
+                            os.close(dest)
                     finally:
-                        os.close(dest)
+                        os.close(payload_fd)
                 finally:
-                    os.close(payload_fd)
-            finally:
-                os.close(rec_fd)
+                    os.close(rec_fd)
+        except BaseException:
+            shutil.rmtree(record_path, ignore_errors=True)
+            raise
 
-    def _trash_snapshot(self, rel: str, parts: list[str], body: bytes) -> None:
-        """覆盖前快照：把旧内容写成一条 ``prewrite`` 记录（不移动原文件）。"""
+    def _trash_snapshot(self, rel: str, parts: list[str], body: bytes) -> Path:
+        """覆盖前快照：把旧内容写成一条 ``prewrite`` 记录（不移动原文件）。
+
+        返回新建记录目录；失败时清理刚建的记录目录，不留下半截快照。
+        """
         meta = {
             "schema_version": 1,
             "kind": "prewrite",
@@ -1394,22 +1538,28 @@ class NotesStore:
             "bytes": len(body),
         }
         record_path = self._new_trash_record(meta)
-        with self._open_trash(create=True) as (trash_fd, trash_dev):
-            rec_fd = paths.open_subdir(
-                trash_fd, record_path.name, trash_dev, create=False)
-            try:
-                payload_fd = paths.open_subdir(rec_fd, "payload", trash_dev, create=False)
+        try:
+            with self._open_trash(create=True) as (trash_fd, trash_dev):
+                rec_fd = paths.open_subdir(
+                    trash_fd, record_path.name, trash_dev, create=False)
                 try:
-                    dest = paths.open_dir_chain(
-                        payload_fd, trash_dev, parts[:-1], create=True)
+                    payload_fd = paths.open_subdir(
+                        rec_fd, "payload", trash_dev, create=False)
                     try:
-                        self._atomic_replace(dest, parts[-1], body, trash_dev)
+                        dest = paths.open_dir_chain(
+                            payload_fd, trash_dev, parts[:-1], create=True)
+                        try:
+                            self._atomic_replace(dest, parts[-1], body, trash_dev)
+                        finally:
+                            os.close(dest)
                     finally:
-                        os.close(dest)
+                        os.close(payload_fd)
                 finally:
-                    os.close(payload_fd)
-            finally:
-                os.close(rec_fd)
+                    os.close(rec_fd)
+        except BaseException:
+            shutil.rmtree(record_path, ignore_errors=True)
+            raise
+        return record_path
 
     def _trim_prewrite(self, rel: str) -> None:
         """同路径最多保留最近 3 份覆盖快照（更旧的直接删）。"""
@@ -1470,7 +1620,12 @@ def _mtime_epoch(value) -> float:
     if isinstance(value, (int, float)):
         return float(value)
     parsed = _parse_ts(value)
-    return parsed.timestamp() if parsed is not None else 0.0
+    if parsed is None:
+        return 0.0
+    try:
+        return parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return 0.0
 
 
 def _path_mtime_ns(path: Path) -> int:

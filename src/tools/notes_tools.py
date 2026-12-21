@@ -66,6 +66,10 @@ async def _invoke(method: str, *args, **kwargs) -> str:
         logger.bind(call_id=registry_unit.current_call_id()).error(
             "笔记工具 IO 失败（对外固定文案）：{!r}", exc)
         raise registry_unit.ToolFailed("笔记区暂时不可用，请稍后重试") from exc
+    except Exception as exc:  # noqa: BLE001 — 非预期异常也不把类型/细节透给模型
+        logger.bind(call_id=registry_unit.current_call_id()).error(
+            "笔记工具执行异常（对外固定文案）：{!r}", exc)
+        raise registry_unit.ToolFailed("笔记区暂时不可用，请稍后重试") from exc
 
 
 @registry_unit.tool(
@@ -175,7 +179,9 @@ async def notes_mkdir(path: str) -> str:
 
 @registry_unit.tool(
     "notes_move",
-    "移动或重命名你的笔记（文件或目录，不做覆盖）。参数：from_path、to_path"
+    "移动或重命名你的笔记（不做覆盖）：只允许文件与文件互移（合规 .md）、"
+    "目录与目录互移（目录名不能以 .md 结尾）；源目录里含不合规条目、符号链接或"
+    "特殊文件时拒绝；目标位置的层级或路径长度超限时拒绝。参数：from_path、to_path"
     "（都必填，相对笔记区；目标父目录必须已存在，目标不能已存在）。",
     {
         "type": "object",
@@ -241,14 +247,15 @@ async def notes_trash_list() -> str:
 @registry_unit.tool(
     "notes_trash_empty",
     "永久清空你的笔记回收站（不可恢复），并顺带清理笔记临时区的过期残留。"
-    "参数：confirm（必须显式传 true 才会执行；缺省或 false 不会删除任何内容）。"
-    "清空会真正删除回收站里的所有记录与覆盖快照，之后 notes_restore 无法找回。",
+    "参数：confirm（必须是布尔值 true 才会执行；缺省、false 或其他值都不会删除"
+    "任何内容）。清空会真正删除回收站里的所有记录与覆盖快照，之后 notes_restore "
+    "无法找回。",
     {
         "type": "object",
         "properties": {
             "confirm": {
                 "type": "boolean",
-                "description": "必须为 true 才会清空（缺省 false，不删除任何内容）",
+                "description": "必须为布尔 true 才会清空（缺省 false，不删除任何内容）",
             },
         },
     },

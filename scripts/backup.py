@@ -202,27 +202,33 @@ def rsync_available() -> bool:
 
 def mirror_tree(src: Path, dst: Path) -> None:
     """纯 Python 精确镜像（rsync 缺席的等价物，--delete 行为语义同构）：
-    新增/更新复制、源侧删除同步删除、目标遗留物清除、排除面同一谓词。"""
+    新增/更新复制、源侧删除同步删除、目标遗留物清除、排除面同一谓词。
+    源里的符号链接一律跳过（不跟随、不复制），目标侧同名遗留物按键不存在清除。"""
     dst.mkdir(parents=True, exist_ok=True)
-    src_names = {p.name for p in src.iterdir()}
-    for entry in dst.iterdir():  # 目标清理：遗留物与历史排除物（.env 等）一并清除
-        if entry.name in src_names and not is_excluded((entry.name,)):
+    src_entries = []
+    for entry in src.iterdir():
+        if entry.is_symlink() or is_excluded((entry.name,)):
+            continue  # 符号链接与密钥排除物不进备份，也不跟随
+        if not entry.is_dir() and not entry.is_file():
+            continue  # FIFO/设备等特殊文件同样跳过
+        src_entries.append(entry)
+    src_names = {entry.name for entry in src_entries}
+    for entry in dst.iterdir():  # 目标清理：遗留物、排除物与源侧链接的同名物一并清除
+        if entry.name in src_names:
             continue
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry)
         else:
             entry.unlink()
-    for entry in src.iterdir():
-        if is_excluded((entry.name,)):
-            continue
+    for entry in src_entries:
         target = dst / entry.name
         if entry.is_dir():
             mirror_tree(entry, target)
             continue
         if not entry.is_file():
-            continue  # 符号链接等特殊条目不进备份（个人场景无此形态）
+            continue  # 特殊文件（FIFO/设备等）不进备份
         need = True
-        if target.is_file():
+        if target.is_file() and not target.is_symlink():
             t_stat, s_stat = target.stat(), entry.stat()
             need = (t_stat.st_size != s_stat.st_size
                     or t_stat.st_mtime_ns != s_stat.st_mtime_ns)

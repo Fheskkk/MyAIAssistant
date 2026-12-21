@@ -190,6 +190,11 @@ def test_trash_tools_through_executor(store, tmp_path):
     assert refused.payload["ok"] is False
     assert "未删除" in refused.payload["result"]
     assert store._trash_records()
+    for bad in ("true", 1, "yes", "on"):
+        rejected = _execute(executor, "notes_trash_empty", {"confirm": bad})
+        assert rejected.payload["ok"] is False
+        assert "未删除" in rejected.payload["result"]
+    assert store._trash_records()
 
     emptied = _execute(executor, "notes_trash_empty", {"confirm": True})
     assert emptied.payload["ok"] is True
@@ -199,6 +204,21 @@ def test_trash_tools_through_executor(store, tmp_path):
     restore = _execute(executor, "notes_restore", {"path": "a.md"})
     assert restore.payload["ok"] is False
     assert "没有这篇笔记" in restore.payload["result"]
+
+
+def test_unexpected_store_exception_is_masked_from_model(store, tmp_path, monkeypatch):
+    executor = tools_registry.ToolExecutor(
+        _Storage(tmp_path), whitelist=families.NOTES_TOOL_NAMES)
+
+    def boom(_path=""):
+        raise RuntimeError("内部细节不应外泄")
+
+    monkeypatch.setattr(store, "list_text", boom)
+    event = _execute(executor, "notes_list", {})
+    assert event.payload["ok"] is False
+    assert event.payload["result"] == "笔记区暂时不可用，请稍后重试"
+    assert "RuntimeError" not in event.payload["result"]
+    assert "内部细节" not in event.payload["result"]
 
 
 def test_search_and_trash_list_outputs_stay_under_result_limit(store, tmp_path):

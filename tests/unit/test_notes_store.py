@@ -17,8 +17,10 @@ import pytest
 from src.notes import config, paths
 from src.notes.errors import (
     BUSY_TEXT,
+    DIRTY_DIR_TEXT,
     RESTORE_BROKEN_TEXT,
     RESTORE_MISMATCH_TEXT,
+    TRASH_UNAVAILABLE_TEXT,
     Conflict,
     InvalidPath,
     NotFound,
@@ -291,6 +293,13 @@ def test_delete_directory_requires_recursive_and_caps_subtree(store, monkeypatch
     with pytest.raises(Conflict) as excinfo:
         store.delete("周报", recursive=True)
     assert "分批" in str(excinfo.value)
+
+
+def test_delete_empty_directory_requires_recursive_message(store):
+    store.mkdir("空目录")
+    with pytest.raises(Conflict) as excinfo:
+        store.delete("空目录")
+    assert str(excinfo.value) == "目标是目录，删除目录需要 recursive=true"
 
 
 def test_delete_and_restore_directory_tree(store):
@@ -612,14 +621,91 @@ def test_restore_rejects_directory_payload_with_unmanaged_entries(store):
         store.restore("周报")
     assert str(excinfo.value) == RESTORE_BROKEN_TEXT
     assert not (store.notes_root / "周报").exists()
-    # 目录 payload 过深同样拒绝
+    # 目录 payload 过深同样拒绝（按目标位置层级校验，给明确文案）
     _make_trash_record(store, "20261221T000002Z-bbbbbbbb", {
         "schema_version": 1, "kind": "delete", "original_path": "d1",
         "deleted_at": "2026-12-21T00:00:02+00:00", "files": 1, "bytes": 1,
     }, payload_files={"d1/d2/d3/d4/d5/d6/f.md": "x"})
-    with pytest.raises(Conflict):
+    with pytest.raises(InvalidPath) as excinfo:
         store.restore("d1")
+    assert "层级" in str(excinfo.value)
+    assert str(excinfo.value) != DIRTY_DIR_TEXT
     assert not (store.notes_root / "d1").exists()
+
+
+def test_move_directory_revalidates_depth_and_path_length_at_target(store):
+    notes = store.notes_root
+    store.mkdir("a")
+    store.write("a/f.md", "F")
+    store.mkdir("d1/d2/d3/d4/d5")
+
+    # 移入第 6 层目录后 f.md 会变成第 7 层：拒绝且源位置不动
+    with pytest.raises(InvalidPath) as excinfo:
+        store.move("a", "d1/d2/d3/d4/d5/a")
+    message = str(excinfo.value)
+    assert "层级" in message and message != DIRTY_DIR_TEXT
+    assert str(notes) not in message
+    assert (notes / "a" / "f.md").is_file()
+    assert not (notes / "d1" / "d2" / "d3" / "d4" / "d5" / "a").exists()
+
+    # 放到第 5 层目录后 f.md 恰好第 6 层：允许，仍可读/可删
+    store.move("a", "d1/d2/d3/d4/a")
+    assert store.read("d1/d2/d3/d4/a/f.md")["content"] == "F"
+    store.delete("d1/d2/d3/d4/a", recursive=True)
+    assert "已恢复" in store.restore("d1/d2/d3/d4/a")
+    assert store.read("d1/d2/d3/d4/a/f.md")["content"] == "F"
+
+    # 空目录移到恰好第 6 层：允许
+    store.mkdir("empty")
+    store.move("empty", "d1/d2/d3/d4/d5/empty")
+    assert (notes / "d1/d2/d3/d4/d5/empty").is_dir()
+
+    # 历史上已放在第 6 层且内部有第 7 层文件的目录，移到浅层恢复
+    legacy = notes / "d1" / "d2" / "d3" / "d4" / "d5" / "legacy"
+    legacy.mkdir()
+    (legacy / "恢复.md").write_text("旧内容", encoding="utf-8")
+    store.move("d1/d2/d3/d4/d5/legacy", "legacy")
+    assert store.read("legacy/恢复.md")["content"] == "旧内容"
+    assert store.tree()["counts"]["files"] >= 1
+    store.delete("legacy", recursive=True)
+
+
+def test_move_directory_revalidates_path_length_at_target(store):
+    notes = store.notes_root
+    store.mkdir("s")
+    long_name = "f" * 57 + ".md"  # 60 字符
+    store.write(f"s/{long_name}", "内容")
+    parent = "/".join(["d" * 60] * 4)  # 243 字符、4 层
+    store.mkdir(parent)
+    destination = parent + "/" + "t" * 20  # 264 字符、5 层，文件将 325 字符
+    with pytest.raises(InvalidPath) as excinfo:
+        store.move("s", destination)
+    message = str(excinfo.value)
+    assert "路径长度" in message and message != DIRTY_DIR_TEXT
+    assert (notes / "s" / long_name).is_file()
+    assert not (notes / destination).exists()
+
+    # 较短目标路径合法（文件总长仍在 300 字符内）
+    store.mkdir("s2")
+    store.write("s2/ok.md", "OK")
+    ok_destination = parent + "/" + "u" * 40  # 284 字符、5 层；子文件 291 字符
+    store.move("s2", ok_destination)
+    assert store.read(ok_destination + "/ok.md")["content"] == "OK"
+
+
+def test_restore_directory_payload_revalidates_path_length_at_target(store):
+    parent = "/".join(["p" * 60] * 4)  # 243 字符、4 层
+    long_name = "f" * 57 + ".md"
+    rel = parent + "/" + "t" * 20  # 264 字符、5 层
+    _make_trash_record(store, "20261221T000001Z-aaaaaaaa", {
+        "schema_version": 1, "kind": "delete", "original_path": rel,
+        "deleted_at": "2026-12-21T00:00:01+00:00", "files": 1, "bytes": 2,
+    }, payload_files={f"{rel}/{long_name}": "x"})
+    with pytest.raises(InvalidPath) as excinfo:
+        store.restore(rel)
+    assert "路径长度" in str(excinfo.value)
+    assert str(excinfo.value) != DIRTY_DIR_TEXT
+    assert not (store.notes_root / rel).exists()
 
 
 def test_restore_checks_quota_casefold_and_directory_count(store, monkeypatch):
@@ -783,7 +869,7 @@ def test_trash_list_empty_store(store):
 def test_trash_empty_requires_explicit_confirm_and_clears_everything(store, tmp_path):
     store.write("a.md", "A")
     store.delete("a.md")
-    for bad in (False, None, "", "false", 0):
+    for bad in (False, None, "", "false", 0, 1, "true", "yes", "on"):
         with pytest.raises(Conflict) as excinfo:
             store.trash_empty(confirm=bad)
         assert "未删除" in str(excinfo.value)
@@ -850,17 +936,41 @@ def test_trash_empty_reports_partial_failure_without_leaking_internals(
     assert len(remaining) == 1 and remaining[0][0] == failing_name
 
 
-def test_trash_empty_refuses_symlinked_trash_root(store, tmp_path):
+def test_trash_root_symlink_or_non_dir_is_unavailable_consistently(store, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep.txt").write_text("keep", encoding="utf-8")
     store.root.mkdir(parents=True, exist_ok=True)
     os.symlink(outside, store.trash_root)
-    with pytest.raises(Unavailable) as excinfo:
-        store.trash_empty(confirm=True)
-    assert "回收站" in str(excinfo.value)
+    for call in (
+        lambda: store.trash_list_text(),
+        lambda: store.restore("a.md"),
+        lambda: store.trash_empty(confirm=True),
+    ):
+        with pytest.raises(Unavailable) as excinfo:
+            call()
+        assert str(excinfo.value) == TRASH_UNAVAILABLE_TEXT
     assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"
-    assert store.trash_list_text() == "回收站是空的"
+
+    # 回收站路径存在但不是目录：同样固定文案
+    other = NotesStore(tmp_path / "data2")
+    other.root.mkdir(parents=True, exist_ok=True)
+    other.trash_root.write_text("not a dir", encoding="utf-8")
+    for call in (
+        lambda: other.trash_list_text(),
+        lambda: other.restore("a.md"),
+        lambda: other.trash_empty(confirm=True),
+    ):
+        with pytest.raises(Unavailable) as excinfo:
+            call()
+        assert str(excinfo.value) == TRASH_UNAVAILABLE_TEXT
+
+    # 不存在仍是空回收站
+    empty = NotesStore(tmp_path / "data3")
+    assert empty.trash_list_text() == "回收站是空的"
+    with pytest.raises(NotFound):
+        empty.restore("a.md")
+    assert empty.trash_empty(confirm=True) == "回收站已经是空的"
 
 
 def test_trash_list_truncates_and_skips_corrupt_records(store, monkeypatch):
@@ -892,3 +1002,157 @@ def test_trash_list_truncates_and_skips_corrupt_records(store, monkeypatch):
     text3 = store.trash_list_text()
     assert len(text3) < 8000
     assert "还有" in text3
+
+
+def test_corrupt_trash_meta_numbers_do_not_break_list_purge_or_write(store):
+    store.write("a.md", "abc")
+    store.delete("a.md")
+    record = store._trash_records()[-1][2]
+    meta_path = record / "meta.json"
+    base = {
+        "schema_version": 1, "kind": "delete", "original_path": "a.md",
+        "deleted_at": "2099-01-01T00:00:00+00:00", "files": 1, "bytes": 3,
+    }
+    variants = [
+        json.dumps({**base, "bytes": float("inf"), "files": float("inf")}),
+        json.dumps({**base, "bytes": float("-inf"), "files": float("nan")}),
+        json.dumps({**base, "bytes": "9" * 10000, "files": "9" * 10000}),
+        json.dumps({**base, "bytes": 10 ** 1000, "files": ["x"]}),
+        json.dumps({**base, "bytes": {"x": 1}, "files": None}),
+    ]
+    for index, text in enumerate(variants):
+        meta_path.write_text(text, encoding="utf-8")
+        listed = store.trash_list_text()
+        assert isinstance(listed, str) and len(listed) < 8000
+        assert "a.md" in listed
+        store.purge_now()
+        state_path = store.root / "state" / "notes.json"
+        if state_path.exists():
+            state_path.unlink()
+        store.write(f"after{index}.md", "ok")
+        assert store.read(f"after{index}.md")["content"] == "ok"
+    # bytes 损坏不影响恢复本身（路径/类型仍合法）
+    meta_path.write_text(
+        json.dumps({**base, "bytes": float("inf")}), encoding="utf-8")
+    assert "已恢复" in store.restore("a.md")
+    assert store.read("a.md")["content"] == "abc"
+
+
+def test_purge_skips_bad_record_and_cleans_expired_one(store):
+    store.write("old.md", "old")
+    store.delete("old.md")
+    store.write("future.md", "f")
+    store.delete("future.md")
+    records = store._trash_records()
+    assert len(records) == 2
+    for _name, meta, path in records:
+        if meta.get("original_path") == "future.md":
+            meta["bytes"] = float("inf")
+            meta["deleted_at"] = "2099-01-01T00:00:00+00:00"
+            (path / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    store._clock = lambda: datetime(2099, 1, 2, tzinfo=timezone.utc)
+    store.purge_now()
+    remaining = store._trash_records()
+    assert [meta.get("original_path") for _name, meta, _path in remaining] == [
+        "future.md"]
+
+
+def test_unexpected_purge_error_does_not_block_write(store, monkeypatch):
+    def boom(_now):
+        raise RuntimeError("意外错误")
+
+    monkeypatch.setattr(store, "_purge_trash", boom)
+    assert "已写入" in store.write("a.md", "内容")
+    assert store.read("a.md")["content"] == "内容"
+
+
+def test_trash_move_cross_device_is_unavailable_and_source_untouched(
+        store, monkeypatch):
+    store.write("a.md", "A")
+    with monkeypatch.context() as patch:
+        patch.setattr(paths, "_device_matches", lambda actual, expected: False)
+        with pytest.raises(Unavailable) as excinfo:
+            store.delete("a.md")
+    message = str(excinfo.value)
+    assert "同一文件系统" in message
+    assert str(store.root) not in message
+    assert (store.notes_root / "a.md").is_file()
+    assert store._trash_records() == []
+    if store.trash_root.is_dir():
+        assert list(store.trash_root.iterdir()) == []
+
+
+def test_trash_move_failure_cleans_created_record(store, monkeypatch):
+    import src.notes.store as store_module
+
+    store.write("a.md", "A")
+    real_rename = store_module.os.rename
+
+    def flaky(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        if src_dir_fd != dst_dir_fd:
+            raise OSError(errno.ENOSPC, "no space")
+        return real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    monkeypatch.setattr(store_module.os, "rename", flaky)
+    with pytest.raises(Unavailable):
+        store.delete("a.md")
+    assert (store.notes_root / "a.md").is_file()
+    assert store._trash_records() == []
+    assert store.trash_root.is_dir()
+    assert list(store.trash_root.iterdir()) == []
+
+
+def test_failed_snapshot_leaves_no_record(store, monkeypatch):
+    old = "旧" * 4000
+    store.write("big.md", old)
+
+    def boom(*args, **kwargs):
+        raise Unavailable("注入快照失败")
+
+    monkeypatch.setattr(store, "_atomic_replace", boom)
+    with pytest.raises(Unavailable):
+        store.write("big.md", "新")
+    assert store.read("big.md")["content"] == old
+    assert store._trash_records() == []
+    assert store.trash_root.is_dir()
+    assert list(store.trash_root.iterdir()) == []
+
+
+def test_failed_overwrite_rolls_back_extra_snapshot(store, monkeypatch):
+    old = "旧" * 4000
+    store.write("big.md", old)
+    real = store._atomic_replace
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) >= 2:
+            raise Unavailable("注入覆盖失败")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_atomic_replace", flaky)
+    with pytest.raises(Unavailable):
+        store.write("big.md", "新")
+    assert store.read("big.md")["content"] == old
+    assert store._trash_records() == []
+    assert store.trash_root.is_dir()
+    assert list(store.trash_root.iterdir()) == []
+
+def test_trash_move_rename_exdev_maps_to_unavailable(store, monkeypatch):
+    import src.notes.store as store_module
+
+    store.write("a.md", "A")
+    real_rename = store_module.os.rename
+
+    def flaky(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        if src_dir_fd != dst_dir_fd:
+            raise OSError(errno.EXDEV, "cross-device")
+        return real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    monkeypatch.setattr(store_module.os, "rename", flaky)
+    with pytest.raises(Unavailable) as excinfo:
+        store.delete("a.md")
+    assert "同一文件系统" in str(excinfo.value)
+    assert (store.notes_root / "a.md").is_file()
+    assert store._trash_records() == []
+    assert list(store.trash_root.iterdir()) == []

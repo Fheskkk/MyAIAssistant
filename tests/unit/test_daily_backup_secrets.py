@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -74,3 +75,31 @@ def test_daily_backup_plan_includes_notes_trash_but_not_tmp(tmp_path):
     target = tmp_path / "mirror" / "notes_trash"
     backup.mirror_tree(plans["notes_trash"], target)
     assert (target / "sample.txt").read_text(encoding="utf-8") == "notes_trash"
+
+
+def test_python_mirror_skips_symlinks_and_removes_stale_targets(tmp_path):
+    """纯 Python 回退对符号链接一律跳过：不跟随、不复制，目标同名遗留物清除。"""
+    backup = _backup_module()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "secret.txt").write_text("secret", encoding="utf-8")
+    outside_file = tmp_path / "outside.md"
+    outside_file.write_text("outside", encoding="utf-8")
+    source = tmp_path / "data" / "notes_trash"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "ok.md").write_text("ok", encoding="utf-8")
+    os.symlink(outside_dir, source / "linkdir")
+    os.symlink(outside_file, source / "link.md")
+
+    target = tmp_path / "mirror" / "notes_trash"
+    (target / "linkdir").mkdir(parents=True)
+    (target / "linkdir" / "old.md").write_text("old", encoding="utf-8")
+    (target / "link.md").write_text("stale", encoding="utf-8")
+
+    backup.mirror_tree(source, target)
+
+    assert (target / "sub" / "ok.md").read_text(encoding="utf-8") == "ok"
+    assert not (target / "linkdir").exists()
+    assert not (target / "link.md").exists()
+    assert outside_file.read_text(encoding="utf-8") == "outside"
+    assert (outside_dir / "secret.txt").read_text(encoding="utf-8") == "secret"
