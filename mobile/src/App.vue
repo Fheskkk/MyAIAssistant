@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * App 根：四个底部页签（对话/记账/形象/我的）+ 覆盖层（设置/图库）。
+ * App 根：四个底部页签（对话/记账/形象/我的）+ 覆盖层（设置/图库/笔记）。
  *
  * - 页签用 KeepAlive 保持：对话草稿/滚动/流式、账本筛选/滚动、形象动画相位都不丢。
  * - 通话由这里持有生命周期：切页签不断线，App 退到后台才挂断。
@@ -19,6 +19,7 @@ import SettingsView from './views/SettingsView.vue'
 import GalleryView from './views/GalleryView.vue'
 import MemoryView from './views/MemoryView.vue'
 import KnowledgeView from './views/KnowledgeView.vue'
+import NotesView from './views/NotesView.vue'
 import { call } from './call'
 import { onAppActive } from './stores/chat'
 import { settings } from './stores/settings'
@@ -67,6 +68,8 @@ const galleryOpen = ref(false)
 const memoryOpen = ref(false)
 /** 知识库页（只读库列表与 AI 可读状态）是覆盖层，从「我的」进入。 */
 const knowledgeOpen = ref(false)
+/** AI 笔记（只读 Markdown 文档区）是覆盖层，从「我的」进入；底部页签不变。 */
+const notesOpen = ref(false)
 /** 软键盘弹出时隐藏底部页签（不改变页面结构，失焦自动恢复）。 */
 const keyboardOpen = ref(false)
 /** 首次配置完成前分享进来的图片：先存着，配置好再入队（不能凭空丢图）。 */
@@ -77,7 +80,7 @@ const pendingLaunch = ref<Tab>(settings.launchTab || 'chat')
 const needsSetup = computed(() => !settings.serverBase)
 const tabbarVisible = computed(() =>
   !needsSetup.value && !settingsOpen.value && !galleryOpen.value
-  && !memoryOpen.value && !knowledgeOpen.value && !keyboardOpen.value)
+  && !memoryOpen.value && !knowledgeOpen.value && !notesOpen.value && !keyboardOpen.value)
 
 watch(needsSetup, (required) => {
   // 首次配置保存后解除强制设置态：按启动来源进入账本或对话。
@@ -132,7 +135,7 @@ let touchStart: { x: number; y: number; at: number } | null = null
 function onPageTouchStart(event: TouchEvent): void {
   touchStart = null
   if (settingsOpen.value || galleryOpen.value || memoryOpen.value
-    || knowledgeOpen.value || needsSetup.value) return
+    || knowledgeOpen.value || notesOpen.value || needsSetup.value) return
   const target = event.target as HTMLElement | null
   if (target?.closest(SWIPE_SKIP_SELECTOR)) return
   if (event.touches.length !== 1) return
@@ -160,6 +163,7 @@ function onPageTouchEnd(event: TouchEvent): void {
 function openSettings(focus: 'about' | null = null): void {
   galleryOpen.value = false
   knowledgeOpen.value = false
+  notesOpen.value = false
   settingsFocus.value = focus
   settingsOpen.value = true
 }
@@ -171,19 +175,30 @@ function closeSettings(): void {
 
 function openGallery(): void {
   knowledgeOpen.value = false
+  notesOpen.value = false
   galleryOpen.value = true
 }
 
 function openMemory(): void {
   galleryOpen.value = false
   knowledgeOpen.value = false
+  notesOpen.value = false
   memoryOpen.value = true
 }
 
 function openKnowledge(): void {
   galleryOpen.value = false
   memoryOpen.value = false
+  notesOpen.value = false
   knowledgeOpen.value = true
+}
+
+/** AI 笔记只读页：同为覆盖层，同一时刻只留一层。 */
+function openNotes(): void {
+  galleryOpen.value = false
+  memoryOpen.value = false
+  knowledgeOpen.value = false
+  notesOpen.value = true
 }
 
 function applyLaunchRoute(route: Tab, openRecord = false): void {
@@ -282,6 +297,7 @@ onUnmounted(() => {
           @open-gallery="openGallery"
           @open-memory="openMemory"
           @open-knowledge="openKnowledge"
+          @open-notes="openNotes"
         />
       </KeepAlive>
     </div>
@@ -319,5 +335,6 @@ onUnmounted(() => {
     <GalleryView v-if="galleryOpen" @close="galleryOpen = false" />
     <MemoryView v-if="memoryOpen" @close="memoryOpen = false" @open-gallery="openGallery" />
     <KnowledgeView v-if="knowledgeOpen" @close="knowledgeOpen = false" />
+    <NotesView v-if="notesOpen" @close="notesOpen = false" />
   </div>
 </template>

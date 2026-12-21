@@ -81,13 +81,16 @@ vi.mock('../src/views/AvatarView.vue', () => ({
 }))
 vi.mock('../src/views/MineView.vue', () => ({
   default: {
-    emits: ['open-settings', 'open-about', 'open-gallery', 'open-memory', 'open-knowledge'],
+    emits: [
+      'open-settings', 'open-about', 'open-gallery', 'open-memory', 'open-knowledge', 'open-notes',
+    ],
     template: `<div data-testid="mine-view">
       <button data-testid="mock-settings" @click="$emit('open-settings')">settings</button>
       <button data-testid="mock-about" @click="$emit('open-about')">about</button>
       <button data-testid="mock-gallery" @click="$emit('open-gallery')">gallery</button>
       <button data-testid="mock-memory" @click="$emit('open-memory')">memory</button>
       <button data-testid="mock-knowledge" @click="$emit('open-knowledge')">knowledge</button>
+      <button data-testid="mock-notes" @click="$emit('open-notes')">notes</button>
     </div>`,
   },
 }))
@@ -118,6 +121,14 @@ vi.mock('../src/views/KnowledgeView.vue', () => ({
     emits: ['close'],
     template: `<div data-testid="knowledge-view">
       <button data-testid="mock-knowledge-close" @click="$emit('close')">close</button>
+    </div>`,
+  },
+}))
+vi.mock('../src/views/NotesView.vue', () => ({
+  default: {
+    emits: ['close'],
+    template: `<div data-testid="notes-view">
+      <button data-testid="mock-notes-close" @click="$emit('close')">close</button>
     </div>`,
   },
 }))

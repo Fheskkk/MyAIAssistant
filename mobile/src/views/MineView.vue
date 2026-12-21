@@ -4,11 +4,13 @@
  *
  * 知识库页只读（库列表与 AI 可读状态）；建库、改说明、选库仍在电脑端。
  * 图库仍从对话右上角进入，这里作为第二个入口。
+ * 第一行是「<助手名> 的笔记」（AI 自己维护的 Markdown 文档，只读覆盖层）。
  */
 import { computed } from 'vue'
 
 import { avatars, brand } from '../stores/brand'
 import { settings } from '../stores/settings'
+import { notesTitle } from '../core/notesTitle'
 
 const emit = defineEmits<{
   (event: 'open-settings'): void
@@ -16,10 +18,12 @@ const emit = defineEmits<{
   (event: 'open-gallery'): void
   (event: 'open-memory'): void
   (event: 'open-knowledge'): void
+  (event: 'open-notes'): void
 }>()
 
 const server = computed(() => settings.serverBase.replace(/^https?:\/\//i, '') || '未连接')
 const initial = computed(() => (brand.ai_name || 'AI').slice(0, 1))
+const notesLabel = computed(() => notesTitle(brand.ai_name))
 </script>
 
 <template>
@@ -40,6 +44,18 @@ const initial = computed(() => (brand.ai_name || 'AI').slice(0, 1))
 
       <h2 class="mine-group">内容</h2>
       <section class="mine-card">
+        <button
+          class="mine-row"
+          type="button"
+          data-testid="mine-notes"
+          @click="emit('open-notes')"
+        >
+          <span class="mine-row-copy">
+            <strong class="mine-row-title" :title="notesLabel">{{ notesLabel }}</strong>
+            <small>AI 自己维护的 Markdown 文档，只读</small>
+          </span>
+          <span class="mine-row-arrow" aria-hidden="true">›</span>
+        </button>
         <button
           class="mine-row"
           type="button"
@@ -108,3 +124,12 @@ const initial = computed(() => (brand.ai_name || 'AI').slice(0, 1))
     </main>
   </div>
 </template>
+
+<style scoped>
+/* 助手名可能很长：入口行标题单行省略，完整名字放 title 提示，不挤掉右侧箭头。 */
+.mine-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>
