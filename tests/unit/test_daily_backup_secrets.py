@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -54,3 +55,82 @@ def test_rsync_command_has_exact_secret_excludes(monkeypatch, tmp_path):
     assert "--exclude=secrets.local.yaml" in joined
     assert "--exclude=.secrets.local.yaml.lock" in joined
     assert "--exclude=.secrets.local.yaml.*.tmp" in joined
+
+
+def test_daily_backup_plan_includes_notes_trash_but_not_tmp(tmp_path):
+    """日常镜像包含 AI 笔记回收站 notes_trash/，不包含临时区 notes_tmp/。"""
+    backup = _backup_module()
+    root = tmp_path / "data"
+    for name in ("notes", "notes_trash", "notes_tmp"):
+        (root / name).mkdir(parents=True)
+        (root / name / "sample.txt").write_text(name, encoding="utf-8")
+
+    plans = {plan.name: plan.src for plan in backup.plan_sources(root)}
+
+    assert {"notes", "notes_trash"} <= set(plans)
+    assert "notes_tmp" not in plans
+    assert "notes_trash" in backup.DIR_SOURCES
+    assert plans["notes_trash"] == root / "notes_trash"
+
+    target = tmp_path / "mirror" / "notes_trash"
+    backup.mirror_tree(plans["notes_trash"], target)
+    assert (target / "sample.txt").read_text(encoding="utf-8") == "notes_trash"
+
+
+def test_python_mirror_skips_symlinks_and_removes_stale_targets(tmp_path):
+    """纯 Python 回退对符号链接一律跳过：不跟随、不复制，目标同名遗留物清除。"""
+    backup = _backup_module()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "secret.txt").write_text("secret", encoding="utf-8")
+    outside_file = tmp_path / "outside.md"
+    outside_file.write_text("outside", encoding="utf-8")
+    source = tmp_path / "data" / "notes_trash"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "ok.md").write_text("ok", encoding="utf-8")
+    os.symlink(outside_dir, source / "linkdir")
+    os.symlink(outside_file, source / "link.md")
+
+    target = tmp_path / "mirror" / "notes_trash"
+    (target / "linkdir").mkdir(parents=True)
+    (target / "linkdir" / "old.md").write_text("old", encoding="utf-8")
+    (target / "link.md").write_text("stale", encoding="utf-8")
+
+    backup.mirror_tree(source, target)
+
+    assert (target / "sub" / "ok.md").read_text(encoding="utf-8") == "ok"
+    assert not (target / "linkdir").exists()
+    assert not (target / "link.md").exists()
+    assert outside_file.read_text(encoding="utf-8") == "outside"
+    assert (outside_dir / "secret.txt").read_text(encoding="utf-8") == "secret"
+
+
+def test_python_mirror_does_not_follow_target_symlinks(tmp_path):
+    """目标侧同名符号链接先移除，不跟随、不写入外部目标文件。"""
+    backup = _backup_module()
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    sentinel = outside_dir / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    outside_file = tmp_path / "outside.md"
+    outside_file.write_text("outside", encoding="utf-8")
+
+    source = tmp_path / "data" / "notes_trash"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "new.md").write_text("new", encoding="utf-8")
+    (source / "file.md").write_text("source", encoding="utf-8")
+
+    target = tmp_path / "mirror" / "notes_trash"
+    target.mkdir(parents=True)
+    os.symlink(outside_dir, target / "sub")
+    os.symlink(outside_file, target / "file.md")
+
+    backup.mirror_tree(source, target)
+
+    assert not (target / "sub").is_symlink()
+    assert (target / "sub" / "new.md").read_text(encoding="utf-8") == "new"
+    assert not (target / "file.md").is_symlink()
+    assert (target / "file.md").read_text(encoding="utf-8") == "source"
+    assert list(outside_dir.iterdir()) == [sentinel]
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert outside_file.read_text(encoding="utf-8") == "outside"

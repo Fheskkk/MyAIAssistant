@@ -2862,7 +2862,8 @@ async def _amain() -> None:
         allowed_roots=executor_allowed_roots,
         blocked={
             "dispatch_task", "resolve_delivery",
-            # 任务体只读笔记：写/建/移/删/恢复一律不给派发任务（无人盯着用户可见区域）
+            # 任务体只读笔记：写/建/移/删/恢复与清空回收站一律不给派发任务
+            # （无人盯着用户可见区域，清空回收站不可逆）
             *(tools_notes.NOTES_TOOL_NAMES - tools_notes.NOTES_READ_TOOL_NAMES),
         },
         access_policy=read_gate,

@@ -12,6 +12,18 @@
 * 测试：`tests/unit/test_kernel_layers.py`（无缺省渲染器与历史 `terminal` 渠道静默处理）、`tests/unit/test_web_route_snapshot.py`、`tests/unit/test_retrieval_wiring.py`、`tests/unit/test_recall_wiring.py`、`tests/unit/test_knowledge_entry_merge.py`、`tests/unit/test_knowledge_libraries_a9.py`、`tests/unit/test_web_error_contract.py`、`tests/integration/test_brand_assets_fallback.py`、`tests/integration/test_embedding_spaces.py`、`tests/integration/test_web_version_confirm_assets.py`、`tests/unit/test_legacy_terminal_channel.py`；`tests/unit/test_memory_endpoint_aliases.py` 随别名路由删除，规范 `/knowledge/embeddings/*` 的 job/switch/retry 单元测试补回 `tests/unit/test_retrieval_wiring.py`。
 * 未验证项：未启动真实服务做手工终端／HTTP 联调；后端测试在 WSL 副本运行。
 
+* 变更内容（AI 文档区「AI 的笔记」加固与补充，服务端）：
+  * 路径/类型边界：`notes_move` 先安全 lstat 源条目判断真实类型，只允许文件与文件互移（合规 `.md`）或目录与目录互移（目录名不能以 `.md` 结尾），源目录里含不合规条目（非 `.md`/不合规名字/符号链接/特殊文件等）时整单拒绝；拒绝无扩展名/非 `.md` 源、目录改成 `.md`、目标为 `.md` 的目录路径、把目录移进自己的子目录、符号链接/设备/FIFO 等特殊文件；移动目录按目标位置的层级（≤ 6 层）与整路径长度（≤ 300 字符）重新校验整棵源子树，超限拒绝且源位置不动（历史上超深目录可移到浅层恢复）。`notes_delete` 只接受合规 `.md` 文件或只含合规条目的目录，目录里混有非 `.md`/不合规名字/符号链接/特殊文件时整单拒绝并给固定文案（不动运维手工文件）；空目录或非空目录未传 `recursive=true` 统一提示「目标是目录，删除目录需要 recursive=true」。`notes_restore` 校验回收站记录实际类型与路径期望一致（文件记录不能恢复成目录、目录记录不能恢复成文件、`prewrite` 只针对文件），损坏/不合规记录拒绝，恢复前检查目标不存在、撞名、配额、目标位置的目录层级（≤ 6 层）与整路径长度（≤ 300 字符）及子树合规；错误文案仍不含绝对路径、errno 与异常类型。
+  * 新增只读工具 `notes_search(query, path="", max_results=50)`：纯文件系统扫描（不建索引），只扫合规 `.md` 文件与目录、跳过符号链接与不合规条目，按文件名与正文不区分大小写子串匹配，返回 `路径:行号: 内容片段`（文件名匹配行号为 0）+ 总数/截断提示，按路径与行号排序，单次最多 200 条且输出 < 8000 字符。
+  * 新增工具 `notes_trash_list`（只读，列出回收站记录的原路径、类型 delete/prewrite、删除时间、剩余天数/到期时间与大小，从新到旧，有长度上限与截断提示）与 `notes_trash_empty(confirm)`（仅主对话可用，必须显式传布尔 `confirm=true`，缺省、`false` 或其他值一律拒绝且不删除任何内容；加写锁，永久删除回收站全部条目并顺带清理 `notes_tmp/` 过期残留，不跟随符号链接，部分失败如实返回失败条数，空回收站时返回「回收站已经是空的」）。清空后 `notes_restore` 返回不存在。
+  * 回收站容错：`meta.json` 的 `bytes`/`files` 为 `Infinity`、超长数字串或非法类型时按 0 计（不抛 `OverflowError`/`ValueError`），单条坏记录不阻断清理，机会式清理失败只记日志不阻塞写入；`notes_trash` 根是符号链接或非目录时，`notes_trash_list`/`notes_restore`/`notes_trash_empty` 统一返回固定「回收站目录异常，无法使用」，不存在仍按空回收站处理。删除进回收站前先做跨文件系统检查（不同文件系统给明确 `Unavailable` 提示），转移失败清理刚建的记录目录；覆盖前快照失败或覆盖写入失败会回滚多余快照。
+  * 权限：`notes_search` 与 `notes_trash_list` 加入 `NOTES_READ_TOOL_NAMES`（主对话、派发任务体、接力任务只读面、定时/自主执行环均可用）；`notes_trash_empty` 只进主对话，派发任务体 blocked 与接力任务 blocked 均剔除；系统提示一句同步列出搜索与回收站工具。
+  * 备份：`scripts/backup.py` 的 `DIR_SOURCES` 与 `src/storage/joint_backup.py` 的 `_DATA_DIRS` 追加 `notes_trash`（不升备份格式版本，`FORMAT_VERSION` 仍为 4）；`notes_tmp/` 仍不备份；恢复时 `notes_trash/` 随包整棵替换；日常镜像的纯 Python 回退对符号链接一律跳过（不跟随、不复制）。
+* 是否不兼容：否。只新增 3 个工具并收紧笔记工具的路径/类型校验；HTTP 接口、事件形状、数据库结构、配置键与备份格式版本均不变。任务体与自主环可见工具集新增两个只读笔记工具，属能力增量。
+* 用户操作：升级后重启后端即可，无需改配置或迁移数据；原有笔记与回收站记录直接可用（旧记录若含不合规条目，恢复会被拒绝并提示，不自动删除）。
+* 测试：`tests/unit/test_notes_store.py`（move/delete/restore 类型与扩展名边界、混合不合规目录、特殊文件、记录类型不匹配、搜索匹配/排序/上限/跳过不合规、回收站查看/清空/确认/部分失败/符号链接与损坏记录/长度上限）、`tests/unit/test_notes_tools.py`（新工具注册与权限：主对话可清空、任务体与自主环只读、清空被 block）、`tests/unit/test_tool_families.py`、`tests/agent/test_relay_tasks.py`（白名单/blocked 字面同步）、`tests/unit/test_daily_backup_secrets.py` 与 `tests/unit/test_joint_backup.py`（日常镜像与联合备份/恢复包含 `notes_trash`）。
+* 未验证项：未跑 Docker 集成测试（`tests/integration/test_backup_restore.py` 等）；未改桌面端、安卓端与 HTTP 路由，前端测试未重跑。
+
 * 变更内容（AI 文档区「AI 的笔记」，服务端）：
   * 新增 AI 私有 Markdown 文档树：落盘 `data/notes/`，**文件系统即唯一权威**（不建索引、不写 PostgreSQL、不发事件）；回收站 `data/notes_trash/`（30 天）与原子写临时区 `data/notes_tmp/` 都在文档根之外。
   * AI 工具新增 7 个 `notes_*`：`notes_list` / `notes_read` / `notes_write`（`create|replace|append`）/ `notes_mkdir` / `notes_move` / `notes_delete`（目录需 `recursive`，子树 > 50 项要求分批）/ `notes_restore`。主对话可读可写；派发任务体与定时/自主执行环**只读**（`notes_list`/`notes_read`），接力任务同样只读。
@@ -19,7 +31,7 @@
   * 上限（安全属性，写死不可配）：单次写入 32 KiB、单文件 256 KiB、总量 20 MiB、500 个文件、200 个目录、6 层、单段 60 字符、整路径 300 字符；UTF-8；原子写（`notes_tmp` + fsync + rename + 目录 fsync）；覆盖前把旧内容（≥ 8 KiB）快照进回收站；跨进程写锁有界非阻塞（预算 2 秒）。
   * 客户端只读接口新增两条：`GET /notes/tree`（整棵树 + 统计，空态 200 空树）、`GET /notes/file?path=`（元信息 + 正文，含 `sha256`）。**没有任何客户端写接口**（`POST/PUT/PATCH/DELETE` → 405）。
   * 新增错误码：`notes_unavailable`(503) / `notes_not_found`(404) / `notes_invalid_path`(400) / `notes_unsupported_type`(415) / `notes_too_large`(413)；OpenAPI 新增「笔记」域标签；`docs/api/openapi.json` 与 `docs/api/server-api.md` 已重新生成。
-  * 备份：`scripts/backup.py` 的日常镜像源与 `src/storage/joint_backup.py` 的 `data_dirs/` 各追加 `notes`（不升备份格式版本）；`notes_trash/` 属临时可恢复窗口，不进备份。
+  * 备份：`scripts/backup.py` 的日常镜像源与 `src/storage/joint_backup.py` 的 `data_dirs/` 各追加 `notes`（不升备份格式版本；`notes_trash/` 的纳入见上方本轮条目）。
   * 系统提示只追加一句「你有自己的笔记区…用 notes_* 管理，只写 Markdown」，不注入目录树。
 * 是否不兼容：否。全部是新增工具与新增只读端点；既有路由、事件形状、数据库结构零变化（无迁移）。任务体可见工具集新增两个只读笔记工具，属能力增量。`GET /notes/*` 在未装配笔记存储时返回 404（不注册），老部署不受影响。
 * 用户操作：升级后重启后端即可；`data/notes/` 在 AI 第一次写笔记时自动创建，不写就一直是空态。客户端（桌面/安卓）的只读页面见对应端更新日志，本服务端改动不需要用户做任何配置。

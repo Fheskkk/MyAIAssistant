@@ -23,9 +23,12 @@ KNOWLEDGE_TOOL_NAMES = frozenset({
 # 写类工具集 = NOTES_TOOL_NAMES - NOTES_READ_TOOL_NAMES，权限矩阵从这里取，不在
 # 执行体白名单里手写名字。
 NOTES_TOOL_NAMES = frozenset({
-    "notes_list", "notes_read", "notes_write", "notes_mkdir",
+    "notes_list", "notes_read", "notes_search", "notes_write", "notes_mkdir",
     "notes_move", "notes_delete", "notes_restore",
+    "notes_trash_list", "notes_trash_empty",
 })
-NOTES_READ_TOOL_NAMES = frozenset({"notes_list", "notes_read"})
+NOTES_READ_TOOL_NAMES = frozenset({
+    "notes_list", "notes_read", "notes_search", "notes_trash_list",
+})
 
 __all__ = ["KNOWLEDGE_TOOL_NAMES", "NOTES_TOOL_NAMES", "NOTES_READ_TOOL_NAMES"]
