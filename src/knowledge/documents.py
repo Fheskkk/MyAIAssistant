@@ -331,7 +331,8 @@ class PGKnowledgeStore:
             EVENT_DOCUMENT_ADDED,
             library_id=library, doc_id=doc_id, sha256=digest,
             modality="text", source=str(source or "upload"),
-            filename=name, chunk_count=len(chunks), asset_id=asset_id,
+            filename=PurePosixPath(str(name).replace("\\", "/")).name or name,
+            chunk_count=len(chunks), asset_id=asset_id,
         )
         return {
             "status": "ready",
@@ -854,11 +855,22 @@ class PGKnowledgeStore:
         )
         return True
 
+    def _asset_still_exists(self, asset_id: str) -> bool:
+        """资产清理返回 False 后判断原件是否还在（判断不了按仍在处理，不谎称已删）。"""
+        finder = getattr(self.asset_store, "find", None)
+        if not callable(finder):
+            return True
+        try:
+            return finder(asset_id) is not None
+        except Exception:  # noqa: BLE001 — 查询失败按未确认删除处理
+            return True
+
     def _purge_asset(self, asset_id: str | None) -> str:
         """删除不再被引用的原件（物理删除；失败只留日志，不反转已提交的删除）。
 
         返回处置结果（事件 ``asset_disposition``）：purged / trashed / kept /
-        failed / none。
+        failed / none。以 AssetStore.purge/delete 的实际返回值判定：返回 False 时
+        再确认原件是否仍存在——不存在记 ``none``（无需删除），仍存在记 ``failed``。
         """
         if not asset_id or self.asset_store is None:
             return "none"
@@ -869,11 +881,15 @@ class PGKnowledgeStore:
                 return "kept"
             purge = getattr(self.asset_store, "purge", None)
             if callable(purge):
-                purge(asset_id)
-                return "purged"
+                removed = bool(purge(asset_id))
+                if removed:
+                    return "purged"
+                return "failed" if self._asset_still_exists(asset_id) else "none"
             # 旧资产存储只有 delete（移入 trash），保持兼容
-            self.asset_store.delete(asset_id)
-            return "trashed"
+            removed = bool(self.asset_store.delete(asset_id))
+            if removed:
+                return "trashed"
+            return "failed" if self._asset_still_exists(asset_id) else "none"
         except Exception as exc:  # noqa: BLE001 — DB 已失效语料，原件清理留日志
             logger.warning("知识原件删除失败（{}）：{}", exc.__class__.__name__, asset_id)
             return "failed"

@@ -1077,3 +1077,98 @@ def test_embedding_binding_and_rebuild_routes(tmp_path):
         json={"mode": "full", "space_id": "vsp_b"})
     assert job.status_code == 202
     assert job.json()["space_id"] == "vsp_b"
+
+
+def test_failed_create_does_not_activate_ready_space():
+    store = _Store()
+    spaces = _Spaces(store)
+    service = _service(store=store, embedding_spaces=spaces)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("db down")
+
+    store.insert = boom
+    with pytest.raises(LibraryError) as excinfo:
+        service.create_library(
+            {"name": "失败库", "type": "text", "embedding_space_id": "vsp_b"})
+    assert excinfo.value.code == "catalog_unavailable"
+    assert spaces.activated == []
+    assert spaces.data["vsp_b"]["status"] == "ready"
+
+    class UniqueViolation(Exception):
+        pass
+
+    def duplicate(*_args, **_kwargs):
+        raise UniqueViolation("duplicate name")
+
+    store.insert = duplicate
+    with pytest.raises(LibraryError) as excinfo:
+        service.create_library(
+            {"name": "重名库", "type": "text", "embedding_space_id": "vsp_b"})
+    assert excinfo.value.code == "library_exists"
+    assert spaces.activated == []
+    assert spaces.data["vsp_b"]["status"] == "ready"
+
+
+def test_failed_update_binding_keeps_space_state_unchanged():
+    store = _Store([_row("lib_a", name="项目", revision=2)])
+    spaces = _Spaces(store)
+    service = _service(store=store, embedding_spaces=spaces)
+
+    # 版本冲突：不改库、不激活空间
+    with pytest.raises(LibraryError) as conflict:
+        service.update_library("lib_a", {
+            "name": "改名", "embedding_space_id": "vsp_b", "expected_revision": 1})
+    assert conflict.value.code == "library_revision_conflict"
+    assert store.get("lib_a")["name"] == "项目"
+    assert store.get("lib_a")["embedding_space_id"] is None
+    assert spaces.activated == []
+    assert spaces.data["vsp_b"]["status"] == "ready"
+
+    # 写库失败：同样不激活 ready 空间
+    def boom_update(*_args, **_kwargs):
+        raise RuntimeError("db down")
+
+    store.update = boom_update
+    with pytest.raises(LibraryError) as failed:
+        service.update_library("lib_a", {"embedding_space_id": "vsp_b"})
+    assert failed.value.code == "catalog_unavailable"
+    assert spaces.activated == []
+    assert spaces.data["vsp_b"]["status"] == "ready"
+
+
+def test_access_write_failure_leaves_library_unchanged_and_emits_no_event():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    store = _Store([_row("lib_a", name="项目", revision=1)])
+    access = _Access(fail=True)
+    service = _service(
+        store=store, access=access, events=LifecycleEvents(sink=sink))
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("lib_a", {"name": "新名字", "ai_access": True})
+
+    assert excinfo.value.code == "library_access_unavailable"
+    assert store.get("lib_a")["name"] == "项目"
+    assert store.get("lib_a")["revision"] == 1
+    assert sink.events == []
+
+
+def test_update_store_failure_rolls_back_access_change():
+    store = _Store([_row("lib_a", name="项目", revision=1)])
+    access = _Access(authorised=())
+    service = _service(store=store, access=access)
+
+    def boom_update(*_args, **_kwargs):
+        raise RuntimeError("db down")
+
+    store.update = boom_update
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("lib_a", {"name": "新名字", "ai_access": True})
+
+    assert excinfo.value.code == "catalog_unavailable"
+    assert store.get("lib_a")["name"] == "项目"
+    # 授权先写后回滚：最终恢复为原值
+    assert access.calls == [("lib_a", True), ("lib_a", False)]
+    assert "lib_a" not in access.authorised

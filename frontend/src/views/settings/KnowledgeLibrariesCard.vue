@@ -15,7 +15,7 @@
  *   换模型后需要按该库重建索引（日记库由下次保存/夜间对账重建）。
  * - 类型变更要求库内为空（服务端 409 library_type_change_requires_rebuild）。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   createLibrary,
   deleteLibrary,
@@ -74,6 +74,9 @@ const deleting = ref(false)
 const confirmRebuild = ref(false)
 const rebuildMode = ref<'missing' | 'full'>('missing')
 const rebuilding = ref(false)
+const REBUILD_POLL_MS = 600
+const REBUILD_POLL_MAX = 100
+let rebuildPollTimer: ReturnType<typeof setTimeout> | null = null
 
 const TYPE_OPTIONS: { value: LibraryType; label: string; hint: string }[] = [
   { value: 'text', label: '文本', hint: '放文档、笔记（上传 txt / md / pdf）' },
@@ -443,6 +446,35 @@ async function submitDelete(): Promise<void> {
   }
 }
 
+async function refreshAfterRebuild(
+  libraryId: string,
+  jobId: string,
+  attempt = 0,
+): Promise<void> {
+  try {
+    const status = await getLibraryIndex(libraryId)
+    if (selectedId.value === libraryId) indexState.value = status
+    const job = status.job
+    if (job && job.job_id === jobId
+      && (job.state === 'queued' || job.state === 'running')
+      && attempt < REBUILD_POLL_MAX) {
+      if (rebuildPollTimer) clearTimeout(rebuildPollTimer)
+      rebuildPollTimer = setTimeout(() => {
+        rebuildPollTimer = null
+        void refreshAfterRebuild(libraryId, jobId, attempt + 1)
+      }, REBUILD_POLL_MS)
+      return
+    }
+  } catch {
+    // 作业状态读不到时仍刷新库列表，避免界面停在旧的「需要重建」提示上。
+  }
+  // 作业完成（或已读取不到运行中状态）：重新拉库列表/详情与 embedding 选择，
+  // requires_rebuild 提示随服务器最新状态消失。
+  await loadLibraries(true)
+  syncEmbeddingChoice()
+  emit('changed')
+}
+
 async function submitRebuild(): Promise<void> {
   const row = selected.value
   if (!row) return
@@ -453,9 +485,7 @@ async function submitRebuild(): Promise<void> {
     confirmRebuild.value = false
     noticeWarn.value = false
     notice.value = `已开始重建「${row.name}」（${job.mode === 'full' ? '全量重嵌' : '补缺失向量'}），只影响这个库`
-    await loadDetail(row.library_id)
-    // 重建会改索引状态与资料行：通知记忆页让资料表回到第一页重新加载。
-    emit('changed')
+    await refreshAfterRebuild(row.library_id, job.job_id)
   } catch (error) {
     errorText.value = describeError(error)
   } finally {
@@ -465,6 +495,13 @@ async function submitRebuild(): Promise<void> {
 
 onMounted(() => {
   void loadLibraries(false)
+})
+
+onUnmounted(() => {
+  if (rebuildPollTimer) {
+    clearTimeout(rebuildPollTimer)
+    rebuildPollTimer = null
+  }
 })
 </script>
 

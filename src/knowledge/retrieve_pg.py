@@ -195,7 +195,9 @@ class PgSpaceVectorRecaller:
     def __init__(self, group_builder, *, library_ids=None) -> None:
         self._group_builder = group_builder
         self._library_ids = _library_set(library_ids)
-        self._query_vectors: dict[str, list[float]] = {}
+        # 同一次请求内按 (space_id, query) 缓存查询向量：空间不同必须各嵌一次，
+        # 同一空间换了 query 也不能复用旧向量
+        self._query_vectors: dict[tuple[str, str], list[float]] = {}
         self.last_state = "ok"
 
     @staticmethod
@@ -238,13 +240,15 @@ class PgSpaceVectorRecaller:
                 logger.warning("向量空间 {} 已暂停，跳过该组向量检索", space_id)
                 continue
             try:
-                vector = self._query_vectors.get(space_id)
+                query_text = str(query or "")
+                cache_key = (space_id, query_text)
+                vector = self._query_vectors.get(cache_key)
                 if vector is None:
-                    vectors = embedder.embed([str(query or "")])
+                    vectors = embedder.embed([query_text])
                     if not vectors:
                         continue
                     vector = vectors[0]
-                    self._query_vectors[space_id] = vector
+                    self._query_vectors[cache_key] = vector
                 if group.get("library_ids") is not None:
                     libs = tuple(group.get("library_ids") or ())
                 else:
@@ -546,15 +550,20 @@ class PgKnowledgeRetriever:
             return {"chunks": 0, "existing": 0, "embedded": 0, "space_id": None,
                     "paused": True, "pause": dict(pause)}
         ids = _library_set(library_ids)
-        rows = self._store.iter_chunks()
-        if ids is not None:
-            allowed = set(ids)
-            rows = [row for row in rows if str(row["library_id"]) in allowed]
         vector_store = self._vector_store
         embedder = self._embedder
         if vector_store is None and self._vector_store_provider is not None:
             vector_store = self._vector_store_provider()
             embedder = getattr(vector_store, "embedder", None) if vector_store else None
+        target_space = str(space_id).strip() if space_id not in (None, "") else None
+        if target_space is not None and (
+                vector_store is None or str(vector_store.space_id) != target_space):
+            # 旧单空间装配：space_id 不能指向别的空间（不忽略调用方约束）
+            raise ValueError("embedding_space_incompatible")
+        rows = self._store.iter_chunks()
+        if ids is not None:
+            allowed = set(ids)
+            rows = [row for row in rows if str(row["library_id"]) in allowed]
         report = {
             "chunks": len(rows),
             "existing": 0,
@@ -597,6 +606,10 @@ class PgKnowledgeRetriever:
     def _reindex_multi(self, *, library_ids=None, full: bool = False,
                        space_id: str | None = None) -> dict:
         ids = _library_set(library_ids)
+        if space_id not in (None, "") and ids is None:
+            # 指定目标空间时必须明确库范围：否则无法按有效空间校验，可能把其他
+            # 空间的库写进目标空间
+            raise ValueError("library_ids_required_for_space_id")
         rows = self._store.iter_chunks()
         if ids is not None:
             allowed = set(ids)

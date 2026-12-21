@@ -85,6 +85,7 @@
 | POST | `/knowledge/embeddings/spaces/{space_id}/switch` | POST /knowledge/embeddings/spaces/{space_id}/switch：切换默认空间（被库绑定的旧默认保持 active）。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/embeddings/jobs/{job_id}/retry` | POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建作业。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/embeddings/spaces/{space_id}/probe` | POST /knowledge/embeddings/spaces/{space_id}/probe：手动检测模型可用性。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/embeddings/spaces/{space_id}/archive` | POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/access` | GET /knowledge/access：库级 AI 访问授权视图（见 LibraryAccess.view）。 | 200, 401, 500 |
 | PUT | `/knowledge/access/{library_id}` | PUT /knowledge/access/{library_id}：改单个库的 ai_access。 | 200, 401, 404, 422, 500 |
 
@@ -388,7 +389,7 @@ AI 自有文档区（只读）。
 | `retry_failed` | 503 | 作业重试失败 |
 | `sensitive_unavailable` | 503 | 敏感内容治理未启用 |
 | `soul_operations_unavailable` | 503 | 灵魂运维面未启用 |
-| `space_in_use` | 409 | 该向量空间仍被知识库使用 |
+| `space_in_use` | 409 | 该向量空间是默认空间或仍被知识库使用 |
 | `space_not_ready` | 400 | 向量空间尚未就绪 |
 | `speech_admin_disabled` | 503 | 语音渠道管理未启用 |
 | `state_unreadable` | 503 | 状态读取失败 |

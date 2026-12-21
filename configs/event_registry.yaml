@@ -380,7 +380,7 @@ events:
   knowledge_document_added:
     payload:
       required: [library_id, doc_id, sha256, modality, source]   # modality ∈ {text,image}；source ∈ upload/gallery/diary/...
-      optional: [filename, chunk_count, asset_id]
+      optional: [filename, chunk_count, asset_id, restored]   # restored=true：从图库最近删除恢复的条目
     producer: knowledge # 唯一写者：PGKnowledgeStore.ingest / GalleryService / DiaryIndexer（新文档或新条目提交后）
     side_effects: [none]
     idempotency_key: content_hash

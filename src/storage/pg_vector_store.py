@@ -333,6 +333,13 @@ class PgVectorStore:
                 ).fetchone()
                 if bound is not None:
                     raise SpaceInUseError()
+                default = conn.execute(
+                    "SELECT 1 FROM vector_spaces WHERE space_id = %s "
+                    "AND domain = 'knowledge' AND is_default LIMIT 1",
+                    (self.space_id,),
+                ).fetchone()
+                if default is not None:
+                    raise SpaceInUseError()
             conn.execute(
                 """
                 UPDATE vector_spaces

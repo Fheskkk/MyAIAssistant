@@ -130,6 +130,23 @@ def register(app, adapter):
         except Exception:
             return error_response('retry_failed')
 
+    def archive_body(space_id: str) -> JSONResponse:
+        """归档空闲向量空间（只读保留）。默认空间或被知识库绑定的空间 409 space_in_use。"""
+        runner = source('embedding_archive_source')
+        if runner is None:
+            return unavailable('embedding_spaces_unavailable')
+        try:
+            space = runner(space_id)
+        except KeyError:
+            return error_response('not_found')
+        except ValueError as exc:
+            code, detail = resolve_code(str(exc), fallback='invalid_space')
+            status = 409 if code == 'space_in_use' else 400
+            return error_response(code, detail, status=status)
+        except Exception:
+            return error_response('state_unreadable')
+        return JSONResponse({'archived': True, 'space': space})
+
     def probe_body(space_id: str) -> JSONResponse:
         """手动检测：成功解除暂停/失败保持暂停。
 
@@ -181,6 +198,11 @@ def register(app, adapter):
         成功 = 解除该空间的「已暂停」；失败 = 保持暂停并更新原因（超时/鉴权/限流等）。
         """
         return probe_body(space_id)
+
+    @app.post('/knowledge/embeddings/spaces/{space_id}/archive')
+    async def knowledge_embedding_archive(space_id: str):
+        """POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use。"""
+        return archive_body(space_id)
 
     @app.get('/memory/embedding/spaces', deprecated=True)
     async def embedding_spaces():

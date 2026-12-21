@@ -272,6 +272,15 @@ def is_valid_recurrence(value: object) -> bool:
     防御共用同一真值源；事件层只加不改保持读侧容忍（不在构造面强制）。"""
     return isinstance(value, str) and bool(_RECURRENCE_RE.fullmatch(value))
 
+# 知识库/图库生命周期事件的闭合枚举（与 configs/event_registry.yaml 注释一致）。
+KNOWLEDGE_REMOVED_REASONS: frozenset[str] = frozenset({
+    "document_deleted", "gallery_trashed", "gallery_purged",
+    "library_deleted", "content_empty",
+})
+KNOWLEDGE_ASSET_DISPOSITIONS: frozenset[str] = frozenset({
+    "purged", "kept", "trashed", "none", "failed",
+})
+
 # 构造时做 payload 校验的事件类型集（必填管道/前缀校验的构造侧
 # 生效面；集合外类型 冻结契约不变——构造原样进入，校验归写边界）。
 _CONSTRUCT_VALIDATED: frozenset[str] = frozenset({
@@ -666,12 +675,13 @@ def _validate_knowledge_lifecycle(type: str, payload: dict) -> None:
                     f"knowledge_library_created embedding_space_id 非法: {space!r}")
     elif type == "knowledge_library_updated":
         changed = payload.get("changed_keys")
-        if not isinstance(changed, list) or any(
+        if not isinstance(changed, list) or not changed or any(
                 not isinstance(item, str) or not item.strip() for item in changed):
             raise ValueError(
-                f"knowledge_library_updated changed_keys 必须是字符串列表: {changed!r}")
+                f"knowledge_library_updated changed_keys 必须是非空字符串列表: {changed!r}")
         for key in ("before", "after"):
-            if key in payload and payload[key] is not None                     and not isinstance(payload[key], dict):
+            if key in payload and payload[key] is not None \
+                    and not isinstance(payload[key], dict):
                 raise ValueError(
                     f"knowledge_library_updated {key} 必须是映射或 null: "
                     f"{payload[key]!r}")
@@ -699,16 +709,23 @@ def _validate_knowledge_lifecycle(type: str, payload: dict) -> None:
                     not isinstance(asset, str) or not asset.strip()):
                 raise ValueError(
                     f"knowledge_document_added asset_id 非法: {asset!r}")
+        if "restored" in payload and not isinstance(payload["restored"], bool):
+            raise ValueError(
+                f"knowledge_document_added restored 必须是布尔: {payload['restored']!r}")
     elif type == "knowledge_document_removed":
         _non_empty("doc_id")
-        _non_empty("reason")
+        reason = _non_empty("reason")
+        if reason not in KNOWLEDGE_REMOVED_REASONS:
+            raise ValueError(
+                f"knowledge_document_removed reason 非法: {reason!r}"
+                f"（合法: {sorted(KNOWLEDGE_REMOVED_REASONS)}）")
         if "asset_disposition" in payload:
             disposition = payload["asset_disposition"]
-            if disposition is not None and (
-                    not isinstance(disposition, str) or not disposition.strip()):
+            if not isinstance(disposition, str) \
+                    or disposition not in KNOWLEDGE_ASSET_DISPOSITIONS:
                 raise ValueError(
                     f"knowledge_document_removed asset_disposition 非法: "
-                    f"{disposition!r}")
+                    f"{disposition!r}（合法: {sorted(KNOWLEDGE_ASSET_DISPOSITIONS)}）")
     elif type == "knowledge_index_rebuilt":
         _non_empty("space_id")
         if payload.get("mode") not in ("missing", "full"):

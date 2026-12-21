@@ -417,6 +417,14 @@ class KnowledgeWrites:
             (str(doc_id),),
         )
 
+    def document_exists(self, conn, doc_id: str) -> bool:
+        """文档行是否存在（日记空正文移除前判断是否真的删了索引行）。"""
+        row = conn.execute(
+            "SELECT 1 FROM knowledge_documents WHERE doc_id = %s",
+            (str(doc_id),),
+        ).fetchone()
+        return row is not None
+
     def delete_document_row(self, conn, doc_id: str) -> None:
         """只删文档行（失败行重登记前的清理；不动向量）。"""
         conn.execute("DELETE FROM knowledge_documents WHERE doc_id = %s", (doc_id,))

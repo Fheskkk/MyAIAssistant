@@ -384,7 +384,13 @@ class EmbeddingSpaceService:
         return load_space(self.dsn, schema=self.schema, space_id=sid)
 
     def space_in_use(self, space_id: str) -> bool:
-        """空间是否仍在使用：被任一库显式绑定，或作为默认空间仍有库继承。"""
+        """空间是否仍在使用（统一保护口径，与 PgVectorStore.set_status 一致）。
+
+        命中任一条件即受保护、拒绝归档（409 space_in_use）：
+        - 被任一知识库显式绑定（embedding_space_id = space）；
+        - 是知识域的默认空间（is_default=true）：所有未绑定库都继承它，且它承担
+          新建/未知库的回退目标，永远不能归档。
+        """
         sid = str(space_id or "").strip()
         if not sid:
             return False
@@ -396,17 +402,13 @@ class EmbeddingSpaceService:
             ).fetchone()
             if bound is not None:
                 return True
-            row = conn.execute(
-                "SELECT is_default, domain FROM vector_spaces WHERE space_id = %s",
+            default = conn.execute(
+                "SELECT 1 FROM vector_spaces "
+                "WHERE space_id = %s AND domain = 'knowledge' AND is_default LIMIT 1",
                 (sid,),
             ).fetchone()
-            if row is not None and bool(row[0]) and str(row[1]) == "knowledge":
-                inheriting = conn.execute(
-                    "SELECT 1 FROM knowledge_libraries "
-                    "WHERE embedding_space_id IS NULL LIMIT 1"
-                ).fetchone()
-                if inheriting is not None:
-                    return True
+            if default is not None:
+                return True
         return False
 
     def archive_space(self, space_id: str) -> dict:
@@ -440,40 +442,66 @@ class EmbeddingSpaceService:
 
     def cleanup_unreferenced_library_vectors(self, library_id: str, *,
                                              keep_space_id: str | None = None) -> int:
-        """换模型重建成功后清理旧空间残留：只清「已无库绑定/继承」的空间里该库向量。
+        """重建成功后清理无人引用的旧空间（全量清向量并归档）。
 
-        仍被其他库绑定（或仍是默认空间且有库继承）的旧空间保持原样；目标空间
-        ``keep_space_id`` 永远不动。返回清掉的行数。
+        「无引用」= 不是默认空间、没有被任何知识库显式绑定（与 space_in_use
+        同一口径）。其他库仍绑定/继承的空间、目标空间 ``keep_space_id``、正在
+        构建或在跑的作业目标空间（vector_space_jobs / knowledge_index_jobs
+        queued/running）一律不动，避免影响异步重建。对无引用且原为 active 的
+        旧空间清空残留向量后归档为 archived（ready 的空空间保留以便随后绑定）
+        。返回清掉的向量行数。
         """
-        key = str(library_id or "").strip()
-        if not key:
-            return 0
+        _ = library_id  # 清理范围按空间判定：无引用空间全量清理，不留其他库残留
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT doc_id FROM knowledge_documents WHERE library_id = %s",
-                (key,),
-            ).fetchall()
-            doc_ids = [str(row[0]) for row in rows]
-            if not doc_ids:
-                return 0
             spaces = [
-                str(row[0]) for row in conn.execute(
-                    "SELECT space_id FROM vector_spaces WHERE domain = 'knowledge'"
+                (str(row[0]), str(row[1]))
+                for row in conn.execute(
+                    "SELECT space_id, status FROM vector_spaces "
+                    "WHERE domain = 'knowledge'"
                 ).fetchall()
             ]
+            busy: set[str] = set()
+            try:
+                busy.update(
+                    str(row[0]) for row in conn.execute(
+                        "SELECT DISTINCT space_id FROM knowledge_index_jobs "
+                        "WHERE status IN ('queued', 'running')"
+                    ).fetchall()
+                )
+                busy.update(
+                    str(row[0]) for row in conn.execute(
+                        "SELECT DISTINCT space_id FROM vector_space_jobs "
+                        "WHERE status IN ('queued', 'running')"
+                    ).fetchall()
+                )
+            except Exception:  # noqa: BLE001 — 作业表不可读时保守不清
+                return 0
         deleted = 0
-        for sid in spaces:
+        for sid, status in spaces:
             if keep_space_id is not None and sid == str(keep_space_id):
+                continue
+            if sid in busy or status == "building":
+                continue
+            if status == "archived":
+                # 已归档空间是只读保留（可用于快速切回），不随重建清理；清理只
+                # 处理失去最后绑定后仍为 active 的旧空间（清空后归档）
                 continue
             if self.space_in_use(sid):
                 continue
             with self._connect() as conn:
                 result = conn.execute(
-                    "DELETE FROM knowledge_chunk_vectors "
-                    "WHERE space_id = %s AND doc_id = ANY(%s)",
-                    (sid, doc_ids),
+                    "DELETE FROM knowledge_chunk_vectors WHERE space_id = %s",
+                    (sid,),
                 )
                 deleted += int(result.rowcount or 0)
+                if status == "active":
+                    conn.execute(
+                        "UPDATE vector_spaces SET status = 'archived', "
+                        "archived_at = now(), is_default = false "
+                        "WHERE space_id = %s AND domain = 'knowledge' "
+                        "AND status = 'active' AND is_default = false",
+                        (sid,),
+                    )
         return deleted
 
     def rerank_enabled(self) -> bool:
@@ -505,15 +533,20 @@ class EmbeddingSpaceService:
                 f"SELECT {', '.join(_PAUSE_KEYS)} FROM vector_space_pauses"
             ).fetchall()
             bindings: dict[str, list[str]] = {}
+            binding_names: dict[str, list[str]] = {}
             try:
                 binding_rows = conn.execute(
-                    "SELECT library_id, embedding_space_id FROM knowledge_libraries "
+                    "SELECT library_id, name, embedding_space_id "
+                    "FROM knowledge_libraries "
                     "WHERE embedding_space_id IS NOT NULL ORDER BY library_id"
                 ).fetchall()
             except Exception:  # noqa: BLE001 — 库表不可读时按无绑定展示
                 binding_rows = []
-            for library_id, space_id in binding_rows:
-                bindings.setdefault(str(space_id), []).append(str(library_id))
+            for library_id, name, space_id in binding_rows:
+                key = str(space_id)
+                bindings.setdefault(key, []).append(str(library_id))
+                binding_names.setdefault(key, []).append(
+                    str(name or library_id))
         by_space = {_job_dict(row)["space_id"]: _job_dict(row) for row in jobs}
         pause_by_space = {item["space_id"]: item for item in map(_pause_dict, pauses)}
         spaces = []
@@ -525,6 +558,7 @@ class EmbeddingSpaceService:
             item["pause"] = pause_by_space.get(item["space_id"])
             bound = list(bindings.get(item["space_id"], []))
             item["libraries"] = bound
+            item["library_names"] = list(binding_names.get(item["space_id"], []))
             item["library_count"] = len(bound)
             # 默认空间以 effective 解析结果为准（旧数据无标记时按最新 active 回退）
             item["is_default"] = bool(item["space_id"] == default_id)
@@ -573,8 +607,11 @@ class EmbeddingSpaceService:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT chunk_key, text, vector_dims(embedding)
-                FROM knowledge_chunk_vectors WHERE space_id = %s
+                SELECT v.chunk_key, v.text, vector_dims(v.embedding),
+                       v.doc_id, d.library_id
+                FROM knowledge_chunk_vectors v
+                LEFT JOIN knowledge_documents d ON d.doc_id = v.doc_id
+                WHERE v.space_id = %s
                 """,
                 (space_id,),
             ).fetchall()
@@ -582,8 +619,10 @@ class EmbeddingSpaceService:
             str(key): {
                 "text": str(text),
                 "dims": int(dims) if dims is not None else None,
+                "doc_id": str(doc_id or ""),
+                "library_id": (str(library_id) if library_id else None),
             }
-            for key, text, dims in rows
+            for key, text, dims, doc_id, library_id in rows
         }
 
     def vector_store(self, space_id: str, *, embedder=None) -> PgVectorStore:
@@ -855,9 +894,66 @@ class EmbeddingSpaceService:
                     error_code=str(detail["code"]) if detail["classified"] else None,
                 )
 
+    def _library_bindings(self, conn) -> dict[str, str | None]:
+        """知识库 → 显式绑定空间（NULL = 继承默认空间；无行 = 未绑定旧库）。
+
+        读不到绑定关系时必须失败关闭（不能按「全部未绑定」把其他空间的库正文
+        发给目标空间模型商）。
+        """
+        try:
+            rows = conn.execute(
+                "SELECT library_id, embedding_space_id FROM knowledge_libraries"
+            ).fetchall()
+        except Exception as exc:  # noqa: BLE001 — 失败关闭，不猜测绑定关系
+            raise RuntimeError("library_bindings_unavailable") from exc
+        return {
+            str(lib): (str(space) if space else None)
+            for lib, space in rows
+        }
+
+    @staticmethod
+    def _library_in_target(library_id, bindings: dict, space_id: str, *,
+                           target_is_default: bool) -> bool:
+        """该库的有效空间是否就是目标空间（逐库 embedding 的正文外发边界）。
+
+        默认空间目标：未绑定库（NULL/无库行）+ 显式绑定目标空间的库；
+        非默认空间目标：只有显式绑定它的库（新建空空间可为 0，绑定后按库重建）。
+        显式绑定其他空间的库一律排除——不能把它的正文发给不相关的模型服务商。
+        """
+        bound = bindings.get(str(library_id or "default"))
+        if target_is_default:
+            return bound is None or bound == str(space_id)
+        return bound == str(space_id)
+
+    def _target_rows(self, rows, bindings: dict, space_id: str, *,
+                     target_is_default: bool) -> list[dict]:
+        return [
+            row for row in rows
+            if self._library_in_target(
+                row.get("library_id"), bindings, space_id,
+                target_is_default=target_is_default)
+        ]
+
+    def _stale_keys(self, existing: dict, expected: dict, bindings: dict,
+                    space_id: str, *, target_is_default: bool) -> list[str]:
+        """目标空间里应清理的残留键：只含属于目标空间负责库（或孤儿）的向量。"""
+        stale = set(existing) - set(expected)
+        out: list[str] = []
+        for key in sorted(stale):
+            library_id = (existing.get(key) or {}).get("library_id")
+            if library_id is None:
+                out.append(key)  # 文档行已删的孤儿向量：无库归属，按残留清理
+                continue
+            if self._library_in_target(
+                    library_id, bindings, space_id,
+                    target_is_default=target_is_default):
+                out.append(key)
+        return out
+
     def _run_build(self, job_id: str, space: dict) -> dict:
         space_id = space["space_id"]
         dims = int(space["dimensions"])
+        target_is_default = bool(space.get("is_default"))
         embedder = self._resolve_embedder(space)
         if embedder is None:
             return self._fail_job(job_id, space_id, "embedder_unavailable")
@@ -871,7 +967,11 @@ class EmbeddingSpaceService:
         # 窗口内写入的键被冗余补嵌一次（upsert 幂等）。顺序反过来会让两次读取之间
         # 落库的有效向量落进 existing - expected。
         existing = self._vector_map(space_id)
-        rows = list(self.knowledge_store.iter_chunks())
+        with self._connect() as conn:
+            bindings = self._library_bindings(conn)
+        rows = self._target_rows(
+            list(self.knowledge_store.iter_chunks()), bindings, space_id,
+            target_is_default=target_is_default)
         expected = {
             chunk_key(row["doc_id"], row["version"], row["seq"]): row for row in rows
         }
@@ -919,8 +1019,13 @@ class EmbeddingSpaceService:
         if latest["status"] == "active":
             # 作业在空间已激活期间运行（重试/补建）：与 switch() 对称，立即清掉
             # 不再对应当前 chunk 的残留向量，不能指望还有下一次切换来做这件事——
-            # 这个空间此刻已经在被实时检索使用。
-            stale_keys = sorted(set(existing) - set(expected))
+            # 这个空间此刻已经在被实时检索使用。只清属于目标空间负责库的残留：
+            # 显式绑定其他空间的库的向量不被改动。
+            with self._connect() as conn:
+                bindings_now = self._library_bindings(conn)
+            stale_keys = self._stale_keys(
+                existing, expected, bindings_now, space_id,
+                target_is_default=bool(latest.get("is_default")))
             if stale_keys:
                 with self._connect() as conn:
                     conn.execute(
@@ -1060,23 +1165,24 @@ class EmbeddingSpaceService:
         # 否则会归档知识域当前的默认空间，并把知识 chunk 嵌进别的域的空间。
         if target is None or self._space_domain(space_id) != "knowledge":
             raise KeyError(space_id)
-        if target["status"] == "active":
-            # 已是 active 但尚非默认（例如被库绑定后激活的空间/旧数据）：
-            # 只切默认标记；旧默认按绑定情况保留或归档。
-            with self._connect() as conn:
-                with conn.transaction():
-                    self._promote_default(conn, space_id)
-            item = load_space(self.dsn, schema=self.schema, space_id=space_id)
+        if target["status"] == "active" and bool(target.get("is_default")):
+            # 已经是默认空间：无操作直接返回
             return {"active_space_id": space_id, "default_space_id": space_id,
-                    "space": item, "embedded": 0}
+                    "space": target, "embedded": 0}
         if target["status"] in ("building", "failed"):
             raise ValueError("space_not_ready")
 
         # 读取顺序同 _run_build：先已有向量、后 chunk 快照，快照之后写入目标空间的
-        # 向量（仍绑定它的日记索引器等）不会进入下面的残留集合。
+        # 向量（仍绑定它的日记索引器等）不会进入下面的残留集合。switch 后目标是
+        # 默认空间：只处理未绑定库 + 显式绑定目标空间的库（绑定其他空间的库排除，
+        # 不把它的正文发给目标空间模型商、也不改动它的向量）。
         dims = int(target["dimensions"])
         existing = self._vector_map(space_id)
-        rows = list(self.knowledge_store.iter_chunks())
+        with self._connect() as conn:
+            bindings = self._library_bindings(conn)
+        rows = self._target_rows(
+            list(self.knowledge_store.iter_chunks()), bindings, space_id,
+            target_is_default=True)
         expected = {
             chunk_key(row["doc_id"], row["version"], row["seq"]): row for row in rows
         }
@@ -1095,7 +1201,8 @@ class EmbeddingSpaceService:
             embedder = self._resolve_embedder(target)
             if embedder is None:
                 raise ValueError("embedder_unavailable")
-            self._set_status(space_id, "building")
+            if previous_status != "active":
+                self._set_status(space_id, "building")
             try:
                 store = self.vector_store(space_id, embedder=embedder)
                 for start in range(0, len(missing), self.batch_size):
@@ -1117,10 +1224,12 @@ class EmbeddingSpaceService:
                 if not self._validate_space(space_id, dims, expected):
                     raise RuntimeError("validation_failed")
             except _SpacePaused as exc:  # 暂停期间不补嵌：还原状态，绝不激活
-                self._set_status(space_id, previous_status)
+                if previous_status != "active":
+                    self._set_status(space_id, previous_status)
                 raise ValueError("embedding_paused") from exc
             except Exception as exc:  # noqa: BLE001 — 失败还原状态，绝不激活
-                self._set_status(space_id, previous_status)
+                if previous_status != "active":
+                    self._set_status(space_id, previous_status)
                 detail = _failure_detail(exc)
                 if detail["pause"]:
                     self._record_pause(target, detail)
@@ -1130,8 +1239,10 @@ class EmbeddingSpaceService:
         # 目标空间可能是在上次归档之后，才有文档被删除或在同版本下收缩 chunk 数：
         # 这些向量仍留在目标空间里（归档空间只读，不会被日常删除面触达），必须在
         # 激活前清掉，否则重新激活的空间会把已删/已替换的内容当作当前内容返回。
-        # 仍匹配当前 chunk 的向量不受影响（归档空间“保留以便快速切回”的语义不变）。
-        stale_keys = sorted(set(existing) - set(expected))
+        # 仍匹配当前 chunk 的向量不受影响（归档空间“保留以便快速切回”的语义不变）；
+        # 绑定其他空间的库的向量不属于本空间，不清理。
+        stale_keys = self._stale_keys(
+            existing, expected, bindings, space_id, target_is_default=True)
 
         with self._connect() as conn:
             with conn.transaction():

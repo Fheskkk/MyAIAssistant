@@ -192,11 +192,13 @@ def env(knowledge_env):
     _seed_documents(store)
     fake8 = CountingFakeEmbedder("fake-8", 8)
     fake16 = CountingFakeEmbedder("fake-16", 16)
+    fake24 = CountingFakeEmbedder("fake-24", 24)
     bad = CountingFakeEmbedder("fake-bad", 8, fail_after=1)
 
     def factory(provider: str, model: str, dimensions: int):
         del provider, dimensions
-        return {"fake-8": fake8, "fake-16": fake16, "fake-bad": bad}.get(model)
+        return {"fake-8": fake8, "fake-16": fake16, "fake-24": fake24,
+                "fake-bad": bad}.get(model)
 
     service = EmbeddingSpaceService(
         dsn, schema=schema, knowledge_store=store,
@@ -204,7 +206,21 @@ def env(knowledge_env):
     )
     environment = Environment(dsn, schema, store, service, fake8, fake16)
     environment.bad = bad
+    environment.fake24 = fake24
     return environment
+
+
+def _bind_library_direct(env, library_id: str, space_id: str) -> None:
+    """测试专用：绕过业务校验直接把库行绑到空间（用于在作业开始前建立绑定）。"""
+    import psycopg
+
+    with psycopg.connect(env.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env.schema}", public')
+        conn.execute(
+            "UPDATE knowledge_libraries SET embedding_space_id = %s "
+            "WHERE library_id = %s",
+            (space_id, library_id),
+        )
 
 
 # ------------------------------------------------------------------ 构建 / 切换
@@ -223,7 +239,8 @@ def test_build_without_dimensions_probes_model_dimensions(env):
 def test_build_progress_ready_switch_and_query(env):
     done = env.build("fake-8", 8)
     assert done["status"] == "ready"
-    assert done["processed"] == done["total"] == 3
+    # 非默认的新空间只含显式绑定它的库：尚无绑定 → 0 个 chunk（不会把未绑定库正文发给它）
+    assert done["processed"] == done["total"] == 0
     assert done["error"] is None
 
     state = env.service.list_spaces()
@@ -234,6 +251,9 @@ def test_build_progress_ready_switch_and_query(env):
     switched = env.service.switch(done["space_id"])
     assert switched["active_space_id"] == done["space_id"]
     assert switched["space"]["status"] == "active"
+    # 切换为默认空间时补齐未绑定库（默认库预置 3 个 chunk）
+    assert switched["embedded"] == 3
+    assert env.service.vector_store(done["space_id"]).count() == 3
 
     hits = env.retriever().retrieve("服务器维护", 5)
     assert hits and hits[0].metadata["doc_id"] == _doc_id(env.store, "运行手册.txt")
@@ -369,7 +389,13 @@ def test_switch_treats_spaces_of_other_domains_as_unknown_and_changes_nothing(en
 
 def test_failed_partial_build_never_activates_and_retry_resumes(env):
     bad = env.bad
-    failed = env.build("fake-bad", 8, batch_size=1)
+    job = env.service.start_build({
+        "provider": "fake", "model": "fake-bad", "dimensions": 8, "batch_size": 1,
+    })
+    assert job["status"] == "queued"
+    # 非默认空间只处理显式绑定它的库：先把预置默认库绑到该空间，作业才有 chunk 可嵌
+    _bind_library_direct(env, "default", job["space_id"])
+    failed = env.service.run_job(job["job_id"])
     assert failed["status"] == "failed"
     assert failed["error"]
     assert failed["processed"] < failed["total"]
@@ -768,8 +794,10 @@ def test_default_batch_size_is_one(env):
     """不传 batch_size 时作业按出厂默认 1 跑（用户要求：不再是 64）。"""
     job = env.service.start_build({"provider": "fake", "model": "fake-8"})
     assert job["batch_size"] == 1
+    _bind_library_direct(env, "default", job["space_id"])
     done = env.service.run_job(job["job_id"])
     assert done["status"] == "ready"
+    assert done["total"] == 3
     # 3 个 chunk、每批 1 条 = 3 次请求
     assert env.fake8.calls == 3
 
@@ -782,6 +810,7 @@ def test_channel_failure_pauses_then_probe_recovers_across_restart(env):
         embedder if model == "fake-flaky" else None))
 
     job = service.start_build({"provider": "fake", "model": "fake-flaky", "batch_size": 1})
+    _bind_library_direct(env, "default", job["space_id"])
     done = service.run_job(job["job_id"])
     space_id = done["space_id"]
     assert done["status"] == "failed"
@@ -842,6 +871,7 @@ def test_changing_batch_size_supersedes_the_running_job_and_reuses_progress(env)
         embedder if model == "fake-slow" else None))
 
     first = service.start_build({"provider": "fake", "model": "fake-slow", "batch_size": 1})
+    _bind_library_direct(env, "default", first["space_id"])
     worker = threading.Thread(target=service.run_job, args=(first["job_id"],))
     worker.start()
     assert embedder.entered.wait(10), "第一批应已完成、第二批卡住"
@@ -996,6 +1026,7 @@ def test_default_space_marker_bindings_and_archive_protection(env):
     listed = env.service.list_spaces()
     by_id = {item["space_id"]: item for item in listed["spaces"]}
     assert by_id[space_b]["libraries"] == [lib_id]
+    assert by_id[space_b]["library_names"] == ["图片模型库"]
     assert by_id[space_b]["library_count"] == 1
     assert by_id[space_a]["is_default"] is True and by_id[space_a]["status"] == "active"
     created = sink.of_type("knowledge_library_created")[-1].payload
@@ -1066,9 +1097,14 @@ def test_library_binding_validation_rebuild_and_effective_space_views(env):
         conn.execute(
             "INSERT INTO vector_spaces(space_id, provider, model, dimensions, status, domain) "
             "VALUES ('vspc_conversation_x', 'fake', 'fake-8', 8, 'ready', 'conversation')")
-    failed = env.build("fake-bad", 8, batch_size=1)
-    assert failed["status"] == "failed"
-    for bad in ("vsp_missing", "vspc_conversation_x", failed["space_id"]):
+        conn.execute(
+            "INSERT INTO vector_spaces(space_id, provider, model, dimensions, status, domain) "
+            "VALUES ('vsp_failed_x', 'fake', 'fake-8', 8, 'failed', 'knowledge')")
+        conn.execute(
+            "INSERT INTO vector_spaces(space_id, provider, model, dimensions, status, domain) "
+            "VALUES ('vsp_no_embedder_x', 'fake', 'fake-missing', 8, 'ready', 'knowledge')")
+    for bad in ("vsp_missing", "vspc_conversation_x", "vsp_failed_x",
+                "vsp_no_embedder_x"):
         with pytest.raises(LibraryError) as excinfo:
             libs.update_library(lib_id, {"embedding_space_id": bad})
         assert excinfo.value.code == "embedding_space_incompatible"
@@ -1162,12 +1198,13 @@ def test_rebuild_full_only_touches_target_space_and_cleanup_old_vectors(env):
     # 默认空间重建不影响旧空间里其他库/文档的向量
     assert doc_y["doc_id"] in _vector_doc_ids(env.dsn, env.schema, old_space)
 
-    # Y 也改回默认空间并重建：旧空间不再被任何库绑定 → 清理 Y 在旧空间的向量
+    # Y 也改回默认空间并重建：旧空间不再被任何库绑定/继承 → 全量清空残留向量并归档
     libs.update_library(y_id, {"embedding_space_id": None})
     job = libs.run_job(libs.rebuild(y_id, "full"))
     assert job["state"] == "ready"
     assert doc_y["doc_id"] in _vector_doc_ids(env.dsn, env.schema, default_space)
-    assert doc_y["doc_id"] not in _vector_doc_ids(env.dsn, env.schema, old_space)
+    assert _vector_doc_ids(env.dsn, env.schema, old_space) == set()
+    assert _space_by_id(env.service, old_space)["status"] == "archived"
 
 
 def test_cross_space_retrieval_and_knowledge_search_tool(env):
@@ -1286,3 +1323,209 @@ def test_migration_020_idempotent_and_default_self_heal(env, knowledge_env):
     assert violation is not None
     assert "vector_spaces_default_knowledge" in str(violation) or \
         "unique" in str(violation).lower()
+
+
+
+def test_switch_to_active_non_default_fills_missing_and_cleans_stale(env):
+    """目标已是 active 但不是默认空间：必须补齐缺失/清残留/促默认，不能提前返回。"""
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    env.service.switch(space_a)
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+
+    from src.knowledge.lifecycle_events import EventSink
+
+    sink = EventSink()
+    libs, _access = _library_service(env, sink=sink)
+    lib = libs.create_library({"name": "绑B库", "type": "text"})
+    lib_id = lib["library_id"]
+    libs.update_library(lib_id, {"embedding_space_id": space_b})
+    assert _space_by_id(env.service, space_b)["status"] == "active"  # 已绑定激活
+    doc_x = env.store.ingest(
+        "x.txt", "绑B库专属正文：丙。".encode(), library_id=lib_id)
+    lib_z = libs.create_library({"name": "继承库", "type": "text"})
+    z_id = lib_z["library_id"]
+    doc_z = env.store.ingest(
+        "z.txt", "继承库专属正文：丁。".encode(), library_id=z_id)
+    stale_key = _insert_stale_vector(
+        env.dsn, env.schema, space_b, env.fake16, doc_z["doc_id"],
+        version=1, seq=999)
+
+    switched = env.service.switch(space_b)
+
+    assert switched["active_space_id"] == space_b
+    assert switched["space"]["is_default"] is True
+    # 补齐：预置默认库 3 篇 + 绑定 B 的库 + 未绑定继承库
+    assert switched["embedded"] >= 5
+    b_docs = _vector_doc_ids(env.dsn, env.schema, space_b)
+    assert doc_x["doc_id"] in b_docs and doc_z["doc_id"] in b_docs
+    assert {row["doc_id"] for row in env.store.list_documents()} <= b_docs
+    assert stale_key not in _vector_bits(env.dsn, env.schema, space_b)
+    by_id = {item["space_id"]: item for item in env.service.list_spaces()["spaces"]}
+    assert by_id[space_b]["is_default"] is True
+    assert by_id[space_a]["status"] == "archived"
+
+
+def test_build_and_switch_never_embed_libraries_bound_to_other_spaces(env):
+    """隐私边界：绑定其他空间的库正文不发往目标空间模型商，也不改动它的向量。"""
+    import psycopg
+
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    env.service.switch(space_a)
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+    third = env.build("fake-24", 24)
+    space_c = third["space_id"]
+
+    from src.knowledge.lifecycle_events import EventSink
+
+    sink = EventSink()
+    libs, _access = _library_service(env, sink=sink)
+    x = libs.create_library({"name": "绑B", "type": "text"})
+    y = libs.create_library({"name": "绑C", "type": "text"})
+    z = libs.create_library({"name": "继承", "type": "text"})
+    x_id, y_id, z_id = x["library_id"], y["library_id"], z["library_id"]
+    libs.update_library(x_id, {"embedding_space_id": space_b})
+    libs.update_library(y_id, {"embedding_space_id": space_c})
+    doc_x = env.store.ingest(
+        "x2.txt", "丙丙专属内容。".encode(), library_id=x_id)
+    doc_y = env.store.ingest(
+        "y2.txt", "丁丁专属内容。".encode(), library_id=y_id)
+    doc_z = env.store.ingest(
+        "z2.txt", "戊戊专属内容。".encode(), library_id=z_id)
+    retriever = _multi_retriever(env)
+    retriever.reindex(library_ids=[x_id, y_id])
+    assert doc_x["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_b)
+    assert doc_y["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_c)
+    assert doc_y["doc_id"] not in _vector_doc_ids(env.dsn, env.schema, space_b)
+
+    # 手工在 B 放一条归属 C 的库的向量（历史残留）：切默认 B 也不得删改它
+    rows_y = [row for row in env.store.iter_chunks()
+              if row["doc_id"] == doc_y["doc_id"]]
+    _insert_current_vectors(env.dsn, env.schema, space_b, env.fake16, rows_y)
+    assert doc_y["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_b)
+    c_before = _vector_doc_ids(env.dsn, env.schema, space_c)
+
+    env.service.switch(space_b)
+
+    b_docs = _vector_doc_ids(env.dsn, env.schema, space_b)
+    assert doc_x["doc_id"] in b_docs and doc_z["doc_id"] in b_docs
+    assert doc_y["doc_id"] in b_docs  # 归属 C 的库残留不被清理/改动
+    assert _vector_doc_ids(env.dsn, env.schema, space_c) == c_before
+    assert _space_by_id(env.service, space_a)["status"] == "archived"
+
+    # 非默认 active 空间 C（只绑 Y）上重建：只处理显式绑定它的库
+    with psycopg.connect(env.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env.schema}", public')
+        conn.execute(
+            "DELETE FROM knowledge_chunk_vectors WHERE space_id = %s", (space_c,))
+    doc_y2 = env.store.ingest(
+        "y3.txt", "己己专属内容。".encode(), library_id=y_id)
+    job = env.service.start_build({
+        "provider": "fake", "model": "fake-24", "dimensions": 24, "batch_size": 2})
+    assert job["space_id"] == space_c
+    done = env.service.run_job(job["job_id"])
+    assert done["status"] == "ready"
+    c_docs = _vector_doc_ids(env.dsn, env.schema, space_c)
+    assert c_docs == {doc_y["doc_id"], doc_y2["doc_id"]}
+    assert doc_x["doc_id"] not in c_docs and doc_z["doc_id"] not in c_docs
+
+
+def test_cleanup_skips_space_with_running_job_then_clears_and_archives(env):
+    import psycopg
+
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    env.service.switch(space_a)
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+
+    from src.knowledge.lifecycle_events import EventSink
+
+    sink = EventSink()
+    libs, _access = _library_service(env, sink=sink)
+    lib = libs.create_library({"name": "临时库", "type": "text"})
+    lib_id = lib["library_id"]
+    libs.update_library(lib_id, {"embedding_space_id": space_b})
+    doc = env.store.ingest(
+        "t.txt", "临时库正文内容。".encode(), library_id=lib_id)
+    _multi_retriever(env).reindex(library_ids=[lib_id])
+    assert doc["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_b)
+
+    # 库已解绑，但 B 上有一个运行中的逐库重建作业：清理必须跳过它
+    with psycopg.connect(env.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env.schema}", public')
+        conn.execute(
+            "UPDATE knowledge_libraries SET embedding_space_id = NULL "
+            "WHERE library_id = %s", (lib_id,))
+        conn.execute(
+            "INSERT INTO knowledge_index_jobs(job_id, library_id, space_id, mode, "
+            "status, total) VALUES ('kjob_busy', %s, %s, 'full', 'running', 1)",
+            (lib_id, space_b),
+        )
+    assert env.service.cleanup_unreferenced_library_vectors(
+        lib_id, keep_space_id=space_a) == 0
+    assert doc["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_b)
+    assert _space_by_id(env.service, space_b)["status"] == "active"
+
+    # 作业结束后：全量清空（不只当前库）并归档无引用的 active 旧空间
+    with psycopg.connect(env.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env.schema}", public')
+        conn.execute(
+            "UPDATE knowledge_index_jobs SET status = 'ready' WHERE job_id = 'kjob_busy'")
+    deleted = env.service.cleanup_unreferenced_library_vectors(
+        lib_id, keep_space_id=space_a)
+    assert deleted >= 1
+    assert _vector_doc_ids(env.dsn, env.schema, space_b) == set()
+    assert _space_by_id(env.service, space_b)["status"] == "archived"
+
+
+def test_http_archive_space_protects_default_and_bound_spaces(env, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from src.adapters.web import WebAdapter
+
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    env.service.switch(space_a)
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+
+    from src.knowledge.lifecycle_events import EventSink
+
+    sink = EventSink()
+    libs, _access = _library_service(env, sink=sink)
+    lib = libs.create_library({"name": "绑定库", "type": "text"})
+    libs.update_library(lib["library_id"], {"embedding_space_id": space_b})
+
+    adapter = WebAdapter(
+        SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
+        knowledge_store=env.store)
+    adapter.embedding_archive_source = env.service.archive_space
+    client = TestClient(adapter.app)
+
+    default_resp = client.post(f"/knowledge/embeddings/spaces/{space_a}/archive")
+    assert default_resp.status_code == 409
+    assert default_resp.json()["error"] == "space_in_use"
+    bound_resp = client.post(f"/knowledge/embeddings/spaces/{space_b}/archive")
+    assert bound_resp.status_code == 409
+    assert bound_resp.json()["error"] == "space_in_use"
+
+    # 直接走 PgVectorStore.set_status 与 HTTP/服务层同一保护口径
+    from src.storage.pg_vector_store import SpaceInUseError
+
+    with pytest.raises(SpaceInUseError):
+        env.service.vector_store(space_a).set_status("archived")
+    with pytest.raises(SpaceInUseError):
+        env.service.vector_store(space_b).set_status("archived")
+
+    libs.update_library(lib["library_id"], {"embedding_space_id": None})
+    ok = client.post(f"/knowledge/embeddings/spaces/{space_b}/archive")
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["archived"] is True
+    assert ok.json()["space"]["status"] == "archived"

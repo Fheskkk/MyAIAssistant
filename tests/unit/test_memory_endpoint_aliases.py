@@ -184,6 +184,7 @@ def test_only_legacy_paths_are_marked_deprecated(tmp_path, monkeypatch):
         ("/knowledge/embeddings/spaces/{space_id}/switch", "post"),
         ("/knowledge/embeddings/jobs/{job_id}/retry", "post"),
         ("/knowledge/embeddings/spaces/{space_id}/probe", "post"),
+        ("/knowledge/embeddings/spaces/{space_id}/archive", "post"),
     ]
     for path, method in canonical_ops:
         assert not paths[path][method].get("deprecated"), (path, method)
@@ -209,3 +210,34 @@ def test_sensitive_endpoints_stay_internal_without_inventing_deletion(tmp_path, 
     paths = client.app.openapi()["paths"]
     assert "/memory/sensitive/assets" in paths
     assert "/privacy/sources/assets" not in paths
+
+
+def test_archive_space_endpoint_protects_in_use_and_archives_free(tmp_path, monkeypatch):
+    adapter, client = _client(tmp_path, monkeypatch)
+
+    # 数据源缺席：声明式 503
+    assert client.post("/knowledge/embeddings/spaces/sp_1/archive").status_code == 503
+
+    def archive(space_id):
+        if space_id == "busy":
+            raise ValueError("space_in_use")
+        if space_id == "missing":
+            raise KeyError(space_id)
+        return {"space_id": space_id, "status": "archived", "is_default": False}
+
+    adapter.embedding_archive_source = archive
+
+    busy = client.post("/knowledge/embeddings/spaces/busy/archive")
+    assert busy.status_code == 409
+    assert busy.json()["error"] == "space_in_use"
+
+    missing = client.post("/knowledge/embeddings/spaces/missing/archive")
+    assert missing.status_code == 404
+    assert missing.json()["error"] == "not_found"
+
+    ok = client.post("/knowledge/embeddings/spaces/free/archive")
+    assert ok.status_code == 200
+    assert ok.json() == {
+        "archived": True,
+        "space": {"space_id": "free", "status": "archived", "is_default": False},
+    }

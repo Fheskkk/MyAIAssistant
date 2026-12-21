@@ -103,19 +103,26 @@ class DiaryIndexer:
                 raise ValueError("无激活的知识向量空间（日记索引缺席）")
             sid = str(info["space_id"])
             dims = int(info["dimensions"])
-            embedder = None
             resolver = getattr(self._spaces, "embedder_for_space", None)
             if callable(resolver):
-                try:
-                    embedder = resolver(sid)
-                except Exception:  # noqa: BLE001 — 解析失败回落注入 embedder
-                    embedder = None
-            if embedder is None:
+                # 有解析器时严格按空间模型解析：返回 None 必须失败关闭（保留待重试），
+                # 绝不回落到启动期全局 embedder（可能用错模型写入绑定空间）
+                embedder = resolver(sid)
+                if embedder is None:
+                    raise ValueError(
+                        f"向量空间 {sid} 的 embedder 不可用（保留待重试）")
+            else:
+                # 仅无 resolver 的替身：回落注入 embedder，但必须校验模型与维度
                 embedder = self.embedder
                 declared = getattr(embedder, "dim", None)
-                if declared is not None and int(declared) != dims:
+                if declared is None or int(declared) != dims:
                     raise ValueError(
-                        f"向量空间 {sid} 的 embedder 不可用（维度不一致）")
+                        f"向量空间 {sid} 的 embedder 不可用（维度未知或不一致）")
+                client_model = str(getattr(embedder, "model", "") or "")
+                space_model = str(info.get("model") or "")
+                if client_model and space_model and client_model != space_model:
+                    raise ValueError(
+                        f"向量空间 {sid} 的 embedder 模型不一致（{client_model} != {space_model}）")
             self.space_id = sid
             self.dimensions = dims
             return sid, dims, embedder
@@ -147,22 +154,22 @@ class DiaryIndexer:
         if self.indexed_sha(day) == version:
             return {"status": "unchanged", "error": None}
         if not str(text or "").strip():
-            self._remove(doc_id)
-            self._emit(
-                EVENT_DOCUMENT_REMOVED,
-                library_id=DIARY_LIBRARY_ID, doc_id=doc_id,
-                reason="content_empty",
-            )
+            if self._remove(doc_id):
+                self._emit(
+                    EVENT_DOCUMENT_REMOVED,
+                    library_id=DIARY_LIBRARY_ID, doc_id=doc_id,
+                    reason="content_empty",
+                )
             return {"status": "empty", "error": None}
         doc = parse(text.encode("utf-8"), f"{day}.md")
         chunks = chunk_diary(doc)
         if not chunks:
-            self._remove(doc_id)
-            self._emit(
-                EVENT_DOCUMENT_REMOVED,
-                library_id=DIARY_LIBRARY_ID, doc_id=doc_id,
-                reason="content_empty",
-            )
+            if self._remove(doc_id):
+                self._emit(
+                    EVENT_DOCUMENT_REMOVED,
+                    library_id=DIARY_LIBRARY_ID, doc_id=doc_id,
+                    reason="content_empty",
+                )
             return {"status": "empty", "error": None}
         embeddings = embedder.embed(chunks)
         if len(embeddings) != len(chunks):
@@ -221,12 +228,16 @@ class DiaryIndexer:
                 ])
         return new_version
 
-    def _remove(self, doc_id: str) -> None:
+    def _remove(self, doc_id: str) -> bool:
+        """摘除日记索引文档；返回被摘除前文档行是否确实存在（事件据此发送）。"""
         with self._connect() as conn:
             with conn.transaction():
+                checker = getattr(self._writes, "document_exists", None)
+                existed = bool(checker(conn, doc_id)) if callable(checker) else True
                 # 不按 space_id 过滤：删除需要清掉该日记在所有知识域空间（含已
                 # 归档空间）的向量，否则空正文移除后仍可能被其他空间冒充检出。
                 self._writes.delete_documents(conn, [doc_id])
+        return existed
 
     def reconcile(self, entries, read_text) -> dict:
         """夜间对账：当前版本 != 已索引 sha 的文档重新索引（失败重试兜底）。

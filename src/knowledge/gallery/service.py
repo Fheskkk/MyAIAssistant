@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timedelta, timezone
+from pathlib import PurePosixPath
 
 from loguru import logger
 
@@ -89,6 +90,24 @@ class GalleryService:
         except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
             logger.warning("图库生命周期事件发射失败（{}）：{!r}",
                            event_type, exc.__class__.__name__)
+            return False
+
+    def _emit_batch(self, items: list[tuple[str, dict]]) -> bool:
+        if not items or self._events is None:
+            return False
+        try:
+            batch = getattr(self._events, "emit_batch", None)
+            if callable(batch):
+                return bool(batch(items))
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            ok = True
+            for event_type, payload in items:
+                ok = bool(emitter(event_type, **payload)) and ok
+            return ok
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("图库生命周期事件批量发射失败：{!r}", exc.__class__.__name__)
             return False
 
     # ------------------------------------------------------------- 库判定
@@ -225,7 +244,8 @@ class GalleryService:
         self._emit(
             EVENT_DOCUMENT_ADDED,
             library_id=library_id, doc_id=doc_id, sha256=digest,
-            modality="image", source="gallery", filename=name,
+            modality="image", source="gallery",
+            filename=PurePosixPath(str(name).replace("\\", "/")).name or name,
             chunk_count=len(chunks), asset_id=asset_id,
         )
         self._trigger_reindex(library_id)
@@ -444,8 +464,19 @@ class GalleryService:
                 if not ok:
                     raise GalleryError(
                         "item_not_found", 404, f"最近删除里没有该条目：{doc_id}")
+        item = self.get_item(key, doc_id)
+        # 恢复让条目重新进入可检索面：补发 added（reason 侧的 removed 不是终态）
+        filename = str(item.get("filename") or item.get("title") or doc_id)
+        self._emit(
+            EVENT_DOCUMENT_ADDED,
+            library_id=key, doc_id=doc_id,
+            sha256=str(item.get("sha256") or doc_id),
+            modality="image", source="gallery",
+            filename=PurePosixPath(filename.replace("\\", "/")).name or filename,
+            asset_id=item.get("asset_id"), restored=True,
+        )
         self._trigger_reindex(key)
-        return {"restored": True, "item": self.get_item(key, doc_id)}
+        return {"restored": True, "item": item}
 
     def purge_trash(self, library_id: str, *, confirm=None) -> dict:
         """清空最近删除：真删文档/切片/向量，原件按引用计数移交资产 trash。"""
@@ -498,20 +529,28 @@ class GalleryService:
                         trashed += 1
                         dispositions[asset_id] = "trashed"
                     else:
-                        dispositions[asset_id] = "kept"
+                        finder = getattr(self._asset_store, "find", None)
+                        exists = True
+                        if callable(finder):
+                            try:
+                                exists = finder(asset_id) is not None
+                            except Exception:  # noqa: BLE001 — 查询失败按仍在处理
+                                exists = True
+                        dispositions[asset_id] = "failed" if exists else "none"
                 except Exception as exc:  # noqa: BLE001 — 原件清理失败留日志
                     dispositions[asset_id] = "failed"
                     logger.warning("图库原件回收失败（{}）：{!r}", asset_id, exc)
+        batch: list[tuple[str, dict]] = []
         for row in rows:
             asset_id = str(row.get("asset_id") or "")
             disposition = dispositions.get(asset_id) if asset_id else "none"
             if disposition is None:
                 disposition = "none" if self._asset_store is None else "kept"
-            self._emit(
-                EVENT_DOCUMENT_REMOVED,
-                library_id=library_id, doc_id=str(row["doc_id"]),
-                reason=reason, asset_disposition=disposition,
-            )
+            batch.append((EVENT_DOCUMENT_REMOVED, {
+                "library_id": library_id, "doc_id": str(row["doc_id"]),
+                "reason": reason, "asset_disposition": disposition,
+            }))
+        self._emit_batch(batch)
         return doc_ids, trashed
 
     # ------------------------------------------------------------- 相册/标签

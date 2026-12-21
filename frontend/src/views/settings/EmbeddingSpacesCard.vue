@@ -46,6 +46,7 @@ interface SpaceRow {
   chunks?: number
   is_default?: boolean
   libraries?: string[]
+  library_names?: string[]
   library_count?: number
   batch_size?: number | null
   paused?: boolean
@@ -172,10 +173,12 @@ function isDefaultSpace(space: SpaceRow): boolean {
 
 function libraryBindingText(space: SpaceRow): string {
   const list = Array.isArray(space.libraries) ? space.libraries : []
-  const count = typeof space.library_count === 'number' ? space.library_count : list.length
+  const names = Array.isArray(space.library_names) && space.library_names.length
+    ? space.library_names : list
+  const count = typeof space.library_count === 'number' ? space.library_count : names.length
   if (!count) return '未被知识库单独绑定'
-  if (!list.length) return `被 ${count} 个知识库单独绑定`
-  return `被 ${count} 个知识库单独绑定：${list.join('、')}`
+  if (!names.length) return `被 ${count} 个知识库单独绑定`
+  return `被 ${count} 个知识库单独绑定：${names.join('、')}`
 }
 
 /** 渠道/模型候选 = 模型库中已入库的「向量」类模型（模型名不含渠道前缀）。 */
@@ -279,7 +282,10 @@ function progressLabel(space: SpaceRow): string {
   return `${job.processed}/${job.total} · ${progress(space)}%`
 }
 function switchable(space: SpaceRow): boolean {
+  if (isDefaultSpace(space)) return false
+  // 非默认的 active 空间（被知识库绑定后激活）也可以设为默认空间
   return space.status === 'ready' || space.status === 'archived'
+    || space.status === 'active'
 }
 function retryable(space: SpaceRow): boolean {
   return space.job?.status === 'failed'
@@ -598,7 +604,7 @@ onUnmounted(() => {
           data-testid="embedding-space-row"
         >
           <div class="sr-main">
-            <template v-if="space.status !== 'active'">
+            <template v-if="!isDefaultSpace(space)">
               <span class="mono sr-model">{{ space.model }}</span>
               <span class="hint">{{ space.dimensions }} 维</span>
             </template>
@@ -654,7 +660,7 @@ onUnmounted(() => {
               data-testid="embedding-switch"
               :disabled="!!busy"
               @click="switchSpace(space.space_id)"
-            >切换到此空间</button>
+            >设为默认空间</button>
             <button
               v-if="retryable(space)"
               type="button"

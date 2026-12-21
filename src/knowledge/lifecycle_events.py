@@ -8,20 +8,21 @@
 返回值仍以业务事实为准）。
 
 注入方式（与 knowledge.ingest / LibraryReconciler 同一口径）：
-- 装配根传 ``writer``（``PgEventStore`` 异步 ``append(event)``）；
+- 装配根传 ``writer``（``PgEventStore`` 异步 ``append(event)`` / ``append_many``）；
 - 测试传 ``sink``（同步记录回调，拿到构造好的 :class:`src.events.Event`）。
 
-同步服务运行在线程池线程里（无运行中事件循环）时直接 ``asyncio.run``；若当前
-线程已在一个事件循环中（异步路由/测试直接调用同步服务），交给一次性辅助线程
-用独立循环执行并等待，避免在协程里嵌套 ``asyncio.run`` 或破坏当前事件循环。
-逐次同步等待保证同一操作的业务事实与事件顺序一致；payload 写前先过
-``validate_payload``（不符合事件注册表的事件不会落库）。
+写入在辅助线程里执行并等待（无论调用线程是否已有事件循环）：两条路径共用同一个
+超时上限（``_WRITE_TIMEOUT_S``），事件表被锁/数据库卡住时超时返回 False 只记日志，
+不会把业务请求无限挂住。批量操作（删库文档、清空最近删除等）用 ``emit_batch``
+一次交给 writer 的 ``append_many``（单事务、单次表锁），避免 N 次独立事务锁表。
+payload 写前先过 ``validate_payload``（不符合事件注册表的事件不会落库）。
 """
 
 from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Iterable
 
 from loguru import logger
 
@@ -45,63 +46,87 @@ KNOWLEDGE_LIFECYCLE_EVENT_TYPES = (
 
 # 单次事件写入等待上限（秒）：写入卡死也不把业务请求无限挂住（超时只记日志）。
 _WRITE_TIMEOUT_S = 10.0
+# 辅助线程兜底等待相对协程超时的缓冲：writer 同步阻塞（如 psycopg 卡住）时
+# asyncio.wait_for 无法立刻生效，由主线程的 done.wait 超时兜底。
+_HARD_WAIT_SLACK_S = 0.5
 
 
 class LifecycleEvents:
-    """同步事件发射器（鸭子面：``emit(event_type, **payload) -> bool``）。"""
+    """同步事件发射器（鸭子面：``emit`` / ``emit_batch`` 返回布尔）。"""
 
     def __init__(self, *, writer=None, sink=None) -> None:
         self._writer = writer
         self._sink = sink if callable(sink) else None
 
-    def emit(self, event_type: str, **payload) -> bool:
-        """构造、校验并写入一条生命周期事件；失败只告警并返回 False，不抛出。"""
+    def _build(self, event_type: str, payload: dict) -> Event | None:
         try:
             event = new_event(event_type, None, **payload)
             validate_payload(event.type, dict(event.payload))
+            return event
         except Exception as exc:  # noqa: BLE001 — 事件绝不拖垮业务操作
             logger.warning(
                 "知识库生命周期事件构造/校验失败（{}，已跳过）：{!r}",
                 event_type, exc.__class__.__name__,
             )
-            return False
-        if self._sink is not None:
-            return self._deliver("sink", event)
-        if self._writer is None:
-            logger.debug("知识库生命周期事件未注入 writer（{}），跳过写入", event_type)
-            return False
-        return self._deliver("writer", event)
+            return None
 
-    def _deliver(self, target: str, event: Event) -> bool:
+    def emit(self, event_type: str, **payload) -> bool:
+        """构造、校验并写入一条生命周期事件；失败只告警并返回 False，不抛出。"""
+        event = self._build(event_type, payload)
+        if event is None:
+            return False
+        return self._deliver([event])
+
+    def emit_batch(self, items: Iterable[tuple[str, dict]]) -> bool:
+        """批量写入多条事件（单事务/单次锁表；校验失败的单条跳过，其余照常）。
+
+        ``items`` = (event_type, payload_dict) 序列；顺序即事件落账顺序。
+        """
+        events: list[Event] = []
+        for event_type, payload in items or ():
+            event = self._build(event_type, dict(payload or {}))
+            if event is not None:
+                events.append(event)
+        if not events:
+            return False
+        return self._deliver(events)
+
+    def _deliver(self, events: list[Event]) -> bool:
+        label = events[0].type if len(events) == 1 else f"{events[0].type}×{len(events)}"
+        if self._sink is not None:
+            target = "sink"
+            try:
+                for event in events:
+                    self._sink(event)
+                return True
+            except Exception as exc:  # noqa: BLE001 — 写入失败只留日志，不反转业务
+                logger.warning(
+                    "知识库生命周期事件写入失败（{}，{}）：{!r}",
+                    label, target, exc.__class__.__name__,
+                )
+                return False
+        if self._writer is None:
+            logger.debug("知识库生命周期事件未注入 writer（{}），跳过写入", label)
+            return False
         try:
-            if target == "sink":
-                self._sink(event)
-            else:
-                self._append_sync(self._writer, event)
+            self._append_sync(self._writer, events)
             return True
         except Exception as exc:  # noqa: BLE001 — 写入失败只留日志，不反转业务
             logger.warning(
-                "知识库生命周期事件写入失败（{}，{}）：{!r}",
-                event.type, target, exc.__class__.__name__,
+                "知识库生命周期事件写入失败（{}，writer）：{!r}",
+                label, exc.__class__.__name__,
             )
             return False
 
     @staticmethod
-    def _append_sync(writer, event: Event) -> None:
-        """把异步 writer.append(event) 在同步调用方里执行完（保持顺序）。"""
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.run(writer.append(event))
-            return
-        # 当前线程已有运行中的事件循环：不在协程里嵌套 asyncio.run，
-        # 换辅助线程用独立循环执行并等待结果。
+    def _append_sync(writer, events: list[Event]) -> None:
+        """把异步 writer 写入放到辅助线程执行并等待（统一超时，不嵌套事件循环）。"""
         outcome: dict = {}
         done = threading.Event()
 
         def _run() -> None:
             try:
-                asyncio.run(writer.append(event))
+                asyncio.run(_append_events_async(writer, events))
             except BaseException as exc:  # noqa: BLE001 — 原样交给调用线程
                 outcome["error"] = exc
             finally:
@@ -110,10 +135,20 @@ class LifecycleEvents:
         thread = threading.Thread(
             target=_run, name="knowledge-lifecycle-event", daemon=True)
         thread.start()
-        if not done.wait(_WRITE_TIMEOUT_S):
-            raise TimeoutError(f"事件写入超时（>{_WRITE_TIMEOUT_S:.0f}s）")
+        if not done.wait(_WRITE_TIMEOUT_S + _HARD_WAIT_SLACK_S):
+            raise TimeoutError(f"事件写入超时（>{_WRITE_TIMEOUT_S:.1f}s）")
         if "error" in outcome:
             raise outcome["error"]
+
+
+async def _append_events_async(writer, events: list[Event]) -> None:
+    batch = getattr(writer, "append_many", None)
+    timeout = _WRITE_TIMEOUT_S
+    if len(events) > 1 and callable(batch):
+        await asyncio.wait_for(batch(events), timeout=timeout)
+        return
+    for event in events:
+        await asyncio.wait_for(writer.append(event), timeout=timeout)
 
 
 class EventSink:

@@ -1014,6 +1014,9 @@ def _quality_sources(retriever, embedding_client):
             "rerank_status_source": admin.get_rerank,
             "rerank_update_source": admin.set_rerank,
         })
+        archive_fn = getattr(admin, "archive_space", None)
+        if callable(archive_fn):
+            sources["embedding_archive_source"] = archive_fn
     return sources
 
 

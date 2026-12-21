@@ -419,3 +419,65 @@ def test_restore_postgres_still_requires_conversation_tables_declared_by_manifes
 
     with pytest.raises(BackupIntegrityError):  # 新备份的 manifest 声明了该表，缺 CSV 不能静默当空表
         restore_postgres(storage_env["ASSISTANT_POSTGRES_DSN"], ctx["schema"], backup, manifest)
+
+
+def test_restore_postgres_old_backup_without_is_default_self_heals(
+        storage_env, tmp_path):
+    """旧备份包缺 vector_spaces.is_default（旧 schema）：恢复后自愈补默认空间。"""
+    import csv
+
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    ctx = _seed(storage_env, source_root)
+    backup = tmp_path / "backup"
+    manifest = create_backup(
+        data_root=ctx["data_root"],
+        out_dir=backup,
+        dsn=storage_env["ASSISTANT_POSTGRES_DSN"],
+        schema=ctx["schema"],
+        configs_dir=ctx["configs"],
+    )
+
+    # 把备份改成「旧版本产物」：去掉 is_default 列与 020 迁移版本记录
+    csv_path = backup / "postgres" / "tables" / "vector_spaces.csv"
+    # COPY CSV 默认不带表头：列顺序以 manifest 的列清单为准（SELECT * 顺序）
+    columns = list(manifest["pg"]["tables"]["vector_spaces"]["columns"])
+    column = columns.index("is_default")
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle))
+    stripped = [[cell for index, cell in enumerate(row) if index != column]
+                for row in rows]
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\n").writerows(stripped)
+    manifest["pg"]["tables"]["vector_spaces"]["columns"] = [
+        name for name in columns if name != "is_default"
+    ]
+    manifest["pg"]["schema_versions"] = [
+        version for version in manifest["pg"]["schema_versions"]
+        if version != "020_embedding_space_default.sql"
+    ]
+    (backup / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    _drop_environment(storage_env, ctx)
+    restore_postgres(
+        storage_env["ASSISTANT_POSTGRES_DSN"], ctx["schema"], backup, manifest)
+
+    import psycopg
+
+    from src.storage.pg_vector_store import load_active_space
+
+    with psycopg.connect(storage_env["ASSISTANT_POSTGRES_DSN"]) as conn:
+        conn.execute(f'SET search_path TO "{ctx["schema"]}", public')
+        row = conn.execute(
+            "SELECT is_default FROM vector_spaces WHERE space_id = 'space-task19'"
+        ).fetchone()
+        defaults = conn.execute(
+            "SELECT count(*) FROM vector_spaces "
+            "WHERE domain = 'knowledge' AND is_default"
+        ).fetchone()[0]
+    assert row is not None and row[0] is True
+    assert defaults == 1
+    active = load_active_space(
+        storage_env["ASSISTANT_POSTGRES_DSN"], schema=ctx["schema"])
+    assert active is not None and active["space_id"] == "space-task19"

@@ -135,6 +135,11 @@ def test_unknown_event_type_is_rejected():
     ("knowledge_document_removed", "reason", ""),
     ("knowledge_index_rebuilt", "mode", "partial"),
     ("knowledge_index_rebuilt", "vectors", -2),
+    ("knowledge_document_removed", "reason", "unknown_reason"),
+    ("knowledge_document_removed", "asset_disposition", "unknown"),
+    ("knowledge_document_removed", "asset_disposition", None),
+    ("knowledge_library_updated", "changed_keys", []),
+    ("knowledge_document_added", "restored", "yes"),
 ])
 def test_bad_lifecycle_payload_shapes_are_rejected(event_type, key, value):
     payload = dict(VALID[event_type])
@@ -213,6 +218,101 @@ def test_emitter_does_not_raise_when_writer_fails():
 
     assert emitter.emit(
         "knowledge_library_deleted", library_id="lib_a", mode="hard") is False
+
+
+def test_emitter_times_out_and_returns_false_when_writer_never_returns(monkeypatch):
+    import time
+
+    from src.knowledge import lifecycle_events as le_module
+
+    class _HangingWriter:
+        async def append(self, event):
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr(le_module, "_WRITE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(le_module, "_HARD_WAIT_SLACK_S", 0.1)
+    emitter = LifecycleEvents(writer=_HangingWriter())
+
+    started = time.monotonic()
+    ok = emitter.emit("knowledge_library_deleted", library_id="lib_a", mode="hard")
+    elapsed = time.monotonic() - started
+
+    assert ok is False
+    assert elapsed < 2.0
+
+
+def test_emitter_timeout_also_applies_inside_running_event_loop(monkeypatch):
+    import time
+
+    from src.knowledge import lifecycle_events as le_module
+
+    class _HangingWriter:
+        async def append(self, event):
+            await asyncio.sleep(60)
+
+    class _SyncBlockingWriter:
+        async def append(self, event):
+            time.sleep(5)  # 同步阻塞（模拟 psycopg 卡在事件表锁上）
+
+    monkeypatch.setattr(le_module, "_WRITE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(le_module, "_HARD_WAIT_SLACK_S", 0.1)
+
+    async def main():
+        emitter = LifecycleEvents(writer=_HangingWriter())
+        started = time.monotonic()
+        assert emitter.emit(
+            "knowledge_library_deleted", library_id="lib_a", mode="hard") is False
+        assert time.monotonic() - started < 2.0
+        return True
+
+    assert asyncio.run(main()) is True
+
+    # 同步阻塞的 writer 也由主线程等待上限兜底（不会挂住调用方）
+    emitter = LifecycleEvents(writer=_SyncBlockingWriter())
+    started = time.monotonic()
+    assert emitter.emit(
+        "knowledge_library_deleted", library_id="lib_a", mode="hard") is False
+    assert time.monotonic() - started < 2.0
+
+
+def test_emit_batch_delivers_multiple_events_in_order_and_single_writer_call():
+    sink = EventSink()
+    emitter = LifecycleEvents(sink=sink)
+    ok = emitter.emit_batch([
+        ("knowledge_document_removed", {
+            "library_id": "lib_a", "doc_id": "d1", "reason": "library_deleted"}),
+        ("knowledge_document_removed", {
+            "library_id": "lib_a", "doc_id": "d2", "reason": "library_deleted"}),
+        ("knowledge_library_deleted", {
+            "library_id": "lib_a", "mode": "hard", "documents_removed": 2}),
+    ])
+    assert ok is True
+    assert sink.types() == [
+        "knowledge_document_removed", "knowledge_document_removed",
+        "knowledge_library_deleted",
+    ]
+
+    class _BatchWriter:
+        def __init__(self):
+            self.batches = []
+            self.single = 0
+
+        async def append(self, event):
+            self.single += 1
+
+        async def append_many(self, events):
+            self.batches.append([event.type for event in events])
+
+    writer = _BatchWriter()
+    batch_emitter = LifecycleEvents(writer=writer)
+    assert batch_emitter.emit_batch([
+        ("knowledge_document_removed", {
+            "library_id": "lib_a", "doc_id": "d1", "reason": "content_empty"}),
+        ("knowledge_document_removed", {
+            "library_id": "lib_a", "doc_id": "d2", "reason": "content_empty"}),
+    ]) is True
+    assert writer.single == 0
+    assert writer.batches == [["knowledge_document_removed", "knowledge_document_removed"]]
 
 
 # ---------------------------------------------------------------- 资料存储事件
@@ -299,7 +399,8 @@ def test_pg_knowledge_store_ingest_and_delete_emit_document_events(monkeypatch):
     )
     store._connect = lambda: _Conn()
 
-    result = store.ingest("说明.md", "知识正文内容。".encode(), library_id="notes")
+    result = store.ingest(
+        "nested/path/说明.md", "知识正文内容。".encode(), library_id="notes")
 
     assert result["status"] == "ready" and result["duplicate"] is False
     added = sink.of_type("knowledge_document_added")
@@ -309,7 +410,8 @@ def test_pg_knowledge_store_ingest_and_delete_emit_document_events(monkeypatch):
     assert payload["doc_id"] == result["doc_id"]
     assert payload["sha256"] == result["sha256"]
     assert payload["modality"] == "text" and payload["source"] == "upload"
-    assert payload["filename"] == "说明.md" and payload["chunk_count"] >= 1
+    assert payload["filename"] == "说明.md"  # 事件只记录 basename
+    assert payload["chunk_count"] >= 1
     assert payload["asset_id"] == result["asset_id"]
 
     # 删除：文档行查询 → 行存在；随后 _asset_referenced 两次查询都无引用
@@ -370,3 +472,42 @@ def test_web_adapter_attaches_knowledge_events_to_store(tmp_path):
         knowledge_store=store, knowledge_events=emitter,
     )
     assert store.events is emitter
+
+
+def test_purge_asset_disposition_follows_asset_store_return_values(monkeypatch):
+    from src.knowledge.documents import PGKnowledgeStore
+
+    monkeypatch.setattr("src.knowledge.documents.apply_migrations", lambda *a, **k: None)
+
+    class _Assets:
+        def __init__(self, *, purge_result=False, delete_result=False, exists=True):
+            self.purge_result = purge_result
+            self.delete_result = delete_result
+            self.exists = exists
+
+        def purge(self, asset_id):
+            return self.purge_result
+
+        def delete(self, asset_id):
+            return self.delete_result
+
+        def find(self, asset_id):
+            return ("/fake", "bin") if self.exists else None
+
+    def _store(assets):
+        store = PGKnowledgeStore(
+            "postgresql://u:p@127.0.0.1:1/db", schema="public",
+            asset_store=assets, writes=_Writes())
+        store._asset_referenced = lambda asset_id: False
+        return store
+
+    assert _store(_Assets(purge_result=True))._purge_asset("ast_1") == "purged"
+    assert _store(_Assets(purge_result=False, exists=True))._purge_asset("ast_1") == "failed"
+    assert _store(_Assets(purge_result=False, exists=False))._purge_asset("ast_1") == "none"
+
+    class _NoPurge(_Assets):
+        purge = None
+
+    assert _store(_NoPurge(delete_result=True))._purge_asset("ast_1") == "trashed"
+    assert _store(_NoPurge(delete_result=False, exists=True))._purge_asset("ast_1") == "failed"
+    assert _store(_NoPurge(delete_result=False, exists=False))._purge_asset("ast_1") == "none"

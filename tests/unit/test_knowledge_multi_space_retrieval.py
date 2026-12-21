@@ -16,7 +16,6 @@ from src.knowledge.retrieve_pg import (
     PgSpaceVectorRecaller,
     SPACE_GROUP_K_CAP,
 )
-from src.retrieval import core as core_unit
 
 
 def _plans(*, top_k: int = 5, bm25: bool = True, vector: bool = True,
@@ -274,10 +273,14 @@ def test_query_vectors_are_cached_per_space_within_a_request():
 
     assert stores["vsp_a"].embedder.calls == 1
     assert stores["vsp_b"].embedder.calls == 1
-    # 另一次 retrieve 是另一次请求：重新嵌一次（每个空间仍只嵌一次）
-    retriever.retrieve("另一次请求", 5)
+    # 同一召回器换了 query：缓存键带 query，不能复用旧查询的向量
+    recaller.ranked_lists("另一个查询", 5)
     assert stores["vsp_a"].embedder.calls == 2
     assert stores["vsp_b"].embedder.calls == 2
+    # 另一次 retrieve 是另一次请求：重新嵌一次（每个空间仍只嵌一次）
+    retriever.retrieve("另一次请求", 5)
+    assert stores["vsp_a"].embedder.calls == 3
+    assert stores["vsp_b"].embedder.calls == 3
 
 
 def test_single_space_group_failure_is_reported_as_partial_not_success():
@@ -476,10 +479,46 @@ def test_missing_mode_only_embeds_missing_changed_or_dim_mismatched_chunks():
     assert stores["vsp_a"].upserts[-1] == ["doc_a#1:0"]
 
 
-def test_recall_metric_constant_is_exported():
-    # 全局候选上限：每组 k 不超过 SPACE_GROUP_K_CAP
+def test_group_candidate_k_is_capped_for_large_top_k():
+    store, stores, spaces = _seed_three_libraries()
+    retriever = _multi_retriever(
+        store=store, stores=stores, spaces=spaces,
+        plans=_plans(bm25=False, top_k=500))
+
+    retriever.retrieve("查询", 500, library_ids=["lib_a", "lib_b"])
+
+    # 行为：即使方案 top_k 很大，每组 k 也被全局上限封顶（不按 500 扫）
+    assert stores["vsp_a"].searches[-1]["k"] == 100
+    assert stores["vsp_b"].searches[-1]["k"] == 100
     assert SPACE_GROUP_K_CAP == 100
-    assert core_unit.LEG_VECTOR == "vector"
+
+
+def test_reindex_rejects_space_id_without_library_scope():
+    store, stores, spaces = _write_env()
+    retriever = _multi_retriever(store=store, stores=stores, spaces=spaces)
+
+    with pytest.raises(ValueError) as excinfo:
+        retriever.reindex(space_id="vsp_a")
+    assert str(excinfo.value) == "library_ids_required_for_space_id"
+    assert stores["vsp_a"].upserts == []
+    assert stores["vsp_b"].upserts == []
+
+
+def test_legacy_single_space_reindex_validates_space_id():
+    store, stores, spaces = _write_env()
+    vector_store = stores["vsp_a"]
+    retriever = PgKnowledgeRetriever(
+        store, vector_store, vector_store.embedder,
+        plans=_plans(bm25=False))
+
+    with pytest.raises(ValueError) as excinfo:
+        retriever.reindex(library_ids=["lib_a"], space_id="vsp_b")
+    assert str(excinfo.value) == "embedding_space_incompatible"
+    assert vector_store.upserts == []
+
+    report = retriever.reindex(library_ids=["lib_a"], space_id="vsp_a")
+    assert report["embedded"] == 2
+    assert set(vector_store.existing) == {"doc_a#1:0", "doc_a#1:1"}
 
 def test_paused_space_group_is_skipped_without_upstream_call_and_marked_partial():
     store, stores, spaces = _seed_three_libraries()

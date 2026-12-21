@@ -161,6 +161,7 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'POST', '/knowledge/embeddings/jobs/{job_id}/retry', 'knowledge_embedding_retry'),
     # 暂停后的人工检测（成功解除暂停 / 失败保持并更新原因）
     ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/probe', 'knowledge_embedding_probe'),
+    ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/archive', 'knowledge_embedding_archive'),
     ('APIRoute', 'GET', '/memory/embedding/spaces', 'embedding_spaces'),
     ('APIRoute', 'POST', '/memory/embedding/spaces', 'embedding_build'),
     ('APIRoute', 'GET', '/memory/embedding/jobs/{job_id}', 'embedding_job'),

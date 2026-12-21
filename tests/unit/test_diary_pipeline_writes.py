@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import contextlib
 
+import pytest
+
 from src.diary.index import DIARY_CHUNK_PROFILE, DiaryIndexer, diary_doc_id
 from src.knowledge.documents import PGKnowledgeStore
 
@@ -28,10 +30,16 @@ class FakeTransactionConn:
 class FakeWrites:
     """记录管线调用；append_version 返回固定版本号。"""
 
-    def __init__(self, new_version: int = 7, sha: str | None = None) -> None:
+    def __init__(self, new_version: int = 7, sha: str | None = None,
+                 exists: bool = True) -> None:
         self.calls: list[tuple] = []
         self._new_version = new_version
         self._sha = sha
+        self.exists = exists
+
+    def document_exists(self, conn, doc_id):
+        self.calls.append(("document_exists", doc_id))
+        return self.exists
 
     def indexed_sha(self, conn, doc_id, space_id, chunk_profile):
         self.calls.append(("indexed_sha", doc_id, space_id, chunk_profile))
@@ -76,10 +84,10 @@ class FakeEmbedder:
 
 
 def _indexer(monkeypatch, writes: FakeWrites, *, events=None,
-             spaces=None) -> DiaryIndexer:
+             spaces=None, embedder=None) -> DiaryIndexer:
     monkeypatch.setattr("src.diary.index.apply_migrations", lambda *a, **k: None)
     indexer = DiaryIndexer(
-        "postgresql://u:p@127.0.0.1:1/db", embedder=FakeEmbedder(),
+        "postgresql://u:p@127.0.0.1:1/db", embedder=embedder or FakeEmbedder(),
         space_id=None if spaces is not None else "vsp_diary",
         dimensions=None if spaces is not None else 2,
         writes=writes, events=events, spaces=spaces,
@@ -249,3 +257,66 @@ def test_diary_index_resolves_effective_space_on_every_write(monkeypatch):
     assert space_b == "vsp_b"
     assert emb_b.texts and vector_rows[0].metadata["space_id"] == "vsp_b"
     assert len(emb_b.embed(["x"])[0]) == 3
+
+
+def test_diary_empty_text_without_existing_document_emits_no_removed(monkeypatch):
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    writes = FakeWrites(exists=False)
+    indexer = _indexer(monkeypatch, writes, events=LifecycleEvents(sink=sink))
+
+    result = indexer.index("2026-01-08", "   ", "sha-empty")
+
+    assert result["status"] == "empty"
+    assert sink.of_type("knowledge_document_removed") == []
+
+
+class _DimModelEmbedder:
+    def __init__(self, dim: int, model: str = "") -> None:
+        self.dim = dim
+        self.model = model
+
+    def embed(self, texts):
+        return [[0.1] * self.dim for _ in texts]
+
+
+def test_diary_embedder_resolver_none_fails_closed(monkeypatch):
+    class _Spaces:
+        def effective_space(self, library_id):
+            return {"space_id": "vsp_diary", "dimensions": 2, "model": "model-a"}
+
+        def embedder_for_space(self, space_id):
+            return None
+
+    indexer = _indexer(monkeypatch, FakeWrites(), spaces=_Spaces())
+    with pytest.raises(ValueError) as excinfo:
+        indexer.index("2026-01-09", "今天写了日记。", "sha-1")
+    assert "embedder" in str(excinfo.value) or "不可用" in str(excinfo.value)
+
+
+def test_diary_fallback_embedder_without_resolver_validates_model_and_dim(monkeypatch):
+    class _Spaces:
+        def effective_space(self, library_id):
+            return {"space_id": "vsp_diary", "dimensions": 2, "model": "model-a"}
+
+    # 维度不一致 → 失败关闭
+    indexer = _indexer(
+        monkeypatch, FakeWrites(), spaces=_Spaces(),
+        embedder=_DimModelEmbedder(3, "model-a"))
+    with pytest.raises(ValueError):
+        indexer.index("2026-01-10", "日记正文。", "sha-1")
+
+    # 模型不一致 → 失败关闭
+    indexer = _indexer(
+        monkeypatch, FakeWrites(), spaces=_Spaces(),
+        embedder=_DimModelEmbedder(2, "model-b"))
+    with pytest.raises(ValueError):
+        indexer.index("2026-01-10", "日记正文。", "sha-1")
+
+    # 模型与维度都一致 → 允许（无 resolver 的替身回退路径）
+    writes = FakeWrites()
+    indexer = _indexer(
+        monkeypatch, writes, spaces=_Spaces(),
+        embedder=_DimModelEmbedder(2, "model-a"))
+    assert indexer.index("2026-01-10", "日记正文。", "sha-1")["status"] == "ready"

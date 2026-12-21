@@ -362,6 +362,25 @@ class LibraryService:
                            event_type, exc.__class__.__name__)
             return False
 
+    def _emit_batch(self, items: list[tuple[str, dict]]) -> bool:
+        """批量事件落账（单次 writer 调用/单事务锁表；失败只记日志）。"""
+        if not items or self._events is None:
+            return False
+        try:
+            batch = getattr(self._events, "emit_batch", None)
+            if callable(batch):
+                return bool(batch(items))
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            ok = True
+            for event_type, payload in items:
+                ok = bool(emitter(event_type, **payload)) and ok
+            return ok
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
+            logger.warning("知识库生命周期事件批量发射失败：{!r}", exc.__class__.__name__)
+            return False
+
     @staticmethod
     def _normalize_binding(value) -> str | None:
         if value is None:
@@ -553,7 +572,6 @@ class LibraryService:
             binding = self._normalize_binding(payload.get("embedding_space_id"))
             if binding is not None:
                 self._require_bindable(binding)
-                self._activate_binding(binding)
         library_id = f"lib_{secrets.token_hex(4)}"
         try:
             row = self._store.insert(
@@ -563,6 +581,9 @@ class LibraryService:
             if _is_unique_violation(exc):
                 raise LibraryError("library_exists", 409, f"库名已存在：{name}") from exc
             raise LibraryError("catalog_unavailable", 503, "知识库写入失败") from exc
+        if binding is not None:
+            # 先成功写库再激活 ready 空间：写库失败不留下无绑定的 active 空间
+            self._activate_binding(binding)
         logger.info("知识库已创建：{}（{}，类型 {}）", library_id, name, type_)
         self._emit(
             EVENT_LIBRARY_CREATED,
@@ -634,28 +655,39 @@ class LibraryService:
             raise LibraryError(
                 "library_revision_conflict", 409, "库元信息已被修改",
                 current_revision=current)
+        access_present = "ai_access" in payload and payload.get("ai_access") is not None
+        new_access = bool(payload.get("ai_access")) if access_present else None
+        old_access = key in self._authorised() if access_present else None
+        access_changed = bool(access_present and new_access != old_access)
+        if access_changed:
+            changes["ai_access"] = (old_access, new_access)
+        # 顺序：授权记录先写（不可写时直接失败，库字段一字不改）→ 库字段写入 →
+        # 绑定空间激活。库字段写入失败/冲突时回滚已写的授权，保证审计事件与最终
+        # 成功变更一致（不会出现「库改了但没发事件」或「授权变了库没改」）。
+        if access_present:
+            self._set_access(key, new_access)
         updated = None
         if fields:
-            if activation is not None:
-                self._activate_binding(activation)
             try:
                 updated = self._store.update(key, fields, expected_revision=current)
             except Exception as exc:  # noqa: BLE001
+                if access_changed:
+                    self._rollback_access(key, old_access)
                 if _is_unique_violation(exc):
                     raise LibraryError(
                         "library_exists", 409,
                         f"库名已存在：{fields.get('name')}") from exc
                 raise LibraryError("catalog_unavailable", 503, "知识库写入失败") from exc
             if updated is None:
+                if access_changed:
+                    self._rollback_access(key, old_access)
                 raise LibraryError(
                     "library_revision_conflict", 409, "库元信息已被修改",
                     current_revision=self._store.revision_of(key) or current)
-        if "ai_access" in payload and payload.get("ai_access") is not None:
-            new_access = bool(payload.get("ai_access"))
-            old_access = key in self._authorised()
-            self._set_access(key, new_access)
-            if new_access != old_access:
-                changes["ai_access"] = (old_access, new_access)
+            if activation is not None:
+                # 库行已经成功写入新绑定后再激活 ready 空间；写入被拒/冲突时空间
+                # 状态保持原样（不会留下无绑定的 active 空间）。
+                self._activate_binding(activation)
         if changes:
             changed_keys = sorted(changes)
             before = {name: changes[name][0] for name in changed_keys}
@@ -666,6 +698,15 @@ class LibraryService:
                 before=before, after=after,
             )
         return self.get_library(key)
+
+    def _rollback_access(self, library_id: str, old_access: bool | None) -> None:
+        """库字段写入失败时尽力回滚已写的 AI 访问（失败只记日志）。"""
+        if old_access is None:
+            return
+        try:
+            self._set_access(library_id, bool(old_access))
+        except Exception as exc:  # noqa: BLE001 — 回滚失败留下明确日志
+            logger.warning("回滚 AI 访问授权失败（{}）：{!r}", library_id, exc)
 
     def delete_library(self, library_id: str, *, confirm: str | None) -> dict:
         """硬删除知识库：文档/切片/向量/库行/原件一起清理，不可恢复。
@@ -702,16 +743,18 @@ class LibraryService:
             "知识库已硬删除：{}（{} 份文档，物理清理 {} 个原件）",
             key, result["documents"], assets_purged,
         )
-        for doc_id in result.get("doc_ids") or []:
-            self._emit(
-                EVENT_DOCUMENT_REMOVED,
-                library_id=key, doc_id=str(doc_id), reason="library_deleted",
-            )
-        self._emit(
-            EVENT_LIBRARY_DELETED,
-            library_id=key, mode="hard",
-            documents_removed=int(result.get("documents") or 0),
-        )
+        batch: list[tuple[str, dict]] = [
+            (EVENT_DOCUMENT_REMOVED, {
+                "library_id": key, "doc_id": str(doc_id),
+                "reason": "library_deleted",
+            })
+            for doc_id in result.get("doc_ids") or []
+        ]
+        batch.append((EVENT_LIBRARY_DELETED, {
+            "library_id": key, "mode": "hard",
+            "documents_removed": int(result.get("documents") or 0),
+        }))
+        self._emit_batch(batch)
         return {
             "deleted": True,
             "mode": "hard",

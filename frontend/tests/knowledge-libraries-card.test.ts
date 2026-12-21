@@ -765,3 +765,101 @@ describe('逐库 embedding 模型选择', () => {
       .toContain('夜间对账')
   })
 })
+
+
+describe('重建完成后的刷新', () => {
+  it('重建作业完成后重新拉取库列表/详情并隐藏「需要重建」提示', async () => {
+    vi.useFakeTimers()
+    try {
+      const needing: KnowledgeLibrary = {
+        ...DEFAULT_LIB,
+        embedding: {
+          inherited: false,
+          display: 'fake-16 · 16 维',
+          space_id: 'sp_2',
+          override: 'sp_2',
+          model: 'fake-16',
+          dimensions: 16,
+          status: 'active',
+          requires_rebuild: true,
+        },
+      }
+      const done: KnowledgeLibrary = {
+        ...needing,
+        embedding: { ...needing.embedding!, requires_rebuild: false },
+      }
+      let current: KnowledgeLibrary[] = [needing, DIARY_LIB]
+      let rebuildStarted = false
+      let statusCalls = 0
+      api.listEmbeddingSpaces.mockResolvedValue(EMBEDDING_SPACES)
+      api.listLibraries.mockImplementation(async () => ({
+        default_library_id: 'default',
+        libraries: current,
+        count: current.length,
+      }))
+      api.getLibraryIndex.mockImplementation(async (libraryId: string) => {
+        const row = current.find((item) => item.library_id === libraryId)
+        const base = row?.index ?? {
+          state: 'empty', documents: 0, failed_documents: 0,
+          chunks: 0, vectors: 0, missing_vectors: 0,
+        }
+        if (libraryId !== 'default' || !rebuildStarted) return base
+        statusCalls += 1
+        if (statusCalls === 1) {
+          return {
+            ...base,
+            job: {
+              job_id: 'kjob_1', library_id: 'default', mode: 'full',
+              state: 'running', processed: 1, total: 8, error: null,
+            },
+          }
+        }
+        current = [done, DIARY_LIB]
+        return {
+          ...base,
+          job: {
+            job_id: 'kjob_1', library_id: 'default', mode: 'full',
+            state: 'ready', processed: 8, total: 8, error: null,
+          },
+        }
+      })
+      api.rebuildLibraryIndex.mockImplementation(async () => {
+        rebuildStarted = true
+        return {
+          job_id: 'kjob_1', library_id: 'default', mode: 'full',
+          state: 'queued', processed: 0, total: 8,
+        }
+      })
+      const changed = vi.fn()
+      const { host } = mount({ onChanged: changed })
+      await flush()
+      await flush()
+
+      expect(host.querySelector('[data-testid="library-embedding-rebuild-hint"]'))
+        .not.toBeNull()
+
+      ;(host.querySelector('[data-testid="library-rebuild"]') as HTMLButtonElement).click()
+      await flush()
+      ;(host.querySelector('[data-testid="library-rebuild-confirm"]') as HTMLButtonElement).click()
+      await flush()
+      await flush()
+
+      // 作业仍在运行：轮询已排期，提示仍在
+      expect(api.rebuildLibraryIndex).toHaveBeenCalledWith('default', 'missing')
+      expect(host.querySelector('[data-testid="library-embedding-rebuild-hint"]'))
+        .not.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(600)
+      await flush()
+      await flush()
+
+      expect(host.querySelector('[data-testid="library-embedding-rebuild-hint"]'))
+        .toBeNull()
+      expect((host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement).value)
+        .toBe('sp_2')
+      expect(changed).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
