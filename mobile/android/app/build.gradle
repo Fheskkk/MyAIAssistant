@@ -14,7 +14,7 @@ if (releaseKeystoreFile) {
     }
 }
 
-def appVersionName = "0.10.0"
+def appVersionName = "0.11.0"
 def versionMatcher = (appVersionName =~ /^(\d+)\.(\d+)\.(\d+)$/)
 if (!versionMatcher.matches()) {
     throw new GradleException("安卓版本号必须为三段式 X.Y.Z，当前为：${appVersionName}")

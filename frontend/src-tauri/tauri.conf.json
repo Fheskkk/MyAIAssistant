@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Assistant Desktop",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "identifier": "com.assistant.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -65,7 +65,9 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/resources/**/*"]
+        "scope": [
+          "$APPDATA/resources/**/*"
+        ]
       }
     },
     "withGlobalTauri": true

@@ -1,6 +1,6 @@
 [package]
 name = "assistant-shell"
-version = "0.10.0"
+version = "0.11.0"
 description = "Assistant Desktop shell (Tauri v2): main window + tray, zero Tauri-specific view-layer APIs"
 edition = "2021"
 
