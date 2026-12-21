@@ -22,7 +22,7 @@ DELETE /sessions/{sid} → session_ended 落盘 + 入队（kernel 消费 → kb_
 临时知识失效，——ended 是认知消费对象，与 started 传输面不同）。
 
 跨渠道会话共享：message 落盘带 channel="web"，session_id 显式
-透传（web 请求体带 ses_ 即接续飞书会话）、缺省新生成（ID 规范）——GET
+透传（web 请求体带 ses_ 即接续既有终端会话）、缺省新生成（ID 规范）——GET
 /history* 读事件流里的全部 message，任一渠道落账的消息同屏可见。
 
 全局时间线：GET /history（无参数段）= 唯一历史主路径——跨会话
@@ -123,8 +123,7 @@ brand.ai_name > 中性「AI助手」）。记录缺席/损坏时 read_names 内�
 GET /recall/status + GET /soul 两只读端点——全族零写入零新事件类型。
 /recall/status 只报 conversation_index（对话原文索引状态；数据源缺席/读取失败 = 键缺席、
 body 为 {}），不读任何记忆表，PG 里没有记忆表也照常 200；/memory/status 为 A7 起的
-deprecated 兼容路径（同一实现，弃用窗口见 docs/design/observability.md）。/recall、/memory、/soul 在前门清单
-（_API_FIRST_SEGMENTS）里，未命中的路径答 JSON 404，不回 SPA 壳。/soul：三文件查询期直读
+deprecated 兼容路径（同一实现，弃用窗口见 docs/design/observability.md）。/soul：三文件查询期直读
 零缓存（缺席/IO 错 = 条目整体缺席 + 日志不连坐；wire path = data/soul/... 部署布局
 冻结字面）+ 状态卡（iter_events 扫 soul_rewritten 派生 rewrite_count/last_rewrite_ts，
 零条 0/null——soul_cursor 不进）。灵魂页只读，没有写路由；GET /soul/history*、
@@ -187,28 +186,21 @@ deny-before-accept。token 经 ASSISTANT_API_TOKEN env 自装载 + 装配根
 api_token 属性 setter 注入缝（构造 3 参冻结零改动）；缺席/空串 = 未配置：
 loopback 客户端全放行，非 loopback 一律声明式
 拒绝（HTTP 503 {"error":"token_not_configured"} / WS 4401）——缺席 =
-降级而非放开（功能降级哲学同飞书感官默认关闭）。token 值永不进日志/
+降级而非放开（可选组件默认关闭的功能降级哲学）。token 值永不进日志/
 响应体/错误详情（脱敏，命中只报类别）；X-Forwarded-For 不信任（只看
 request.client.host）。
 
- 同源静态托管 + CORS 白名单：静态托管默认关闭（服务端只提供 API，
-不托管网页）——ASSISTANT_WEB_STATIC_DIR 显式设置才挂载（注入 static_dir
-属性缝；空串 = 不挂载；目录存在且含 index.html 才挂载，否则视为未挂载 +
-warning），SPA fallback = 404 重写中间件，仅在挂载态生效
-（不加 catch-all 路由；scripts/web_proxy.py 已改为全量透传，反代侧不再维护
-资源前缀清单；行为面仍满足既定路由顺序语义：API/WS > 静态 > SPA 兜底）：
-GET/HEAD 未命中且首段不命中 API 前缀（精确或编辑距离≤1 的拼写错误形态）
-→ 重写为静态面响应（文件命中 → 按扩展名 Content-Type 直返；缺席 →
-index.html）；首段命中 API 前缀的 404 一律原样透传（回 404 JSON 不回 HTML——
-防「SPA 回退 HTML → 前端 JSON 解析报错横幅」）；未挂载 = 纯透传零行为差；
-运行期 dist 被删 = 逐请求退化 404，不炸进程（降级哲学）。静态面豁免认证
-（页面/资产非敏感，敏感面全在 API/WS——豁免判据 = 挂载态 GET/HEAD
-且非 API 首段，或静态文件实际命中含 /assets 撞名面——API miss 后由静态
-承接，get_asset 404 支内联静态回退）。CORS = ASSISTANT_WEB_CORS_ORIGINS
+ 品牌公开文件 + CORS 白名单：本服务端只提供 PC/安卓使用的 HTTP/WS 接口面，
+不含浏览器网页版——不托管任何 SPA 产物、不注册静态目录、没有浏览器登录页
+（前端只在桌面壳与安卓壳内运行）。唯一从根路径取文件的读面是持久品牌目录
+（`brand.json` 与 `<AI 名>-头像.png`）：GET/HEAD 未命中且品牌文件存在时由 404
+重写中间件投递（不加 catch-all 路由；未命中即原样 404 JSON，不返回任何 HTML），
+该读面豁免认证（头像/名称非敏感，敏感面全在 API/WS；Live2D 模型文件
+`/companion/avatars/<id>/files/*` 同款豁免）。CORS = ASSISTANT_WEB_CORS_ORIGINS
 逗号分隔白名单（cors_origins 属性缝，出厂 []：不挂 CORSMiddleware 零跨源
 头；非空才挂且精确匹配禁 *，空段/空白/非串成员过滤）；CORS 中间件先于
 认证中间件安装（预检不经认证；反代只做全量透传，不再自己实现 CORS 或终止
-预检——跨源头只有这一处裁决）。index.html 不作 immutable 强缓存。
+预检——跨源头只有这一处裁决）。
 
 OpenAPI 契约冻结：FastAPI 自带 schema 即冻结面（仅在 ASSISTANT_WEB_DOCS=1
 的开发态注册；出厂 docs_url/redoc_url/openapi_url 全为 None，服务端不暴露
@@ -391,10 +383,9 @@ def _token_matches(supplied: str, expected: str) -> bool:
     except (TypeError, ValueError):   # 编码异常形态 = 不匹配（不炸请求面）
         return False
 
-# -------------------------------------------------------  静态托管 + CORS 面
-# 同源静态托管 dist + CORS 白名单：static_dir/cors_origins
-# 属性装配缝（构造 3 参冻结零改动），env 缺省自装载 + 装配根注入双承面。
-_STATIC_DIR_ENV_VAR = "ASSISTANT_WEB_STATIC_DIR"
+# -------------------------------------------------------  品牌公开文件 + CORS 面
+# 品牌公开文件（brand.json / 头像）经 404 重写投递 + CORS 白名单：
+# cors_origins 属性装配缝（构造 3 参冻结零改动），env 缺省自装载 + 装配根注入双承面。
 _CORS_ORIGINS_ENV_VAR = "ASSISTANT_WEB_CORS_ORIGINS"
 # 接口文档界面开关（/docs、/redoc、/openapi.json）：出厂关闭——服务端只提供
 # API，不暴露可交互的接口清单；仅开发排查时显式 ASSISTANT_WEB_DOCS=1 打开。
@@ -408,17 +399,6 @@ _MIN_ANDROID_VERSION_ENV_VAR = "ASSISTANT_MIN_ANDROID_VERSION"
 _CLIENT_VERSION_HEADER = "X-Client-Version"
 _CLIENT_PLATFORM_HEADER = "X-Client-Platform"
 _CLIENT_HEADER_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
-# API 首段清单（以 _register_routes() 现存路由的首段为据；
-# SPA fallback 的 404/回壳判据面）：catch-all 排在全部既有路由之后，首段命中
-# 本清单（精确或拼写错误形态）的未命中路径回 404 JSON 不回 HTML。
-_API_FIRST_SEGMENTS = (
-    "/chat", "/session", "/sessions", "/tasks", "/stream", "/history", "/config",
-    "/files", "/knowledge", "/assets", "/audio", "/images", "/mcp", "/memory", "/soul",
-    "/monitor", "/companion", "/identity", "/version", "/diary", "/accounting", "/recall",
-    # 健康探针与接口文档面同样按 API 面处理：未命中时回 404 JSON，且不享受
-    # 静态面免鉴权（/docs 打开时仍需 token；/healthz 的放行由中间件单独判回环）。
-    HEALTHZ_PATH, "/docs", "/redoc", "/openapi.json",
-)
 # 目录形象模型文件是静态投递面（Live2D 渲染库直接 fetch，不带
 # Authorization）——只豁免 GET/HEAD 文件子路径，列表/预览/切换仍走认证。
 _AVATAR_FILE_PATH_RE = re.compile(r"^/companion/avatars/[A-Za-z0-9][A-Za-z0-9_-]*/files/.+$")
@@ -444,17 +424,6 @@ def _load_min_client_version(env_var: str, declared: str) -> str:
         value = raw.strip()
         return value if _CLIENT_HEADER_RE.fullmatch(value) else ""
     return str(declared or "")
-
-
-def _load_static_dir_env() -> str | None:
-    """ASSISTANT_WEB_STATIC_DIR 缺省自装载（env 自装载同型）：
-    未设置 = None（不托管网页，服务端只提供 API）；显式空串/纯空白同样 =
-    None；非空 = strip 后路径（存在性与 index.html 校验在挂载面做）。"""
-    raw = os.environ.get(_STATIC_DIR_ENV_VAR)
-    if not isinstance(raw, str):
-        return None
-    stripped = raw.strip()
-    return stripped or None
 
 
 def _normalize_cors_origins(value) -> list[str]:
@@ -491,44 +460,6 @@ def _load_docs_enabled_env() -> bool:
     raw = os.environ.get(_DOCS_ENV_VAR)
     return isinstance(raw, str) and raw.strip().lower() in _TRUTHY_VALUES
 
-
-def _within_edit_distance_one(a: str, b: str) -> bool:
-    """Levenshtein 距离 ≤ 1 判定（拼写错误面专用，串长 ≤ 32 量级的 O(n) 实现）：
-    等长 → 至多一处替换；差一长 → 至多一处插入/删除。"""
-    la, lb = len(a), len(b)
-    if la == lb:
-        return sum(ch_a != ch_b for ch_a, ch_b in zip(a, b)) <= 1
-    if abs(la - lb) != 1:
-        return False
-    if la > lb:
-        a, b = b, a   # a 为较短串
-    i = j = mismatches = 0
-    while i < len(a) and j < len(b):
-        if a[i] == b[j]:
-            i += 1
-            j += 1
-        else:
-            mismatches += 1
-            if mismatches > 1:
-                return False
-            j += 1     # b 跳过一字（插入/删除形态）
-    return True
-
-
-def _is_api_like_path(path: str) -> bool:
-    """首段命中 API 前缀判定（SPA fallback 的 404/回壳判据）：
-    首段与 API 首段清单精确相等，或编辑距离 ≤ 1（拼写错误形态——/confug、
-    /sesions、/histoy 不回 index.html 而回 404 JSON，防前端 JSON 解析报错
-    横幅）。深链形态（/chat-history、/settings/model）距任意清单项均远
-    （>1），正常落入 SPA 兜底。根路径（""）视同非 API 面。"""
-    rel = str(path or "").lstrip("/")
-    if not rel:
-        return False
-    seg = "/" + rel.split("/", 1)[0]
-    for prefix in _API_FIRST_SEGMENTS:
-        if seg == prefix or _within_edit_distance_one(seg, prefix):
-            return True
-    return False
 
 # WS 实时消息契约（唯一事实源 = ws_contract.py；字段/顺序/重连/错误语义见
 # docs/design/ws-protocol.md）。本文件只留短别名，禁止另写帧类型字面量。
@@ -1066,7 +997,7 @@ class WebAdapter:
         # media_assets；键 = 会话/None 广播面，flush 取用即弹，跨轮不串味）
         self._round_media_assets: dict[str | None, list[dict]] = {}
         # ASR 入站：鸭子面注入（AsrClient 协议），None = 降级缺席——
-        # /audio 端点 503 声明式缺席（飞书感官同款哲学），/chat 与 TTS 零连坐。
+        # /audio 端点 503 声明式缺席（可选组件降级哲学），/chat 与 TTS 零连坐。
         self._asr_client = asr_client
         #  实时 ASR 上行参数（AsrParams 鸭子面——stream / max_frame_ms /
         # min_audio_ms；None = 出厂默认）+ 活动上行会话集合（同会话单路采集）
@@ -1285,8 +1216,7 @@ class WebAdapter:
 
         #  接口文档面：出厂关闭（docs_url/redoc_url/openapi_url = None →
         # 三个路由不注册，客户端拿到 404 JSON 而不是 HTML 页面）；开发排查时
-        # 显式 ASSISTANT_WEB_DOCS=1 打开，且打开后仍走 token 认证闸
-        # （_API_FIRST_SEGMENTS 已含三条路径，不再享受静态面免鉴权）。
+        # 显式 ASSISTANT_WEB_DOCS=1 打开，且打开后仍走 token 认证闸。
         docs_enabled = _load_docs_enabled_env()
         from src.adapters.web.openapi_contract import API_TITLE
 
@@ -1305,10 +1235,6 @@ class WebAdapter:
 
         install_error_handlers(self._app)
         install_openapi_contract(self._app)
-        #  静态托管面：env 缺省自装载（装配根 static_dir setter 注入覆盖——
-        # 缺省不挂载：服务端只提供 API，需要托管网页时显式设置目录）
-        self._static_dir: str | None = None
-        self.static_dir = _load_static_dir_env()
         self._register_routes()
         #  CORS 白名单：须在 _register_routes 之后安装——Starlette
         # add_middleware 插入 user_middleware 头部（后装者在外），CORS 最外才
@@ -1435,41 +1361,7 @@ class WebAdapter:
         await ws.close(code=_WS_CLOSE_UNAUTHORIZED)
         return False
 
-    # -------------------------------------------------  静态托管缝
-
-    @property
-    def static_dir(self) -> str | None:
-        """静态托管根读取面（None = 未挂载——缺席零行为差回归基线）。"""
-        return self._static_dir
-
-    @static_dir.setter
-    def static_dir(self, value) -> None:
-        """装配根注入缝（ASSISTANT_WEB_STATIC_DIR；构造 3 参冻结零改动）：
-        None/非串/空串 → 不挂载（显式空串 = 强制不挂载）；路径须为
-        已存在目录且含 index.html（无壳 dist = 装配期视为未挂载 + warning），
-        否则不挂载 + warning（降级不阻断，语音哲学同型）。重复注入覆盖
-        （幂等），运行期摘除（dist 删除）由请求面逐次判定退化 404。"""
-        if not isinstance(value, str):
-            self._static_dir = None
-            return
-        stripped = value.strip()
-        if not stripped:
-            self._static_dir = None
-            return
-        root = Path(stripped)
-        if not root.is_dir():
-            logger.warning(
-                "web 静态托管目录不存在，按未挂载处理（ASSISTANT_WEB_STATIC_DIR={}）",
-                stripped)
-            self._static_dir = None
-            return
-        if not (root / "index.html").is_file():
-            logger.warning(
-                "web 静态托管目录缺少 index.html，按未挂载处理（ASSISTANT_WEB_STATIC_DIR={}）",
-                stripped)
-            self._static_dir = None
-            return
-        self._static_dir = stripped
+    # -------------------------------------------------  品牌公开文件缝
 
     @property
     def cors_origins(self) -> list[str]:
@@ -1513,115 +1405,62 @@ class WebAdapter:
         )
         self._cors_installed = list(origins)
 
-    def _static_resolve(self, rel: str) -> Path | None:
-        """静态相对路径解析（防穿越：解析后必须仍落在托管根内）+ 文件在场
-        判定。品牌头像/brand.json 先走持久品牌目录覆盖层，再回落 dist 静态根；
-        运行期 dist 被删/文件缺席 = None（请求面退化，不炸进程）。"""
-        rel = str(rel or "").lstrip("/")
+    def _brand_public_path(self, rel: str) -> Path | None:
+        """品牌公开文件解析（brand.json / ``<名字>-头像.png``）：只经持久品牌
+        目录读面（BrandStore.public_file 自带收敛——拒绝子路径/隐藏文件/其他
+        文件名）；文件缺席/异常 = None（请求面退化，不炸进程）。"""
         store = self._brand_store
-        if store is not None and rel:
-            try:
-                if rel == "brand.json":
-                    store.ensure(self._brand_defaults())
-                brand_file = store.public_file(rel)
-                if brand_file is not None:
-                    return brand_file
-            except Exception as exc:  # noqa: BLE001 — 品牌面异常回落静态根
-                logger.warning("品牌公开文件解析失败（回落静态根）：{!r}", exc)
-        root = self._static_dir
-        if root is None or not rel:
+        if store is None:
+            return None
+        rel = str(rel or "").lstrip("/")
+        if not rel:
             return None
         try:
-            base = Path(root).resolve()
-            target = (base / rel).resolve()
-            if not target.is_relative_to(base):
-                return None
-            if not target.is_file():
-                return None
-            return target
-        except OSError:   # 解析/ stat 异常形态 = 缺席（降级哲学）
+            if rel == "brand.json":
+                store.ensure(self._brand_defaults())
+            return store.public_file(rel)
+        except Exception as exc:  # noqa: BLE001 — 品牌面异常按缺席处理
+            logger.warning("品牌公开文件解析失败（按缺席处理）：{!r}", exc)
             return None
 
-    def _static_file_response(self, rel: str) -> Response | None:
-        """静态文件命中面：原文 + Content-Type 按扩展名（mimetypes 猜测，
-        未知 = application/octet-stream）。不设强缓存头——index.html 不作
-        immutable 缓存（防发版后旧壳）。"""
-        target = self._static_resolve(rel)
+    def _brand_public_response(self, full_path: str) -> Response | None:
+        """品牌公开文件响应（404 重写中间件与单测直驱共用）：命中 → 原文 +
+        按扩展名 Content-Type（未知 = application/octet-stream）+ no-cache
+        （同 URL 换图立即生效）；缺席 → None（调用方保持原 404 JSON——本服务端
+        不返回任何 HTML 页面）。"""
+        target = self._brand_public_path(full_path)
         if target is None:
             return None
         try:
             data = target.read_bytes()
         except OSError as exc:
-            logger.warning("web 静态文件读取失败（按缺席退化）：{!r}", exc)
+            logger.warning("品牌公开文件读取失败（按缺席退化）：{!r}", exc)
             return None
         media_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-        brand_file = self._brand_store is not None and self._brand_store.contains(target)
         return Response(
             content=data,
             media_type=media_type,
-            headers={"Cache-Control": "no-cache"} if brand_file else None,
+            headers={"Cache-Control": "no-cache"},
         )
 
-    def _serve_static(
-            self, full_path: str, accept: str = "text/html",
-            request_id: str | None = None) -> Response:
-        """静态面响应构造（SPA fallback 重写中间件与单测直驱共用）：
-        未挂载 → 统一 404 错误信封（errors.error_response，不再输出
-        FastAPI 默认 detail 体）；文件命中 → 直返；缺席且首段 API 前缀形态
-        （精确/拼写错误）→ 404 JSON 不回 HTML；缺席且非 API 前缀 → 仅当请求
-        接受 text/html（浏览器导航）回 index.html（SPA 深链兜底）；资源请求
-        （fetch/img/script，Accept 不含 text/html）→ 404 JSON——防止缺失的
-        .json/.js/.png 被 SPA 回退伪装成 200 HTML（线上头像/模型因此静默坏
-        掉）；index.html 亦缺席（运行期 dist 删除）→ 退化 404。
-        ``request_id`` 由 SPA 重写中间件透传：重写替换了整个响应，错误体仍须
-        与响应头同号。"""
-        rel = str(full_path or "").lstrip("/")
-        response = self._static_file_response(rel) if rel else None
-        if response is not None:
-            return response
-        from src.adapters.web.errors import error_response
+    def _public_files_exempt_auth(self, request) -> bool:
+        """公开文件认证豁免判据（头像/名称/模型文件非敏感，敏感面全在 API/WS）：
 
-        if rel and _is_api_like_path(rel):
-            return error_response("not_found", request_id=request_id)
-        if "text/html" not in (accept or "").lower():
-            return error_response("not_found", request_id=request_id)
-        index = self._static_file_response("index.html")
-        if index is not None:
-            return index
-        return error_response("not_found", request_id=request_id)
+        - ``/companion/avatars/<id>/files/<path>``：受控模型文件面，Live2D 渲染
+          库直接 fetch（不带 Authorization）→ GET/HEAD 文件子路径豁免；
+          列表/预览/切换不在豁免面。
+        - 持久品牌目录的 ``brand.json`` 与 ``<名字>-头像.png``：聊天头像/名称
+          读面（``<img>`` 无法带 Authorization）。
 
-    def _static_exempts_auth(self, request) -> bool:
-        """静态面认证豁免判据（页面/资产非敏感，敏感面全在 API/WS）：
-        挂载态 GET/HEAD 且（非 API 首段 → SPA 兜底/文件面，或静态文件实际
-        命中——含 /assets 撞名面：API miss 后由静态面承接）。API 首段未命中
-        静态文件的请求不豁免（GET /config 无头仍 401——认证边界不漂移）。
-
-        ``/companion/avatars/<id>/files/<path>`` 是受控静态模型文件面，
-        Live2D 渲染库 fetch 不带 Authorization → GET/HEAD 文件子路径豁免；
-        列表/预览/切换不在豁免面。"""
+        其余路径一律不豁免（含 API 首段）：无令牌的 GET /config 仍 401——
+        认证边界不漂移。"""
         if request.method not in ("GET", "HEAD"):
             return False
         scope = getattr(request, "scope", None) or {}
         path = str(scope.get("path", ""))
         if _AVATAR_FILE_PATH_RE.match(path):
             return True
-        rel = path.lstrip("/")
-        if not rel:
-            return True
-        store = self._brand_store
-        if store is not None:
-            try:
-                if rel == "brand.json":
-                    store.ensure(self._brand_defaults())
-                if store.public_file(rel) is not None:
-                    return True
-            except Exception:  # noqa: BLE001 — 品牌面异常不阻断静态根判定
-                pass
-        if self._static_dir is None:
-            return False
-        if not _is_api_like_path(rel):
-            return True
-        return self._static_resolve(rel) is not None
+        return self._brand_public_path(path) is not None
 
     # ----------------------------------------------------- 形象装配缝
 
@@ -1782,9 +1621,9 @@ class WebAdapter:
 
         本方法是唯一的路由装配入口——各 router 只声明「路径 × handler」，
         业务实现留在适配器方法与注入的域服务里；中间件（认证 / 客户端标识 /
-        SPA 兜底）集中在 routers/middleware，鉴权与 CORS 不逐 router 重复。
+        品牌公开文件兜底）集中在 routers/middleware，鉴权与 CORS 不逐 router 重复。
         顺序契约：先中间件（认证 → 客户端标识），再按域注册路由，最后装
-        SPA 404 重写（最外层）——与拆分前逐条等价（路由快照测试守护）。
+        品牌公开文件 404 重写（最外层）——与拆分前逐条等价（路由快照测试守护）。
         """
         app = self._app
         from src.adapters.web.routers import (
@@ -1819,7 +1658,7 @@ class WebAdapter:
         system.register(app, self)
         monitor_routes.register(app, self)
         companion.register(app, self)
-        middleware.register_spa_fallback(app, self)
+        middleware.register_brand_assets(app, self)
 
     # ------------------------------------------------- 监测读面缝
 

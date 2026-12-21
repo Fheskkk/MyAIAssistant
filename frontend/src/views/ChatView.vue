@@ -18,7 +18,7 @@
  *   确认卡（请求帧开卡，终态回执按 proposal_id 收口）、断线重连沿用既有机制；
  * - GET /history/{sid}：开场回看整段会话历史；上滚重取并在本地去重。
  *
- * UI：双向气泡 + 头像珠（青玉珠/墨玉盘）、飞书/Web 渠道徽章、
+ * UI：双向气泡 + 头像珠（青玉珠/墨玉盘）、渠道徽章、
  * tool-call 内联卡、统一确认卡、斜杠命令弹出（过滤 + 选中回填）、空态建议、
  * 思考中态、复制；不使用未上线的计量数据。
  * 品牌脱敏：人名一律走 stores/brand 通道，不写死。
@@ -1954,8 +1954,7 @@ onUnmounted(() => {
             <div class="msg-content">
               <div class="msg-name">
                 {{ msg.role === 'user' ? brand.user_name : msg.role === 'system' ? '系统' : brand.ai_name }}
-                <span v-if="msg.channel === 'feishu'" class="channel-badge feishu">📱飞书</span>
-                <span v-else class="channel-badge web">🌐Web</span>
+                <span class="channel-badge web">🌐Web</span>
                 <span v-if="msg.incomplete" class="incomplete-badge" data-testid="incomplete-badge">未完成</span>
               </div>
               <!-- eslint-disable-next-line vue/no-v-html ——内容经 renderMarkdown 转义 -->
@@ -2619,7 +2618,6 @@ onUnmounted(() => {
   vertical-align: middle;
 }
 .channel-badge.web { background: var(--ch-web-bg); color: var(--accent); }
-.channel-badge.feishu { background: var(--badge-ok-bg); color: var(--success); }
 
 /* 未完成回复标记：被停止/中断后按已展示文字落账的回复 */
 .incomplete-badge {

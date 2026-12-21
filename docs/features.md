@@ -111,6 +111,5 @@ AI 可以创建、修改、完成、取消和列出待办、日程、月度目�
 ## MCP 与外部渠道
 
 - **MCP 服务**：可选安装 `python -m pip install "mcp>=1.0,<3.0"`（仅真实 stdio server 需要）；在桌面端设置「MCP 服务」面板添加、启停、删除，写入本机覆盖层 `mcp.local.yaml` 并热重扫，无需重启。配置格式示例见 `configs/mcp.yaml` 注释。
-- **飞书**：可选渠道，设置 `ASSISTANT_ENABLE_FEISHU=1` 并在 `.env` 中填写 `ASSISTANT_FEISHU_APP_ID` / `ASSISTANT_FEISHU_APP_SECRET`；接收事件回调另需 `ASSISTANT_FEISHU_ENCRYPT_KEY`（详见 `.env.example` 注释）。目前处理单聊 webhook，群聊消息会忽略。
 - **联网搜索**：`web_search` 工具读取环境变量 `TAVILY_API_KEY`（主）或 `BRAVE_API_KEY`（备）；未配置时工具会返回未配置提示。
-- 语音、形象、生图、MCP、飞书等均为可选组件，缺配置时自动降级缺席，不影响核心文字对话。
+- 语音、形象、生图、MCP 等均为可选组件，缺配置时自动降级缺席，不影响核心文字对话。

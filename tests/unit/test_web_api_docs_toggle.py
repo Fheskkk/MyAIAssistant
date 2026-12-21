@@ -2,7 +2,7 @@
 
 服务端只提供 API——可交互接口清单属于开发设施。默认关闭时三条路径连路由都
 不存在（回 404 JSON）；开发态 ASSISTANT_WEB_DOCS=1 才注册，且打开后仍走
-Bearer token 认证闸（不再因为「静态面免鉴权」被漏放）。
+Bearer token 认证闸（不借任何公开文件面漏放）。
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def test_docs_switch_ignores_non_truthy_values(tmp_path, monkeypatch, value):
 
 
 def test_enabled_docs_still_require_token(tmp_path, monkeypatch):
-    """非回环来源 + 已配令牌：文档面要令牌，不能借静态面豁免白拿接口清单。"""
+    """非回环来源 + 已配令牌：文档面要令牌，不能白拿接口清单。"""
     monkeypatch.setenv("ASSISTANT_WEB_DOCS", "1")
     adapter = _adapter(tmp_path)
     adapter.api_token = "s3cret"
@@ -67,20 +67,3 @@ def test_enabled_docs_still_require_token(tmp_path, monkeypatch):
     authorised = client.get(
         "/openapi.json", headers={"Authorization": "Bearer s3cret"})
     assert authorised.status_code == 200
-
-
-def test_enabled_docs_are_not_exempted_by_static_mount(tmp_path, monkeypatch):
-    """挂载静态目录后，/docs 仍按 API 面鉴权（此前会跳过认证直接返回页面）。"""
-    monkeypatch.setenv("ASSISTANT_WEB_DOCS", "1")
-    static_dir = tmp_path / "dist"
-    static_dir.mkdir()
-    (static_dir / "index.html").write_text("<html>spa</html>", encoding="utf-8")
-    adapter = _adapter(tmp_path)
-    adapter.static_dir = str(static_dir)
-    adapter.api_token = "s3cret"
-    client = TestClient(adapter.app, client=("203.0.113.9", 54321))
-
-    for path in DOC_PATHS:
-        response = client.get(path)
-        assert response.status_code == 401, path
-        assert not response.headers["content-type"].startswith("text/html"), path

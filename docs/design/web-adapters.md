@@ -24,12 +24,12 @@ src/main.py（唯一装配根）
                      knowledge_store=, diary_service=, accounting_service=,
                      provider_admin=, speech_admin=, tts_client=, asr_client=,
                      vision_client=, chat_vision_probe=, setup_status_source=, …)
-            ├─ attribute setters：api_token / static_dir / cors_origins /
+            ├─ attribute setters：api_token / cors_origins /
             │                     companion_config / soul_operations /
             │                     conversation_index_source / guard /
             │                     sensitive_governance / proactive_status_source
             ├─ _register_routes()
-            │    ├─ routers/middleware.py   请求编号 + 认证 + 客户端标识（先装）、SPA 404 重写（最后装）
+            │    ├─ routers/middleware.py   请求编号 + 认证 + 客户端标识（先装）、品牌公开文件 404 重写（最后装）
             │    ├─ request_id.py           X-Request-ID 生成/校验/上下文绑定
             │    ├─ routers/chat.py         /chat /chat/stop /tasks* /session /stream*
             │    ├─ routers/history.py      /history* /sessions*
@@ -63,7 +63,7 @@ src/main.py（唯一装配根）
 - 仍保留的构造期本地缺省（单实例、按数据根构建、失败即声明式降级，不是跨单元
   运行时自装）：`asset_store`、`knowledge_store`、`diary_service`、
   `accounting_service`、`brand_store`、`avatar_store`、`default_avatar_service`、
-  `companion` 配置、`api_token`、`static_dir`、`cors_origins`。`main` 在启动路径上
+  `companion` 配置、`api_token`、`cors_origins`。`main` 在启动路径上
   显式注入/覆盖，库级直接构造（测试、脚本）时按数据根降级。
 
 ## 中间件与路由顺序
@@ -71,13 +71,14 @@ src/main.py（唯一装配根）
 1. `routers/middleware.register_middleware`：`_auth_guard`、`_client_identity`、
    `_request_id_guard`（Starlette 后装者在外：请求编号最外、认证在内层）。
 2. 各域路由按上表顺序注册。
-3. `routers/middleware.register_spa_fallback`：SPA 404 重写（最后装 = 最外层）。
+3. `routers/middleware.register_brand_assets`：品牌公开文件（`brand.json` /
+   `<名字>-头像.png`）404 重写（最后装 = 最外层；文件缺席原样 404 JSON，无 SPA 壳）。
 4. `WebAdapter.__init__` 末尾安装 CORS（最外层，预检不经认证）。
 
 鉴权、CORS 白名单（`ASSISTANT_WEB_CORS_ORIGINS`）、请求编号（`request_id.py`：
 沿用/校验客户端 `X-Request-ID`、回写响应头、绑定日志上下文）与错误码映射都只
 在这一处实现，router 不重复实现。错误体与响应头的编号由
-`errors.error_response` 从同一来源写入，SPA 重写替换响应时重新补头。
+`errors.error_response` 从同一来源写入，品牌文件重写替换响应时重新补头。
 
 ## 验证
 

@@ -176,8 +176,8 @@ def check_node(rep: Report, frontend_dir: Path = REPO_ROOT / "frontend") -> None
         rep.fail("frontend/package-lock.json 缺失（npm ci 需要锁文件）")
     if not (frontend_dir / "node_modules").is_dir():
         rep.warn("frontend/node_modules 缺失：构建前运行 `npm ci`")
-    # 服务端不再托管 frontend/dist（静态托管出厂关闭）：产物是否已构建只影响
-    # 客户端安装包打包，不再作为后端/反代的部署前置条件，因此这里不出告警。
+    # 服务端不托管 frontend/dist（不含浏览器网页版）：产物是否已构建只影响
+    # 客户端安装包打包，不是后端/反代的部署前置条件，因此这里不出告警。
 
 
 def check_paths(rep: Report, *, production: bool, show_paths: bool, environ=None):

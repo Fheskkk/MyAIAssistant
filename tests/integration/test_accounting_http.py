@@ -158,12 +158,8 @@ def test_category_counts_move_meta_and_templates(client):
 
 
 def test_accounting_write_requires_bearer_token(tmp_path, service):
-    static_dir = tmp_path / "dist"
-    static_dir.mkdir()
-    (static_dir / "index.html").write_text("<html></html>", encoding="utf-8")
     adapter = WebAdapter(SimpleNamespace(root=tmp_path / "data"), asyncio.Queue(),
                          accounting_service=service)
-    adapter.static_dir = str(static_dir)
     adapter.api_token = "secret-token"
     protected = TestClient(adapter.app)
     for method in ("get", "post"):

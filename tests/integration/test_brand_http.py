@@ -22,13 +22,9 @@ AUTH = {"Authorization": "Bearer secret"}
 
 def _client(tmp_path, *, ai_name="小助手", user_name="测试用户") -> TestClient:
     write_names(tmp_path, ai_name=ai_name, user_name=user_name, actor="user")
-    static = tmp_path / "dist"
-    static.mkdir()
-    (static / "index.html").write_text("<html>spa</html>", encoding="utf-8")
     adapter = WebAdapter(
         SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
     )
-    adapter.static_dir = str(static)
     adapter.api_token = "secret"
     return TestClient(adapter.app)
 

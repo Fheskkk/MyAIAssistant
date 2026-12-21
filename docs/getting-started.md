@@ -82,7 +82,7 @@ roles:
 运行方式：
 
 ```bash
-# 终端模式：在终端里直接对话；Web 与飞书默认关闭
+# 终端模式：在终端里直接对话；HTTP/WS 接口层默认关闭
 python -m src.main
 
 # Web/桌面客户端模式：启用 HTTP/WebSocket（默认 127.0.0.1:8800）

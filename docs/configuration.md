@@ -77,16 +77,9 @@ roles:
 
 ## 渠道与可选组件
 
-### 飞书
+### 服务端接口面（桌面端 / 安卓端）
 
-设置 `ASSISTANT_ENABLE_FEISHU=1`，并在 `.env` 中填写：
-
-- `ASSISTANT_FEISHU_APP_ID` / `ASSISTANT_FEISHU_APP_SECRET`：飞书应用凭证。
-- `ASSISTANT_FEISHU_ENCRYPT_KEY`：仅接收事件回调（webhook 入站）时需要，用于签名校验；留空则入站事件一律验签失败被拒（主动推送仍可用）。
-- `ASSISTANT_FEISHU_OPEN_ID`：主动推送的默认收件人。
-- 监听地址与端口由 `ASSISTANT_FEISHU_HOST` / `ASSISTANT_FEISHU_PORT` 控制。
-
-未启用飞书时保持空值即可。其余环境变量说明见 `.env.example` 注释。
+服务端只提供 PC 与安卓客户端使用的 HTTP/WebSocket 接口，不含浏览器网页版：不托管界面、没有浏览器登录页。桌面端与安卓端都在各自壳内加载界面，通过连接档案里的服务地址与令牌访问你的后端。
 
 ### MCP 服务
 
@@ -151,10 +144,8 @@ python -m src.common.config_lifecycle init --all
 | `ASSISTANT_WEB_HOST` / `ASSISTANT_WEB_PORT` | Web 监听地址与端口，默认 `127.0.0.1:8800` |
 | `ASSISTANT_API_TOKEN` | Web/WS 访问令牌；未设置时只允许本机 loopback 访问 |
 | `ASSISTANT_WEB_CORS_ORIGINS` | 精确 origin 白名单，逗号分隔；桌面端需 `http://tauri.localhost`，安卓端需 `http://localhost` |
-| `ASSISTANT_WEB_STATIC_DIR` | 可选：让后端同源托管一个已构建的前端目录（须含 `index.html`）。默认关闭，服务端只提供 API |
 | `ASSISTANT_WEB_DOCS` | 设为 `1` 才注册 `/docs`、`/redoc`、`/openapi.json`（开发排查用；默认关闭，打开后仍要令牌） |
 | `ASSISTANT_HEADLESS` / `ASSISTANT_TERMINAL` | `ASSISTANT_HEADLESS=1` 或 `ASSISTANT_TERMINAL=0` 关闭终端 stdin 感官，systemd/容器/后台运行应设置 |
-| `ASSISTANT_ENABLE_FEISHU` | 设为 `1` 启用飞书渠道 |
 | `ASSISTANT_PROFILE` | 运行身份：`dev`（默认）、`test`、`prod` |
 | `ASSISTANT_RUNTIME_DIR` | 统一运行目录；未单独指定时派生 `.env`、`configs/`、`data/`、`logs/`（新装缺省见上一节，旧部署保持原路径） |
 | `ASSISTANT_POSTGRES_DSN` | PostgreSQL 连接串，默认 `postgresql://assistant:assistant@127.0.0.1:55432/assistant` |

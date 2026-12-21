@@ -2,6 +2,16 @@
 
 ## 未发布（0.10.0 之后）
 
+* 变更内容（清理：飞书端下线 + 浏览器网页版残留移除）：
+  * 飞书端整体下线：删除 `src/adapters/feishu/`（webhook 验签、消息转译、卡片渲染、`/new` 会话轮换、`FeishuAPI` 薄客户端），`src/main.py` 不再装配/启动飞书感官（`ASSISTANT_ENABLE_FEISHU`、`ASSISTANT_FEISHU_*` 全部失效并移除）；`configs/channel_capabilities.yaml` 删除 `feishu` 渠道行；`configs/event_registry.yaml` 中 `delivery` / `session_started` / `message` / `interactive_action` 的写者注释改为单一 web/terminal 口径（表结构与事件形状不变）。
+  * kernel 删除只服务飞书的 `/continue` 摘要卡消费面（`_handle_command` / `_latest_summary_text`）；`command` 事件类型保留——`POST /chat` 的 `/ingest-status` 斜杠指令仍写该类型并经 WS `command` 帧回帧，未受影响的既有行为逐条不变。
+  * 浏览器网页版残留移除：删除可选静态托管开关 `ASSISTANT_WEB_STATIC_DIR` 与 SPA 深链回退（`index.html` 兜底）、`/assets/{id}` 的 `dist/assets` 撞名回退、资源清单里的静态根项。服务端只保留 PC/安卓使用的 HTTP/WS 接口层、`/docs` `/redoc` `/openapi.json`（`ASSISTANT_WEB_DOCS=1` 开发态）与 `/healthz`。根路径唯一读面仍是持久品牌目录（`brand.json` 与 `<名字>-头像.png`，客户端头像/名称需要，缺口径不变），其余未命中路径一律 404 JSON，不回任何 HTML。
+  * 桌面端：删除历史渠道徽章里的飞书分支，徽章样式变量改名（`--ch-feishu-*` → `--ch-voice-*`，语音标记观感不变）。
+* 是否不兼容：是（仅对已下线能力的部署）——① `ASSISTANT_ENABLE_FEISHU=1`/`ASSISTANT_FEISHU_*` 不再被读取，飞书消息不再收发；② `ASSISTANT_WEB_STATIC_DIR` 不再被读取，原先靠后端同源分发前端目录的浏览器访问方式失效（本就不在支持范围）。API 路径、请求/响应字段、事件形状、数据库结构与鉴权语义零变化；桌面端与安卓端不受影响。`configs/channel_capabilities.yaml` 删除 `feishu` 行（渠道下线，不是键集变更：五键 schema 与值域不变）。
+* 用户操作：升级后重启后端即可。若 `.env` 里还有 `ASSISTANT_ENABLE_FEISHU` / `ASSISTANT_FEISHU_*` / `ASSISTANT_WEB_STATIC_DIR`，可删除（留着也不会生效）；此前从飞书收到的旧消息仍按历史事件保留，不回填、不迁移。
+* 测试：`tests/integration/test_brand_assets_fallback.py`（品牌公开文件投递、浏览器导航式请求一律 404 JSON、`ASSISTANT_WEB_STATIC_DIR` 设置后仍不托管页面）、`tests/unit/test_web_healthz.py`、`tests/unit/test_web_api_docs_toggle.py`、`tests/unit/test_companion_resource_manifest.py`、`tests/integration/test_brand_http.py`、`tests/integration/test_accounting_http.py`；`tests/unit/test_web_static_default_off.py` 与 `tests/integration/test_web_static_fallback.py` 随静态托管一并删除。
+* 未验证项：桌面端未安装依赖（`npm ci` 未执行），本轮前端改动（删飞书徽章分支、CSS 变量改名）未跑 `typecheck`/`test`；真机飞书 webhook 已无处可验。
+
 * 变更内容（知识库说明给 AI 看，服务端部分）：
   * 新增只读工具 `knowledge_libraries`（无参数）：只列 `ai_access=true` 的库，每库给出 `library_id`、名称、说明、类型、文档数与更新时间；说明为空显示「（未填写）」；整段输出 ≤800 字符，超出按「文档数多 → 更新时间新」截断并注明「（还有 N 个未显示）」；没有可读库时只回一句空结果，不透露未授权库的名称、数量或存在性。目录不进 system 段，只在模型调用本工具时返回。
   * `knowledge_search` 工具描述与 `src/kernel/context.py::SYSTEM_DIRECTIVES` 各补一句：不确定资料在哪个库时先用 `knowledge_libraries` 看目录、再用返回的库标识作为 `library_id` 检索；不指定库时在全部已授权库中查找。

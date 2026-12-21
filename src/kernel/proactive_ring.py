@@ -175,7 +175,7 @@ class ProactivePublisher:
     async def render(self, content: str, intention_ref) -> None:
         """主动消息多渠道推送（接口契约"handle_proactive
         的 renderer 回调"）：proactive 无会话归属（session=None）→ 渠道
-        维度缺省 = 注册表全渠广播（飞书卡片 + web WS 双渠道送达）；注册表为空时
+        维度缺省 = 注册表全渠广播（已注册渠道逐一送达）；注册表为空时
         回退缺省 renderer（冻结的终端渲染形态零影响）。final=True：单 chunk
         即完整消息，渲染消费者的卡片冲刷语义由 chunk 附着事实承载。
 

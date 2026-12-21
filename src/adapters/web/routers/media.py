@@ -54,12 +54,6 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return error_response("asset_store_missing", "资产存储未装配", status=404)
         loaded = await asyncio.to_thread(store.load, ast_id)
         if loaded is None:
-            # /assets 撞名面（API 优先的承接支）：资产 miss 且
-            # 静态面已挂载时，dist/assets/ 下的前端产物由静态面投递——API
-            # 先判（资产命中 = API 胜出），静态仅接管 miss。
-            static_hit = web._static_file_response(f"assets/{ast_id}")
-            if static_hit is not None:
-                return static_hit
             return error_response("asset_not_found", f"资产不存在：{ast_id}")
         data, ext = loaded
         content_type = asset_content_type(data, ext)

@@ -15,17 +15,14 @@ PostgreSQL。
 data/diary/（Syncthing 目标）mtime 变化（只登记不解析不产事件），回调只把
 变更日记登记到检索索引队列（灵魂演化由时钟按 diary_versions 账本的 soul
 消费者每小时幂等消费）；第四常驻任务进停机哨兵。
-web + 飞书感官接线——
-双感官构造与渲染注册时机在装配期（kernel.renderer_registry 渠道 → 消费者，
+web 接口层接线——
+感官构造与渲染注册时机在装配期（kernel.renderer_registry 渠道 → 消费者，
 构造后立即注册，先于任何感官启动）；生命周期进停机哨兵（serve 任务异常/退场
 全员收尾）。默认关闭、环境变量显式开启（ASSISTANT_ENABLE_WEB=1 → web 感官
-FastAPI+WS；ASSISTANT_ENABLE_FEISHU=1 → 飞书 webhook；凭证一律经环境变量注入，
-密钥永不入库——ASSISTANT_FEISHU_APP_ID/APP_SECRET/ENCRYPT_KEY，主动推送默认
-收件人 ASSISTANT_FEISHU_OPEN_ID（无会话绑定时兜底），端口
-ASSISTANT_WEB_PORT/ASSISTANT_FEISHU_PORT，监听 host ASSISTANT_WEB_HOST/
-ASSISTANT_FEISHU_HOST（缺省 127.0.0.1，局域网真机
-验证显式设 0.0.0.0）。依赖缺失/未启用 = 零装配零导入，基础
-对话环不受影响（webhook/HTTP 面仅在启用时导入 fastapi/uvicorn）。
+FastAPI+WS，端口 ASSISTANT_WEB_PORT，监听 host ASSISTANT_WEB_HOST，缺省
+127.0.0.1，局域网真机验证显式设 0.0.0.0；凭证只经环境变量注入，密钥永不入库）。
+依赖缺失/未启用 = 零装配零导入，基础对话环不受影响（HTTP/WS 面仅在启用时
+导入 fastapi/uvicorn）。
 知识面接线——
 KnowledgeBase(PG 集合面) 与事件/对话原文共用 PostgreSQL 结构化权威；
 辐条②检索器直接用 PgKnowledgeRetriever（待注入资料由 ContextBuilder 的
@@ -43,7 +40,7 @@ collection 随会话显式结束失效；kernel 不 import knowledge 单元，�
 摄取层三层防线落地——
 ①监督分级：常驻任务改工厂形态进 _supervise，kernel/clock/diary 位死亡原地
 重建（同一信箱对象重传工厂、recover 随 run() 重跑、重建计数 ≤3 超限全员
-停机），感官（terminal/web/feishu serve）死亡全员收尾（现状语义）；
+停机），感官（terminal/web serve）死亡全员收尾（现状语义）；
 ②启动回灌：spool 非空 → 先于任何常驻任务经事件写入口正常 append 回灌
 （重复事件被 events 表对 event_id 与 content_hash 的唯一约束拒绝，append 抛
 DuplicateEventError，回灌记日志后跳过），回灌成功留操作日志
@@ -2124,21 +2121,10 @@ def _str_env(name: str, default: str) -> str:
     return (os.environ.get(name) or "").strip() or default
 
 
-def _resolve_web_static_dir() -> str | None:
-    """静态托管根解析（装配面）：未设置 ASSISTANT_WEB_STATIC_DIR = None（不托管
-    任何网页——服务端只提供 API）；显式空串同样 = None；显式路径交给 static_dir
-    setter 校验（不存在/无 index.html = 未挂载 + warning）。托管网页属于可选
-    开发/兼容形态，需要时由部署者显式指定目录。"""
-    raw = os.environ.get("ASSISTANT_WEB_STATIC_DIR")
-    if raw is None:
-        return None
-    return raw.strip() or None
-
-
 def _build_speech_tts():
     """speech 配置装载 + TTS 客户端构造（装配契约）。
 
-    配置坏/缺席 → tts_client=None 照常启动（降级绿——飞书感官默认关闭同款
+    配置坏/缺席 → tts_client=None 照常启动（降级绿——可选组件默认关闭同款
     降级哲学；缺席是声明语义不是故障语义）。：装配根 main → speech 是
     唯一导入方向（web 适配器经构造注入鸭子面不 import speech，kernel 永不
     import speech——TTS 消费点全在 web 适配器渲染面）。"""
@@ -2514,7 +2500,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
                                summary_refiner=None,
                                setup_status_source=None,
                                library_service=None, gallery_service=None):
-    """web + 飞书感官装配（生命周期为工厂形态）。
+    """web 感官装配（生命周期为工厂形态）。
 
     tts_client/asr_client：语音客户端直通参——装配根（_amain）已把
     speech 装载提前到装配期无条件执行（播种先行 + 装载衔接），
@@ -2526,8 +2512,8 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
       kernel 原地重建时由 kernel 工厂对重建实例重新挂载（注册表是实例属性）。
     - sensory_factories：serve 任务工厂（零参，进停机哨兵感官组）——构造在
       装配期、起任务在哨兵内（感官死亡全员收尾，无重建）。
-    未启用/依赖缺失 = 零装配（webhook 与 HTTP 面不导入 fastapi/uvicorn）。
-    监听 host 透传：ASSISTANT_WEB_HOST/ASSISTANT_FEISHU_HOST，缺省
+    未启用/依赖缺失 = 零装配（HTTP/WS 面不导入 fastapi/uvicorn）。
+    监听 host 透传：ASSISTANT_WEB_HOST，缺省
     "127.0.0.1" 保持安全缺省——真机局域网验证显式设 0.0.0.0。
     kb：知识面注入（files 资料面；缺席 = /files 503 声明式缺席——web 不自装）。
     mcp_bridge：MCP 通用桥注入（mcp 管理端点族；缺席 = /mcp 端点族
@@ -2608,12 +2594,8 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
         #  认证面装配：ASSISTANT_API_TOKEN 透传——缺席/空串 = 未配置
         # （loopback 豁免 + 非本机声明式拒绝，功能降级哲学）；远程接入必填
         web_sensory.api_token = _str_env("ASSISTANT_API_TOKEN", "") or None
-        #  静态托管面装配：缺省不挂载（服务端只提供 API，不托管网页）；
-        # 显式 ASSISTANT_WEB_STATIC_DIR 才挂载（存在且含 index.html 才生效，
-        # 缺席 = 不挂载 + 一行 warning；降级不阻断）
-        web_sensory.static_dir = _resolve_web_static_dir()
         #  CORS 白名单装配：逗号分隔 → strip → 空段过滤；出厂空 =
-        # 不挂 CORSMiddleware（零跨源头）——独立托管前端的进阶场景才配置
+        # 不挂 CORSMiddleware（零跨源头）——客户端独立 origin 的进阶场景才配置
         web_sensory.cors_origins = [
             seg.strip()
             for seg in _str_env("ASSISTANT_WEB_CORS_ORIGINS", "").split(",")
@@ -2634,37 +2616,6 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
             "web 感官已装配（host {}，端口 {}）",
             web_host, _int_env("ASSISTANT_WEB_PORT", 8800),
         )
-    if _enabled("ASSISTANT_ENABLE_FEISHU"):
-        from src.adapters import feishu as feishu_unit
-
-        feishu_host = _str_env("ASSISTANT_FEISHU_HOST", "127.0.0.1")
-        api = feishu_unit.FeishuAPI(
-            app_id=os.environ.get("ASSISTANT_FEISHU_APP_ID", ""),
-            app_secret=os.environ.get("ASSISTANT_FEISHU_APP_SECRET", ""),
-            encrypt_key=os.environ.get("ASSISTANT_FEISHU_ENCRYPT_KEY", ""),
-        )
-        feishu_sensory = feishu_unit.FeishuAdapter(
-            writer, queue, brain, api,
-            encrypt_key=os.environ.get("ASSISTANT_FEISHU_ENCRYPT_KEY", ""),
-            # 主动推送默认收件人：无会话绑定时兜底
-            # （单用户随身语义自洽——冷启动 proactive 先于首条入站消息也可达）
-            default_receive_id=os.environ.get("ASSISTANT_FEISHU_OPEN_ID", ""),
-        )
-        renderer_pairs.append(("feishu", feishu_sensory))
-
-        def feishu_factory() -> asyncio.Task:
-            return asyncio.create_task(
-                feishu_sensory.serve(
-                    host=feishu_host, port=_int_env("ASSISTANT_FEISHU_PORT", 8801)
-                ),
-                name="feishu-sensory",
-            )
-
-        factories.append(feishu_factory)
-        logger.info(
-            "飞书感官已装配（host {}，webhook 端口 {}）",
-            feishu_host, _int_env("ASSISTANT_FEISHU_PORT", 8801),
-        )
     return renderer_pairs, factories
 
 
@@ -2675,7 +2626,7 @@ async def _supervise(core_factories, sensory_factories, mailbox) -> None:
       再调、同一信箱对象重传（重建实例 recover 随 run() 重跑，折叠态/在途轮
       由 T0 完成度补齐——kernel 故障 ≠ 摄取停摆）；重建计数 ≤3（初始实例不计），
       超限全员停机（数据神圣方向：无限重启会掩盖系统性故障）；
-    - 感官位（terminal/web/feishu serve）死亡（EOF 退场或异常）→ 全员收尾
+    - 感官位（terminal/web serve）死亡（EOF 退场或异常）→ 全员收尾
       （stdin EOF 是唯一正常退场出口，退场即停机信号）。
 
     Ctrl-C 走同一出口：SIGINT → 主协程在 await 点收 CancelledError → finally
@@ -3058,7 +3009,7 @@ async def _amain() -> None:
         proactive_inbox=proactive_inbox, # A8 主动消息回流（下一轮用户会话只读可见）
     )
     pa_cells["kernel"] = brain #  热载槽位预填（接线面原型；活实例由 kernel_factory 在创建点回填覆盖）
-    # web + 飞书感官（工厂形态）：环境变量显式开启；
+    # web 感官（工厂形态）：环境变量显式开启；
     # 渲染注册表装配期注册（先于任何感官启动——初始实例 + 重建实例同素材），
     # serve 任务工厂进停机哨兵感官组；kb= 知识面注入
     # 语音装配（speech.local.yaml 首启播种先行 + speech 装载提前到
@@ -3236,7 +3187,7 @@ async def _amain() -> None:
 
 
     # MCP 启动发现（装配契约：ToolExecutor 装配后 discover 一次；
-    # 失败不阻塞启动——降级绿，飞书感官默认关闭同款降级哲学；单 server 失败
+    # 失败不阻塞启动——降级绿，可选组件默认关闭同款降级哲学；单 server 失败
     # 已在桥内隔离记账，此处只兜整桥异常面）
     try:
         registered = await mcp_bridge.discover()
@@ -3264,7 +3215,7 @@ async def _amain() -> None:
     # ------------------------------------------------ 常驻任务工厂（监督分级）
     # 核心位（kernel/clock/diary）死亡 → 原地重建：工厂重新实例化（折叠态/在途
     # 轮随实例消亡，recover 在 run() 开头重跑自 T0/快照补齐），同一信箱对象由
-    # _supervise 重传；感官位（terminal/web/feishu serve）死亡 → 全员收尾。
+    # _supervise 重传；感官位（terminal/web serve）死亡 → 全员收尾。
 
     def kernel_factory(*_mailbox) -> asyncio.Task:
         """kernel 位工厂：认知内核重建点。渲染注册表是实例属性——重建实例按

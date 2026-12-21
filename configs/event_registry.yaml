@@ -60,7 +60,7 @@ events:
       # incomplete：assistant 回复被停止或流中断、但已展示
       # 非空文本时按「未完成回复」落账，值恒为 true（缺省 = 完整）。
       optional: [model, assets, asset_kind, message_id, proactive, intention_ref, review, late, late_note, action_ref, decision_ref, task_ref, task_state, system_notice, execution_failed, incomplete]
-    # 复合写者：adapters=三渠道感官摄取（feishu/web/terminal 用户入站）；
+    # 复合写者：adapters=对话感官摄取（web/terminal 用户入站）；
     # kernel=assistant 回复/错误兜底/proactive（含主动链路认知 ask）；
     # soul=夜间提炼环内认知 ask（in-memory 视图不落 T0，调用点属实
     # 故按机械口径登记）。
@@ -72,7 +72,8 @@ events:
     payload:
       required: [name, args, result_summary]
       optional: [channel, message_id]
-    producer: adapters   # 唯一写者：feishu 斜杠命令入口（terminal/web 无命令面）
+    producer: adapters   # 唯一写者：web 斜杠指令入口（POST /chat 的 /ingest-status 等，
+                         # 只落命令结果事实、不走主循环；terminal 无命令面）
     side_effects: [none]  # 命令面直接执行旁路（不走主循环），不入投影、无派生写
     idempotency_key: content_hash
 
@@ -96,14 +97,15 @@ events:
     payload:
       required: [action_id, payload]
       optional: [channel]
-    producer: adapters # 唯一写者：feishu 卡片按钮回调（事件 → 入队）
+    producer: adapters # 唯一写者：web 前端确认动作（POST /chat 携 interactive_action → 入队）
     side_effects: [delivery_render]  # 转用户消息视图进主循环（视图不落 T0）→ 回复渲染投递
     idempotency_key: action_id   # 事件专用键：按钮重放按动作去重
 
   delivery:
-    # 双模口径（"feishu ∥ kernel" 的单元词汇形）：
-    # 两写者皆实——adapters/feishu（卡片投递回执留痕，self 模式自回执）+ kernel
-    # （delivery_receipt=kernel 渠道的集中回执，flush 成功后落账）。
+    # 双模口径（"adapters ∥ kernel" 的单元词汇形）：
+    # 两写者皆实——适配器自回执（self 模式渠道投递留痕，平台消息 id 只有
+    # 发送方拿得到）+ kernel（delivery_receipt=kernel 渠道的集中回执，
+    # flush 成功后落账）。
     producer: "adapters | kernel"
     payload:
       required: [message_id, channel, card_id]
@@ -145,7 +147,7 @@ events:
     payload:
       required: [channel]
       optional: []
-    producer: adapters # 唯一写者：三渠道感官建会话时点声明（terminal=run 入口、feishu=默认会话建立+/new 轮换、web=/chat 缺省新生成；显式透传 ses_ 不重复声明）
+    producer: adapters # 唯一写者：对话感官建会话时点声明（terminal=run 入口、web=/chat 缺省新生成；显式透传 ses_ 不重复声明）
     side_effects: [none] # 生命周期起点的事实声明，自身无派生写；不进折叠态、不参与 recover 完成度判定（折叠规则零改动）
     idempotency_key: content_hash   # 重复 started（异常重入）append-only 容忍，投影/查询侧取首条为准
 

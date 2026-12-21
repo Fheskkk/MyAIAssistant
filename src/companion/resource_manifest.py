@@ -164,24 +164,9 @@ class _Collector:
 
 
 def build_resource_manifest(*, avatar_store: AvatarStore | None,
-                            static_root: Path | None,
                             brand_store=None,
                             server_id: str) -> dict:
-    collector = _Collector(
-        {}, allowed_root=static_root.resolve() if static_root is not None else None,
-    )
-    if static_root is not None:
-        core = static_root / "live2d" / "live2dcubismcore.min.js"
-        collector.add("live2d/live2dcubismcore.min.js", core, kind="core")
-        collector.add("brand.json", static_root / "brand.json", kind="brand")
-        # 品牌名可任意修改，不能在代码中枚举头像。只收集受信任静态根顶层
-        # 的头像文件；brand.json 自身由客户端读取后决定还需要哪些名称。
-        try:
-            for file in sorted(static_root.glob("*-头像.png")):
-                if file.is_file() and not file.is_symlink():
-                    collector.add(file.name, file, kind="avatar")
-        except OSError:
-            pass
+    collector = _Collector({})
 
     if brand_store is not None:
         collector.add_brand_store(brand_store)

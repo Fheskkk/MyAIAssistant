@@ -609,7 +609,7 @@
 }
 .mm-tag.is-text { background: var(--chip-accent-bg); color: var(--chip-accent-text); }
 .mm-tag.is-vision { background: var(--chip-purple-bg); color: var(--chip-purple-text); }
-.mm-tag.is-voice { background: var(--ch-feishu-bg); color: var(--ch-feishu-text); }
+.mm-tag.is-voice { background: var(--ch-voice-bg); color: var(--ch-voice-text); }
 .mm-tag.is-vector { background: var(--badge-ok-bg); color: var(--success); }
 .mm-tag.is-other { background: var(--tag-bg); color: var(--text-dim); }
 .mm-tag.is-warn { background: var(--chip-warn-bg); color: var(--warn); }

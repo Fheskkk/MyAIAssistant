@@ -56,13 +56,9 @@ def test_healthz_stays_hidden_even_with_valid_token(tmp_path):
     assert response.status_code == 404
 
 
-def test_healthz_is_not_rewritten_into_a_page_by_static_mount(tmp_path):
-    """挂载静态目录时，非回环 /healthz 仍是 404 JSON（不被 SPA 回退成页面）。"""
-    static_dir = tmp_path / "dist"
-    static_dir.mkdir()
-    (static_dir / "index.html").write_text("<html>spa</html>", encoding="utf-8")
+def test_healthz_is_not_rewritten_into_a_page(tmp_path):
+    """浏览器导航形态（Accept: text/html）也拿不到页面——本服务端不托管网页。"""
     adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue())
-    adapter.static_dir = str(static_dir)
     client = TestClient(adapter.app, client=("203.0.113.9", 54321))
 
     response = client.get(
@@ -70,4 +66,4 @@ def test_healthz_is_not_rewritten_into_a_page_by_static_mount(tmp_path):
 
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
-    assert "spa" not in response.text
+    assert "<html" not in response.text.lower()
