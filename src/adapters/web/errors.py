@@ -120,6 +120,7 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "embedding_unavailable": ErrorSpec(503, "向量空间未就绪"),
     "embedding_space_incompatible": ErrorSpec(409, "目标向量空间不可用或不兼容"),
     "space_in_use": ErrorSpec(409, "该向量空间是默认空间或仍被知识库使用"),
+    "space_busy": ErrorSpec(409, "该向量空间正在构建或有排队/运行中的作业"),
     "library_embedding_binding_locked": ErrorSpec(
         409, "该知识库正在重建索引，暂时不能更换向量模型"),
     "embedding_paused": ErrorSpec(400, "向量空间已暂停，请先检测可用性"),

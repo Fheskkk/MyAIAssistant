@@ -141,7 +141,7 @@ def register(app, adapter):
             return error_response('not_found')
         except ValueError as exc:
             code, detail = resolve_code(str(exc), fallback='invalid_space')
-            status = 409 if code == 'space_in_use' else 400
+            status = 409 if code in ('space_in_use', 'space_busy') else 400
             return error_response(code, detail, status=status)
         except Exception:
             return error_response('state_unreadable')

@@ -411,14 +411,40 @@ class EmbeddingSpaceService:
                 return True
         return False
 
+    def _space_busy(self, space_id: str, status: str) -> bool:
+        """空间是否正在构建或有排队/运行中的作业（归档会与收尾互相干扰）。"""
+        if str(status) == "building":
+            return True
+        sid = str(space_id)
+        with self._connect() as conn:
+            for table in ("vector_space_jobs", "knowledge_index_jobs"):
+                try:
+                    row = conn.execute(
+                        f"SELECT 1 FROM {table} WHERE space_id = %s "
+                        "AND status IN ('queued', 'running') LIMIT 1",
+                        (sid,),
+                    ).fetchone()
+                except Exception:  # noqa: BLE001 — 作业表不可读时保守按忙处理
+                    return True
+                if row is not None:
+                    return True
+        return False
+
     def archive_space(self, space_id: str) -> dict:
-        """归档空间（只读保留）；仍被知识库绑定的空间拒绝（space_in_use）。"""
+        """归档空间（只读保留）。
+
+        默认空间或被任一知识库绑定 → 409 ``space_in_use``；正在构建（building）
+        或有排队/运行中的构建/逐库重建作业 → 409 ``space_busy``（避免构建收尾把
+        已归档空间改回 ready）。
+        """
         sid = str(space_id)
         info = load_space(self.dsn, schema=self.schema, space_id=sid)
         if info is None or self._space_domain(sid) != "knowledge":
             raise KeyError(sid)
         if self.space_in_use(sid):
             raise SpaceInUseError("space_in_use")
+        if self._space_busy(sid, str(info.get("status") or "")):
+            raise ValueError("space_busy")
         self._set_status(sid, "archived")
         return load_space(self.dsn, schema=self.schema, space_id=sid) or info
 
@@ -480,11 +506,11 @@ class EmbeddingSpaceService:
         for sid, status in spaces:
             if keep_space_id is not None and sid == str(keep_space_id):
                 continue
-            if sid in busy or status == "building":
+            # 只清理失去最后绑定后仍为 active 的旧空间（清空后归档）；ready 已完成
+            # 构建的空间、building/archived/failed 空间及其既有向量原样保留。
+            if status != "active":
                 continue
-            if status == "archived":
-                # 已归档空间是只读保留（可用于快速切回），不随重建清理；清理只
-                # 处理失去最后绑定后仍为 active 的旧空间（清空后归档）
+            if sid in busy:
                 continue
             if self.space_in_use(sid):
                 continue
@@ -494,14 +520,13 @@ class EmbeddingSpaceService:
                     (sid,),
                 )
                 deleted += int(result.rowcount or 0)
-                if status == "active":
-                    conn.execute(
-                        "UPDATE vector_spaces SET status = 'archived', "
-                        "archived_at = now(), is_default = false "
-                        "WHERE space_id = %s AND domain = 'knowledge' "
-                        "AND status = 'active' AND is_default = false",
-                        (sid,),
-                    )
+                conn.execute(
+                    "UPDATE vector_spaces SET status = 'archived', "
+                    "archived_at = now(), is_default = false "
+                    "WHERE space_id = %s AND domain = 'knowledge' "
+                    "AND status = 'active' AND is_default = false",
+                    (sid,),
+                )
         return deleted
 
     def rerank_enabled(self) -> bool:
@@ -1034,7 +1059,9 @@ class EmbeddingSpaceService:
                         (space_id, stale_keys),
                     )
         self._update_job(job_id, status="ready", processed=total, total=total, error=None)
-        if latest["status"] != "active":
+        if latest["status"] not in ("active", "archived"):
+            # 构建期间空间被归档（例如直接 SQL/并发）：保持 archived 只读，
+            # 不能把归档空间改回 ready
             self._set_status(space_id, "ready")
         item = self.job(job_id)
         item["space"] = load_space(self.dsn, schema=self.schema, space_id=space_id)

@@ -121,11 +121,14 @@ const ARCHIVED_LIB: KnowledgeLibrary = {
   revision: 5,
 }
 
-function mount(handlers: Record<string, unknown> = {}): { host: HTMLElement; vm: any } {
+function mount(
+  handlers: Record<string, unknown> = {},
+): { host: HTMLElement; vm: any; app: ReturnType<typeof createApp> } {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const vm = createApp(KnowledgeLibrariesCard, handlers).mount(host)
-  return { host, vm }
+  const app = createApp(KnowledgeLibrariesCard, handlers)
+  const vm = app.mount(host)
+  return { host, vm, app }
 }
 
 async function flush(): Promise<void> {
@@ -858,6 +861,126 @@ describe('重建完成后的刷新', () => {
       expect((host.querySelector('[data-testid="library-embedding-select"]') as HTMLSelectElement).value)
         .toBe('sp_2')
       expect(changed).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('大库重建超过旧 60 秒上限仍持续轮询，卸载后停止轮询', async () => {
+    vi.useFakeTimers()
+    try {
+      const needing: KnowledgeLibrary = {
+        ...DEFAULT_LIB,
+        embedding: {
+          inherited: false,
+          display: 'fake-16 · 16 维',
+          space_id: 'sp_2',
+          override: 'sp_2',
+          model: 'fake-16',
+          dimensions: 16,
+          status: 'active',
+          requires_rebuild: true,
+        },
+      }
+      let statusCalls = 0
+      api.listEmbeddingSpaces.mockResolvedValue(EMBEDDING_SPACES)
+      api.listLibraries.mockResolvedValue({
+        default_library_id: 'default',
+        libraries: [needing, DIARY_LIB],
+        count: 2,
+      })
+      api.getLibraryIndex.mockImplementation(async (libraryId: string) => {
+        const base = needing.index ?? {
+          state: 'empty', documents: 0, failed_documents: 0,
+          chunks: 0, vectors: 0, missing_vectors: 0,
+        }
+        if (libraryId !== 'default') return base
+        statusCalls += 1
+        if (statusCalls > 110) {
+          return {
+            ...base,
+            job: {
+              job_id: 'kjob_long', library_id: 'default', mode: 'full',
+              state: 'ready', processed: 8, total: 8, error: null,
+            },
+          }
+        }
+        return {
+          ...base,
+          job: {
+            job_id: 'kjob_long', library_id: 'default', mode: 'full',
+            state: 'running', processed: 1, total: 8, error: null,
+          },
+        }
+      })
+      api.rebuildLibraryIndex.mockResolvedValue({
+        job_id: 'kjob_long', library_id: 'default', mode: 'full',
+        state: 'queued', processed: 0, total: 8,
+      })
+      const { host, app } = mount()
+      await flush()
+      await flush()
+      ;(host.querySelector('[data-testid="library-rebuild"]') as HTMLButtonElement).click()
+      await flush()
+      ;(host.querySelector('[data-testid="library-rebuild-confirm"]') as HTMLButtonElement).click()
+      await flush()
+
+      // 超过旧上限（100 次 * 600ms = 60s）后仍在轮询，直到第 111 次完成
+      for (let index = 0; index < 110; index += 1) {
+        await vi.advanceTimersByTimeAsync(600)
+      }
+      expect(statusCalls).toBeGreaterThan(100)
+      await flush()
+      expect(statusCalls).toBeGreaterThanOrEqual(111)
+      expect(api.listLibraries.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+      app.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('重建轮询在组件卸载后停止（不留下定时器）', async () => {
+    vi.useFakeTimers()
+    try {
+      let statusCalls = 0
+      api.listEmbeddingSpaces.mockResolvedValue(EMBEDDING_SPACES)
+      api.listLibraries.mockResolvedValue({
+        default_library_id: 'default',
+        libraries: [DEFAULT_LIB, DIARY_LIB],
+        count: 2,
+      })
+      api.getLibraryIndex.mockImplementation(async () => {
+        statusCalls += 1
+        return {
+          ...(DEFAULT_LIB.index ?? {
+            state: 'empty', documents: 0, failed_documents: 0,
+            chunks: 0, vectors: 0, missing_vectors: 0,
+          }),
+          job: {
+            job_id: 'kjob_unmount', library_id: 'default', mode: 'full',
+            state: 'running', processed: 1, total: 8, error: null,
+          },
+        }
+      })
+      api.rebuildLibraryIndex.mockResolvedValue({
+        job_id: 'kjob_unmount', library_id: 'default', mode: 'full',
+        state: 'queued', processed: 0, total: 8,
+      })
+      const { host, app } = mount()
+      await flush()
+      await flush()
+      ;(host.querySelector('[data-testid="library-rebuild"]') as HTMLButtonElement).click()
+      await flush()
+      ;(host.querySelector('[data-testid="library-rebuild-confirm"]') as HTMLButtonElement).click()
+      await flush()
+      await vi.advanceTimersByTimeAsync(600)
+      const callsBeforeUnmount = statusCalls
+      expect(callsBeforeUnmount).toBeGreaterThanOrEqual(2)
+
+      app.unmount()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(statusCalls).toBe(callsBeforeUnmount)
     } finally {
       vi.useRealTimers()
     }

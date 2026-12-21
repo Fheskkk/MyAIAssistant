@@ -221,6 +221,8 @@ def test_archive_space_endpoint_protects_in_use_and_archives_free(tmp_path, monk
     def archive(space_id):
         if space_id == "busy":
             raise ValueError("space_in_use")
+        if space_id == "working":
+            raise ValueError("space_busy")
         if space_id == "missing":
             raise KeyError(space_id)
         return {"space_id": space_id, "status": "archived", "is_default": False}
@@ -230,6 +232,10 @@ def test_archive_space_endpoint_protects_in_use_and_archives_free(tmp_path, monk
     busy = client.post("/knowledge/embeddings/spaces/busy/archive")
     assert busy.status_code == 409
     assert busy.json()["error"] == "space_in_use"
+
+    working = client.post("/knowledge/embeddings/spaces/working/archive")
+    assert working.status_code == 409
+    assert working.json()["error"] == "space_busy"
 
     missing = client.post("/knowledge/embeddings/spaces/missing/archive")
     assert missing.status_code == 404

@@ -327,6 +327,7 @@
               "retry_failed",
               "sensitive_unavailable",
               "soul_operations_unavailable",
+              "space_busy",
               "space_in_use",
               "space_not_ready",
               "speech_admin_disabled",

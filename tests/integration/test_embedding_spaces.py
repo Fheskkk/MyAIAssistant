@@ -1529,3 +1529,77 @@ def test_http_archive_space_protects_default_and_bound_spaces(env, tmp_path):
     assert ok.status_code == 200, ok.text
     assert ok.json()["archived"] is True
     assert ok.json()["space"]["status"] == "archived"
+
+
+def test_archive_rejects_building_and_busy_jobs(env):
+    """构建中/有排队或运行中作业的空间不能归档（否则收尾会把状态改回 ready）。"""
+    job = env.service.start_build({
+        "provider": "fake", "model": "fake-8", "dimensions": 8, "batch_size": 2,
+    })
+    space_id = job["space_id"]
+    assert _space_by_id(env.service, space_id)["status"] == "building"
+    with pytest.raises(ValueError) as building_error:
+        env.service.archive_space(space_id)
+    assert str(building_error.value) == "space_busy"
+    assert _space_by_id(env.service, space_id)["status"] == "building"
+
+    # 跑完构建成为 ready；再登记一个 queued 作业时仍被拒绝归档（作业排队中）
+    done = env.service.run_job(job["job_id"])
+    assert done["status"] == "ready"
+    assert _space_by_id(env.service, space_id)["status"] == "ready"
+    queued = env.service.start_build({
+        "provider": "fake", "model": "fake-8", "dimensions": 8, "batch_size": 2,
+    })
+    assert queued["status"] == "queued" and queued["space_id"] == space_id
+    with pytest.raises(ValueError) as queued_error:
+        env.service.archive_space(space_id)
+    assert str(queued_error.value) == "space_busy"
+    env.service.run_job(queued["job_id"])
+    archived = env.service.archive_space(space_id)
+    assert archived["status"] == "archived"
+
+
+def test_build_finishing_after_space_archived_keeps_it_archived(env):
+    """构建收尾时若空间已归档，不能把它改回 ready（保持 archived 只读）。"""
+    import psycopg
+
+    job = env.service.start_build({
+        "provider": "fake", "model": "fake-8", "dimensions": 8, "batch_size": 2,
+    })
+    space_id = job["space_id"]
+    _bind_library_direct(env, "default", space_id)
+    original_validate = env.service._validate_space
+
+    def validate_then_archive(checked_space, dims, expected):
+        ok = original_validate(checked_space, dims, expected)
+        with psycopg.connect(env.dsn) as conn:
+            conn.execute(f'SET search_path TO "{env.schema}", public')
+            conn.execute(
+                "UPDATE vector_spaces SET status = 'archived', archived_at = now() "
+                "WHERE space_id = %s", (checked_space,))
+        return ok
+
+    env.service._validate_space = validate_then_archive
+    try:
+        done = env.service.run_job(job["job_id"])
+    finally:
+        env.service._validate_space = original_validate
+    assert done["status"] == "ready"
+    assert done["space"]["status"] == "archived"
+    assert _space_by_id(env.service, space_id)["status"] == "archived"
+
+
+def test_cleanup_preserves_ready_space_vectors(env):
+    """清理只针对无引用的 active 旧空间：已完成构建的 ready 空间及其向量保留。"""
+    built = env.build("fake-16", 16)
+    space_r = built["space_id"]
+    assert _space_by_id(env.service, space_r)["status"] == "ready"
+    rows = list(env.store.iter_chunks())[:1]
+    _insert_current_vectors(env.dsn, env.schema, space_r, env.fake16, rows)
+    assert rows[0]["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_r)
+
+    deleted = env.service.cleanup_unreferenced_library_vectors("default")
+
+    assert deleted == 0
+    assert rows[0]["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_r)
+    assert _space_by_id(env.service, space_r)["status"] == "ready"

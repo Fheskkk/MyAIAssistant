@@ -389,6 +389,7 @@ AI 自有文档区（只读）。
 | `retry_failed` | 503 | 作业重试失败 |
 | `sensitive_unavailable` | 503 | 敏感内容治理未启用 |
 | `soul_operations_unavailable` | 503 | 灵魂运维面未启用 |
+| `space_busy` | 409 | 该向量空间正在构建或有排队/运行中的作业 |
 | `space_in_use` | 409 | 该向量空间是默认空间或仍被知识库使用 |
 | `space_not_ready` | 400 | 向量空间尚未就绪 |
 | `speech_admin_disabled` | 503 | 语音渠道管理未启用 |

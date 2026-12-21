@@ -75,7 +75,6 @@ const confirmRebuild = ref(false)
 const rebuildMode = ref<'missing' | 'full'>('missing')
 const rebuilding = ref(false)
 const REBUILD_POLL_MS = 600
-const REBUILD_POLL_MAX = 100
 let rebuildPollTimer: ReturnType<typeof setTimeout> | null = null
 
 const TYPE_OPTIONS: { value: LibraryType; label: string; hint: string }[] = [
@@ -449,19 +448,19 @@ async function submitDelete(): Promise<void> {
 async function refreshAfterRebuild(
   libraryId: string,
   jobId: string,
-  attempt = 0,
 ): Promise<void> {
   try {
     const status = await getLibraryIndex(libraryId)
     if (selectedId.value === libraryId) indexState.value = status
     const job = status.job
     if (job && job.job_id === jobId
-      && (job.state === 'queued' || job.state === 'running')
-      && attempt < REBUILD_POLL_MAX) {
+      && (job.state === 'queued' || job.state === 'running')) {
+      // 大库重建可能持续数分钟：持续轮询直到作业结束或页面卸载（onUnmounted
+      // 清理定时器，不留下后台轮询）。
       if (rebuildPollTimer) clearTimeout(rebuildPollTimer)
       rebuildPollTimer = setTimeout(() => {
         rebuildPollTimer = null
-        void refreshAfterRebuild(libraryId, jobId, attempt + 1)
+        void refreshAfterRebuild(libraryId, jobId)
       }, REBUILD_POLL_MS)
       return
     }
