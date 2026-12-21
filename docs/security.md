@@ -3,7 +3,7 @@
 ## 访问边界
 
 - 本程序**没有用户账号登录**，远程访问依靠共享访问令牌 `ASSISTANT_API_TOKEN`。后端与反向代理缺省只监听 `127.0.0.1`，不要直接暴露到公网。
-- 服务端**只提供 API**：默认不托管任何网页、不注册接口文档界面（`/docs`、`/redoc`、`/openapi.json` 需显式 `ASSISTANT_WEB_DOCS=1` 才出现，且仍要令牌）。桌面端与安卓端自带界面；`ASSISTANT_WEB_STATIC_DIR` 只在确实需要后端同源分发已构建前端目录时才填写。
+- 服务端**只提供 API**：不托管任何网页、不注册接口文档界面（`/docs`、`/redoc`、`/openapi.json` 需显式 `ASSISTANT_WEB_DOCS=1` 才出现，且仍要令牌）。本项目不含浏览器网页版：桌面端与安卓端自带界面，`web` 适配器只是它们调用的接口层。
 - 远程访问必须放在你自己的带 TLS 与访问控制的反向代理、VPN 或 SSH 隧道之后；不要把 `ASSISTANT_WEB_HOST` 改为 `0.0.0.0` 后直接开放公网端口。反向代理应**默认全量透传**（一条 `location /` 即可），不要用路径白名单决定转发哪些资源——资源能不能取由应用内令牌与路由裁决。
 - `ASSISTANT_API_TOKEN` 设置后，Web 面要求 `Authorization: Bearer <token>`，WebSocket 需带 `?token=<token>` 查询参数；未设置或留空时仅本机 loopback 客户端可用，非本机访问一律拒绝。远程接入与安卓局域网直连必须设置强随机令牌；反向代理与后端同机部署时，所有请求都来自本机，**不设令牌等于对代理后方完全开放**。
 - `ASSISTANT_WEB_CORS_ORIGINS` 是精确 origin 白名单（永不含 `*`）；桌面端需要放行 `http://tauri.localhost`，安卓端需要追加 `http://localhost`。局域网明文 HTTP 仅建议在可信网络使用，公网访问请走 TLS。

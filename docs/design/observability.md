@@ -51,9 +51,9 @@
   `operationId` 不变），新路径使用 `recall_status` / `knowledge_embedding_*`。
 - 弃用窗口：至少一个发布周期（与 `/files`、`/history/{sid}` 同口径）。旧路径在 OpenAPI
   标 `deprecated`，行为、鉴权、错误码不变；删旧路径前需两端确认无调用。
-- 反代不再维护资源前缀清单：`scripts/web_proxy.py` 已改为全量透传（任何路径都转发
-  后端），新增顶层路由只在 `src/adapters/web/__init__.py` 的 `_API_FIRST_SEGMENTS`
-  补一行，决定「未命中时回 404 JSON 而不是 SPA 壳」。
+- 反代不再维护资源前缀清单：`scripts/web_proxy.py` 只做全量透传（任何路径都转发
+  后端）；服务端不含浏览器网页版，未命中路径一律回 404 JSON（无 SPA 壳、无静态
+  前缀清单），新增顶层路由无需改反代或前缀表。
 
 ## 4. 半成品端点处置
 

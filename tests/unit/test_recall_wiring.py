@@ -1362,10 +1362,9 @@ def test_wire_multichannel_sensory_hands_the_index_status_source_to_the_web_adap
             pass
 
     monkeypatch.setenv("ASSISTANT_ENABLE_WEB", "1")
-    monkeypatch.delenv("ASSISTANT_ENABLE_FEISHU", raising=False)
     monkeypatch.setattr(web_unit, "WebAdapter", FakeWeb)
     for name in ("_load_speech_params", "_load_asr_params", "_load_companion_config",
-                 "_proactive_status_source", "_resolve_web_static_dir"):
+                 "_proactive_status_source"):
         monkeypatch.setattr(main_module, name, lambda *_args, **_kwargs: None)
     monkeypatch.setattr(main_module, "_load_web_params", lambda: {})
 

@@ -16,7 +16,7 @@
 装载优先级（models.yaml 同构）：显式 path > ASSISTANT_SPEECH_YAML 环境变量
 > configs/speech.local.yaml（存在才用，gitignored 覆盖层）> configs/speech.yaml
 （tracked 出厂默认 = providers 空表）。全部缺席/空 → 降级（SpeechConfig 空产物，
-不炸装配——飞书感官默认关闭同款降级哲学）。
+不炸装配——可选组件默认关闭同款降级哲学）。
 
 鸭子面：消费方只依赖 AsrClient/TtsClient Protocol；synthesize
 超时/异常原样上抛，降级判定在调用方（web 适配器渲染面——文本始终第一交付）。

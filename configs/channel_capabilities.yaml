@@ -8,7 +8,7 @@
 #   text / audio / avatar / interactive ——渲染形态布尔位（能力消费面 v1 只读
 #     注册校验与回执分派两列；渲染形态分化是未来渠道卡的消费点，值不锁死）。
 # delivery_receipt ——回执写者分派（值漂移即行为破坏）：
-#     self   适配器自回执（平台 id 只有发送方拿得到，如飞书卡片发送响应）；
+#     self   适配器自回执（平台消息 id 只有发送方拿得到，如平台卡片发送响应）；
 #     kernel 集中回执（terminal render 是 sync print 无法 await append——kernel
 # _flush_via 成功后统一落账是唯一解， 硬约束）；
 #     none   声明豁免（不落回执）。
@@ -26,4 +26,3 @@ channels:
   # web.audio: true ——TTS 出站的消费闸；实际合成还须 tts_client 装配 + 文本非空，
   # 缺一则跳帧
   web:      {text: true, audio: true, avatar: false, interactive: false, delivery_receipt: kernel}
-  feishu:   {text: true, audio: false, avatar: false, interactive: true,  delivery_receipt: self}

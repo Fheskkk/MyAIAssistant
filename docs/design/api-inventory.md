@@ -13,14 +13,14 @@
 - 依赖一律由装配根 `src/main.py` 注入；web 侧不再自装知识面、MCP 桥或灵魂管理服务
   （缺席 = 按表内说明声明式 503）。
 - 新增顶层路由前缀时不再需要同步反代：`scripts/web_proxy.py` 只做全量透传（不区分
-  静态/API）；但 `src/adapters/web/__init__.py` 的 `_API_FIRST_SEGMENTS` 仍决定
-  「未命中路径回 404 JSON 而不是 SPA 壳」，新增前缀时按需补一行。
+  静态/API）；未命中路径一律 404 JSON（本服务端不含浏览器网页版，不注册 SPA 壳，
+  也没有静态资源前缀清单）。
 - A7 命名收口：`/recall/status` 与 `/knowledge/embeddings/*` 是规范路径；
   `/memory/status`、`/memory/embedding/*` 在 OpenAPI 标 `deprecated`，保留一个发布周期，
   映射见 `docs/design/observability.md`。`/memory/sensitive/*` 为内部诊断/运维面。
 - `GET /openapi.json`、`/docs`、`/redoc` 是 FastAPI 自带面，**出厂不注册**：只有
   `ASSISTANT_WEB_DOCS=1` 的开发态才追加这四条路由，且仍受 Bearer token 约束
-  （它们已在 `_API_FIRST_SEGMENTS` 内，不享受静态面免鉴权）。
+  （公开文件豁免只覆盖品牌头像/名称与形象模型文件，不含接口文档面）。
 
 
 ## `routers/chat.py` —— 对话、任务与会话

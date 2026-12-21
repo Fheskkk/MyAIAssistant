@@ -54,7 +54,7 @@ compose 变量替换，不会被打进镜像（`.dockerignore` 已排除）。
 
 ## 服务端暴露面
 
-- **只提供 API**：服务端默认不托管任何网页——`ASSISTANT_WEB_STATIC_DIR` 未设置即不挂载静态目录，`frontend/dist` 不再是部署前置条件；`ASSISTANT_WEB_DOCS` 默认关闭，`/docs`、`/redoc`、`/openapi.json` 三条路由不注册（开发排查时才临时设为 `1`，且仍要求令牌）。
+- **只提供 API**：服务端不托管任何网页，也没有浏览器网页版——`web` 适配器只是桌面端与安卓端调用的 HTTP/WS 接口层，`frontend/dist` 是桌面安装包的一部分、不是部署前置条件；`ASSISTANT_WEB_DOCS` 默认关闭，`/docs`、`/redoc`、`/openapi.json` 三条路由不注册（开发排查时才临时设为 `1`，且仍要求令牌）。
 - **存活探针**：`GET /healthz` 只返回 `{"status":"ok"}`，不查 PostgreSQL、不调模型、不读配置，也不需要令牌——给容器 `healthcheck`、systemd/负载均衡探针使用；它只允许本机回环访问（其它来源一律 404），不要把它当公网健康页。不要再用带鉴权的 `/monitor/storage` 当探针（存储抖动或令牌变更会把健康容器判成不健康）。
 - **反向代理全量透传**：`scripts/web_proxy.py` 不区分静态与 API，任何路径原样转发到后端（请求/响应头、流式响应、WebSocket 升级都保留，CORS 与 OPTIONS 预检交给后端；客户端自带的 `X-Forwarded-*` 不透传，代理也不臆造来源）。自行换用 nginx/Caddy 时按同一口径配置：一条 `location /` 转发到 `127.0.0.1:8800`，TLS 在反代终止，不在反代里按路径白名单挑资源。
 - **监听地址**：后端与反代缺省都只监听 `127.0.0.1`；需要局域网直连（安卓）时才显式改监听地址，并务必设置 `ASSISTANT_API_TOKEN`。

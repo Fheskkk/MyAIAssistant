@@ -193,7 +193,7 @@ def test_failed_execution_reports_failed_status_without_raising_resolve():
 
 
 def test_handle_event_accepts_all_supported_envelopes():
-    """三种信封都归一到同一条确认：POST /chat 归一形态、飞书原始形态、平铺形态。"""
+    """三种信封都归一到同一条确认：POST /chat 归一形态、第三方原始形态、平铺形态。"""
     payloads = [
         {"value": {"proposal_id": None, "accepted": True}},
         {"value": {"proposal_id": None, "accepted": False}},

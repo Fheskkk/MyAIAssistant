@@ -160,8 +160,8 @@
   --perm-user-bg: rgba(127,206,159,0.15);
   --perm-ai-bg: rgba(227,166,192,0.15);
   --ch-web-bg: rgba(227,166,192,0.12);
-  --ch-feishu-bg: rgba(140,165,240,0.12);
-  --ch-feishu-text: #96b8f0;
+  --ch-voice-bg: rgba(140,165,240,0.12);
+  --ch-voice-text: #96b8f0;
   --event-command-bg: rgba(216,195,207,0.06);
   --event-command-border: rgba(216,195,207,0.12);
   --event-reminder-bg: rgba(232,189,133,0.06);
@@ -318,8 +318,8 @@
   --perm-user-bg: rgba(47,114,85,0.14);
   --perm-ai-bg: rgba(122,63,99,0.13);
   --ch-web-bg: rgba(122,63,99,0.10);
-  --ch-feishu-bg: rgba(110,140,225,0.12);
-  --ch-feishu-text: #3f6bb5;
+  --ch-voice-bg: rgba(110,140,225,0.12);
+  --ch-voice-text: #3f6bb5;
   --event-command-bg: rgba(109,74,92,0.05);
   --event-command-border: rgba(109,74,92,0.12);
   --event-reminder-bg: rgba(150,96,15,0.06);
@@ -1657,7 +1657,6 @@ textarea::placeholder, input::placeholder { color: var(--text-dim); opacity: 1; 
   vertical-align: middle;
 }
 .ch-web { background: var(--ch-web-bg); color: var(--accent); }
-.ch-feishu { background: var(--ch-feishu-bg); color: var(--ch-feishu-text); }
 
 /* ═══ 事件行（指令、提醒）=== */
 .event-row {

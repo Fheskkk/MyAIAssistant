@@ -57,12 +57,11 @@ deliver_background_task / _task_tools 都委托上述模块。event 顺序、幂
 多渠道渲染注册表：StreamChunk 消费
 端从"终端"扩为注册表——渠道交付面 ChannelSink 持 renderer_registry（渠道名 →
 渲染消费者，装配根注册），chunk 按事件 session 的 channel 字段路由到对应感官（web WS 逐
-delta / 飞书卡片一次发出）；proactive 无会话归属 → 全渠广播。注册表为空 =
+delta / terminal 整段 print）；proactive 无会话归属 → 全渠广播。注册表为空 =
 渠道全走缺省 renderer（冻结 5 参形态、既有渲染测试零影响）。流收尾
 后经消费者的 flush(session_id) 缝冲刷渠道缓冲（真实 provider 流尾无终结
-chunk，飞书卡片"生成完成后一次发出"的确定性信号）。interactive_action 折成
-用户消息视角走同一条舞；command 面 /continue 拉折叠态摘要渲染
-摘要卡片（摘要必经 kernel——feishu 无 projections）。
+chunk，整段渲染渠道"生成完成后一次发出"的确定性信号）。interactive_action 折成
+用户消息视角走同一条舞。
 
 轮内护栏：guardrails 管道阶段实体化
 ——handle_message 必经注入检测点（结构+行为双面）：
@@ -92,7 +91,7 @@ registry 升格为带能力校验的 CapabilityRegistry（src/kernel/channel_cap
 口径统一：delivery 全渠道覆盖、message_id 主口径 = 本轮 assistant 事件的
 event_id（事件锚点）——delivery_receipt=kernel 的渠道（terminal/web）由 kernel
 集中回执（_run_turn 流收尾 flush 成功后落账，terminal render 是 sync print 无法
-await append，集中回执是唯一解），self 模式渠道（feishu）的回执归适配器自写
+await append，集中回执是唯一解），self 模式渠道的回执归适配器自写
 （平台 id 只有发送方拿得到），锚点取数经公开只读缝 round_assistant_event_id。
 锚点账（ChannelSink.anchors，兼容别名 _round_anchors）：轮起点清位、assistant
 落账（reply/error）置位、proactive 渲染前置位（None = 系统级会话键）——流中断
@@ -145,7 +144,6 @@ import inspect
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
-from types import SimpleNamespace
 
 from loguru import logger
 
@@ -177,10 +175,6 @@ _MAX_TOOL_CALLS_PER_TURN = MAX_TOOL_CALLS_PER_TURN
 # 主对话直调工具（集合唯一定义在 src.kernel.dialogue_tools，对话轮与接力交付轮共用）
 _DIRECT_TOOL_NAMES = dialogue_tools_unit.DIRECT_TOOL_NAMES
 _READ_ONLY_DIRECT_TOOL_NAMES = dialogue_tools_unit.READ_ONLY_DIRECT_TOOL_NAMES
-
-# /continue 无摘要可衔接时的兜底文案（飞书历史不可见，
-# 摘要缺席也要有卡片可回，不能静默无响应）
-_EMPTY_SUMMARY_TEXT = "暂无可衔接的会话摘要——先聊几句，上下文折叠后即可衔接。"
 
 # 注入检测警告行（检测点②：flag 的 tool_result 回传视图头部前缀）。
 # 文案未冻结面（规格只冻结分级映射表；以警告 token 候选集判别），
@@ -257,7 +251,7 @@ class Kernel:
         self._builder = context_builder
         self._renderer = renderer
         # 渠道交付面（A5 拆层）：渲染注册表 + 本轮锚点账 + 集中回执的唯一载体。
-        # 注册表键 = 渠道名（message.channel 字面，如 web/feishu/terminal），值 =
+        # 注册表键 = 渠道名（message.channel 字面，如 web/terminal），值 =
         # 感官渲染消费者（render(chunk) 鸭子面；可选 flush(session_id) 冲刷缝）。
         # 注册权在装配根（main）；注册表为空 = 渠道全走缺省 renderer（冻结 5 参
         # 形态零影响，且集中回执零触发）。
@@ -551,7 +545,7 @@ class Kernel:
 
     def round_assistant_event_id(self, session_id: str | None) -> str | None:
         """本轮 assistant 事件锚点查询（事件锚点主口径的取数
-        缝）：self 模式渠道（feishu）落 delivery 时经 kernel_ref 查询本轮
+        缝）：self 模式渠道落 delivery 时经 kernel_ref 查询本轮
         assistant 事件的 event_id 作为 message_id 主口径（平台 id 退居
         platform_message_id 双键位）。
 
@@ -675,9 +669,6 @@ class Kernel:
             # 用户消息视角处理——伪 user 事件只进认知环不落 T0（交互不进对话流，
             # assistant 回复照常落账同会话）。
             await self._run_turn(self._action_as_message(event))
-            return
-        if event.type == "command":
-            await self._handle_command(event)
             return
         if event.type in ("reminder", "review_due"):
             # 主动行为闭环（与用户轮并发； review_due 周期复盘同链路
@@ -803,54 +794,6 @@ class Kernel:
             channel=str(event.payload.get("channel") or "terminal"),
             action_ref=str(event.payload.get("action_id") or ""),
         )
-
-    # --------------------------------------------------------- 命令面（/continue）
-
-    async def _handle_command(self, event: Event) -> None:
-        """command 消费：斜杠命令不进对话流（adapter 只落
-        command 事件不落 message）；/continue = 拉最近会话摘要（折叠态
-        summary_ref， 冻结契约）渲染摘要卡片回原渠道——飞书历史不可见的
-        衔接面。摘要必经 kernel 取得（feishu 无 projections）。
-        摘要检索 = 命令驱动的罕见全量读（iter_events 全局序取最新一条
-        context_compressed）——与启动扫描同类的读旁路，不建投影不缓存。"""
-        name = str(event.payload.get("name") or "").strip().lower()
-        if name != "continue":
-            logger.bind(session_id=event.session_id, event_id=event.event_id).info(
-                "command 事件不进认知循环（name={}，无命令处理面）", name
-            )
-            return
-        channel = str(event.payload.get("channel") or "terminal")
-        # 命令面清锚：/continue 摘要卡片不是 assistant 对话轮（无本轮
-        # assistant 事件）——清掉历史轮锚点，摘要卡回执不落（无锚点即无回执，
-        # 不得让旧轮 assistant 事件为命令面卡片背书）。
-        self._round_anchors.pop(event.session_id, None)
-        summary = self._latest_summary_text()
-        chunk = SimpleNamespace(
-            delta=summary or _EMPTY_SUMMARY_TEXT,
-            call=None,
-            final=True,  # 单 chunk 即完整卡片（渲染消费者冲刷语义）
-            kind="summary",
-        )
-        self._sink.annotate(chunk, channel, event.session_id)
-        await self._sink.render_via(self.renderer_registry.get(channel), chunk)
-        logger.bind(session_id=event.session_id, event_id=event.event_id).info(
-            "/continue 摘要卡片已渲染（channel={}）", channel
-        )
-
-    def _latest_summary_text(self) -> str:
-        """最近会话摘要（折叠态 summary 正文）：T0 全局序最后一条
-        context_compressed 的 summary_ref（summary_ref 即摘要正文，
-        摘要卡片不得携带压缩点前历史原文——红线由"只取 summary_ref"保证）。"""
-        latest: Event | None = None
-        root = getattr(self._storage, "root", None)
-        if root is None:
-            return ""
-        for event in iter_events(Path(root)):
-            if event.type == "context_compressed":
-                latest = event  # 全局 (日期, 行号) 序 → 最后一条即最新
-        if latest is None:
-            return ""
-        return str(latest.payload.get("summary_ref") or "")
 
     # ----------------------------------------------------- 主动行为消费闭环
 

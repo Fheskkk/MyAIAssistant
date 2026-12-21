@@ -1,7 +1,7 @@
 # configs/speech.yaml ——语音供应商配置（两段式 + params 段）。
 #
 # 出厂默认 = providers 空表 → 语音出站/入站功能缺席降级（配置缺席不炸装配——
-# 飞书感官默认关闭同款哲学；web 对话 chunk 帧序列零行为差）。真实 provider
+# 可选组件默认关闭同款哲学；web 对话 chunk 帧序列零行为差）。真实 provider
 # 绑定走 configs/speech.local.yaml 覆盖层（gitignored，`*.local.yaml` 全覆盖）
 # 或 ASSISTANT_SPEECH_YAML 环境变量——tracked 文件不含任何真实绑定。
 #

@@ -220,10 +220,9 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     monkeypatch.setattr(knowledge_documents, "PGKnowledgeStore", Store)
     monkeypatch.setattr(pg_embedding_spaces, "EmbeddingSpaceService", Spaces)
     monkeypatch.setenv("ASSISTANT_ENABLE_WEB", "1")
-    monkeypatch.delenv("ASSISTANT_ENABLE_FEISHU", raising=False)
     monkeypatch.delenv("ASSISTANT_API_TOKEN", raising=False)
     for name in ("_load_speech_params", "_load_asr_params", "_load_companion_config",
-                 "_proactive_status_source", "_resolve_web_static_dir"):
+                 "_proactive_status_source"):
         monkeypatch.setattr(main_module, name, lambda *_args, **_kwargs: None)
     monkeypatch.setattr(main_module, "_load_web_params", lambda: {})
     # 真实 WebAdapter 以 _DATA_ROOT 为资产根并在其下建 brand/：改指 tmp_path，不落项目 data/

@@ -61,7 +61,7 @@ git ls-remote origin
 #### Live2D 运行库（Cubism Core）
 
 - **获取方式**：运维命令 `python scripts/fetch_live2d_assets.py`，从 Live2D 官方地址下载 `live2dcubismcore.min.js` 到 `frontend/public/live2d/`（该目录被 `.gitignore` 排除，见 [.gitignore](file:///workspace/MyAIAssistant-tibfgmjh/.gitignore#L14-L18)）。
-- **投递路径**：构建时进入 `frontend/dist/`，由后端静态路由同源提供 `/live2d/live2dcubismcore.min.js`，并列入资源清单。
+- **投递路径**：构建时进入 `frontend/dist/`，随桌面安装包一起打包、由客户端本地加载（服务端不托管任何静态目录，也没有 `/live2d/*` 同源路由）。
 - **缓存位置**：桌面端缓存在系统应用数据目录的 `resources/<server_id>/...` 下（见 [resource_cache.rs](file:///workspace/MyAIAssistant-tibfgmjh/frontend/src-tauri/src/resource_cache.rs#L142-L147)）。
 - **失败处理**：运行库缺席时，运行时注入脚本会在 8 秒后超时或报 `companion_core_missing`，形象降级为 `unavailable` 并显示原因；文字聊天不受影响（见 [runtime.ts](file:///workspace/MyAIAssistant-tibfgmjh/frontend/src/companion/runtime.ts#L1691-L1719)）。
 

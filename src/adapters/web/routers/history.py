@@ -70,7 +70,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     ) -> JSONResponse:
         """GET /history：唯一历史主路径（只读分页）。
 
-        口径：type=="message" 事件收集（web/feishu/terminal 全渠道；tool/系统
+        口径：type=="message" 事件收集（web/terminal 全渠道；tool/系统
         事件不入窗），按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 =
         "严格更旧"——(ts < cursor_ts) or (ts == cursor_ts and event_id <
         cursor_id)（event_id 字典序 tiebreak，稳定且实现无关）；缺席游标 = 从

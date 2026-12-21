@@ -41,15 +41,9 @@ def _avatar(root: Path, avatar_id: str = "testavatar") -> Path:
 
 def test_manifest_discovers_all_model_references_and_hash_changes(tmp_path: Path):
     directory = _avatar(tmp_path)
-    static = tmp_path / "dist"
-    static.mkdir()
-    (static / "brand.json").write_text("{}", encoding="utf-8")
-    (static / "live2d").mkdir()
-    (static / "live2d/live2dcubismcore.min.js").write_bytes(b"core")
 
     payload = build_resource_manifest(
         avatar_store=AvatarStore(tmp_path / "avatars"),
-        static_root=static,
         brand_store=None,
         server_id="server-test",
     )
@@ -60,23 +54,13 @@ def test_manifest_discovers_all_model_references_and_hash_changes(tmp_path: Path
     assert prefix + "texture.png" in resources
     assert prefix + "physics.json" in resources
     assert prefix + "motions/idle.motion3.json" in resources
-    assert "live2d/live2dcubismcore.min.js" in resources
-    (static / "日和-头像.png").write_bytes(b"avatar-hiyori")
-    (static / "自定义-头像.png").write_bytes(b"avatar-custom")
-    branded = build_resource_manifest(
-        avatar_store=AvatarStore(tmp_path / "avatars"),
-        static_root=static, brand_store=None, server_id="server-test",
-    )
-    brand_paths = {row["path"] for row in branded["resources"]}
-    assert "日和-头像.png" in brand_paths
-    assert "自定义-头像.png" in brand_paths
     assert resources[prefix + "texture.png"]["sha256"] == hashlib.sha256(b"texture-v1").hexdigest()
     assert all(str(tmp_path) not in row["path"] for row in payload["resources"])
     assert all(".." not in Path(row["path"]).parts for row in payload["resources"])
 
     (directory / "texture.png").write_bytes(b"texture-v2")
     changed = build_resource_manifest(
-        avatar_store=AvatarStore(tmp_path / "avatars"), static_root=static,
+        avatar_store=AvatarStore(tmp_path / "avatars"),
         brand_store=None, server_id="server-test",
     )
     changed_rows = {row["path"]: row for row in changed["resources"]}
@@ -92,7 +76,7 @@ def test_manifest_includes_persistent_brand_avatars_and_tracks_replacement(tmp_p
     store.ensure({})
 
     payload = build_resource_manifest(
-        avatar_store=None, static_root=None, brand_store=store, server_id="server-test",
+        avatar_store=None, brand_store=store, server_id="server-test",
     )
     rows = {row["path"]: row for row in payload["resources"]}
     assert rows["brand.json"]["kind"] == "brand"
@@ -101,7 +85,7 @@ def test_manifest_includes_persistent_brand_avatars_and_tracks_replacement(tmp_p
 
     store.save_avatar("ai", b"\x89PNG\r\n\x1a\nUPLOADED", {})
     updated = build_resource_manifest(
-        avatar_store=None, static_root=None, brand_store=store, server_id="server-test",
+        avatar_store=None, brand_store=store, server_id="server-test",
     )
     updated_rows = {row["path"]: row for row in updated["resources"]}
     assert updated_rows["zero-头像.png"]["sha256"] == hashlib.sha256(
@@ -123,7 +107,7 @@ def test_manifest_resolves_references_relative_to_entry_directory(tmp_path: Path
     (directory / "avatar.json").write_text(json.dumps(raw), encoding="utf-8")
 
     payload = build_resource_manifest(
-        avatar_store=AvatarStore(tmp_path / "avatars"), static_root=None,
+        avatar_store=AvatarStore(tmp_path / "avatars"),
         brand_store=None, server_id="server-test",
     )
     paths = {row["path"] for row in payload["resources"]}
@@ -152,7 +136,7 @@ def test_manifest_normalizes_vts_runtime_parent_references(tmp_path: Path):
     (directory / "avatar.json").write_text(json.dumps(raw), encoding="utf-8")
 
     payload = build_resource_manifest(
-        avatar_store=AvatarStore(tmp_path / "avatars"), static_root=None,
+        avatar_store=AvatarStore(tmp_path / "avatars"),
         brand_store=None, server_id="server-test",
     )
     paths = {row["path"]: row for row in payload["resources"]}
@@ -173,7 +157,7 @@ def test_manifest_excludes_escape_reference(tmp_path: Path):
     (tmp_path / "outside.png").write_bytes(b"outside")
 
     payload = build_resource_manifest(
-        avatar_store=AvatarStore(tmp_path / "avatars"), static_root=None,
+        avatar_store=AvatarStore(tmp_path / "avatars"),
         brand_store=None, server_id="server-test",
     )
     paths = [row["path"] for row in payload["resources"]]

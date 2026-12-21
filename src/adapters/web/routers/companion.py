@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
-from pathlib import Path
 
 from loguru import logger
 
@@ -72,11 +71,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 await asyncio.to_thread(
                     web._brand_store.ensure, web._brand_defaults(),
                 )
-            static_root = Path(web._static_dir).resolve() if web._static_dir else None
             payload = await asyncio.to_thread(
                 build_resource_manifest,
                 avatar_store=web._avatar_store,
-                static_root=static_root,
                 brand_store=web._brand_store,
                 server_id=server_id,
             )
