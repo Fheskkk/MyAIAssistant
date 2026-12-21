@@ -19,6 +19,7 @@ const emit = defineEmits<{
   (event: 'open-memory'): void
   (event: 'open-knowledge'): void
   (event: 'open-notes'): void
+  (event: 'open-intentions'): void
 }>()
 
 const server = computed(() => settings.serverBase.replace(/^https?:\/\//i, '') || '未连接')
@@ -53,6 +54,18 @@ const notesLabel = computed(() => notesTitle(brand.ai_name))
           <span class="mine-row-copy">
             <strong class="mine-row-title" :title="notesLabel">{{ notesLabel }}</strong>
             <small>AI 自己维护的 Markdown 文档，只读</small>
+          </span>
+          <span class="mine-row-arrow" aria-hidden="true">›</span>
+        </button>
+        <button
+          class="mine-row"
+          type="button"
+          data-testid="mine-intentions"
+          @click="emit('open-intentions')"
+        >
+          <span class="mine-row-copy">
+            <strong>安排</strong>
+            <small>AI 排好的待办与日程，只读查看</small>
           </span>
           <span class="mine-row-arrow" aria-hidden="true">›</span>
         </button>

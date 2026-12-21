@@ -83,6 +83,7 @@ vi.mock('../src/views/MineView.vue', () => ({
   default: {
     emits: [
       'open-settings', 'open-about', 'open-gallery', 'open-memory', 'open-knowledge', 'open-notes',
+      'open-intentions',
     ],
     template: `<div data-testid="mine-view">
       <button data-testid="mock-settings" @click="$emit('open-settings')">settings</button>
@@ -91,6 +92,7 @@ vi.mock('../src/views/MineView.vue', () => ({
       <button data-testid="mock-memory" @click="$emit('open-memory')">memory</button>
       <button data-testid="mock-knowledge" @click="$emit('open-knowledge')">knowledge</button>
       <button data-testid="mock-notes" @click="$emit('open-notes')">notes</button>
+      <button data-testid="mock-intentions" @click="$emit('open-intentions')">intentions</button>
     </div>`,
   },
 }))
@@ -129,6 +131,15 @@ vi.mock('../src/views/NotesView.vue', () => ({
     emits: ['close'],
     template: `<div data-testid="notes-view">
       <button data-testid="mock-notes-close" @click="$emit('close')">close</button>
+    </div>`,
+  },
+}))
+vi.mock('../src/views/IntentionsView.vue', () => ({
+  default: {
+    emits: ['close', 'go-chat'],
+    template: `<div data-testid="intentions-view">
+      <button data-testid="mock-intentions-close" @click="$emit('close')">close</button>
+      <button data-testid="mock-intentions-go-chat" @click="$emit('go-chat')">go-chat</button>
     </div>`,
   },
 }))
@@ -277,6 +288,46 @@ describe('App tabs and overlays', () => {
     await flush()
     expect(host.querySelector('[data-testid="knowledge-view"]')).toBeNull()
     expect(tabButton(host, 'mine').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('opens the read-only intentions overlay from mine, hides tab bar and blocks swipe', async () => {
+    const host = mount()
+    await flush()
+    tabButton(host, 'mine').click()
+    await flush()
+    ;(host.querySelector('[data-testid="mock-intentions"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="intentions-view"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="app-tabbar"]')).toBeNull()
+
+    // 覆盖层打开时左右滑不切换底层页签
+    const pageHost = host.querySelector('.page-host') as HTMLElement
+    dispatchTouch(pageHost, 'touchstart', 300, 200)
+    dispatchTouch(pageHost, 'touchend', 100, 202)
+    await flush()
+    expect(host.querySelector('[data-testid="mine-view"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="chat-view"]')).toBeNull()
+
+    ;(host.querySelector('[data-testid="mock-intentions-close"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="intentions-view"]')).toBeNull()
+    expect(host.querySelector('[data-testid="app-tabbar"]')).toBeTruthy()
+    expect(tabButton(host, 'mine').getAttribute('aria-current')).toBe('page')
+  })
+
+  it('closes the intentions overlay and switches to the chat tab from its go-chat action', async () => {
+    const host = mount()
+    await flush()
+    tabButton(host, 'mine').click()
+    await flush()
+    ;(host.querySelector('[data-testid="mock-intentions"]') as HTMLElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="mock-intentions-go-chat"]') as HTMLElement).click()
+    await flush()
+    expect(host.querySelector('[data-testid="intentions-view"]')).toBeNull()
+    expect(host.querySelector('[data-testid="chat-view"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="app-tabbar"]')).toBeTruthy()
+    expect(tabButton(host, 'chat').getAttribute('aria-current')).toBe('page')
   })
 })
 
