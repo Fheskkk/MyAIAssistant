@@ -402,7 +402,7 @@ class PgKnowledgeCollections:
         return sorted(names)
 
     def describe(self, kb_id: str) -> dict | None:
-        """资料元信息（进程重启后仍可经 PG 恢复 /files/{kb_id} 身份）。"""
+        """资料元信息（进程重启后仍可经 PG 恢复资料身份）。"""
         key = str(kb_id or "")
         if not key:
             return None

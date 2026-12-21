@@ -4,7 +4,7 @@
  * - 列表只走 `GET /knowledge/files`，`library_id` / `q` / `status` / `limit` /
  *   `cursor` 原样交服务端（默认不带 `library_id`，由服务端排除日记与图库）；
  * - 删资料 `DELETE /knowledge/files/{doc_id}`，无 `confirm`，200 `{deleted,status}`；
- * - 410 `endpoint_gone`、403 `library_readonly`、404、503 `pg_failed` 分类；
+ * - 403 `library_readonly`、404/410、503 `pg_failed` 分类；
  * - 客户端不再调用旧 `/files*`、`/knowledge/libraries/{id}/files*`、库恢复。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -112,21 +112,19 @@ describe('listKnowledgeFiles（唯一入口 /knowledge/files）', () => {
     expect(page.count).toBe(1)
   })
 
-  it('410 endpoint_gone：分类为已下线并提示升级，而不是普通失败', async () => {
+  it('410 gone：按已不存在处理，而不是旧入口下线提示', async () => {
     fetchMock.mockResolvedValue(jsonResponse(
-      { error: 'endpoint_gone', detail: '旧资料入口已下线' },
+      { error: 'gone', detail: '资料不存在或已删除' },
       410,
     ))
 
     const error = await failure(listKnowledgeFiles())
 
-    expect(error.kind).toBe('endpoint_gone')
+    expect(error.kind).toBe('not_found')
     expect(error.status).toBe(410)
-    expect(error.code).toBe('endpoint_gone')
-    expect(error.message).toContain('升级')
     expect(error.message).not.toContain('endpoint_gone')
-    expect(knowledgeFailure(error)).toBe('endpoint_gone')
-    expect(knowledgeFailureText(error)).toBe(KNOWLEDGE_FAILURE_TEXT.endpoint_gone)
+    expect(knowledgeFailure(error)).toBe('not_found')
+    expect(knowledgeFailureText(error)).toBe(KNOWLEDGE_FAILURE_TEXT.not_found)
   })
 
   it('403 library_readonly：分类为只读库', async () => {
@@ -216,7 +214,7 @@ describe('错误分类', () => {
   })
 
   it('裸 status/code 对象也能分类（不依赖 instanceof ApiError）', () => {
-    expect(knowledgeFailure({ status: 410, code: '' })).toBe('endpoint_gone')
+    expect(knowledgeFailure({ status: 410, code: '' })).toBe('not_found')
     expect(knowledgeFailure({ status: 0, code: 'library_readonly' })).toBe('library_readonly')
     expect(knowledgeFailure({ status: 404, code: '' })).toBe('not_found')
     expect(knowledgeFailure({ status: 503, code: '' })).toBe('pg_failed')

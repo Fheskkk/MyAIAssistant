@@ -5,8 +5,7 @@
 注入的依赖）。
 
 入口唯一性（A2 收口）：`/knowledge/files*` 是资料上传/列表/详情/删除/转长期的
-唯一主路径；旧 `/files*` 只保留 410 Gone 声明（`include_in_schema=False`），
-不再提供第二套实现。响应身份统一为 `doc_id` + `library_id`。
+唯一主路径，不提供旧资料入口。响应身份统一为 `doc_id` + `library_id`。
 
 本模块由 WebAdapter._register_routes() 按固定顺序调用：路径、方法、handler
 函数名、注册顺序与拆分前逐条一致（路由快照测试守护；handler 名同时是
@@ -25,45 +24,9 @@ from fastapi.responses import JSONResponse
 from src.adapters.web import _MAX_UPLOAD_BYTES, valid_library_id
 from src.adapters.web.errors import code_for_status, error_response, resolve_code
 
-_LEGACY_FILES_DETAIL = (
-    "旧 /files 资料入口已下线；请改用 /knowledge/files（上传/列表/详情/删除）"
-    "与 /knowledge/files/{doc_id}/promote（临时资料转长期）。"
-)
-
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
     """注册唯一资料入口 /knowledge/files* 与 /knowledge/* 权威面。"""
-    # ------------------------------------------------- 旧 /files 入口（只留 410）
-    # 不注册第二套业务实现：路由仍在（旧客户端得到明确下线答复），但不进
-    # OpenAPI、不读 kb/store、不写任何数据。兼容窗口结束即可整段删除。
-
-    @app.post("/files", include_in_schema=False)
-    async def legacy_upload_file_gone() -> JSONResponse:
-        return error_response("endpoint_gone", _LEGACY_FILES_DETAIL)
-
-    @app.get("/files/{kb_id}", include_in_schema=False)
-    async def legacy_file_meta_gone(kb_id: str) -> JSONResponse:
-        return error_response(
-            "endpoint_gone",
-            f"旧 /files/{kb_id} 已下线；请改用 GET /knowledge/files/{kb_id}。",
-        )
-
-    @app.delete("/files/{kb_id}", include_in_schema=False)
-    async def legacy_delete_file_gone(kb_id: str) -> JSONResponse:
-        return error_response(
-            "endpoint_gone",
-            f"旧 DELETE /files/{kb_id} 已下线；请改用 "
-            f"DELETE /knowledge/files/{kb_id}。",
-        )
-
-    @app.post("/files/{kb_id}/promote", include_in_schema=False)
-    async def legacy_promote_file_gone(kb_id: str) -> JSONResponse:
-        return error_response(
-            "endpoint_gone",
-            f"旧 /files/{kb_id}/promote 已下线；请改用 "
-            f"POST /knowledge/files/{kb_id}/promote。",
-        )
-
     # ------------------------------------------------- /knowledge/libraries 逻辑库
     @app.get("/knowledge/libraries")
     async def knowledge_libraries(include: str | None = None,

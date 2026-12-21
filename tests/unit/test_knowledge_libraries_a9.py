@@ -694,15 +694,14 @@ def test_delete_library_route_maps_builtin_protection(tmp_path):
     assert response.json()["error"] == "library_builtin_protected"
 
 
-def test_restore_library_route_is_gone(tmp_path):
+def test_restore_library_route_is_removed(tmp_path):
     client = _client(tmp_path, library_service=_service())
 
     response = client.post("/knowledge/libraries/lib_a/restore", headers=AUTH)
 
-    assert response.status_code == 410
-    assert response.json()["error"] == "endpoint_gone"
-    assert "不可恢复" in response.json()["detail"]
-    # 「恢复入口不存在」：旧路径只留 410 声明，不进 OpenAPI（客户端无从发现）。
+    assert response.status_code == 404
+    assert response.json()["error"] == "not_found"
+    # 「恢复入口不存在」：旧路径已整体删除，不进 OpenAPI（客户端无从发现）。
     assert "/knowledge/libraries/{library_id}/restore" not in client.app.openapi()["paths"]
 
 
@@ -758,7 +757,7 @@ def test_files_route_pages_through_library_scope(tmp_path):
     assert knowledge.calls[0][2]["query"] == "周报"
 
 
-def test_library_scoped_files_routes_are_gone(tmp_path):
+def test_library_scoped_files_routes_are_removed(tmp_path):
     client = _client(tmp_path, library_service=_service(),
                      knowledge_store=_Knowledge())
 
@@ -769,8 +768,8 @@ def test_library_scoped_files_routes_are_gone(tmp_path):
         ("delete", "/knowledge/libraries/notes/files/kdoc_1"),
     ):
         response = getattr(client, method)(path, headers=AUTH)
-        assert response.status_code == 410, (method, path)
-        assert response.json()["error"] == "endpoint_gone"
+        assert response.status_code == 404, (method, path)
+        assert response.json()["error"] == "not_found"
     assert "/knowledge/libraries/{library_id}/files" not in client.app.openapi()["paths"]
 
 

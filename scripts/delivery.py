@@ -415,7 +415,7 @@ def cmd_plan(args, *, environ=None, out=print, repo: Path = paths.REPO_ROOT) -> 
     if args.frontend:
         lines += [
             f"(cd {q}/frontend && npm ci && npm run build)"
-            + ("" if fe_changed else "   # 前端未变，可跳过"),
+            + ("" if fe_changed else "   # 前端未变，可跳过") + "   # 桌面客户端产物（服务端不托管静态页面）",
         ]
     lines += [
         "",
@@ -431,16 +431,15 @@ def cmd_plan(args, *, environ=None, out=print, repo: Path = paths.REPO_ROOT) -> 
         "## 6. 启动与健康检查（端口取服务 EnvironmentFile 中的 ASSISTANT_WEB_PORT / ASSISTANT_PROXY_PORT）",
         f"sudo systemctl start {backend}",
         f"journalctl -u {backend} -n 50 --no-pager   # 无 Traceback / 拒绝启动信息",
-        "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_WEB_PORT}/memory/status   # 期望 200",
+        "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_WEB_PORT}/healthz   # 期望 200（/healthz 回环探针，无需令牌）",
     ]
     if args.frontend:
         lines += [
             f"sudo systemctl start {proxy}",
-            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/   # 期望 200（SPA）",
-            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/sessions   # 期望 200（经反代到后端）",
+            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/healthz   # 期望 200（经反代到后端；无需令牌）",
         ]
     lines += [
-        "# 冒烟：界面中打开既有会话（历史仍在 = 数据保留），再发一条消息并收到回复。",
+        "# 冒烟：界面中打开对话（历史仍在 = 数据保留），再发一条消息并收到回复。",
         "",
         "## 回滚（需要时；破坏性步骤须运维者明确批准）",
         f"#  代码：git -C {q} -c advice.detachedHead=false checkout --detach {head}；"
@@ -1064,7 +1063,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--show-paths", action="store_true", help="输出真实路径（仅本机诊断）")
     p = sub.add_parser("plan", help="打印经校验的部署步骤（只读，不执行）")
     p.add_argument("--target", required=True, help="批准的提交号")
-    p.add_argument("--frontend", action="store_true", help="包含前端构建与反代服务")
+    p.add_argument("--frontend", action="store_true", help="包含前端客户端构建（桌面安装包用）与反代服务")
     p.add_argument("--backend-service", help="后端 systemd 单元名（缺省打印占位）")
     p.add_argument("--proxy-service", help="反代 systemd 单元名（缺省打印占位）")
     p.add_argument("--venv-root", help="每发布独立 conda 环境的父目录（缺省打印占位）")

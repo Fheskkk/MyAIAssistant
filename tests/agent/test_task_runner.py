@@ -366,7 +366,7 @@ def test_agent_runner_task_mode_reuses_bounded_loop():
                 system="sys", history=[], injected=[], tools=[], current=None,
             ),
         )
-        user = new_event("message", None, role="user", content="任务", channel="terminal")
+        user = new_event("message", None, role="user", content="任务", channel="web")
         chunks = [chunk async for chunk in runner.run(user)]
         return storage, tools, runner, chunks
 

@@ -216,7 +216,7 @@ class TaskRing:
         # result 回传通道 = 影子历史（降级回执回传模型的信息基础）。
         shadow = folded.FoldedSession(session_id=None)
         shadow.apply(new_event("message", None, role="user",
-                               content=f"（定时任务触发：{title}）", channel="terminal"))
+                               content=f"（定时任务触发：{title}）", channel="web"))
         applied = 0
 
         def context_factory(tool_events):

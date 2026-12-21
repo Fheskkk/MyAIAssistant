@@ -25,15 +25,13 @@ export default defineConfig({
       '/tasks': 'http://127.0.0.1:8800', // 后台任务面板（GET /tasks）
       '/config': 'http://127.0.0.1:8800',
       '/identity': 'http://127.0.0.1:8800', // 服务端持久身份（server_id）
-      '/files': 'http://127.0.0.1:8800',
       '/knowledge': 'http://127.0.0.1:8800', // 知识资料 PG 权威面（/knowledge/files）
       '/assets': 'http://127.0.0.1:8800',
       '/audio': 'http://127.0.0.1:8800',
       '/images': 'http://127.0.0.1:8800', //  图片入站（POST /images）
       '/mcp': 'http://127.0.0.1:8800',
       '/companion': 'http://127.0.0.1:8800',
-      // dev 设施面：只读端点族同源转发（端点缺席时 SPA 回退返回 HTML →
-      // 前端 JSON 解析报错横幅）
+      // dev 设施面：只读端点族同源转发（端点缺席时服务端返回 404 JSON）
       '/memory': 'http://127.0.0.1:8800',
       '/diary': 'http://127.0.0.1:8800', // 内置日记知识库（/diary 路由族）
       '/notes': 'http://127.0.0.1:8800', // AI 的笔记（只读 /notes/tree、/notes/file）

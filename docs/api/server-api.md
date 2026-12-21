@@ -94,17 +94,10 @@
 
 | 方法 | 路径 | 说明 | 声明状态码 |
 | --- | --- | --- | --- |
-| GET | `/recall/status` | GET /recall/status（接口契约，A7 起的规范路径）：只读状态卡，只有 | 200, 401, 500 |
-| GET | `/memory/status` | GET /memory/status（**deprecated 兼容面**，A7 起）：与 /recall/status（已废弃） | 200, 401, 500 |
+| GET | `/recall/status` | GET /recall/status（接口契约）：只读状态卡，只有 | 200, 401, 500 |
 | GET | `/soul/operations/{request_id}` | Status | 200, 401, 404, 422, 500 |
 | GET | `/soul/history` | History | 200, 401, 422, 500 |
 | GET | `/soul/history/{version}` | Version | 200, 401, 404, 422, 500 |
-| GET | `/memory/embedding/spaces` | GET /memory/embedding/spaces（**deprecated**，A7 起改用（已废弃） | 200, 401, 500 |
-| POST | `/memory/embedding/spaces` | POST /memory/embedding/spaces（**deprecated**，同上）。（已废弃） | 200, 401, 500 |
-| GET | `/memory/embedding/jobs/{job_id}` | GET /memory/embedding/jobs/{job_id}（**deprecated**，同上）。（已废弃） | 200, 401, 404, 422, 500 |
-| POST | `/memory/embedding/spaces/{space_id}/switch` | POST /memory/embedding/spaces/{space_id}/switch（**deprecated**，同上）。（已废弃） | 200, 401, 404, 422, 500 |
-| POST | `/memory/embedding/jobs/{job_id}/retry` | POST /memory/embedding/jobs/{job_id}/retry（**deprecated**，同上）。（已废弃） | 200, 401, 404, 422, 500 |
-| POST | `/memory/embedding/spaces/{space_id}/probe` | POST /memory/embedding/spaces/{space_id}/probe（**deprecated**，同上）。（已废弃） | 200, 401, 404, 422, 500 |
 | POST | `/memory/sensitive/preview` | Preview | 200, 401, 500 |
 | POST | `/memory/sensitive/requests` | Submit | 200, 401, 500 |
 | GET | `/memory/sensitive/requests/{request_id}` | Status | 200, 401, 404, 422, 500 |

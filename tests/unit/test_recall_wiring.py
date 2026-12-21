@@ -1,6 +1,6 @@
 """对话原文库接线：装配降级、主对话白名单、轮内续跑（对话轮与交付轮的
 工具结果回传，含交付轮的注入检测、影子继承历史与工具上限静默收尾）、历史折叠、回传轮不丢
-正在回答的问题、时钟后台同步与 /memory/status 可选键。
+正在回答的问题、时钟后台同步与 /recall/status 可选键。
 
 只用合成数据与内存替身：不连 PostgreSQL、不读真实 data/。回忆服务一律用替身，本文件只
 依赖 recall 包与工具层公开的名字和常量，不依赖其内部实现。
@@ -1210,10 +1210,10 @@ def test_heartbeat_sync_only_tries_the_index_lock_once_and_hands_back_the_report
     assert calls == [{"blocking": False}]
 
 
-# ---------------------------------------------------------------- /memory/status 可选键
+# ---------------------------------------------------------------- /recall/status 可选键
 
 
-def test_memory_status_exposes_conversation_index_only_when_a_source_is_wired(
+def test_recall_status_exposes_conversation_index_only_when_a_source_is_wired(
     tmp_path, monkeypatch
 ):
     from fastapi.testclient import TestClient
@@ -1224,14 +1224,14 @@ def test_memory_status_exposes_conversation_index_only_when_a_source_is_wired(
     adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue())
     client = TestClient(adapter.app)
 
-    baseline = client.get("/memory/status")
+    baseline = client.get("/recall/status")
     assert baseline.status_code == 200
     assert baseline.json() == {}  # 未装配 = 不出该键；普通记忆已退役，没有其他键
 
     status = {"messages": 3, "chunks": 4, "vectors": 4, "missing_vectors": 0,
               "cursor": 9, "latest_message_seq": 9, "pending_messages": False}
     adapter.conversation_index_source = lambda: dict(status)
-    wired = client.get("/memory/status").json()
+    wired = client.get("/recall/status").json()
     assert wired == {"conversation_index": status}  # 状态卡只剩对话原文索引（无 counts/cursors）
 
     def broken():
@@ -1239,7 +1239,7 @@ def test_memory_status_exposes_conversation_index_only_when_a_source_is_wired(
 
     for source in (broken, lambda: "不是映射"):
         adapter.conversation_index_source = source
-        response = client.get("/memory/status")
+        response = client.get("/recall/status")
         assert response.status_code == 200  # 状态面故障不拖垮只读端点
         assert response.json() == {}
 
@@ -1374,7 +1374,7 @@ def test_wire_multichannel_sensory_hands_the_index_status_source_to_the_web_adap
     def wire(**extra):
         pairs, _factories = main_module._wire_multichannel_sensory(
             SimpleNamespace(root="/nonexistent"), asyncio.Queue(), SimpleNamespace(),
-            SimpleNamespace(), tts_client=None, asr_client=None, **extra)
+            tts_client=None, asr_client=None, **extra)
         return dict(pairs)["web"]
 
     assert wire(conversation_index_status=status).conversation_index_source is status
