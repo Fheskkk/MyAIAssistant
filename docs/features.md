@@ -31,7 +31,7 @@
 - 内置库（默认 / 日记 / 图库）不可删除；日记资料只读；目录同步来的知识库与目录摄取资料由源目录管理，不能移入最近删除。
 - 资料与图库接口：`DELETE /knowledge/files/{doc_id}` 与 `DELETE /knowledge/libraries/{library_id}/items/{doc_id}` 改为移入最近删除并返回 `retention_days` / `expires_at`；统一接口 `GET /knowledge/trash`、`POST /knowledge/trash/{doc_id}/restore`、`DELETE /knowledge/trash?confirm=1`（可带 `library_id`），整库恢复为 `POST /knowledge/libraries/{library_id}/trash/restore`。
 
-- **按库授权 AI 访问**：记忆页为每个知识库提供「AI 访问」开关（包括内置的「日记」库），决定主对话模型能否检索、续读这个库、能否在聊天里选中它注入提示词，以及灵魂自主演化能否读取日记。
+- **按库授权 AI 访问**：记忆页为每个知识库提供「AI 访问」开关（包括内置的「日记」库），决定主对话模型能否检索、续读这个库、能否在聊天里选中它注入提示词，以及灵魂提炼能否读取日记。
 - **生命周期事件**：新建/修改知识库、资料入库、逐库索引重建成功，以及资料/图库条目/自建知识库移入最近删除、恢复、清空或到期永久删除，都会写入事件流作为审计记录；移入回收站、恢复与永久清除用不同的 reason/mode 区分（恢复事件带 `restored: true`）；事件写入失败只记日志，不影响已完成的库与资料操作。
 - 新建或新上传到的知识库默认不授权，需要在记忆页手动打开。关闭授权不影响索引建立，也不影响你在界面上查看和管理资料，只影响 AI 能不能读到内容。
 - 这个开关管不到设置页「MCP 服务」里添加的外部工具（`mcp__*`）：后台接力任务仍可调用它们，它们能访问什么由各 MCP 服务自己的配置决定。
@@ -63,7 +63,7 @@
 
 ## AI 的笔记
 
-AI 有一块自己维护的 Markdown 文档区，保存在 `<数据根>/notes/`，与聊天和知识库相互独立（不建索引、不写数据库，也不参与检索）。
+该文档区保存在 `<数据根>/notes/`，与聊天和知识库相互独立（不建索引、不写数据库，也不参与检索），由 AI 整理和维护。
 
 - AI 通过 `notes_*` 工具建目录、读写 Markdown、搜索、改名移动、删除与恢复，以及查看和清空回收站（`notes_list` / `notes_read` / `notes_search` / `notes_write` / `notes_mkdir` / `notes_move` / `notes_delete` / `notes_restore` / `notes_trash_list` / `notes_trash_empty`）。主对话可读可写，并可确认后清空回收站；派发任务和定时任务只能列出、读取、搜索与查看回收站，不能写入或清空。
 - 文档按 Markdown 文件（`.md`）管理，路径限制在 `data/notes/` 内；单文件上限 256 KiB、总量 20 MiB，最多 500 个文件、200 个目录、6 层。笔记工具只操作合规的 `.md` 文件与目录：改名移动只在文件与文件（`.md`）或目录与目录之间进行，移动与删除都不接受非 `.md` 文件、符号链接或特殊文件；移动或删除目录时若目录里混有这类手工放入的条目会整体拒绝，不会替用户删除。
@@ -73,11 +73,11 @@ AI 有一块自己维护的 Markdown 文档区，保存在 `<数据根>/notes/`�
 
 ## 灵魂
 
-灵魂描述 AI 的身份、价值观以及对你们关系的理解，保存在 `<数据根>/soul/` 的 `identity.md`、`values.md`、`relationship.md` 三个文件中，整轮全文注入不截尾。首次启动会从 `configs/soul.example/` 只补缺播种。
+灵魂描述 AI 的身份、价值观与相处原则，以及与你长期协作和相处的关系状态，保存在 `<数据根>/soul/` 的 `identity.md`、`values.md`、`relationship.md` 三个文件中，整轮全文注入不截尾。首次启动会从 `configs/soul.example/` 只补缺播种。
 
-- AI 在夜间自省中改写灵魂，修改经过多道验收才生效。
+- AI 在定期与夜间提炼中结合记录更新灵魂，修改经过多道验收才生效。
 - 桌面端「灵魂」页为纯只读：可以查看正文、修改依据与历史，不提供手工编辑或撤销入口。
-- AI 名称与用户名称的权威记录是 `<数据根>/state/identity_names.json`，初始值为 `zero` / `用户`；灵魂文件只保存 `{{ai_name}}` / `{{user_name}}` 占位符。AI 自主演化试图写入其他名字会被拒绝；改名只能经桌面端设置「外观」页名称卡写入（`PUT /config/brand/names`），模型没有改名工具。
+- AI 名称与用户名称的权威记录是 `<数据根>/state/identity_names.json`，初始值为 `zero` / `用户`；灵魂文件只保存 `{{ai_name}}` / `{{user_name}}` 占位符。灵魂提炼试图写入其他名字会被拒绝；改名只能经桌面端设置「外观」页名称卡写入（`PUT /config/brand/names`），模型没有改名工具。
 
 ## 日记
 
@@ -119,6 +119,8 @@ AI 可以创建、修改、完成、取消和列出待办、日程、月度目�
 
 ## 桌面形象（Live2D）
 
+形象功能默认关闭，在设置页切换到一个形象即启用。
+
 - 形象注册以 `<数据根>/avatars/<id>/avatar.json` 目录为唯一权威；设置页可扫描目录、预览 descriptor 并切换，当前形象保存在后端覆盖配置，切换失败保留旧形象。
 - 模型文件只经后端受控静态路由投递，不读取任意路径，也不写入通用资产目录。设置页导入的形象与手动复制的目录走同一扫描与 descriptor 路径。
 - 需要屏蔽模型中指定的重复 ArtMesh 时，可在该形象的 `avatar.json` 配置 `hidden_drawables: ["ArtMesh..."]`；清单按形象隔离，未配置模型的网格透明度不变。
@@ -126,11 +128,11 @@ AI 可以创建、修改、完成、取消和列出待办、日程、月度目�
 - 也可导入不含 `avatar.json` 的原始 VTube Studio 模型 ZIP（须有唯一 `.vtube.json`）：导入器保留原始模型与配置，自动生成 `avatar.json` 和 `runtime/model3.json`，发现 `ToggleExpression`、`TriggerAnimation`、清除表达式与待机动画。当前内置运行时支持多个表情按 VTS 激活顺序合成（`Add`、`Multiply`、`Overwrite`）、独立关闭和手动动作；默认使用作者的普通待机动画，无普通待机时回退到无面捕待机。右键形象打开“表情与动作”面板即可试用；其他热键动作会在能力清单中标记为不支持。
 - 导入/加载形象时自动扫描模型文件生成能力清单（`Expressions`、`Motions` 分组与条数、motion3 的时长/是否循环、exp3 的参数与混合方式、`Groups`、`HitAreas`），AI 可按名字调用 `avatar_set_expression` / `avatar_play_motion` / `avatar_clear_expression`：服务端校验名字与类型、节流（表情 ≥1 秒、动作 ≥0.4 秒），成功只说“已下发”。当前形象没有对应能力时工具不注册（模型看不见）；名字来自模型文件（作者写的表情名，或“组名 + 序号”），不额外编造情绪语义；前端合成不了的表情（如 `Subtract`）标记为不支持。表情停留时长（40 秒）与打断清理由桌面端实现，服务端只下发 `avatar_action` 帧。
 - 导出包含完整形象目录及生成配置；跨后端复用需显式导出再导入。
-- 形象功能默认关闭，在设置页切换到一个形象即启用；Live2D Cubism Core（形象运行库）因许可约束不入库，可用 `python scripts/fetch_live2d_assets.py` 下载，详见[配置说明](configuration.md#live2d-形象)。
+- Live2D Cubism Core（形象运行库）因许可约束不入库，可用 `python scripts/fetch_live2d_assets.py` 下载，详见[配置说明](configuration.md#live2d-形象)。
 
 ## 主动性
 
-主动性决策层出厂关闭（`configs/proactive.yaml` 中 `proactive.enabled: false`）。开启后按安静时段、每日上限、同源冷却、话题防重复等规则决定是否主动发消息；参数均可在本机覆盖层 `proactive.local.yaml` 调整。默认配置偏向保守，避免频繁打扰。
+主动性决策层（针对无到期时间开放事项的主动跟进）出厂关闭（`configs/proactive.yaml` 中 `proactive.enabled: false`）。开启后按安静时段、每日上限、同源冷却、话题防重复等规则决定是否主动跟进；参数均可在本机覆盖层 `proactive.local.yaml` 调整。默认配置偏保守，避免频繁打扰。到期提醒与每周周期复盘各自按时独立触发，不受该开关控制。
 
 ## 账本
 
