@@ -6,7 +6,7 @@
  * - 资料：`/knowledge/files*`（上传、列表、详情、删除、`{doc_id}/promote` 转长期）。
  * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
  *
- * 已下线（410 `endpoint_gone`，本模块不再封装）：旧 `/files*`、
+ * 已移除（访问按未知路径返回 404 `not_found`，本模块不再封装）：旧 `/files*`、
  * `/knowledge/libraries/{id}/files*`、`POST /knowledge/libraries/{id}/restore`。
  * 删除是硬删除：删库不可恢复，删资料不进回收站。
  *

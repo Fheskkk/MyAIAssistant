@@ -96,8 +96,8 @@ event_id（事件锚点）——delivery_receipt=kernel 的渠道（web）由 ke
 落账（reply/error）置位、proactive 渲染前置位（None = 系统级会话键）——流中断
 轮无锚点事件即无回执（语义自洽）；
 投递失败（flush 抛错，如 web 零连接）不落回执（未送达不是事实）且不阻塞主
-循环；回执只落盘不入信箱（自产事件铁律延伸）；注册表为空的缺省 renderer
-时代（形态）零回执（既有测试零影响）。
+循环；回执只落盘不入信箱（自产事件铁律延伸）；注册表为空或消费者缺席时
+零回执。
 
 启动补跑（recover 4' 扩展）：4'. 悬空提醒——判定在
 task_ring.dangling_reminders（reminder 已过期且其后无 message(proactive)，按
@@ -290,7 +290,7 @@ class Kernel:
         # （检测模型 LLM 消耗不进 pytest gate）。
         self._guard = guard
         # 高危动作确认流（接口契约）：propose →
-        # 确认（interactive_action 按钮 value 携 proposal_id / 终端 y/n）→ 配对
+        # 确认（interactive_action 按钮 value 携 proposal_id，兼容 y/n 文本输入）→ 配对
         # 落账。注入面与生效面分账：
         # - _injected_confirm_flow（confirm_flow property 的 backing）= 装配注入
         #   面——None = 确认流缺席（语义冻结：interactive_action 照旧走

@@ -25,7 +25,6 @@ export default defineConfig({
       '/tasks': 'http://127.0.0.1:8800', // 后台任务面板（GET /tasks）
       '/config': 'http://127.0.0.1:8800',
       '/identity': 'http://127.0.0.1:8800', // 服务端持久身份（server_id）
-      '/files': 'http://127.0.0.1:8800',
       '/knowledge': 'http://127.0.0.1:8800', // 知识资料 PG 权威面（/knowledge/files）
       '/assets': 'http://127.0.0.1:8800',
       '/audio': 'http://127.0.0.1:8800',

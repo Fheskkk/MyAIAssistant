@@ -82,7 +82,7 @@ describe('知识资料 API helper（唯一入口契约）', () => {
     expect(result.restorable).toBe(false)
   })
 
-  it('旧资料/恢复 helper 已删除（对应端点已 410 endpoint_gone）', () => {
+  it('旧资料/恢复 helper 已删除（对应旧端点已移除）', () => {
     for (const name of [
       'listLibraryFiles',
       'uploadLibraryFile',

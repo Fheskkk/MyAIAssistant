@@ -332,3 +332,66 @@ def test_knowledge_embedding_probe_route_maps_success_failure_and_errors(
 
     adapter.embedding_probe_source = broken
     assert client.post("/knowledge/embeddings/spaces/sp_1/probe").status_code == 503
+
+def test_knowledge_embedding_job_switch_and_retry_routes_map_success_and_errors(
+        tmp_path, monkeypatch):
+    """规范 /knowledge/embeddings/* 的作业/切换/重试路由：未装配 503；
+    成功透传结果；对象不存在 404、参数非法 400、故障 503 的稳定映射。"""
+    from fastapi.testclient import TestClient
+
+    from src.adapters.web import WebAdapter
+
+    monkeypatch.setattr("src.storage.pg_event_store.postgres_config", lambda: None)
+    adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue())
+    client = TestClient(adapter.app)
+
+    for method, path in (
+        ("get", "/knowledge/embeddings/jobs/job_1"),
+        ("post", "/knowledge/embeddings/spaces/sp_1/switch"),
+        ("post", "/knowledge/embeddings/jobs/job_1/retry"),
+    ):
+        response = getattr(client, method)(path)
+        assert response.status_code == 503
+        assert response.json()["error"] == "embedding_spaces_unavailable"
+
+    adapter.embedding_job_source = lambda job_id: {"job_id": job_id, "status": "running"}
+    adapter.embedding_switch_source = lambda space_id: {"space_id": space_id, "active": True}
+    adapter.embedding_retry_source = lambda job_id: {"job_id": job_id, "status": "queued"}
+
+    job = client.get("/knowledge/embeddings/jobs/job_1")
+    assert job.status_code == 200, job.text
+    assert job.json() == {"job_id": "job_1", "status": "running"}
+    switch = client.post("/knowledge/embeddings/spaces/sp_1/switch")
+    assert switch.status_code == 200, switch.text
+    assert switch.json() == {"space_id": "sp_1", "active": True}
+    retry = client.post("/knowledge/embeddings/jobs/job_1/retry")
+    assert retry.status_code == 200, retry.text
+    assert retry.json() == {"job_id": "job_1", "status": "queued"}
+
+    def missing(_value: str) -> dict:
+        raise KeyError("missing")
+
+    adapter.embedding_job_source = missing
+    adapter.embedding_switch_source = missing
+    adapter.embedding_retry_source = missing
+    assert client.get("/knowledge/embeddings/jobs/nope").status_code == 404
+    assert client.post("/knowledge/embeddings/spaces/nope/switch").status_code == 404
+    assert client.post("/knowledge/embeddings/jobs/nope/retry").status_code == 404
+
+    def invalid(_value: str) -> dict:
+        raise ValueError("invalid_request")
+
+    adapter.embedding_switch_source = invalid
+    adapter.embedding_retry_source = invalid
+    assert client.post("/knowledge/embeddings/spaces/sp_1/switch").status_code == 400
+    assert client.post("/knowledge/embeddings/jobs/job_1/retry").status_code == 400
+
+    def broken(_value: str) -> dict:
+        raise RuntimeError("pg down")
+
+    adapter.embedding_job_source = broken
+    adapter.embedding_switch_source = broken
+    adapter.embedding_retry_source = broken
+    assert client.get("/knowledge/embeddings/jobs/job_1").status_code == 503
+    assert client.post("/knowledge/embeddings/spaces/sp_1/switch").status_code == 503
+    assert client.post("/knowledge/embeddings/jobs/job_1/retry").status_code == 503

@@ -5,9 +5,8 @@ Authentication/front-door stays in WebAdapter (`/memory`, `/config` 首段已在
 显式自检、向量空间生命周期与构建作业、精排开关。本模块不持状态、不 import
 knowledge/llm——只做请求校验 + 结果信封。
 
-客户端面说明：本组端点是内部管理/诊断面（`GET /config/capabilities` 等），
-桌面端与安卓端当前均不调用；设置页的向量空间与精排管理走 `/config/*` 顶层
-端点。保留供运维排查与内部工具使用，不是客户端功能承诺。
+客户端面说明：`/knowledge/embeddings/*` 是桌面端设置页「向量空间管理」调用的规范路径；
+`/config/capabilities` 等内部管理/诊断面保留给运维排查与内部工具使用，不是客户端功能承诺。
 
 A7 命名收口（.agent/docs/notes/design/observability.md）：知识向量空间端点的规范路径是
 `/knowledge/embeddings/*`（唯一的向量空间管理路径）。

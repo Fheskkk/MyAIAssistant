@@ -59,7 +59,7 @@ python -m src.common.config_lifecycle check
 ASSISTANT_ENABLE_WEB=1 python -m src.main
 ```
 
-首次启动前，请用编辑器打开 `.env` 填写模型密钥与 `ASSISTANT_API_TOKEN`，并在 `configs/models.local.yaml` 中绑定对话与 embedding 模型（用于记忆检索，默认配置已提供对话绑定，embedding 需要显式绑定，否则后端会拒绝启动）；完成这两项后再启动。写法见[配置说明](docs/configuration.md#模型与密钥)。后端启动后默认监听 `http://127.0.0.1:8800`，桌面端与安卓端都连接这个地址使用。
+首次启动前，请用编辑器打开 `.env` 填写模型密钥与 `ASSISTANT_API_TOKEN`，并在 `configs/models.local.yaml` 中绑定对话与 embedding 模型（embedding 用于记忆与知识检索；未绑定时后端仍可启动，检索降级为关键词）；完成这两项后再启动。写法见[配置说明](docs/configuration.md#模型与密钥)。后端启动后默认监听 `http://127.0.0.1:8800`，桌面端与安卓端都连接这个地址使用。
 
 仓库也提供 `compose.yaml` 用于容器化启动后端与数据库；使用容器时需要注意桌面端跨域设置，具体见[快速开始文档](docs/getting-started.md#使用-docker-compose-启动后端)。
 

@@ -86,7 +86,7 @@ roles:
 ASSISTANT_ENABLE_WEB=1 python -m src.main
 ```
 
-启动后保持前台运行，按 `Ctrl-C` 停止。不设置 `ASSISTANT_ENABLE_WEB=1` 时只会运行后台核心任务（定时、日记索引与定时任务等），不提供客户端连接接口。
+启动后保持前台运行，按 `Ctrl-C` 停止。不设置 `ASSISTANT_ENABLE_WEB=1` 时只会运行后台核心任务（定时提醒、夜间摄取、灵魂演化等），不提供客户端连接接口；日记索引依赖 Web 适配器，同样不会运行。
 
 ## 使用 Docker Compose 启动后端
 

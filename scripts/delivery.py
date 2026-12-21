@@ -431,16 +431,15 @@ def cmd_plan(args, *, environ=None, out=print, repo: Path = paths.REPO_ROOT) -> 
         "## 6. 启动与健康检查（端口取服务 EnvironmentFile 中的 ASSISTANT_WEB_PORT / ASSISTANT_PROXY_PORT）",
         f"sudo systemctl start {backend}",
         f"journalctl -u {backend} -n 50 --no-pager   # 无 Traceback / 拒绝启动信息",
-        "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_WEB_PORT}/recall/status   # 期望 200",
+        "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_WEB_PORT}/healthz   # 期望 200（/healthz 回环探针，无需令牌）",
     ]
     if args.frontend:
         lines += [
             f"sudo systemctl start {proxy}",
-            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/healthz   # 期望 200（经反代到后端）",
-            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/sessions   # 期望 200（经反代到后端）",
+            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/healthz   # 期望 200（经反代到后端；无需令牌）",
         ]
     lines += [
-        "# 冒烟：界面中打开既有会话（历史仍在 = 数据保留），再发一条消息并收到回复。",
+        "# 冒烟：界面中打开对话（历史仍在 = 数据保留），再发一条消息并收到回复。",
         "",
         "## 回滚（需要时；破坏性步骤须运维者明确批准）",
         f"#  代码：git -C {q} -c advice.detachedHead=false checkout --detach {head}；"
