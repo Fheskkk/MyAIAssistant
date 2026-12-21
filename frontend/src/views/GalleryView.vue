@@ -2,16 +2,16 @@
 /**
  * GalleryView（/gallery）——电脑端图库主界面。
  *
- * 只消费 A9a 冻结端点（`src/api/knowledge.ts`）：
- * - 列表按相册/标签/关键词过滤，服务端游标分页；关键词覆盖备注、标签、
- *   标题/文件名与画面描述（服务端 `q`）。
+ * 只消费图库端点（`src/api/knowledge.ts`）：
+ * - 列表按相册 / 未整理 / 标签过滤，服务端游标分页；有关键词时走 `.../search`
+ *   （相关度排序 + 游标分页 + total），关键词覆盖备注、标签、标题/文件名与画面描述。
  * - 上传 = `POST .../images`（服务端做画面描述 + 文本索引；音视频 415 拦截）。
  * - 删除 = 进统一「最近删除」（原件挪进 data/knowledge_trash/gallery/，保留期内可恢复），
  *   清空或到期才永久删除原件并释放空间。
  * - 批量：加相册 / 加标签 / 删除（逐条报告失败，界面区分「全部失败」与「部分失败」）。
  *
- * 不做（设计边界）：以图搜图、AI 生成缩略图切图（缩略图走 302 → 原件）、
- * 逐库 embedding 选择（恒「跟随全局」）。
+ * 不做（设计边界）：以图搜图、逐库 embedding 选择（恒「跟随全局」）。
+ * 缩略图由服务端切图并缓存，这里经 AuthedImage 带认证头取图片字节。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
@@ -31,6 +31,7 @@ import {
   renameAlbum,
   renameTag,
   restoreTrashItem,
+  searchGallery,
   updateGalleryItem,
   uploadGalleryImage,
 } from '../api/knowledge'
@@ -70,8 +71,10 @@ const aiAccess = ref(false)
 
 const keyword = ref('')
 const albumFilter = ref('')
+const unfiledFilter = ref(false)
 const tagFilter = ref('')
 const appliedKeyword = ref('')
+const searchTotal = ref<number | null>(null)
 
 const selected = ref<Set<string>>(new Set())
 const batchBusy = ref(false)
@@ -105,7 +108,8 @@ const detailError = ref('')
 const hasSelection = computed(() => selected.value.size > 0)
 const selectionCount = computed(() => selected.value.size)
 const isFiltered = computed(
-  () => Boolean(appliedKeyword.value || albumFilter.value || tagFilter.value))
+  () => Boolean(
+    appliedKeyword.value || albumFilter.value || unfiledFilter.value || tagFilter.value))
 const currentAlbumName = computed(() => {
   if (!albumFilter.value) return ''
   return albums.value.find((item) => item.album_id === albumFilter.value)?.name || ''
@@ -141,8 +145,8 @@ function daysLeft(expiresAt: string | null | undefined): number | null {
   return Math.max(0, Math.ceil(diff / 86_400_000))
 }
 
-/** 缩略图地址：在架条目走 A9a 的 302 端点；最近删除条目走回收目录预览端点
- *  （失败由 AuthedImage 显示占位，不破版）。 */
+/** 缩略图地址：在架条目走服务端切图并缓存的 thumbnail 端点；最近删除条目走回收
+ *  目录预览端点（失败由 AuthedImage 显示占位，不破版）。 */
 function thumbUrl(item: GalleryItem, trashed = false): string {
   try {
     const base = `knowledge/libraries/${GALLERY_LIBRARY}`
@@ -156,6 +160,16 @@ function thumbUrl(item: GalleryItem, trashed = false): string {
       currentApiBase(),
       `${base}/items/${encodeURIComponent(item.doc_id)}/thumbnail`,
     )
+  } catch {
+    return ''
+  }
+}
+
+/** 详情大图仍看原件（`url` 为 `/assets/{ast_id}`），不经缩略图降分辨率。 */
+function originalUrl(item: GalleryItem): string {
+  try {
+    const path = item.url || `assets/${encodeURIComponent(item.asset_id)}`
+    return joinUrl(currentApiBase(), path.replace(/^\/+/, ''))
   } catch {
     return ''
   }
@@ -229,20 +243,34 @@ async function loadItems(reset = true): Promise<void> {
   if (reset) {
     items.value = []
     nextCursor.value = null
+    searchTotal.value = null
     resetSelection()
   }
   loading.value = true
   errorText.value = ''
   const epoch = connectionEpoch.value
+  const albumId = unfiledFilter.value ? undefined : (albumFilter.value || undefined)
+  const cursor = reset ? null : nextCursor.value
   try {
-    const page = await listGalleryItems(GALLERY_LIBRARY, {
-      album_id: albumFilter.value || undefined,
-      tag: tagFilter.value || undefined,
-      q: appliedKeyword.value || undefined,
-      cursor: reset ? null : nextCursor.value,
-      limit: 60,
-    })
+    const page = appliedKeyword.value
+      ? await searchGallery(GALLERY_LIBRARY, appliedKeyword.value, {
+        album_id: albumId,
+        unfiled: unfiledFilter.value || undefined,
+        tag: tagFilter.value || undefined,
+        cursor,
+        limit: 60,
+      })
+      : await listGalleryItems(GALLERY_LIBRARY, {
+        album_id: albumId,
+        unfiled: unfiledFilter.value || undefined,
+        tag: tagFilter.value || undefined,
+        cursor,
+        limit: 60,
+      })
     if (epoch !== connectionEpoch.value) return
+    if (appliedKeyword.value && 'total' in page && typeof page.total === 'number') {
+      searchTotal.value = page.total
+    }
     items.value = reset ? (page.items || []) : [...items.value, ...(page.items || [])]
     nextCursor.value = page.next_cursor ?? null
   } catch (error) {
@@ -296,6 +324,14 @@ function applyFilters(): void {
 
 function pickAlbum(albumId: string): void {
   albumFilter.value = albumId
+  unfiledFilter.value = false
+  tagFilter.value = ''
+  void loadItems(true)
+}
+
+function pickUnfiled(): void {
+  unfiledFilter.value = true
+  albumFilter.value = ''
   tagFilter.value = ''
   void loadItems(true)
 }
@@ -303,6 +339,16 @@ function pickAlbum(albumId: string): void {
 function pickTag(name: string): void {
   tagFilter.value = tagFilter.value === name ? '' : name
   albumFilter.value = ''
+  unfiledFilter.value = false
+  void loadItems(true)
+}
+
+function clearAllFilters(): void {
+  keyword.value = ''
+  appliedKeyword.value = ''
+  albumFilter.value = ''
+  unfiledFilter.value = false
+  tagFilter.value = ''
   void loadItems(true)
 }
 
@@ -590,11 +636,21 @@ onMounted(() => {
           <button
             type="button"
             class="gallery-side-row"
-            :class="{ active: !albumFilter && !tagFilter }"
+            :class="{ active: !albumFilter && !unfiledFilter && !tagFilter }"
             @click="pickAlbum('')"
           >
             全部照片
             <span class="gallery-side-count">{{ storage?.items ?? 0 }}</span>
+          </button>
+          <button
+            type="button"
+            class="gallery-side-row"
+            :class="{ active: unfiledFilter }"
+            data-testid="gallery-unfiled-filter"
+            @click="pickUnfiled"
+          >
+            未整理
+            <span class="gallery-side-count">{{ storage?.unfiled.items ?? 0 }}</span>
           </button>
           <button
             v-for="album in albums"
@@ -840,9 +896,13 @@ onMounted(() => {
 
         <div v-if="isFiltered && tab === 'items'" class="gallery-filter-hint">
           正在筛选：{{ albumFilter ? `相册「${currentAlbumName}」` : '' }}
+          {{ unfiledFilter ? '未整理' : '' }}
           {{ tagFilter ? `标签「${tagFilter}」` : '' }}
           {{ appliedKeyword ? `关键词「${appliedKeyword}」` : '' }}
-          <button type="button" class="gallery-mini" @click="keyword = ''; appliedKeyword = ''; albumFilter = ''; tagFilter = ''; loadItems(true)">清除</button>
+          <span v-if="appliedKeyword && searchTotal !== null" data-testid="gallery-search-total">
+            找到 {{ searchTotal }} 张
+          </span>
+          <button type="button" class="gallery-mini" @click="clearAllFilters">清除</button>
         </div>
 
         <div v-if="hasSelection" class="gallery-batch" data-testid="gallery-batch-bar">
@@ -1058,7 +1118,7 @@ onMounted(() => {
         </div>
         <div class="gallery-detail-body">
           <div class="gallery-detail-preview">
-            <AuthedImage :src="thumbUrl(detailItem)" :alt="itemTitle(detailItem)" />
+            <AuthedImage :src="originalUrl(detailItem)" :alt="itemTitle(detailItem)" />
           </div>
           <div class="gallery-detail-fields">
             <label class="gallery-field">

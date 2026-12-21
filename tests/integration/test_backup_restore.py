@@ -166,6 +166,14 @@ def _seed(env, tmp_path: Path) -> dict:
     (data_root / "soul_versions" / "soul-fixture.txt").write_text("灵魂历史正文\n", encoding="utf-8")
     (data_root / "diary_versions" / "abcd1234").mkdir(parents=True)
     (data_root / "diary_versions" / "abcd1234" / "v1.bin").write_bytes(b"\x00diary-snapshot")
+    # AI 笔记回收站：随 data_dirs/ 一并备份与恢复。
+    trash_record = data_root / "notes_trash" / "20261221T000000Z-aaaaaaaa"
+    (trash_record / "payload" / "周报").mkdir(parents=True)
+    (trash_record / "meta.json").write_text(json.dumps({
+        "schema_version": 1, "kind": "delete", "original_path": "周报",
+        "deleted_at": "2026-12-21T00:00:00+00:00", "files": 1, "bytes": 1,
+    }, ensure_ascii=False), encoding="utf-8")
+    (trash_record / "payload" / "周报" / "a.md").write_text("A", encoding="utf-8")
 
     from src.companion.avatar_store import AvatarStore
 
@@ -312,6 +320,8 @@ def test_joint_backup_restore_clean_environment(storage_env, tmp_path):
     assert (restored_root / "soul_versions" / "soul-fixture.txt").read_text(
         encoding="utf-8") == "灵魂历史正文\n"
     assert (restored_root / "diary_versions" / "abcd1234" / "v1.bin").read_bytes() == b"\x00diary-snapshot"
+    assert (restored_root / "notes_trash" / "20261221T000000Z-aaaaaaaa" / "payload"
+            / "周报" / "a.md").read_text(encoding="utf-8") == "A"
     assert (restored_configs / "models.yaml").is_file()
     assert not (restored_configs / "models.local.yaml").exists()
 

@@ -1,14 +1,13 @@
 /**
- * api/gallery ——安卓端图库调用层（只封装 A9a 冻结的端点，不加新端点）。
+ * api/gallery ——安卓端图库调用层（只封装图库端点，不加新端点）。
  *
  * 契约来源：`.agent/docs/notes/design/knowledge-gallery.md` §4.3–§4.6、`.agent/docs/notes/design/knowledge-api.md` §9。
  * 与桌面 `frontend/src/api/knowledge.ts` 同一套路径，裁剪到图库需要的部分：
- * 库元信息（只读 AI 访问/索引状态）、条目、上传/收藏、批量、相册、标签、最近删除、占用。
+ * 库元信息（只读 AI 访问/索引状态）、条目、搜索、上传/收藏、批量、相册、标签、最近删除、占用。
  *
- * 两处有意的客户端取舍（见 `.agent/docs/notes/design/android-gallery-ui.md` §7）：
- * 1. 单张删除走 `POST .../items/batch`（`action=delete`），语义与
- *    `DELETE .../items/{doc_id}` 相同，但不依赖跨域预检对 DELETE 的支持；
- * 2. 搜索复用条目列表的 `?q=`（可分页），不调用不分页的 `.../search`。
+ * 一处有意的客户端取舍：单张删除走 `POST .../items/batch`（`action=delete`），语义与
+ * `DELETE .../items/{doc_id}` 相同，但不依赖跨域预检对 DELETE 的支持。
+ * 搜索走 `GET .../search`（相关度排序 + 游标分页），列表与「未整理」走 `GET .../items`。
  */
 import { ApiError, apiRequest, apiUpload } from './client'
 
@@ -45,6 +44,12 @@ export interface GalleryPage {
   items: GalleryItem[]
   next_cursor?: string | null
   count: number
+}
+
+/** 搜索响应：保留 `query/items/count`，追加 `total` 与 `next_cursor`。 */
+export interface GallerySearchPage extends GalleryPage {
+  query: string
+  total?: number
 }
 
 export interface GalleryAlbum {
@@ -124,6 +129,8 @@ export function listGalleryItems(
   libraryId: string,
   options?: {
     album_id?: string
+    /** 只看「未整理」（无相册）；与 `album_id` 互斥（同时传服务端 400 invalid_filter）。 */
+    unfiled?: boolean
     tag?: string
     q?: string
     limit?: number
@@ -134,10 +141,36 @@ export function listGalleryItems(
     'GET',
     `${libraryPath(libraryId)}/items${query({
       album_id: options?.album_id,
+      unfiled: options?.unfiled ? 1 : undefined,
       tag: options?.tag,
       q: options?.q,
       limit: options?.limit,
       cursor: options?.cursor,
+    })}`,
+  )
+}
+
+/** 图库文本检索（相关度排序 + 游标分页；每条结果带 `match` 命中字段）。 */
+export function searchGalleryItems(
+  libraryId: string,
+  q: string,
+  options?: {
+    limit?: number
+    cursor?: string | null
+    album_id?: string
+    unfiled?: boolean
+    tag?: string
+  },
+): Promise<GallerySearchPage> {
+  return apiRequest<GallerySearchPage>(
+    'GET',
+    `${libraryPath(libraryId)}/search${query({
+      q,
+      limit: options?.limit,
+      cursor: options?.cursor,
+      album_id: options?.album_id,
+      unfiled: options?.unfiled ? 1 : undefined,
+      tag: options?.tag,
     })}`,
   )
 }

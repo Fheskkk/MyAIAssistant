@@ -98,7 +98,7 @@ const loadingMore = ref(false)
 const loadMoreFailed = ref(false)
 const refreshing = ref(false)
 const loadedOnce = ref(false)
-/** 列表失败分类：410 旧入口只提示升级，不给「重试」误导。 */
+/** 列表失败分类：只读库不重试，其余失败可重试。 */
 const filesFailure = ref<KnowledgeFailure | null>(null)
 /** 待二次确认删除的条目（null = 无确认框）。 */
 const pendingDelete = ref<KnowledgeDocumentRow | null>(null)
@@ -343,14 +343,8 @@ function setLibraryFilter(libraryId: string): void {
   void resetFiles()
 }
 
-/** 列表失败文案：410 旧入口直接说「升级」，其余提示可重试。 */
-const filesFailureText = computed(() => {
-  if (filesFailure.value === 'endpoint_gone') {
-    return KNOWLEDGE_FAILURE_TEXT.endpoint_gone
-  }
-  return '知识资料读取失败：请确认后端可达后重试。'
-})
-const filesRetryable = computed(() => filesFailure.value !== 'endpoint_gone')
+/** 列表失败文案：统一提示可重试。 */
+const filesFailureText = computed(() => '知识资料读取失败：请确认后端可达后重试。')
 
 function docLabel(doc: KnowledgeDocumentRow): string {
   return doc.filename || doc.doc_id
@@ -416,7 +410,6 @@ async function syncCounters(): Promise<void> {
 
 /**
  * 执行删除（移入最近删除）：200 / 404 → 移除；403/409 不重试；503 及其他 → 保留条目可重试。
- * 其余（410 旧入口）提示升级，不给重试。
  */
 async function performDelete(doc: KnowledgeDocumentRow): Promise<void> {
   if (deleting.value) return
@@ -437,8 +430,7 @@ async function performDelete(doc: KnowledgeDocumentRow): Promise<void> {
       removeLocal(doc)
       deleteNotice.value = `「${docLabel(doc)}」已不存在，已从列表移除。`
       void syncCounters()
-    } else if (kind === 'library_readonly' || kind === 'directory_managed'
-      || kind === 'endpoint_gone') {
+    } else if (kind === 'library_readonly' || kind === 'directory_managed') {
       deleteIssue.value = {
         doc,
         kind,
@@ -753,12 +745,8 @@ onMounted(() => {
         class="memory-banner"
         data-testid="memory-partial-failure"
       >
-        <span v-if="filesFailure === 'endpoint_gone'">
-          知识资料接口已下线（410），请把服务端与安卓端升级到同一版本；其他数据照常显示。
-        </span>
-        <span v-else>部分数据暂时不可用：{{ failedSources.join('、') }}，对应数字已显示「状态不可用」。</span>
+        <span>部分数据暂时不可用：{{ failedSources.join('、') }}，对应数字已显示「状态不可用」。</span>
         <button
-          v-if="filesFailure !== 'endpoint_gone'"
           type="button"
           :disabled="refreshing"
           @click="refresh"
@@ -825,7 +813,6 @@ onMounted(() => {
         <div v-else-if="sources.files === 'unavailable'" class="files-hint" data-testid="memory-files-unavailable">
           {{ filesFailureText }}
           <button
-            v-if="filesRetryable"
             type="button"
             :disabled="refreshing"
             @click="refresh"

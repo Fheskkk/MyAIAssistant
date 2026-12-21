@@ -16,6 +16,7 @@ from src.adapters.web import WebAdapter
 from src.common.media import is_media_upload, sniff_media_kind
 from src.knowledge.catalog import LibraryError, LibraryService, LibraryStore
 from src.knowledge.documents import PGKnowledgeStore
+from src.knowledge.gallery import GalleryError
 from src.knowledge.trash import TrashError
 
 AUTH = {"Authorization": "Bearer secret"}
@@ -763,6 +764,8 @@ class _Knowledge:
 
 
 class _GalleryRoutes:
+    thumbnail_bytes = b"\x89PNG\r\n\x1a\nthumb"
+
     def __init__(self) -> None:
         self.calls: list = []
 
@@ -773,12 +776,13 @@ class _GalleryRoutes:
     def get_item(self, library_id, doc_id):
         return {"doc_id": doc_id, "asset_id": "ast_1"}
 
-    def thumbnail(self, library_id, doc_id):
-        return "ast_1"
+    def thumbnail_image(self, library_id, doc_id):
+        self.calls.append(("thumbnail", library_id, doc_id))
+        return self.thumbnail_bytes, "image/png"
 
     def search(self, library_id, query, **kwargs):
-        self.calls.append(("search", library_id, query))
-        return {"query": query, "items": [], "count": 0}
+        self.calls.append(("search", library_id, query, kwargs))
+        return {"query": query, "items": [], "count": 0, "total": 0, "next_cursor": None}
 
 
 def _client(tmp_path, *, library_service=None, gallery_service=None,
@@ -837,7 +841,9 @@ def test_restore_library_route_uses_trash_restore_and_old_path_is_gone(tmp_path)
     assert response.json()["restored"] is True
     assert trash.calls == [("restore_library", "lib_a")]
     # 旧的固定 410 恢复入口已移除：「恢复」改走新路径，旧路径 404 且不在 OpenAPI。
-    assert client.post("/knowledge/libraries/lib_a/restore", headers=AUTH).status_code == 404
+    old = client.post("/knowledge/libraries/lib_a/restore", headers=AUTH)
+    assert old.status_code == 404
+    assert old.json()["error"] == "not_found"
     paths = client.app.openapi()["paths"]
     assert "/knowledge/libraries/{library_id}/restore" not in paths
     assert "/knowledge/libraries/{library_id}/trash/restore" in paths
@@ -964,7 +970,7 @@ def test_files_route_pages_through_library_scope(tmp_path):
     assert knowledge.calls[0][2]["query"] == "周报"
 
 
-def test_library_scoped_files_routes_are_gone(tmp_path):
+def test_library_scoped_files_routes_are_removed(tmp_path):
     client = _client(tmp_path, library_service=_service(),
                      knowledge_store=_Knowledge())
 
@@ -975,21 +981,50 @@ def test_library_scoped_files_routes_are_gone(tmp_path):
         ("delete", "/knowledge/libraries/notes/files/kdoc_1"),
     ):
         response = getattr(client, method)(path, headers=AUTH)
-        assert response.status_code == 410, (method, path)
-        assert response.json()["error"] == "endpoint_gone"
+        assert response.status_code == 404, (method, path)
+        assert response.json()["error"] == "not_found"
     assert "/knowledge/libraries/{library_id}/files" not in client.app.openapi()["paths"]
 
 
-def test_item_thumbnail_redirects_to_asset(tmp_path):
-    client = _client(tmp_path, library_service=_service(),
-                     gallery_service=_GalleryRoutes())
+def test_item_thumbnail_returns_image_bytes_directly(tmp_path):
+    gallery = _GalleryRoutes()
+    client = _client(tmp_path, library_service=_service(), gallery_service=gallery)
 
     response = client.get(
         "/knowledge/libraries/gallery/items/kdoc_1/thumbnail", headers=AUTH,
         follow_redirects=False)
 
-    assert response.status_code == 302
-    assert response.headers["location"] == "/assets/ast_1"
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert "location" not in response.headers
+    assert response.content == gallery.thumbnail_bytes
+    assert "private" in response.headers["cache-control"]
+    assert gallery.calls[-1] == ("thumbnail", "gallery", "kdoc_1")
+
+
+def test_item_thumbnail_requires_authentication(tmp_path):
+    client = _client(tmp_path, library_service=_service(),
+                     gallery_service=_GalleryRoutes())
+
+    response = client.get("/knowledge/libraries/gallery/items/kdoc_1/thumbnail")
+
+    assert response.status_code == 401
+    assert response.json()["error"] == "unauthorized"
+
+
+def test_item_thumbnail_maps_missing_item_to_404(tmp_path):
+    class _Missing(_GalleryRoutes):
+        def thumbnail_image(self, library_id, doc_id):
+            raise GalleryError("item_not_found", 404, f"图库条目不存在：{doc_id}")
+
+    client = _client(tmp_path, library_service=_service(),
+                     gallery_service=_Missing())
+
+    response = client.get(
+        "/knowledge/libraries/gallery/items/kdoc_missing/thumbnail", headers=AUTH)
+
+    assert response.status_code == 404
+    assert response.json()["error"] == "item_not_found"
 
 
 def test_items_route_passes_filters(tmp_path):
@@ -1000,9 +1035,49 @@ def test_items_route_passes_filters(tmp_path):
                headers=AUTH)
 
     assert gallery.calls[0][2] == {
-        "album_id": "alb_1", "tag": "海", "query": "日落",
+        "album_id": "alb_1", "unfiled": False, "tag": "海", "query": "日落",
         "limit": 50, "cursor": None,
     }
+
+
+def test_items_route_passes_unfiled_filter(tmp_path):
+    gallery = _GalleryRoutes()
+    client = _client(tmp_path, library_service=_service(), gallery_service=gallery)
+
+    response = client.get(
+        "/knowledge/libraries/gallery/items?unfiled=1", headers=AUTH)
+
+    assert response.status_code == 200
+    kwargs = gallery.calls[0][2]
+    assert kwargs["unfiled"] is True and kwargs["album_id"] is None
+
+
+def test_search_route_passes_cursor_and_unfiled(tmp_path):
+    gallery = _GalleryRoutes()
+    client = _client(tmp_path, library_service=_service(), gallery_service=gallery)
+
+    client.get(
+        "/knowledge/libraries/gallery/search?q=海&limit=10&cursor=c1&unfiled=true&tag=风景",
+        headers=AUTH)
+
+    assert gallery.calls[-1] == ("search", "gallery", "海", {
+        "limit": 10, "cursor": "c1", "album_id": None, "tag": "风景",
+        "unfiled": True,
+    })
+
+
+def test_items_route_maps_album_unfiled_conflict_to_400_invalid_filter(tmp_path):
+    class _Conflict(_GalleryRoutes):
+        def list_items(self, library_id, **kwargs):
+            raise GalleryError("invalid_filter", 400, "album_id 与 unfiled 不能同时使用")
+
+    client = _client(tmp_path, library_service=_service(), gallery_service=_Conflict())
+
+    response = client.get(
+        "/knowledge/libraries/gallery/items?unfiled=1&album_id=alb_1", headers=AUTH)
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_filter"
 
 
 def test_libraries_list_route_keeps_legacy_shape_with_service(tmp_path):

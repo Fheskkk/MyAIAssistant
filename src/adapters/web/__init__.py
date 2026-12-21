@@ -1,6 +1,6 @@
 """adapters/web/ ——web 感官：FastAPI + WebSocket（POST /chat 先落盘后入队、
 WS 流式 chunk 分发、历史/会话查询读 PG 投影、OpenAPI 契约冻结、配置/模型切换、
- /files 资料上传三端点）。
+知识资料与知识库管理等）。
 
  我是：感官（生产者 + 流分发面）——
 把 web 侧用户输入的事实写进档案并投进信箱，把认知环路由到本渠道的 StreamChunk
@@ -8,7 +8,7 @@ WS 流式 chunk 分发、历史/会话查询读 PG 投影、OpenAPI 契约冻结
 （本包零 open()，读一律经 src.storage.reader 的 CQRS 读路径；前端只许
 走 OpenAPI——/openapi.json 是唯一接口清单， 红线）。
 
-先落盘后入队（与 terminal 同序）：POST /chat append 进 T0
+先落盘后入队：POST /chat append 进 T0
 的那一刻起就是事实——处理是异步的，"收到"即返回 202；崩在两步之间事件已躺在
 档案里，重启捞得回来。
 
@@ -22,7 +22,7 @@ DELETE /sessions/{sid} → session_ended 落盘 + 入队（kernel 消费 → kb_
 临时知识失效，——ended 是认知消费对象，与 started 传输面不同）。
 
 跨渠道会话共享：message 落盘带 channel="web"，session_id 显式
-透传（web 请求体带 ses_ 即接续既有终端会话）、缺省新生成（ID 规范）——GET
+透传（web 请求体带 ses_ 即接续既有会话）、缺省新生成（ID 规范）——GET
 /history* 读事件流里的全部 message，任一渠道落账的消息同屏可见。
 
 全局时间线：GET /history（无参数段）= 唯一历史主路径——跨会话
@@ -122,8 +122,7 @@ brand.ai_name > 中性「AI助手」）。记录缺席/损坏时 read_names 内�
  记忆与灵魂只读面：
 GET /recall/status + GET /soul 两只读端点——全族零写入零新事件类型。
 /recall/status 只报 conversation_index（对话原文索引状态；数据源缺席/读取失败 = 键缺席、
-body 为 {}），不读任何记忆表，PG 里没有记忆表也照常 200；/memory/status 为 A7 起的
-deprecated 兼容路径（同一实现，弃用窗口见 .agent/docs/notes/design/observability.md）。/soul：三文件查询期直读
+body 为 {}），不读任何记忆表，PG 里没有记忆表也照常 200；/soul：三文件查询期直读
 零缓存（缺席/IO 错 = 条目整体缺席 + 日志不连坐；wire path = data/soul/... 部署布局
 冻结字面）+ 状态卡（iter_events 扫 soul_rewritten 派生 rewrite_count/last_rewrite_ts，
 零条 0/null——soul_cursor 不进）。灵魂页只读，没有写路由；GET /soul/history*、
@@ -214,18 +213,16 @@ WS /stream 不进 OpenAPI 属常态。app 对象经 WebAdapter.app 属性暴露
 供容器/落地探针使用，避免把带鉴权的重查询 /monitor/storage 当探针。
 
  资料：`/knowledge/files*` 是唯一入口——POST 上传、GET 列表/详情、DELETE 删除、
-POST `{doc_id}/promote` 经确认流转长期。旧 `/files*` 只保留 410 声明，不再注册
-第二套实现。知识面（KnowledgeBase）以鸭子面注入（构造 kb= 形参，装配根 main
+POST `{doc_id}/promote` 经确认流转长期；不注册旧 `/files*` 入口。知识面
+（KnowledgeBase）以鸭子面注入（构造 kb= 形参，装配根 main
 接线；冻结 3 参形态零改动）——适配器不自装知识面（A4：main 是唯一装配根），
 缺席 = 资料面降级 503（依赖方向 adapters→knowledge 只经注入面，web 内不直接构造
 KnowledgeBase）——解析归 storage/file_parser、分档与入库归知识面，本包零知识语义。
 上传不产 T0 事件（资料不入对话流，两条阅读路的 web 面）；知识面缺席 = 资料面
 降级 503，基础对话环零影响。
-图片类型扩展：魔数嗅探命中的字节（或扩展名自称图片）走
-caption-then-embed 支路（_ingest_kb_image）——vision 角色 caption（固定模板
-常量）+ 注入护栏标记后作为条目正文进既有文本管道（分块/嵌入/索引零改动），
-metadata 加法带资产引用（ast_id/来源/尺寸），原图经 GET /assets/{ast_id} 取回；
-caption 失败/空白 = 4xx 拒绝入库零残留，vision 缺席 = 图片类型 503。
+图片资料 caption：图库图片入库经 `caption_for_gallery`——vision 角色 caption
+（固定模板常量）+ 注入护栏标记后作为条目正文进既有文本管道；caption 失败/空白
+= 4xx 拒绝入库零残留，vision 缺席 = 图片类型 503。
 
  转长期确认流：POST /knowledge/files/{doc_id}/promote
 /promote 不直接迁移——路由只经 kernel 确认流（confirm_flow.propose）登记
@@ -275,7 +272,7 @@ import speech——SpeechAdminBridge 以鸭子面注入，构造 speech_admin= �
  A4 路由拆分：路由注册面按域拆到 adapters/web/routers/*（chat / history /
 config / knowledge / diary / accounting / media / mcp / model_config / system /
 monitor / companion / middleware），本模块只保留 WebAdapter 本体（依赖持有、
-鉴权与静态托管、render/flush 流分发、语音运行时）。_register_routes() 按固定
+鉴权与品牌公开文件投递、render/flush 流分发、语音运行时）。_register_routes() 按固定
 顺序委托各 router——路径、方法、handler 名与注册顺序逐条不变（快照测试守护）。
 依赖一律由装配根 main 注入：知识面 / MCP 桥 / 灵魂管理服务的运行时自装路径已删除，
 缺席 = 对应端点族声明式 503（模块图与装配见 .agent/docs/notes/design/web-adapters.md）。
@@ -583,7 +580,7 @@ def asset_content_type(data: bytes, ext: str) -> str:
     sniffed = sniff_image_ext(data)
     return _IMAGE_CONTENT_TYPES[sniffed] if sniffed else "application/octet-stream"
 
-# /files 上传大小上限（错误与边界：20MB → 413；MiB 口径，21MB 夹具
+# /knowledge/files 上传大小上限（错误与边界：20MB → 413；MiB 口径，21MB 夹具
 # 对 MB/MiB 两种解释均超限）
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
@@ -637,7 +634,7 @@ _IMAGE_TRANSCRIBE_PROMPT = (
     "直接输出描述本身，不要寒暄，不要猜测图片之外的信息。"
 )
 
-# /files 图片资料入库（caption-then-embed）：白名单与
+# 图片资料入库（caption-then-embed）：白名单与
 # /images 同集合（_IMAGE_UPLOAD_EXTS 复用），魔数嗅探 + 10MB 纪律沿用。
 # caption 提示模板 = 模块级常量（接口契约：固定模板、非配置键、不进
 # configs/.env）——与对话摄取 _IMAGE_TRANSCRIBE_PROMPT 分工独立（知识库 caption
@@ -913,7 +910,7 @@ class WebAdapter:
     queue：信箱（与认知环共用）；kernel_ref：装配根注入的认知内核引用（本实现
     仅持有留装配缝——web 感官对 kernel 的用法是信箱事件，不经方法调用）。
      追加 kb/knowledge（鸭子面注入的知识面，同名形参双通道——装配根 main
-    接线主形态；适配器不自装——缺席 = None → /files 路由降级 503，
+    接线主形态；适配器不自装——缺席 = None → 知识库资料面降级 503，
      冻结 3 参形态零改动零影响）。
     tts_client：鸭子面注入的 TTS 客户端，可选，缺省 None = 语音出站降级缺席
     ——零音频帧零合成。assets_root：brand/、avatars/ 目录所在的数据根（缺省取
@@ -1019,7 +1016,7 @@ class WebAdapter:
         # 上传接口先按规则摘要返回，模型摘要作为后台任务替换待注入态，不阻塞上传。
         self.summary_refiner = summary_refiner
         self._summary_tasks: set = set()
-        # /recall/status（旧 /memory/status 兼容面）conversation_index 键的
+        # /recall/status 的 conversation_index 键的
         # 零参数据源（装配根注入 RecallService.status；None = 不出该键，对话原文库）
         self.conversation_index_source = None
         # 库级 AI 访问授权：src.knowledge.access.LibraryAccess
@@ -1200,7 +1197,7 @@ class WebAdapter:
         self._model_override: str | None = None
         # 知识面：鸭子面（KnowledgeBase 协议：ingest/meta/delete/
         # search/promote/drop_session），不 import KnowledgeBase 类。
-        # 装配根 main 显式注入；缺席 = /files 资料面 503 声明式缺席——
+        # 装配根 main 显式注入；缺席 = 知识库资料面 503 声明式缺席——
         # 适配器不再自装（A4：main 是唯一装配根）。
         self._kb = kb if kb is not None else knowledge
         # 形象面：companion 配置 + emotion 帧同源
@@ -1661,7 +1658,7 @@ class WebAdapter:
         history.register(app, self)
         config.register(app, self)
         knowledge.register(app, self)
-        # A9a：库级与图库端点，注册在资料面之后（旧路由逐条不动）。
+        # A9a：库级与图库端点，注册在资料面之后。
         knowledge_libraries.register(app, self)
         diary.register(app, self)
         accounting.register(app, self)
@@ -2232,10 +2229,10 @@ class WebAdapter:
     # --------------------------------------------------- 图库图片 caption
 
     async def caption_for_gallery(self, content: bytes, sniffed: str | None):
-        """图库条目入库用的 caption（复用 `/files` 图片支路的同一套护栏）。
+        """图库条目入库用的 caption（与知识库图片资料入库同一套护栏）。
 
         返回 ``(caption, error_response)``：成功 = (文本, None)，失败 = (None, 响应)。
-        与 `_ingest_kb_image` 同一口径：vision 缺席 = 503 声明式缺席；转写失败/空白
+        与知识库图片资料入库同一口径：vision 缺席 = 503 声明式缺席；转写失败/空白
         = 4xx 拒绝入库（知识库口径 ≠ 对话摄取「转写失败≠摄取失败」，重传即可）；
         护栏命中只在 caption 头部加既有警告行，不阻断。差异只有一处：失败码用
         A9a 契约里的 `vision_unavailable` / `caption_empty`（图库端点族统一错误码）。

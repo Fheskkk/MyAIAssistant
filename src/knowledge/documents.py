@@ -1,6 +1,6 @@
 """knowledge/documents.py ——知识资料原件、提取文本与确定性 chunk 的 PostgreSQL 权威面。
 
-`/files` 上传、会话临时件与大文件域由 `knowledge.pg_collections` 写入同一组表，
+资料上传、会话临时件与大文件域由 `knowledge.pg_collections` 写入同一组表，
 以 `scope`/`session_id`/`mode=file_search` 区分；本模块负责 /knowledge/files 的
 文档上传、版本与读面。三份权威各有唯一落点：
 - 原件字节：本地目录 AssetStore（source="knowledge"）；

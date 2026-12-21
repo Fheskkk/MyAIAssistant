@@ -620,31 +620,6 @@ describe('MemoryView 删除资料（移入最近删除、保留期内可恢复�
     expect(host.querySelector('[data-testid="memory-file-readonly"]')?.textContent)
       .toContain('只读')
   })
-
-  it('410 endpoint_gone：列表提示升级且不给「重试」，不假装空列表', async () => {
-    api.apiRequest.mockImplementation(async (_method: string, path: string) => {
-      if (path.startsWith('recall/status')) return RECALL
-      if (path.startsWith('knowledge/libraries')) return LIBRARIES
-      if (path.startsWith('knowledge/files')) {
-        throw fakeError(410, 'endpoint_gone', '旧资料入口已下线')
-      }
-      throw new Error(`unexpected path ${path}`)
-    })
-    const host = mount()
-    await flush()
-
-    const block = host.querySelector('[data-testid="memory-files-unavailable"]')
-    expect(block).not.toBeNull()
-    expect(block?.textContent).toContain('410')
-    expect(block?.textContent).toContain('升级')
-    expect(block?.querySelector('button')).toBeNull()
-    // 顶部部分失败横幅同样不给「重试」，避免误导
-    const banner = host.querySelector('[data-testid="memory-partial-failure"]')
-    expect(banner?.textContent).toContain('410')
-    expect(banner?.querySelector('button')).toBeNull()
-    expect(host.querySelector('[data-testid="memory-file-item"]')).toBeNull()
-    expect(host.querySelector('[data-testid="memory-files-empty"]')).toBeNull()
-  })
 })
 
 describe('MemoryView 最近删除（统一回收站覆盖层）', () => {

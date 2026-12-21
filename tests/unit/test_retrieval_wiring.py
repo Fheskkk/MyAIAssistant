@@ -155,7 +155,7 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
         main_module, monkeypatch, tmp_path):
     """装配根的真实 helper 链：_build_knowledge_retriever → _quality_sources →
     _wire_multichannel_sensory → 真实 WebAdapter。HTTP 单测直接给适配器挂数据源，
-    拦不住装配根漏挂（/memory/embedding/spaces 与 /config/rerank 同时 503）。"""
+    拦不住装配根漏挂（/knowledge/embeddings/spaces 与 /config/rerank 同时 503）。"""
     from fastapi.testclient import TestClient
 
     from src.knowledge import documents as knowledge_documents
@@ -231,20 +231,20 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     retriever = main_module._build_knowledge_retriever()
     sources = main_module._quality_sources(retriever, None)
     pairs, _factories = main_module._wire_multichannel_sensory(
-        SimpleNamespace(root=tmp_path), asyncio.Queue(), SimpleNamespace(), SimpleNamespace(),
+        SimpleNamespace(root=tmp_path), asyncio.Queue(), SimpleNamespace(),
         tts_client=None, asr_client=None, quality_sources=sources)
     client = TestClient(dict(pairs)["web"].app)
     # 该用例只验证装配根注入的数据源；用途查询的绑定面用替身（provider 桥不在本用例范围）
     dict(pairs)["web"]._provider_admin = SimpleNamespace(
         view_roles=lambda: {"rerank": "custom/rerank-v3.5"})
 
-    spaces = client.get("/memory/embedding/spaces")
+    spaces = client.get("/knowledge/embeddings/spaces")
     assert spaces.status_code == 200, spaces.text
     assert spaces.json() == {"spaces": [{"space_id": "sp_wired"}]}
-    build = client.post("/memory/embedding/spaces", json={"model": "m"})
+    build = client.post("/knowledge/embeddings/spaces", json={"model": "m"})
     assert build.status_code == 200, build.text
     assert build.json() == {"job_id": "job_wired"}
-    probe = client.post("/memory/embedding/spaces/sp_wired/probe")
+    probe = client.post("/knowledge/embeddings/spaces/sp_wired/probe")
     assert probe.status_code == 200, probe.text
     assert probe.json() == {"space_id": "sp_wired", "ok": True, "resumed": True}
 
@@ -271,3 +271,128 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     assert roles.status_code == 200, roles.text
     assert "roles" in roles.json()
     assert roles.json()["availability"]["rerank"]["state"] == "unconfigured"
+
+
+def test_knowledge_embedding_probe_route_maps_success_failure_and_errors(
+        tmp_path, monkeypatch):
+    """向量空间手动检测路由：未装配 503；检测成功/失败都是 200 结果；空间不存在/参数非法/故障映射。"""
+    from fastapi.testclient import TestClient
+
+    from src.adapters.web import WebAdapter
+
+    monkeypatch.setattr("src.storage.pg_event_store.postgres_config", lambda: None)
+    adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue())
+    client = TestClient(adapter.app)
+
+    response = client.post("/knowledge/embeddings/spaces/sp_1/probe")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["error"] == "embedding_spaces_unavailable"
+    assert body["detail"]
+
+    seen: list[str] = []
+
+    def probe(space_id: str) -> dict:
+        seen.append(space_id)
+        return {"space_id": space_id, "ok": True, "resumed": True, "pause": None}
+
+    adapter.embedding_probe_source = probe
+    response = client.post("/knowledge/embeddings/spaces/sp_1/probe")
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    assert response.json()["resumed"] is True
+    assert seen == ["sp_1"]
+
+    # 检测失败是结果（200 + ok=false + 原因），不是服务端故障
+    adapter.embedding_probe_source = lambda space_id: {
+        "space_id": space_id, "ok": False, "resumed": False,
+        "pause": {"code": "upstream_timeout", "label": "上游超时"},
+        "reason": {"code": "upstream_timeout", "label": "上游超时"},
+    }
+    failed = client.post("/knowledge/embeddings/spaces/sp_1/probe")
+    assert failed.status_code == 200
+    assert failed.json()["ok"] is False
+    assert failed.json()["reason"]["code"] == "upstream_timeout"
+
+    # 空间不存在 → 404；参数非法 → 400；其它异常 → 503
+    def missing(space_id: str) -> dict:
+        raise KeyError(space_id)
+
+    adapter.embedding_probe_source = missing
+    assert client.post("/knowledge/embeddings/spaces/nope/probe").status_code == 404
+
+    def invalid(space_id: str) -> dict:
+        raise ValueError("invalid_space")
+
+    adapter.embedding_probe_source = invalid
+    assert client.post("/knowledge/embeddings/spaces/sp_1/probe").status_code == 400
+
+    def broken(space_id: str) -> dict:
+        raise RuntimeError("pg down")
+
+    adapter.embedding_probe_source = broken
+    assert client.post("/knowledge/embeddings/spaces/sp_1/probe").status_code == 503
+
+
+def test_knowledge_embedding_job_switch_and_retry_routes_map_success_and_errors(
+        tmp_path, monkeypatch):
+    """规范 /knowledge/embeddings/* 的作业/切换/重试路由：未装配 503；
+    成功透传结果；对象不存在 404、参数非法 400、故障 503 的稳定映射。"""
+    from fastapi.testclient import TestClient
+
+    from src.adapters.web import WebAdapter
+
+    monkeypatch.setattr("src.storage.pg_event_store.postgres_config", lambda: None)
+    adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue())
+    client = TestClient(adapter.app)
+
+    for method, path in (
+        ("get", "/knowledge/embeddings/jobs/job_1"),
+        ("post", "/knowledge/embeddings/spaces/sp_1/switch"),
+        ("post", "/knowledge/embeddings/jobs/job_1/retry"),
+    ):
+        response = getattr(client, method)(path)
+        assert response.status_code == 503
+        assert response.json()["error"] == "embedding_spaces_unavailable"
+
+    adapter.embedding_job_source = lambda job_id: {"job_id": job_id, "status": "running"}
+    adapter.embedding_switch_source = lambda space_id: {"space_id": space_id, "active": True}
+    adapter.embedding_retry_source = lambda job_id: {"job_id": job_id, "status": "queued"}
+
+    job = client.get("/knowledge/embeddings/jobs/job_1")
+    assert job.status_code == 200, job.text
+    assert job.json() == {"job_id": "job_1", "status": "running"}
+    switch = client.post("/knowledge/embeddings/spaces/sp_1/switch")
+    assert switch.status_code == 200, switch.text
+    assert switch.json() == {"space_id": "sp_1", "active": True}
+    retry = client.post("/knowledge/embeddings/jobs/job_1/retry")
+    assert retry.status_code == 200, retry.text
+    assert retry.json() == {"job_id": "job_1", "status": "queued"}
+
+    def missing(_value: str) -> dict:
+        raise KeyError("missing")
+
+    adapter.embedding_job_source = missing
+    adapter.embedding_switch_source = missing
+    adapter.embedding_retry_source = missing
+    assert client.get("/knowledge/embeddings/jobs/nope").status_code == 404
+    assert client.post("/knowledge/embeddings/spaces/nope/switch").status_code == 404
+    assert client.post("/knowledge/embeddings/jobs/nope/retry").status_code == 404
+
+    def invalid(_value: str) -> dict:
+        raise ValueError("invalid_request")
+
+    adapter.embedding_switch_source = invalid
+    adapter.embedding_retry_source = invalid
+    assert client.post("/knowledge/embeddings/spaces/sp_1/switch").status_code == 400
+    assert client.post("/knowledge/embeddings/jobs/job_1/retry").status_code == 400
+
+    def broken(_value: str) -> dict:
+        raise RuntimeError("pg down")
+
+    adapter.embedding_job_source = broken
+    adapter.embedding_switch_source = broken
+    adapter.embedding_retry_source = broken
+    assert client.get("/knowledge/embeddings/jobs/job_1").status_code == 503
+    assert client.post("/knowledge/embeddings/spaces/sp_1/switch").status_code == 503
+    assert client.post("/knowledge/embeddings/jobs/job_1/retry").status_code == 503

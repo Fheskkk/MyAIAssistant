@@ -7,9 +7,10 @@
  * - 图库条目：`/knowledge/libraries/{id}/items|images|albums|tags|trash|search|storage`。
  * - 统一最近删除：`/knowledge/trash`（查询/恢复/清空，覆盖资料、图库照片与自建库）。
  *
- * 删除统一进「最近删除」：保留期由服务端 `knowledge.trash.retention_days` 决定，
- * 到期或清空才永久删除原件并释放空间。已下线（410 `endpoint_gone`，本模块不再封装）：
- * 旧 `/files*`、`/knowledge/libraries/{id}/files*`、旧 `POST /knowledge/libraries/{id}/restore`。
+* 删除统一进「最近删除」：保留期由服务端 `knowledge.trash.retention_days` 决定，
+ * 到期或清空才永久删除原件并释放空间。已移除（访问按未知路径返回 404 `not_found`，
+ * 本模块不再封装）：旧 `/files*`、`/knowledge/libraries/{id}/files*`、
+ * `POST /knowledge/libraries/{id}/restore`。
  *
  * 约定：错误体是扁平 `{error, detail}`，`apiRequest` 已抛 `ApiError`，界面上层只
  * 需要把 `message` 呈给用户；409 的 `current_revision` 等附加键从 `error.body` 读。
@@ -432,6 +433,8 @@ export function listGalleryItems(
   libraryId: string,
   options?: {
     album_id?: string
+    /** 只看「未整理」（无相册）；与 `album_id` 互斥（同时传服务端 400 invalid_filter）。 */
+    unfiled?: boolean
     tag?: string
     q?: string
     limit?: number
@@ -442,6 +445,7 @@ export function listGalleryItems(
     'GET',
     `${libraryPath(libraryId)}/items${query({
       album_id: options?.album_id,
+      unfiled: options?.unfiled ? 1 : undefined,
       tag: options?.tag,
       q: options?.q,
       limit: options?.limit,
@@ -516,11 +520,37 @@ export function batchGalleryItems(
     'POST', `${libraryPath(libraryId)}/items/batch`, payload)
 }
 
+/** 图库搜索响应：保留 `query/items/count`，追加 `total` 与 `next_cursor`。 */
+export interface GallerySearchPage extends GalleryPage {
+  query: string
+  total?: number
+}
+
+export interface GallerySearchOptions {
+  limit?: number
+  cursor?: string | null
+  album_id?: string
+  unfiled?: boolean
+  tag?: string
+}
+
+/** 图库文本检索（按相关度排序、游标分页；`match` 标出命中字段）。 */
 export function searchGallery(
-  libraryId: string, q: string, limit = 50,
-): Promise<{ query: string; items: GalleryItem[]; count: number }> {
-  return apiRequest<{ query: string; items: GalleryItem[]; count: number }>(
-    'GET', `${libraryPath(libraryId)}/search${query({ q, limit })}`)
+  libraryId: string,
+  q: string,
+  options?: GallerySearchOptions,
+): Promise<GallerySearchPage> {
+  return apiRequest<GallerySearchPage>(
+    'GET',
+    `${libraryPath(libraryId)}/search${query({
+      q,
+      limit: options?.limit,
+      cursor: options?.cursor,
+      album_id: options?.album_id,
+      unfiled: options?.unfiled ? 1 : undefined,
+      tag: options?.tag,
+    })}`,
+  )
 }
 
 export function galleryStorage(libraryId: string): Promise<GalleryStorage> {

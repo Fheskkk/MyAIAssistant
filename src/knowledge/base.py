@@ -406,9 +406,8 @@ class KnowledgeBase:
     # ------------------------------------------------------------- 手术与元信息
 
     def delete(self, kb_id) -> None:
-        """删除长期库资料（DELETE /files/{kb_id} 仅长期库）。未知 kb_id →
-        KeyError（web 410）；会话临时件 → PermissionError（web 403，临时件随
-        会话清理或 promote，不走手术）。
+        """删除长期库资料（仅长期库）。未知 kb_id → KeyError；会话临时件 →
+        PermissionError（临时件随会话清理或 promote，不走手术）。
 
         手术面：scope collection 内按 kb_id 条件摘除切片（合并检索不再命中）
         + 大档专属 collection 整体摘除（file_search 不再检出）——双域落库的
@@ -433,7 +432,7 @@ class KnowledgeBase:
         logger.bind(kb_id=key).info("知识库资料已删除（用户手术权）：{}", info.get("title"))
 
     def meta(self, kb_id) -> dict | None:
-        """资料元信息（GET /files/{kb_id}）；未知/已删 → None（web 410）。
+        """资料元信息（供 POST /knowledge/files/{doc_id}/promote 读取）；未知/已删 → None。
 
         进程内登记表优先；PG 集合面持久化后，重启亦经 `describe` 恢复身份。
         """

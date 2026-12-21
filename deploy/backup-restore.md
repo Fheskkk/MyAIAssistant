@@ -1,6 +1,6 @@
 # 联合备份与干净环境恢复
 
-联合备份把一个实例的用户数据整体存成一个目录（备份包）：PostgreSQL（事件、知识库、向量、任务等）、本地资产文件、日记、形象、聊天头像与品牌名、记账库、服务端身份、非密钥配置、AI 笔记正文，以及灵魂与各类状态目录。恢复程序在干净环境里还原这些内容并逐项对账，全部通过才写 `restore-complete.json`。
+联合备份把一个实例的用户数据整体存成一个目录（备份包）：PostgreSQL（事件、知识库、向量、任务等）、本地资产文件、日记、形象、聊天头像与品牌名、记账库、服务端身份、非密钥配置、AI 笔记正文与回收站，以及灵魂与各类状态目录。恢复程序在干净环境里还原这些内容并逐项对账，全部通过才写 `restore-complete.json`。
 
 备份包格式版本是 4（`manifest.json` 的 `format_version`）。其他版本的包在校验时直接被拒绝（`备份包格式版本不兼容`），不能恢复。
 
@@ -24,20 +24,21 @@
 | `accounting/accounting.db` | 记账库（SQLite 在线备份；没有建过账本时没有这一项） |
 | `identity/server_identity.json` | 服务端身份 |
 | `configs/` | 非密钥配置（扩展名 `.yaml`、`.yml`、`.json`、`.md`、`.txt`） |
-| `data_dirs/` | 数据根下的 `soul/`、`state/`、`soul_versions/`、`diary_versions/`、`notes/`、`knowledge_trash/`（`manifest.json` 里对应 `data_dirs` 键） |
+| `data_dirs/` | 数据根下的 `soul/`、`state/`、`soul_versions/`、`diary_versions/`、`notes/`、`notes_trash/`、`knowledge_trash/`（`manifest.json` 里对应 `data_dirs` 键） |
 
-知识「最近删除」原件目录 `knowledge_trash/` 必须随包备份：删除资料/图库照片/自建知识库时原件已从 `assets/` 挪进去，不备份它会导致恢复后数据库里仍有待恢复记录但原件缺失（`knowledge_trash_items` / `knowledge_trash_files` 两张表也随 PostgreSQL 一起导出）。
+AI 笔记回收站 `notes_trash/` 随包备份。知识「最近删除」原件目录 `knowledge_trash/` 也必须随包备份：删除资料/图库照片/自建知识库时原件已从 `assets/` 挪进去，不备份它会导致恢复后数据库里仍有待恢复记录但原件缺失（`knowledge_trash_items` / `knowledge_trash_files` 两张表也随 PostgreSQL 一起导出）。
 
-不进包的内容：`.env`、`*.local.yaml`（含 `secrets.local.yaml`）、文件名含 `secret`、`credential`、`api_key`、`apikey` 的配置、`logs/`；AI 笔记回收站 `notes_trash/` 与临时区 `notes_tmp/`；数据目录里的符号链接和以 `.` 开头的文件、目录也不收。
+不进包的内容：`.env`、`*.local.yaml`（含 `secrets.local.yaml`）、文件名含 `secret`、`credential`、`api_key`、`apikey` 的配置、`logs/`；AI 笔记临时区 `notes_tmp/`；数据目录里的符号链接和以 `.` 开头的文件、目录也不收。
 
 ## 2. 动手前须知
 
 - 恢复目标应是干净安装：空的 PostgreSQL 数据库（或空 schema）、空的数据根和配置目录。恢复程序会应用 `migrations/*.sql` 建表；目标 PostgreSQL 要装有 pgvector（项目 `compose.yaml` 里的 `postgres` 服务用的是 pgvector 镜像）。
-- 恢复会清空目标 schema 里的全部业务表再导入，会整目录替换数据根里的 `assets/`、`diary/`、`avatars/`、`brand/`、`soul/`、`state/`、`soul_versions/`、`diary_versions/`、`notes/`、`knowledge_trash/`（备份包里有的才替换），并覆盖 `accounting.db`、`server_identity.json` 和配置目录里的同名文件。执行前停掉后端，并确认目标里没有需要保留的数据。
+- 恢复会清空目标 schema 里的全部业务表再导入，会整目录替换数据根里的 `assets/`、`diary/`、`avatars/`、`brand/`、`soul/`、`state/`、`soul_versions/`、`diary_versions/`、`notes/`、`notes_trash/`、`knowledge_trash/`（备份包里有的才替换），并覆盖 `accounting.db`、`server_identity.json` 和配置目录里的同名文件。执行前停掉后端，并确认目标里没有需要保留的数据。
 - 数据库连接取自环境变量 `ASSISTANT_POSTGRES_DSN`，schema 取自 `--schema` 或 `ASSISTANT_POSTGRES_SCHEMA`（缺省 `public`）。**没有设置 DSN 时，备份和恢复脚本会连接本机默认库 `127.0.0.1:55432`**，所以每次都显式设置，并确认它指向目标库。DSN 含密码，不要写在命令行里。
 - 备份包不含 `.env`、`*.local.yaml` 和任何模型运行密钥。恢复后按 `.env.example` 与各 `*.local.yaml.example` 自行重建，包括模型、embedding 与语音配置。
 - 恢复出的实例沿用备份里的服务端身份（`server_id`）；原实例还在运行时，不要让两个实例同时对外服务。
 - 备份包含用户数据，按用户数据保管，不提交、不外传。
+- 旧版恢复脚本不认识包内的 `data_dirs/notes_trash/`、`data_dirs/knowledge_trash/`，恢复时会忽略这些目录（不报错）；要恢复笔记回收站或知识最近删除请使用同一版本或更新版本的恢复脚本。
 
 ## 3. 每日在线联合备份
 
@@ -120,7 +121,7 @@ python scripts/restore.py \
 | `accounting` | 备份里有记账库时，恢复出的记账库通过 SQLite `PRAGMA integrity_check` |
 | `identity` | 服务端身份 `server_id` 与备份一致 |
 
-`data_dirs/`（灵魂、状态、历史版本、AI 笔记正文与知识最近删除原件）随包还原，没有单独的对账项，完整性靠备份包校验保证。
+`data_dirs/`（灵魂、状态、历史版本、AI 笔记正文与回收站、知识最近删除原件）随包还原，没有单独的对账项，完整性靠备份包校验保证。
 
 成功：命令返回 0，打印 JSON 报告（`ok: true`），并写入 `<数据根>/restore-complete.json`。
 
@@ -153,4 +154,4 @@ python scripts/restore.py \
 
 ## 10. 每日文件镜像
 
-不带 `--joint` 的 `python scripts/backup.py` 只把数据根下的 `assets/`、`soul/`、`soul_versions/`、`state/`、`diary/`、`diary_versions/`、`notes/`、`knowledge_trash/` 和 `configs/`（数据根下没有时取仓库的 `configs/`）镜像到目标目录；AI 笔记回收站 `notes_trash/` 与临时区 `notes_tmp/` 不镜像。`knowledge_trash/` 是知识最近删除的原件目录（原件已从 `assets/` 挪出），必须一起镜像，否则镜像恢复后数据库有待恢复记录但文件缺失。目标由 `configs/backup.yaml` 的 `backup.local_dir` 指定（本机差异写在 `configs/backup.local.yaml`），可选的 `backup.remote_dir`（`user@host:/path`）用 rsync over ssh 同步到异地；日志写在数据根下的 `logs/backup.jsonl`。它不含 PostgreSQL、形象、聊天头像和记账库，也不能用 `restore.py` 恢复；完整恢复用联合备份。
+不带 `--joint` 的 `python scripts/backup.py` 只把数据根下的 `assets/`、`soul/`、`soul_versions/`、`state/`、`diary/`、`diary_versions/`、`notes/`、`notes_trash/`、`knowledge_trash/` 和 `configs/`（数据根下没有时取仓库的 `configs/`）镜像到目标目录；AI 笔记临时区 `notes_tmp/` 不镜像。`notes_trash/` 是 AI 笔记回收站，`knowledge_trash/` 是知识最近删除的原件目录（原件已从 `assets/` 挪出），必须一起镜像，否则镜像恢复后数据库有待恢复记录但文件缺失。目标由 `configs/backup.yaml` 的 `backup.local_dir` 指定（本机差异写在 `configs/backup.local.yaml`），可选的 `backup.remote_dir`（`user@host:/path`）用 rsync over ssh 同步到异地；日志写在数据根下的 `logs/backup.jsonl`。它不含 PostgreSQL、形象、聊天头像和记账库，也不能用 `restore.py` 恢复；完整恢复用联合备份。

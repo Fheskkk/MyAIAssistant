@@ -18,7 +18,7 @@ from __future__ import annotations
 from src.tools import accounting_tools, builtin as tools_builtin, notes_tools, recall_tools
 
 # 主对话直调工具（不经 dispatch_task）：账本、对话原文回忆、知识库检索/续读、
-# 意图五件、只读文件两件、预算延期与 AI 文档区（笔记）七件。它们的结果必须回传给
+# 意图五件、只读文件两件、预算延期与 AI 文档区（笔记）十件。它们的结果必须回传给
 # 同一个模型继续生成，所以对话轮与接力交付轮的 runner 都把它们列为「继续」工具。
 DIRECT_TOOL_NAMES = (
     accounting_tools.ACCOUNTING_TOOL_NAMES

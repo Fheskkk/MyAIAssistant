@@ -44,7 +44,7 @@ class TriggerSource(str, Enum):
     桌面感知（屏幕/窗口/idle）与热搜/新闻抓取明确否决：不在白名单 = 构造即拒。"""
 
     INTENTION = "intention"        # 意图投影（IntentionView：待办/日程/目标）
-    CONVERSATION = "conversation"  # 既有对话感官（web/终端/语音）里未尽的话头
+    CONVERSATION = "conversation"  # 既有对话感官（web）里未尽的话头
 
 
 TRIGGER_SOURCES: frozenset[str] = frozenset(s.value for s in TriggerSource)

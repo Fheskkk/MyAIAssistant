@@ -46,6 +46,8 @@ export interface ModelProviderRow {
   api_key_masked?: string
   env_var?: string
   source?: string
+  /** 启停（GET /config/providers 的 enabled；缺省 true，旧服务端缺席按 true）。 */
+  enabled?: boolean
   health?: ProviderHealth
 }
 export interface RegistryVendor {
@@ -117,6 +119,8 @@ export interface LibraryModel {
   input_modalities: string[]
   output_modalities: string[]
   price: ModelPrice
+  /** 启停（GET /config/models 的 enabled；缺省 true，旧服务端缺席按 true）。 */
+  enabled?: boolean
   health?: ModelHealth | null
 }
 
@@ -127,6 +131,17 @@ export interface LibrarySavePayload {
   input_modalities: string[]
   output_modalities: string[]
   price: ModelPrice
+  enabled?: boolean
+}
+
+/** 用途配置两级下拉的候选组（含启停信息：停用渠道整组不可选，停用模型置灰不可选）。 */
+export interface RoleCandidateGroup {
+  provider: string
+  models: string[]
+  /** 渠道已停用（整组不可选）。 */
+  disabled?: boolean
+  /** 该渠道下已停用的模型名（可选但仍展示，避免历史绑定从列表消失）。 */
+  disabledModels?: string[]
 }
 
 export interface BalanceAttempt {
@@ -304,6 +319,7 @@ function normalizeLibraryModel(raw: unknown): LibraryModel | null {
     input_modalities: asStringArray(rec.input_modalities),
     output_modalities: asStringArray(rec.output_modalities),
     price: normalizePrice(rec.price),
+    enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
     health: normalizeModelHealth(rec.health),
   }
 }
@@ -355,6 +371,7 @@ export async function loadProviders(): Promise<void> {
           api_key_masked: typeof item.api_key_masked === 'string' ? item.api_key_masked : undefined,
           env_var: typeof item.env_var === 'string' ? item.env_var : undefined,
           source: typeof item.source === 'string' ? item.source : undefined,
+          enabled: typeof item.enabled === 'boolean' ? item.enabled : true,
           health: normalizeProviderHealth(item.health),
         })
       }
@@ -504,6 +521,28 @@ export async function deleteLibraryModel(ref: string): Promise<void> {
   await loadLibrary()
 }
 
+/** 渠道启停（PUT /config/providers/{name} {enabled}）：成功后才重载；失败保留旧状态。 */
+export async function saveProviderEnabled(name: string, enabled: boolean): Promise<void> {
+  await apiRequest('PUT', `config/providers/${encodeURIComponent(name)}`, { enabled })
+  await loadProviders()
+}
+
+/** 模型启停（PUT /config/models 整条 upsert，带齐标签/价格避免被覆盖；手工条目
+ *  缺模态时回落到分类默认模态，避免服务端 400）：成功后才重载。 */
+export async function saveModelEnabled(model: LibraryModel, enabled: boolean): Promise<void> {
+  const defaults = defaultModalities(model.category)
+  await apiRequest('PUT', 'config/models', {
+    provider: model.provider,
+    model: model.model,
+    category: model.category,
+    input_modalities: model.input_modalities.length ? model.input_modalities : defaults.input,
+    output_modalities: model.output_modalities.length ? model.output_modalities : defaults.output,
+    price: model.price,
+    enabled,
+  })
+  await loadLibrary()
+}
+
 export async function fetchBalance(name: string): Promise<void> {
   if (balanceBusy.value) return
   balanceBusy.value = name
@@ -583,26 +622,40 @@ export function isChatCapable(model: LibraryModel): boolean {
 }
 
 /**
- * 渠道不可用（顶栏整组置灰）：密钥未设，或运行期健康为 error/paused。
- * 服务端没有显式启停字段，这里只做展示层推导，不写回配置。
+ * 渠道不可用原因（顶栏整组置灰与设置页展示共用）：渠道已停用 > 密钥未设 >
+ * 运行期健康为 error/paused；空串 = 可用。
  */
-export function channelUnavailable(row: ModelProviderRow | undefined): boolean {
-  if (!row) return false
-  if (!row.api_key_set) return true
+export function channelUnavailableReason(row: ModelProviderRow | undefined): string {
+  if (!row) return ''
+  if (row.enabled === false) return '渠道已停用'
+  if (!row.api_key_set) return '密钥未设'
   const status = row.health?.status
-  return status === 'error' || status === 'paused'
+  if (status === 'error' || status === 'paused') return '渠道异常'
+  return ''
 }
 
-function groupByProvider(models: LibraryModel[]): Array<{ provider: string; models: string[] }> {
-  return Object.entries(
-    models.reduce<Record<string, string[]>>((groups, model) => {
-      ;(groups[model.provider] ??= []).push(model.model)
-      return groups
-    }, {}),
-  ).map(([provider, names]) => ({ provider, models: names }))
+function groupByProvider(models: LibraryModel[]): RoleCandidateGroup[] {
+  const providerRows = new Map(providers.value.map((row) => [providerId(row), row]))
+  const grouped = new Map<string, RoleCandidateGroup>()
+  for (const model of models) {
+    let group = grouped.get(model.provider)
+    if (!group) {
+      const row = providerRows.get(model.provider)
+      group = {
+        provider: model.provider,
+        models: [],
+        disabled: row ? row.enabled === false : false,
+        disabledModels: [],
+      }
+      grouped.set(model.provider, group)
+    }
+    group.models.push(model.model)
+    if (model.enabled === false) group.disabledModels!.push(model.model)
+  }
+  return [...grouped.values()]
 }
 
-/** 渠道模型按渠道分组（用途配置两级下拉的候选组）。 */
+/** 渠道模型按渠道分组（用途配置两级下拉的候选组，含启停信息）。 */
 export const libraryGroups = computed(() => groupByProvider(library.value))
 
 /** 重排用途专用候选：只含模型库里分类为「重排」的模型（后端同样只接受这一类）。 */

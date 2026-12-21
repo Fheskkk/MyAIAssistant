@@ -64,6 +64,7 @@ const REASON_TEXT: Record<string, string> = {
   unbound: '还没有绑定重排模型',
   protocol_unconfigured: '重排服务的协议还没有配置（渠道缺少调用地址或协议类型）',
   wrong_category: '绑定的模型分类不是「重排」',
+  model_disabled: '绑定的渠道或模型已停用，请到「渠道管理」重新启用或改绑',
   client_invalid: '重排客户端配置无效（地址、密钥或协议参数不可用）',
 }
 

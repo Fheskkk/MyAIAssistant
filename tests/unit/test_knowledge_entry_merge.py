@@ -394,7 +394,7 @@ def test_upload_route_maps_diary_to_403(tmp_path):
     assert store.ingested == [("note.txt", "diary")]
 
 
-def test_legacy_files_routes_are_gone_not_a_second_implementation(tmp_path):
+def test_legacy_files_routes_are_removed_not_a_second_implementation(tmp_path):
     kb = _FakeKb()
     client = _client(tmp_path, knowledge_store=_FakeKnowledgeStore(), kb=kb)
 
@@ -405,8 +405,8 @@ def test_legacy_files_routes_are_gone_not_a_second_implementation(tmp_path):
         ("post", "/files/kb_1/promote", {}),
     ):
         response = getattr(client, method)(path, headers=AUTH, **kwargs)
-        assert response.status_code == 410, (method, path)
-        assert response.json()["error"] == "endpoint_gone"
+        assert response.status_code == 404, (method, path)
+        assert response.json()["error"] == "not_found"
     assert kb.calls == []  # 旧入口不读知识面、不写任何数据
     assert "/files" not in client.app.openapi()["paths"]
 

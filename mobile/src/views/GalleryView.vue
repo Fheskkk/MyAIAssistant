@@ -10,7 +10,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { App as CapacitorApp } from '@capacitor/app'
 import type { PluginListenerHandle } from '@capacitor/core'
 
-import { loadAssetUrl, loadTrashThumbnailUrl } from '../api/assets'
+import { loadGalleryThumbUrl, loadTrashThumbnailUrl } from '../api/assets'
 import type { GalleryItem } from '../api/gallery'
 import {
   daysUntil, formatBytes, formatDate, itemLabel, tagNames,
@@ -41,6 +41,7 @@ import {
   selectAllVisible,
   setAlbumFilter,
   setTagFilter,
+  setUnfiledFilter,
   setViewMode,
   toggleSelected,
   toggleSelectionMode,
@@ -86,8 +87,9 @@ const selectionCount = computed(() => gallery.selected.length)
 const items = computed(() => gallery.items)
 const trashItems = computed(() => gallery.trashItems)
 const hasFilters = computed(
-  () => !!(gallery.albumFilter || gallery.tagFilter || gallery.keyword))
+  () => !!(gallery.albumFilter || gallery.unfiledFilter || gallery.tagFilter || gallery.keyword))
 const albumLabel = computed(() => {
+  if (gallery.unfiledFilter) return '未整理'
   if (!gallery.albumFilter) return '全部照片'
   return gallery.albums.find((album) => album.album_id === gallery.albumFilter)?.name || '相册'
 })
@@ -104,11 +106,11 @@ const aiText = computed(() => {
     : 'AI 未开启：模型检索不到图库（可在电脑端开启）'
 })
 
-function ensureThumb(assetId: string): void {
-  if (!assetId || thumbs[assetId] || thumbFailed[assetId]) return
-  void loadAssetUrl(assetId).then((url) => {
-    if (url) thumbs[assetId] = url
-    else thumbFailed[assetId] = true
+function ensureThumb(docId: string): void {
+  if (!docId || thumbs[docId] || thumbFailed[docId]) return
+  void loadGalleryThumbUrl(docId).then((url) => {
+    if (url) thumbs[docId] = url
+    else thumbFailed[docId] = true
   })
 }
 
@@ -125,7 +127,7 @@ function ensureTrashThumb(item: GalleryItem): void {
 watch(
   () => gallery.items,
   () => {
-    for (const item of gallery.items) ensureThumb(item.asset_id)
+    for (const item of gallery.items) ensureThumb(String(item.doc_id || ''))
   },
   { immediate: true },
 )
@@ -348,6 +350,11 @@ function pickAlbumFilter(albumId: string): void {
   sheet.value = null
 }
 
+function pickUnfiledFilter(): void {
+  void setUnfiledFilter(true)
+  sheet.value = null
+}
+
 function pickTagFilter(name: string): void {
   void setTagFilter(name)
   sheet.value = null
@@ -477,6 +484,12 @@ onUnmounted(() => {
 
     <main class="gallery-body">
       <template v-if="mode === 'gallery'">
+        <p
+          v-if="gallery.keyword && gallery.searchTotal !== null"
+          class="gallery-result-count"
+          data-testid="gallery-search-total"
+        >找到 {{ gallery.searchTotal }} 张</p>
+
         <p v-if="gallery.loading && !items.length" class="gallery-placeholder">正在加载…</p>
         <div v-else-if="!items.length" class="gallery-empty">
           <div class="empty-icon">🖼</div>
@@ -505,9 +518,9 @@ onUnmounted(() => {
             @pointercancel="onPressEnd"
           >
             <span class="gallery-thumb">
-              <img v-if="thumbs[item.asset_id]" :src="thumbs[item.asset_id]" alt="" loading="lazy" />
+              <img v-if="thumbs[item.doc_id]" :src="thumbs[item.doc_id]" alt="" loading="lazy" />
               <span v-else class="thumb-placeholder">
-                {{ thumbFailed[item.asset_id] ? '预览失败' : '…' }}
+                {{ thumbFailed[item.doc_id] ? '预览失败' : '…' }}
               </span>
               <span v-if="gallery.selectionMode" class="select-dot">
                 {{ gallery.selected.includes(item.doc_id) ? '✓' : '' }}
@@ -587,7 +600,17 @@ onUnmounted(() => {
         <div class="sheet-body">
           <button type="button" class="gallery-pick-row" @click="pickAlbumFilter('')">
             <span>全部照片</span>
-            <span class="pick-mark">{{ gallery.albumFilter ? '' : '✓' }}</span>
+            <span class="pick-mark">{{ !gallery.albumFilter && !gallery.unfiledFilter ? '✓' : '' }}</span>
+          </button>
+          <button
+            type="button"
+            class="gallery-pick-row"
+            data-testid="gallery-unfiled-filter"
+            @click="pickUnfiledFilter"
+          >
+            <span>未整理</span>
+            <span class="pick-count">{{ gallery.storage?.unfiled?.items ?? 0 }} 张</span>
+            <span class="pick-mark">{{ gallery.unfiledFilter ? '✓' : '' }}</span>
           </button>
           <div
             v-for="album in gallery.albums"

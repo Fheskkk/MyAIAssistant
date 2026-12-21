@@ -57,3 +57,45 @@ def test_snapshot_copy_and_verify_include_secret_file(tmp_path):
     if os.name == "posix":
         assert copied_secret.stat().st_mode & 0o077 == 0
     assert delivery.verify_snapshot(str(snapshot), out=lambda _line: None) == 0
+
+
+def test_snapshot_excludes_derived_thumbnail_cache(tmp_path):
+    """派生缩略图缓存（data/thumbnails/）是可重建数据，不进部署前快照。"""
+    import argparse
+
+    delivery = _delivery_module()
+    runtime = tmp_path / "runtime"
+    config_dir = runtime / "configs"
+    data_dir = runtime / "data"
+    env_dir = runtime / "env"
+    for directory in (config_dir, data_dir, env_dir):
+        directory.mkdir(parents=True)
+    (config_dir / "app.local.yaml").write_text("a: 1\n", encoding="utf-8")
+    (data_dir / "keep.json").write_text("{}\n", encoding="utf-8")
+    thumbs = data_dir / "thumbnails"
+    thumbs.mkdir()
+    (thumbs / f"{'a' * 64}-480.jpg").write_bytes(b"thumb")
+    env_file = env_dir / ".env"
+    env_file.write_text("ADMIN_KEY=placeholder\n", encoding="utf-8")
+    dest = tmp_path / "snapshots"
+    dest.mkdir()
+    environ = {
+        "ASSISTANT_PROFILE": "test",
+        "ASSISTANT_DATA_DIR": str(data_dir),
+        "ASSISTANT_LOG_DIR": str(runtime / "logs"),
+        "ASSISTANT_LOCAL_CONFIG_DIR": str(config_dir),
+        "ASSISTANT_ENV_FILE": str(env_file),
+    }
+    args = argparse.Namespace(
+        dest=str(dest), service_stopped=True, include_logs=False,
+        extra=None, label="thumbs", dry_run=False, show_paths=False,
+    )
+
+    messages: list[str] = []
+    code = delivery.take_snapshot(args, environ=environ, out=messages.append)
+
+    assert code == 0, messages
+    snapshot = next(dest.iterdir())
+    assert (snapshot / "data" / "keep.json").is_file()
+    assert not (snapshot / "data" / "thumbnails").exists()
+    assert delivery.verify_snapshot(str(snapshot), out=lambda _line: None) == 0

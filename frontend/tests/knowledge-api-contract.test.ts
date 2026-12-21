@@ -132,7 +132,7 @@ describe('知识资料 API helper（唯一入口契约）', () => {
     expect(result.bytes_freed).toBe(4096)
   })
 
-  it('旧资料/恢复 helper 已删除（对应端点已 410 endpoint_gone）', () => {
+  it('旧资料/恢复 helper 已删除（对应旧端点已移除）', () => {
     for (const name of [
       'listLibraryFiles',
       'uploadLibraryFile',
@@ -141,5 +141,53 @@ describe('知识资料 API helper（唯一入口契约）', () => {
     ]) {
       expect(name in knowledge).toBe(false)
     }
+  })
+})
+
+describe('图库 API helper（未整理 / 搜索分页）', () => {
+  it('listGalleryItems 的 unfiled 序列化为 unfiled=1，不传 album_id', async () => {
+    request.mockResolvedValue({ items: [], next_cursor: null, count: 0 })
+
+    await knowledge.listGalleryItems('gallery', { unfiled: true, tag: '海', limit: 30 })
+    const { method, path, search } = lastCall()
+
+    expect(method).toBe('GET')
+    expect(path.startsWith('knowledge/libraries/gallery/items?')).toBe(true)
+    expect(search.get('unfiled')).toBe('1')
+    expect(search.get('album_id')).toBeNull()
+    expect(search.get('tag')).toBe('海')
+    expect(search.get('limit')).toBe('30')
+  })
+
+  it('searchGallery 把 q/limit/cursor/album/tag/unfiled 交给服务端并返回 total/next_cursor', async () => {
+    request.mockResolvedValue({
+      query: '海', items: [], count: 0, total: 7, next_cursor: 's_next',
+    })
+
+    const page = await knowledge.searchGallery('gallery', '海', {
+      limit: 20, cursor: 's_cur', album_id: 'alb_1', tag: '风景', unfiled: false,
+    })
+    const { method, path, search } = lastCall()
+
+    expect(method).toBe('GET')
+    expect(path.startsWith('knowledge/libraries/gallery/search?')).toBe(true)
+    expect(search.get('q')).toBe('海')
+    expect(search.get('limit')).toBe('20')
+    expect(search.get('cursor')).toBe('s_cur')
+    expect(search.get('album_id')).toBe('alb_1')
+    expect(search.get('tag')).toBe('风景')
+    expect(search.get('unfiled')).toBeNull()
+    expect(page.total).toBe(7)
+    expect(page.next_cursor).toBe('s_next')
+  })
+
+  it('searchGallery 的 unfiled=true 序列化为 1，album_id 交由调用方省略', async () => {
+    request.mockResolvedValue({ query: '海', items: [], count: 0, total: 0, next_cursor: null })
+
+    await knowledge.searchGallery('gallery', '海', { unfiled: true })
+
+    const { search } = lastCall()
+    expect(search.get('unfiled')).toBe('1')
+    expect(search.get('album_id')).toBeNull()
   })
 })

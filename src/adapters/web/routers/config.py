@@ -52,8 +52,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         返回 `ready`、`missing`（未就绪项，含 optional）、`items`（固定用途全集）、
         `required_missing` 与 `config`（来源/渠道名/角色引用）。每项含 role /
         label / required / optional / state / code / reason / provider / model /
-        fix；只出现渠道名、模型名与环境变量名，绝不返回值。完全空配置也照常
-        200（无渠道即逐项报「未配置」）。数据源缺席时 `ready=null` 表示未知。"""
+        fix；只出现渠道名、模型名与环境变量名，绝不返回值。`state` ∈ ready /
+        missing / disabled：绑定渠道或模型已停用（enabled=false）时为 disabled
+        （计入 missing 与 required_missing），code 为 provider_disabled /
+        model_disabled 并在 reason 点名停用对象；任一 providers / model_library
+        条目的 enabled 非布尔（含未绑定条目）时全部用途报 config_invalid。完全
+        空配置也照常 200（无渠道即逐项报「未配置」）。数据源缺席时 `ready=null`
+        表示未知。"""
         return JSONResponse(web._setup_status())
 
     # ------------------------------------------- /config/brand 聊天头像

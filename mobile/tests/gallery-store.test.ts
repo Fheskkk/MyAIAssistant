@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   listGalleryItems: vi.fn(),
+  searchGalleryItems: vi.fn(),
   listGalleryAlbums: vi.fn(),
   listGalleryTags: vi.fn(),
   getGalleryStorage: vi.fn(),
@@ -37,13 +38,17 @@ vi.mock('@capacitor/preferences', () => ({
 
 import { ApiError } from '../src/api/client'
 import {
+  applyKeyword,
   deleteItem,
   describeError,
   enqueueFiles,
   gallery,
-  refreshAll,
+refreshAll,
+  loadMore,
   retryImport,
   runBatch,
+  setAlbumFilter,
+  setUnfiledFilter,
 } from '../src/stores/gallery'
 
 async function settle(): Promise<void> {
@@ -74,8 +79,10 @@ function resetGallery(): void {
     albums: [],
     tags: [],
     albumFilter: '',
+    unfiledFilter: false,
     tagFilter: '',
     keyword: '',
+    searchTotal: null,
     storage: null,
     aiAccess: null,
     indexState: '',
@@ -96,6 +103,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   resetGallery()
   api.listGalleryItems.mockResolvedValue({ items: [], next_cursor: null, count: 0 })
+  api.searchGalleryItems.mockResolvedValue({
+    query: '海', items: [], next_cursor: null, count: 0, total: 0,
+  })
   api.listGalleryAlbums.mockResolvedValue({ albums: [], count: 0 })
   api.listGalleryTags.mockResolvedValue({ tags: [], count: 0 })
   api.getGalleryStorage.mockResolvedValue({
@@ -235,5 +245,64 @@ describe('错误提示口径（统一错误契约 {error: 码, detail: 中文}�
     const error = new ApiError('http', 400, '请求失败（HTTP 400）：invalid_library', 'invalid_library', '')
 
     expect(describeError(error)).toBe('请求失败（HTTP 400）：invalid_library')
+  })
+})
+
+describe('未整理筛选与搜索分页', () => {
+  it('「未整理」走服务端 unfiled，清掉 album_id 并回到第一页', async () => {
+    api.listGalleryItems.mockResolvedValue({
+      items: [{ doc_id: 'u1', asset_id: 'a1' }], next_cursor: 'old_next', count: 1,
+    })
+    await setAlbumFilter('alb_1')
+    gallery.cursor = 'stale_cursor'
+
+    await setUnfiledFilter(true)
+
+    const call = api.listGalleryItems.mock.calls.at(-1)
+    expect(call?.[1]).toMatchObject({ unfiled: true, album_id: undefined, cursor: null })
+    expect(gallery.albumFilter).toBe('')
+    expect(gallery.unfiledFilter).toBe(true)
+    expect(gallery.items.map((item) => item.doc_id)).toEqual(['u1'])
+    expect(gallery.cursor).toBe('old_next')
+    expect(gallery.loading).toBe(false)
+  })
+
+  it('有关键词走 search 端点，加载更多带游标追加且不重复，并记录 total', async () => {
+    api.searchGalleryItems
+      .mockResolvedValueOnce({
+        query: '海', items: [{ doc_id: 's1', asset_id: 'a1' }],
+        next_cursor: 'page_2', count: 1, total: 2,
+      })
+      .mockResolvedValueOnce({
+        query: '海', items: [{ doc_id: 's2', asset_id: 'a2' }],
+        next_cursor: null, count: 1, total: 2,
+      })
+
+    await applyKeyword(' 海 ')
+    expect(api.searchGalleryItems.mock.calls.at(-1)?.[0]).toBe('gallery')
+    expect(api.searchGalleryItems.mock.calls.at(-1)?.[1]).toBe('海')
+    expect(api.searchGalleryItems.mock.calls.at(-1)?.[2]).toMatchObject({
+      cursor: null, unfiled: undefined, album_id: undefined,
+    })
+    expect(gallery.searchTotal).toBe(2)
+    expect(gallery.cursor).toBe('page_2')
+    expect(api.listGalleryItems).not.toHaveBeenCalled()
+
+    await loadMore()
+
+    expect(api.searchGalleryItems.mock.calls.at(-1)?.[2]).toMatchObject({ cursor: 'page_2' })
+    expect(gallery.items.map((item) => item.doc_id)).toEqual(['s1', 's2'])
+    expect(gallery.cursor).toBeNull()
+  })
+
+  it('搜索失败写入错误并结束加载状态，不保留旧列表', async () => {
+    api.searchGalleryItems.mockRejectedValueOnce(new Error('服务端存储暂时不可用'))
+
+    await applyKeyword('海')
+
+    expect(gallery.error).toBe('服务端存储暂时不可用')
+    expect(gallery.items).toEqual([])
+    expect(gallery.loading).toBe(false)
+    expect(gallery.cursor).toBeNull()
   })
 })

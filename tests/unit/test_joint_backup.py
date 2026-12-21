@@ -91,6 +91,39 @@ def test_data_dirs_include_soul_and_diary_version_history(tmp_path):
     assert not (output / "no_such_dir").exists()
 
 
+def test_data_dirs_include_notes_trash_copy_and_restore(tmp_path):
+    """AI 笔记回收站 notes_trash/ 随联合备份复制与整棵恢复；notes_tmp/ 不备份。"""
+    from src.storage.joint_backup import _DATA_DIRS, _copy_tree, _restore_tree
+
+    assert {"notes", "notes_trash"} <= set(_DATA_DIRS)
+    assert "notes_tmp" not in _DATA_DIRS
+
+    data_root = tmp_path / "data"
+    record = data_root / "notes_trash" / "20261221T093012Z-1a2b3c4d"
+    (record / "payload" / "周报").mkdir(parents=True)
+    (record / "meta.json").write_text(json.dumps({
+        "schema_version": 1, "kind": "delete", "original_path": "周报",
+        "deleted_at": "2026-12-21T09:30:12+00:00", "files": 1, "bytes": 1,
+    }, ensure_ascii=False), encoding="utf-8")
+    (record / "payload" / "周报" / "a.md").write_text("A", encoding="utf-8")
+
+    output = tmp_path / "package" / "data_dirs"
+    summary = _copy_tree(data_root / "notes_trash", output / "notes_trash")
+
+    assert summary["files"] == 2
+    assert (output / "notes_trash" / record.name / "meta.json").is_file()
+    assert (output / "notes_trash" / record.name / "payload" / "周报" / "a.md").read_text(
+        encoding="utf-8") == "A"
+
+    target = tmp_path / "restored" / "notes_trash"
+    target.mkdir(parents=True)
+    (target / "stale.txt").write_text("old", encoding="utf-8")
+    _restore_tree(tmp_path / "package", "data_dirs/notes_trash", target)
+    assert (target / record.name / "payload" / "周报" / "a.md").read_text(
+        encoding="utf-8") == "A"
+    assert not (target / "stale.txt").exists()
+
+
 def test_restore_tree_round_trips_soul_and_diary_versions(tmp_path):
     """_restore_tree 对这两个目录的恢复行为：存在就整棵换上，缺席保留目标现有内容不动。"""
     from src.storage.joint_backup import _restore_tree

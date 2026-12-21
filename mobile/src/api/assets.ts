@@ -52,7 +52,8 @@ export function resetAssetCache(): void {
   releaseAll()
 }
 
-async function loadProtectedBlobUrl(cacheKey: string, path: string): Promise<string | null> {
+/** 带 Authorization 取任意受保护图片路径 → Blob URL（缓存键与请求路径分离）。 */
+async function loadAuthedBlobUrl(cacheKey: string, path: string): Promise<string | null> {
   if (!cacheKey || !path) return null
   const base = settings.serverBase
   if (!base) return null
@@ -89,7 +90,8 @@ async function loadProtectedBlobUrl(cacheKey: string, path: string): Promise<str
 /** 取附件 Blob URL（带 Authorization）；失败返回 null，由调用方降级展示。 */
 export async function loadAssetUrl(assetId: string): Promise<string | null> {
   if (!assetId) return null
-  return loadProtectedBlobUrl(`asset:${assetId}`, `assets/${encodeURIComponent(assetId)}`)
+  return loadAuthedBlobUrl(
+    `asset:${assetId}`, `assets/${encodeURIComponent(assetId)}`)
 }
 
 /** 最近删除图库条目的预览图（后端从回收目录读原件并校验鉴权）；失败返回 null。 */
@@ -99,9 +101,25 @@ export async function loadTrashThumbnailUrl(
 ): Promise<string | null> {
   if (!libraryId || !docId) return null
   const key = `trash:${libraryId}:${docId}`
-  return loadProtectedBlobUrl(
+  return loadAuthedBlobUrl(
     key,
     `knowledge/libraries/${encodeURIComponent(libraryId)}/trash/${encodeURIComponent(docId)}/thumbnail`,
+  )
+}
+
+/**
+ * 取图库条目缩略图 Blob URL（服务端切图并缓存；直接返回图片字节，不再 302 到原图）。
+ * 失败返回 null，由调用方显示占位。
+ */
+export async function loadGalleryThumbUrl(
+  docId: string,
+  libraryId = 'gallery',
+): Promise<string | null> {
+  if (!docId) return null
+  return loadAuthedBlobUrl(
+    `thumb:${libraryId}:${docId}`,
+    `knowledge/libraries/${encodeURIComponent(libraryId)}/items/`
+      + `${encodeURIComponent(docId)}/thumbnail`,
   )
 }
 
