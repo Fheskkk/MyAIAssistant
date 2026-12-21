@@ -20,7 +20,7 @@ import MineView from '../src/views/MineView.vue'
 function mount() {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const events = { settings: 0, about: 0, gallery: 0, memory: 0, knowledge: 0 }
+  const events = { settings: 0, about: 0, gallery: 0, memory: 0, knowledge: 0, notes: 0 }
   const app = createApp({
     render: () => h(MineView as never, {
       onOpenSettings: () => { events.settings += 1 },
@@ -28,6 +28,7 @@ function mount() {
       onOpenGallery: () => { events.gallery += 1 },
       onOpenMemory: () => { events.memory += 1 },
       onOpenKnowledge: () => { events.knowledge += 1 },
+      onOpenNotes: () => { events.notes += 1 },
     }),
   })
   app.mount(host)
@@ -42,6 +43,7 @@ describe('MineView', () => {
   it('shows the three blocks: content, settings and about', async () => {
     const { host, unmount } = mount()
     await nextTick()
+    expect(host.querySelector('[data-testid="mine-notes"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-gallery"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-memory"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-knowledge"]')).toBeTruthy()
@@ -57,12 +59,25 @@ describe('MineView', () => {
   it('routes each entry to settings, about or gallery', async () => {
     const { host, events, unmount } = mount()
     await nextTick()
+    ;(host.querySelector('[data-testid="mine-notes"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-settings"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-about"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-gallery"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-memory"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-knowledge"]') as HTMLElement).click()
-    expect(events).toEqual({ settings: 1, about: 1, gallery: 1, memory: 1, knowledge: 1 })
+    expect(events).toEqual({
+      settings: 1, about: 1, gallery: 1, memory: 1, knowledge: 1, notes: 1,
+    })
+    unmount()
+  })
+
+  it('笔记入口用助手名做标题，副标题写明只读', async () => {
+    const { host, unmount } = mount()
+    await nextTick()
+    const row = host.querySelector('[data-testid="mine-notes"]') as HTMLElement
+    expect(row.tagName).toBe('BUTTON')
+    expect(row.textContent).toContain('阿零 的笔记')
+    expect(row.textContent).toContain('只读')
     unmount()
   })
 
