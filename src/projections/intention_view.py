@@ -14,7 +14,9 @@ intention_ref 丢弃并记录日志。recur/exec_mode/instruction/max_rounds 供
 - schedule_view(day)：due_at 落在指定日且 horizon ∈ {today,week} 的时间轴；
 - goal_tree()：parent_id 链与叶占比递归进度，成环在 rebuild 时视图侧断开；
 - today_view(day, budget_tokens=500)：当日时间轴与远期附注，按既定整段变体裁剪，
-  空日或预算不足时返回空串。
+  空日或预算不足时返回空串；
+- overview_view(now, limit=50)：只读总览（今天/接下来/已完成三区 + 截断标记，
+  供 GET /intentions/overview；零落盘）。
 
 条目不物理删除；parent_id 成环只在视图侧置 None，不改 T0 事实。
 """
@@ -54,6 +56,23 @@ _GROUP_KEYS = ("open", "done", "cancelled", "fired")
 
 # 今日视图：远期附注的 horizon 出圈（year/month 常驻注，不按日窗口）
 _FAR_HORIZONS = frozenset({"year", "month"})
+
+# 总览接口：每区条数缺省 50、上限 200（接口契约冻结；不分页，超出用 truncated 标记）
+_OVERVIEW_LIMIT_DEFAULT = 50
+_OVERVIEW_LIMIT_MAX = 200
+
+# 总览「今天」区的 horizon 进圈（只有 today/week 的开放条目按当日 due 归今天）
+_OVERVIEW_TODAY_HORIZONS = frozenset({"today", "week"})
+
+# 总览「已完成」区（终态；条目永不物理删除，取消也在此区可见）
+_OVERVIEW_CLOSED_STATUSES = frozenset({"done", "cancelled"})
+
+# 总览「接下来」无 due_at 条目的 horizon 层级序（week → month → year；未知排最后）
+_OVERVIEW_HORIZON_ORDER = {"week": 0, "month": 1, "year": 2}
+_OVERVIEW_HORIZON_ORDER_MAX = len(_OVERVIEW_HORIZON_ORDER)
+
+# 排序缺省时刻（created_ts 不可解析时排最前；与 aware 比较口径统一）
+_OVERVIEW_FLOOR = datetime.min.replace(tzinfo=SHANGHAI)
 
 # 今日视图默认预算（接口契约冻结：budget_tokens=500）
 _TODAY_DEFAULT_BUDGET_TOKENS = 500
@@ -97,6 +116,39 @@ def _parse_iso(raw: object) -> datetime | None:
         return as_aware(datetime.fromisoformat(raw.strip()))
     except ValueError:
         return None
+
+
+def _iso_shanghai(raw: object) -> str | None:
+    """ISO 串 → 固定 +08:00 的归一形态（不可解析 / 缺失 → None）。"""
+    parsed = _parse_iso(raw)
+    return parsed.astimezone(SHANGHAI).isoformat() if parsed is not None else None
+
+
+def _optional_str(value: object) -> str | None:
+    """可选字符串字段：非字符串（含缺席）→ None。"""
+    return value if isinstance(value, str) else None
+
+
+def _overview_snapshot(item_id: str, entry: dict) -> dict:
+    """总览单条目：只回客户端可见字段白名单。
+
+    instruction/max_rounds/cancel_reason 不返回——只读页面不需要，返回等于把
+    内部提示词面暴露给客户端。due_at/created_ts 一律归一成 +08:00 ISO 串。
+    """
+    created = entry.get("created_ts")
+    return {
+        "id": item_id,
+        "title": str(entry.get("title") or ""),
+        "status": entry.get("status"),
+        "horizon": entry.get("horizon"),
+        "due_at": _iso_shanghai(entry.get("due_at")),
+        "due_text": _optional_str(entry.get("due_text")),
+        "recur": _optional_str(entry.get("recur")),
+        "exec_mode": _optional_str(entry.get("exec_mode")),
+        "fired": bool(entry.get("fired")),
+        "parent_id": _optional_str(entry.get("parent_id")),
+        "created_ts": _iso_shanghai(created) or str(created or ""),
+    }
 
 
 def _break_parent_cycles(entries: dict[str, dict]) -> None:
@@ -312,6 +364,89 @@ class IntentionView:
             scheduled.append((due, dict(entry, id=item_id)))
         scheduled.sort(key=lambda pair: pair[0])
         return [entry for _, entry in scheduled]
+
+    def overview_view(self, now: datetime,
+                      limit: int = _OVERVIEW_LIMIT_DEFAULT) -> dict:
+        """总览面（第五渲染面）：今天 / 接下来 / 已完成三区 + 截断标记，纯读。
+
+        分区口径（服务端唯一口径，日界按 Asia/Shanghai）：
+        - 今天：open ∧ horizon ∈ {today,week} ∧ due_at 落在今日；或 open ∧
+          horizon=today ∧ due_at 缺失/不可解析（AI 只写「今天」时条目仍在）；
+        - 接下来：其余 open 条目（月/年目标无 due_at 时是常驻目标，落这里）；
+        - 已完成：done/cancelled（条目永不物理删除，取消也在此区可见）。
+
+        排序：今天先有 due_at 按时间升序、无时间的按 created_ts 升序在后；接下来
+        先有 due_at 按时间升序（已过期仍 open 的排最前），再按 horizon 层级
+        week → month → year、同层 created_ts 升序；已完成按 created_ts 降序
+        （事件没有关闭时刻，v1 只能按创建时间倒序）。同日同时刻再按 id 升序，
+        保证同一事件前缀两次调用结果全等。
+
+        每区各自应用 limit（钳到 1..200）；totals 是截断前总数，truncated 表示该
+        区是否被截断。纯读面：不改内部状态、不调用 _flush（零落盘）。
+        """
+        today = as_aware(now).astimezone(SHANGHAI).date()
+        cap = max(1, min(int(limit), _OVERVIEW_LIMIT_MAX))
+        today_due: list[tuple[datetime, datetime, str, dict]] = []
+        today_undated: list[tuple[datetime, str, dict]] = []
+        upcoming_due: list[tuple[datetime, datetime, str, dict]] = []
+        upcoming_undated: list[tuple[int, datetime, str, dict]] = []
+        done: list[tuple[datetime, str, dict]] = []
+        for item_id, entry in self._entries.items():
+            created = _parse_iso(entry.get("created_ts")) or _OVERVIEW_FLOOR
+            status = entry.get("status")
+            if status in _OVERVIEW_CLOSED_STATUSES:
+                done.append((created, item_id, _overview_snapshot(item_id, entry)))
+                continue
+            if status != "open":
+                continue
+            due = _parse_iso(entry.get("due_at"))
+            horizon = entry.get("horizon")
+            in_today = (
+                (due is not None and horizon in _OVERVIEW_TODAY_HORIZONS
+                 and due.astimezone(SHANGHAI).date() == today)
+                or (due is None and horizon == "today")
+            )
+            snap = _overview_snapshot(item_id, entry)
+            if in_today:
+                if due is None:
+                    today_undated.append((created, item_id, snap))
+                else:
+                    today_due.append((due, created, item_id, snap))
+            elif due is None:
+                layer = _OVERVIEW_HORIZON_ORDER.get(horizon, _OVERVIEW_HORIZON_ORDER_MAX)
+                upcoming_undated.append((layer, created, item_id, snap))
+            else:
+                upcoming_due.append((due, created, item_id, snap))
+
+        today_due.sort(key=lambda row: (row[0], row[1], row[2]))
+        today_undated.sort(key=lambda row: (row[0], row[1]))
+        upcoming_due.sort(key=lambda row: (row[0], row[1], row[2]))
+        upcoming_undated.sort(key=lambda row: (row[0], row[1], row[2]))
+        # 已完成：先按 (created_ts, id) 升序，再稳定地按 created_ts 降序——同刻
+        # 条目保持 id 升序（Python sort 稳定，免去对 datetime 取负）。
+        done.sort(key=lambda row: (row[0], row[1]))
+        done.sort(key=lambda row: row[0], reverse=True)
+
+        rows = {
+            "today": ([row[3] for row in today_due]
+                      + [row[2] for row in today_undated]),
+            "upcoming": ([row[3] for row in upcoming_due]
+                         + [row[3] for row in upcoming_undated]),
+            "done": [row[2] for row in done],
+        }
+        sections: dict[str, list[dict]] = {}
+        totals: dict[str, int] = {}
+        truncated: dict[str, bool] = {}
+        for key, items in rows.items():
+            sections[key] = items[:cap]
+            totals[key] = len(items)
+            truncated[key] = len(items) > cap
+        return {
+            "today": today.isoformat(),
+            "sections": sections,
+            "totals": totals,
+            "truncated": truncated,
+        }
 
     def today_view(self, day: date, budget_tokens: int = _TODAY_DEFAULT_BUDGET_TOKENS) -> str:
         """今日视图（第四渲染面； 接口契约）：当日待办（open）+

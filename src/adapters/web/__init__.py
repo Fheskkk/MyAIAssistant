@@ -947,7 +947,8 @@ class WebAdapter:
                  diary_service=None, accounting_service=None,
                  library_access=None, summary_refiner=None,
                  library_service=None, gallery_service=None,
-                 setup_status_source=None, notes_service=None) -> None:
+                 setup_status_source=None, notes_service=None,
+                 intention_view=None) -> None:
         self._storage = storage
         self._queue = queue
         self._kernel_ref = kernel_ref if kernel_ref is not None else kernel
@@ -1072,6 +1073,10 @@ class WebAdapter:
         # AI 文档区（AI 的笔记）：只读展示面（/notes/tree、/notes/file）。
         # 装配根注入 NotesStore；None = 两个端点不注册（客户端写接口一个都没有）。
         self._notes_service = notes_service
+        # 待办/日程只读总览（/intentions/overview）：复用 kernel/clock 共用的唯一
+        # 活投影实例（鸭子面 overview_view(now, limit)），只做内存遍历、零落盘。
+        # None = 端点照常注册但 503 state_unreadable（不把缺席伪装成空数据）。
+        self._intention_view = intention_view
         if self._diary_service is None and getattr(storage, "root", None):
             try:
                 from src.diary import DiaryService
@@ -1636,6 +1641,7 @@ class WebAdapter:
             config,
             diary,
             history,
+            intentions,
             knowledge,
             knowledge_libraries,
             mcp,
@@ -1664,6 +1670,8 @@ class WebAdapter:
         companion.register(app, self)
         # AI 文档区只读端点：末尾追加（不重排既有路由；未注入 NotesStore = 不注册）
         notes.register(app, self)
+        # 待办/日程只读总览：末尾追加（投影缺席 = 503，不隐藏端点）
+        intentions.register(app, self)
         middleware.register_brand_assets(app, self)
 
     # ------------------------------------------------- 监测读面缝

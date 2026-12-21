@@ -2503,7 +2503,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
                                summary_refiner=None,
                                setup_status_source=None,
                                library_service=None, gallery_service=None,
-                               notes_service=None):
+                               notes_service=None, intention_view=None):
     """web 感官装配（生命周期为工厂形态）。
 
     tts_client/asr_client：语音客户端直通参——装配根（_amain）已把
@@ -2542,6 +2542,8 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
     unavailable，ai_access 一律 false。
     summary_refiner：A8 中档资料摘要模型（鸭子面 async refine(title, text)）；
     缺省 None = 只用规则摘要（默认关闭，上传行为不变）。
+    intention_view：kernel 与 clock 共用的唯一意图投影实例（/intentions/overview
+    只读总览的数据源；缺省 None = 端点 503 state_unreadable）。
     """
     renderer_pairs: list[tuple[str, object]] = [("terminal", sensory)]
     factories: list = []
@@ -2577,6 +2579,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
             library_service=library_service, # A9a 库实体面（None = 端点 503）
             gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
             notes_service=notes_service, # AI 文档区只读面（None = /notes 不注册）
+            intention_view=intention_view, # 待办/日程只读总览（None = 503 缺席）
         )
         if refinement_runtime is not None:
             web_sensory.soul_operations = refinement_runtime.soul_operations
@@ -3126,6 +3129,7 @@ async def _amain() -> None:
         library_service=library_service, # A9a 库实体面（None = 端点 503）
         gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
         notes_service=notes_store, # AI 文档区只读面（None = 两个 GET 不注册）
+        intention_view=intention_view, # 待办/日程只读总览（复用唯一活投影）
     )
     diary_index_worker = None
     for channel, consumer in renderer_pairs:
