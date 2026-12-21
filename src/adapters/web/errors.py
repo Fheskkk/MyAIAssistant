@@ -182,6 +182,12 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "avatar_file_not_found": ErrorSpec(404, "形象文件不存在"),
     # ---- 观测
     "monitor_unavailable": ErrorSpec(503, "监测数据暂不可用"),
+    # ---- AI 文档区（AI 的笔记，只读）
+    "notes_unavailable": ErrorSpec(503, "笔记区暂时不可用"),
+    "notes_not_found": ErrorSpec(404, "笔记不存在"),
+    "notes_invalid_path": ErrorSpec(400, "笔记路径不合法"),
+    "notes_unsupported_type": ErrorSpec(415, "只支持 Markdown 文件"),
+    "notes_too_large": ErrorSpec(413, "笔记超过大小上限"),
 }
 
 # 稳定码清单（升序；供静态说明书/测试枚举，顺序无语义）。

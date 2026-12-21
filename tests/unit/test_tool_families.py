@@ -47,8 +47,10 @@ def test_both_execution_bodies_whitelist_the_same_knowledge_tools(main_module):
 
     assert families.KNOWLEDGE_TOOL_NAMES <= dialogue
     assert families.KNOWLEDGE_TOOL_NAMES <= autonomous
-    # 同一能力同一名字：知识家族之外只剩基础只读集
-    assert autonomous - families.KNOWLEDGE_TOOL_NAMES == task_runner.AUTONOMOUS_BASE_TOOL_NAMES
+    assert families.NOTES_READ_TOOL_NAMES <= autonomous
+    # 同一能力同一名字：知识家族与笔记只读之外只剩基础只读集
+    assert (autonomous - families.KNOWLEDGE_TOOL_NAMES
+            - families.NOTES_READ_TOOL_NAMES) == task_runner.AUTONOMOUS_BASE_TOOL_NAMES
     # 旧别名已下线：两个执行体都不再声明 file_search
     assert "file_search" not in autonomous
     assert "file_search" not in dialogue

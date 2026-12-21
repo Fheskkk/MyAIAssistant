@@ -148,6 +148,7 @@ from src.storage import state_store as state_store_unit
 from src.storage import extension as extension_unit
 from src.tools import builtin as tools_builtin # noqa: F401 — import 即注册内置工具
 from src.tools import mcp_bridge as tools_mcp_bridge # MCP 通用桥
+from src.tools import notes_tools as tools_notes # AI 文档区（笔记）工具（import 即注册）
 from src.tools import registry as tools_registry
 
 # 运行时路径经 src/common/paths 单点解析（显式环境变量 > 缺省位置；dev 身份缺省
@@ -1281,7 +1282,7 @@ def _dialogue_tool_whitelist() -> frozenset[str]:
     工具名取自各工具模块的常量，装配根不重复书写；抽成函数是为了让「白名单含哪些
     工具」可被测试直接断言。
     """
-    from src.tools import accounting_tools, recall_tools
+    from src.tools import accounting_tools, notes_tools, recall_tools
 
     return frozenset({
         "dispatch_task", "resolve_delivery",
@@ -1291,6 +1292,8 @@ def _dialogue_tool_whitelist() -> frozenset[str]:
         *tools_builtin.INTENTION_TOOL_NAMES,
         *tools_builtin.FILE_READ_TOOL_NAMES,
         *tools_builtin.BUDGET_TOOL_NAMES,
+        # AI 文档区（笔记）：主对话可读可写（写是它自己的领域，用户只读）
+        *notes_tools.NOTES_TOOL_NAMES,
     })
 
 
@@ -2499,7 +2502,8 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
                                conversation_index_status=None, library_access=None,
                                summary_refiner=None,
                                setup_status_source=None,
-                               library_service=None, gallery_service=None):
+                               library_service=None, gallery_service=None,
+                               notes_service=None):
     """web 感官装配（生命周期为工厂形态）。
 
     tts_client/asr_client：语音客户端直通参——装配根（_amain）已把
@@ -2572,6 +2576,7 @@ def _wire_multichannel_sensory(writer, queue, brain, sensory, kb=None, mcp_bridg
             setup_status_source=setup_status_source, # 首次安装配置状态（None = 不探测）
             library_service=library_service, # A9a 库实体面（None = 端点 503）
             gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
+            notes_service=notes_service, # AI 文档区只读面（None = /notes 不注册）
         )
         if refinement_runtime is not None:
             web_sensory.soul_operations = refinement_runtime.soul_operations
@@ -2758,6 +2763,16 @@ async def _amain() -> None:
 
     asset_store = select_asset_store(data_root=_DATA_ROOT)
     tools_builtin.bind(root=_DATA_ROOT, asset_store=asset_store)
+    # AI 文档区（AI 的笔记）：存储根 data/notes/，构造零副作用（不建目录）。
+    # 装配失败不拦启动：工具返回「笔记区未接入」、/notes 端点不注册。
+    notes_store = None
+    try:
+        from src.notes import NotesStore
+
+        notes_store = NotesStore(_DATA_ROOT)
+        tools_notes.bind(store=notes_store)
+    except Exception as exc:  # noqa: BLE001 — 笔记面缺席降级，不拦启动
+        logger.warning("AI 文档区装配失败（notes_* 工具与 /notes 端点缺席）：{!r}", exc)
     soul_renderer = soul_render_unit.SoulRenderer(_DATA_ROOT / "soul") # 辐条①真灵魂
     sensory = terminal_unit.TerminalAdapter()  # 终端感官，兼任 renderer（render 面）
     # 内置账本由 HTTP 与 AI 工具共享同一 SQLite 文件；失败只降级账本功能。
@@ -2867,7 +2882,11 @@ async def _amain() -> None:
     executor = tools_registry.ToolExecutor(
         writer, base=_DATA_ROOT.parent, # 白名单基点 = 数据根父目录（缺省 仓库根）
         allowed_roots=executor_allowed_roots,
-        blocked={"dispatch_task", "resolve_delivery"},
+        blocked={
+            "dispatch_task", "resolve_delivery",
+            # 任务体只读笔记：写/建/移/删/恢复一律不给派发任务（无人盯着用户可见区域）
+            *(tools_notes.NOTES_TOOL_NAMES - tools_notes.NOTES_READ_TOOL_NAMES),
+        },
         access_policy=read_gate,
     ) # 实际任务工具执行边界（对话控制动作硬隔离）
     dialogue_executor = tools_registry.ToolExecutor(
@@ -3106,6 +3125,7 @@ async def _amain() -> None:
         setup_status_source=_setup_status_source(provider_admin), # 首次安装配置状态（/config/setup-status）
         library_service=library_service, # A9a 库实体面（None = 端点 503）
         gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
+        notes_service=notes_store, # AI 文档区只读面（None = 两个 GET 不注册）
     )
     diary_index_worker = None
     for channel, consumer in renderer_pairs:

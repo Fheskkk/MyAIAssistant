@@ -301,3 +301,20 @@
 | DELETE | `/companion/avatars/{avatar_id}` | `companion_avatar_delete` |
 | POST | `/companion/avatars/deactivate` | `companion_avatar_deactivate` |
 | GET | `/companion/avatars/{avatar_id}/files/{file_path:path}` | `companion_avatar_file` |
+
+## `routers/notes.py` —— AI 文档区（AI 的笔记，只读）
+
+依赖注入面：`notes_service`（`NotesStore`，装配根 main 注入；缺席 = 两个端点不注册）。
+
+| 方法 | 路径 | handler |
+| --- | --- | --- |
+| GET | `/notes/tree` | `notes_tree` |
+| GET | `/notes/file` | `notes_file` |
+
+- `/notes/file` 用 **query 参数** `path=`（相对 `data/notes/` 的 POSIX 路径，客户端
+  `encodeURIComponent` 一次，服务端只解码一次），不用 `{path:path}` 路径段。
+- **没有任何客户端写接口**：`/notes` 前缀下只有这两个 `GET`；`POST/PUT/PATCH/DELETE`
+  一律 405 `method_not_allowed`。写只发生在 AI 的 `notes_*` 工具调用里。
+- 错误码：`notes_invalid_path`(400) / `notes_not_found`(404) / `notes_too_large`(413) /
+  `notes_unsupported_type`(415) / `notes_unavailable`(503)。
+- 契约细节见 `docs/design/ai-workspace.md` §5。

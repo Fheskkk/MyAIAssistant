@@ -15,3 +15,4 @@ from src.tools import websearch as _websearch  # noqa: F401 — 先于 builtin�
 from src.tools import builtin as _builtin  # noqa: F401 — import 即注册内置工具
 from src.tools import accounting_tools as _accounting_tools  # noqa: F401 — 账本工具注册
 from src.tools import recall_tools as _recall_tools  # noqa: F401 — 对话原文检索/续读工具注册
+from src.tools import notes_tools as _notes_tools  # noqa: F401 — AI 文档区工具注册
