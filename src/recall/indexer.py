@@ -324,7 +324,7 @@ class ConversationIndexer:
     def _observed_space_id(self) -> str | None:
         """状态面用的 space_id：只用缓存，或 embedder 已观测到维度时现算，绝不为探测维度发 embedding 请求。
 
-        真实客户端首次调用前还不知道维度，此时返回 None；`/memory/status` 不该因为 embedding
+        真实客户端首次调用前还不知道维度，此时返回 None；`/recall/status` 不该因为 embedding
         服务慢或不可达而卡住（最长等一个 embedding 超时）。首个同步或检索建立空间后即可读到。
         """
         with self._state_lock:
@@ -360,7 +360,7 @@ class ConversationIndexer:
             else ("unavailable" if embedder is None else "initializing")
         )
         if embedder is None:
-            stats["embedding_reason"] = "向量模型未配置（记忆检索降级为关键词）"
+            stats["embedding_reason"] = "向量模型未配置或已停用（记忆检索降级为关键词）"
         stats["pending_messages"] = int(stats.get("latest_message_seq", 0)) > int(
             stats.get("cursor", 0))
         return stats

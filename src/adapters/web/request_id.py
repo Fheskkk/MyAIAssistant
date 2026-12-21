@@ -1,7 +1,7 @@
 """adapters/web/request_id.py ——HTTP 请求编号的生成、校验与绑定。
 
 我是：一次 HTTP 请求的「可追踪编号」唯一实现点。全部 HTTP 响应（成功、
-错误、静态、未捕获异常）都带 ``X-Request-ID``；错误体同时带 ``request_id``
+错误、未捕获异常）都带 ``X-Request-ID``；错误体同时带 ``request_id``
 （见 ``errors.error_response``），日志用同一个编号（loguru extra）。
 
 我不是：业务标识。``request_id`` 只用于日志/排障关联，不参与权限、幂等或
@@ -47,7 +47,7 @@ def normalize_request_id(value) -> str | None:
 
 
 def remember_request_id(request, request_id: str) -> None:
-    """把编号写进 scope state（异常 handler 与 SPA 重写从 request 读取）。"""
+    """把编号写进 scope state（异常 handler 与品牌公开文件兜底中间件从 request 读取）。"""
     request.scope.setdefault("state", {})[REQUEST_ID_STATE_KEY] = request_id
 
 

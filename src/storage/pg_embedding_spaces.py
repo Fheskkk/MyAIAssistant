@@ -185,7 +185,8 @@ class EmbeddingSpaceService:
 
     def __init__(self, dsn: str, *, schema: str = "public", knowledge_store,
                  embedder=None, embedder_factory=None, batch_size: int = 1,
-                 background: bool = True, rerank_status_fn=None) -> None:
+                 background: bool = True, rerank_status_fn=None,
+                 embedder_enabled=None) -> None:
         if not _SCHEMA_RE.fullmatch(schema):
             raise ValueError(f"非法 PostgreSQL schema 名: {schema!r}")
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
@@ -195,6 +196,10 @@ class EmbeddingSpaceService:
         self.knowledge_store = knowledge_store
         self.embedder = embedder
         self.embedder_factory = embedder_factory
+        # 可选的当前启停闸（provider, model → 是否允许调用 embedding）：装配根按
+        # 当前合并视图注入；停用/非法配置时所有取 embedder 与 store 的路径都拒绝，
+        # 不复用缓存里的旧 embedder（不发上游请求）。缺席 = 总是允许（测试/手动）。
+        self.embedder_enabled = embedder_enabled
         self.batch_size = int(batch_size)
         self.background = bool(background)
         self.rerank_status_fn = rerank_status_fn
@@ -209,6 +214,25 @@ class EmbeddingSpaceService:
         # 启动自愈：旧备份（没有 is_default 列）恢复后知识域可能没有默认标记，
         # 把最新 active 空间补为默认（幂等；已有默认时不改动）。
         ensure_default_knowledge_space(dsn, schema=schema)
+
+    def _embedder_allowed(self, provider: str, model: str) -> bool:
+        """当前启停闸是否允许该 provider/model 调用 embedding（失败关闭）。"""
+        if self.embedder_enabled is None:
+            return True
+        try:
+            return bool(self.embedder_enabled(str(provider or ""), str(model or "")))
+        except Exception:  # noqa: BLE001 — 判定失败按不可用（不发请求）
+            return False
+
+    def clear_stores(self) -> None:
+        """清空按空间缓存的 PgVectorStore（其中引用着构造期/旧 embedder 实例）。"""
+        with self._stores_guard:
+            self._stores.clear()
+
+    def set_embedder(self, client) -> None:
+        """embedding 热载：更新默认注入 embedder 并清空 store 缓存（旧引用失效）。"""
+        self.embedder = client
+        self.clear_stores()
 
     # ------------------------------------------------------------------ 连接
 
@@ -651,20 +675,43 @@ class EmbeddingSpaceService:
         }
 
     def vector_store(self, space_id: str, *, embedder=None) -> PgVectorStore:
-        """按 space_id 取（并缓存）PgVectorStore；缺 embedder 时按模型解析。"""
+        """按 space_id 取（并缓存）PgVectorStore；缺 embedder 时按模型解析。
+
+        缓存命中前先按当前启停闸校验：空间所属模型被停用/配置非法时清掉缓存并
+        拒绝（不回用旧 embedder）；显式传入 embedder 且与缓存不同则换入新 store。"""
+        space_id = str(space_id)
         with self._stores_guard:
             cached = self._stores.get(space_id)
-            if cached is not None:
+        if embedder is None and cached is not None:
+            # 缓存命中前按当前启停闸校验（用缓存 store 自己记的空间身份，不再多查库）
+            cached_space = getattr(cached, "space", None)
+            provider = str(getattr(cached_space, "provider", "") or "unknown")
+            model = str(getattr(cached_space, "model", "") or "")
+            if self._embedder_allowed(provider, model):
                 return cached
+            with self._stores_guard:
+                self._stores.pop(space_id, None)
+            raise ValueError("embedder_unavailable")
+        if embedder is not None and cached is not None and cached.embedder is embedder:
+            return cached
         info = load_space(self.dsn, schema=self.schema, space_id=space_id)
         if info is None:
             raise KeyError(space_id)
-        client = embedder if embedder is not None else self._resolve_embedder(info)
-        if client is None:
-            raise ValueError("embedder_unavailable")
+        provider = str(info.get("provider") or "unknown")
+        model = str(info["model"])
+        if embedder is None:
+            if not self._embedder_allowed(provider, model):
+                with self._stores_guard:
+                    self._stores.pop(space_id, None)
+                raise ValueError("embedder_unavailable")
+            client = self._resolve_embedder(info)
+            if client is None:
+                raise ValueError("embedder_unavailable")
+        else:
+            client = embedder
         space = VectorSpace(
-            provider=str(info.get("provider") or "unknown"),
-            model=str(info["model"]),
+            provider=provider,
+            model=model,
             dimensions=int(info["dimensions"]),
             metric=str(info.get("metric") or "cosine"),
             normalization=str(info.get("normalization") or "none"),
@@ -675,21 +722,24 @@ class EmbeddingSpaceService:
             space_id=space_id,
         )
         with self._stores_guard:
-            return self._stores.setdefault(space_id, store)
+            self._stores[space_id] = store
+        return store
 
     def recall_store(self) -> PgVectorStore | None:
-        """查询期动态 active 空间（无 active / embedder 缺席 = None → 向量腿缺席）。"""
+        """查询期动态 active 空间（无 active / embedder 缺席或停用 = None → 向量腿缺席）。"""
         active = self.active_space()
         if active is None:
             return None
         try:
             return self.vector_store(active["space_id"])
-        except Exception:  # noqa: BLE001 — 动态装配失败降级 BM25（不拖垮检索）
+        except Exception:  # noqa: BLE001 — 动态装配失败/已停用降级 BM25（不拖垮检索）
             return None
 
     def _make_embedder(self, provider: str, model: str,
                        dimensions: int | None = None):
-        """按 provider/model 装配 embedder；工厂缺席 = 唯一注入实例（角色绑定）。"""
+        """按 provider/model 装配 embedder；停用/非法 → None；工厂缺席 = 唯一注入实例。"""
+        if not self._embedder_allowed(provider, model):
+            return None
         if self.embedder_factory is not None:
             return self.embedder_factory(provider, model, dimensions)
         return self.embedder
@@ -1014,9 +1064,12 @@ class EmbeddingSpaceService:
             store = self.vector_store(space_id, embedder=embedder)
             batch_size = max(1, int(self._load_job(job_id)["batch_size"]))
             for start in range(0, len(missing), batch_size):
-                # 每批开始前的一次复查：被新构建取代（canceled）或已暂停都在这里停手，
-                # 不会再有第二批请求发往上游。
-                self._check_before_batch(job_id, space_id)
+                # 每批开始前的一次复查：被新构建取代（canceled）、已暂停或绑定模型
+                # 被停用都在这里停手，不会再有第二批请求发往上游。
+                self._check_before_batch(
+                    job_id, space_id,
+                    provider=str(space.get("provider") or "unknown"),
+                    model=str(space.get("model") or ""))
                 batch = missing[start:start + batch_size]
                 try:
                     vectors = embedder.embed([str(row["text"]) for _key, row in batch])
@@ -1035,8 +1088,11 @@ class EmbeddingSpaceService:
                 self._update_job(job_id, processed=processed)
 
         # 最后一批之后、把空间标 ready 之前再确认一次：被取代的旧作业不得把空间
-        # 状态改成 ready（新作业还在跑）。
-        self._check_before_batch(job_id, space_id)
+        # 状态改成 ready（新作业还在跑）；停用/暂停同样不得落 ready。
+        self._check_before_batch(
+            job_id, space_id,
+            provider=str(space.get("provider") or "unknown"),
+            model=str(space.get("model") or ""))
         if not self._validate_space(space_id, dims, expected):
             return self._fail_job(job_id, space_id, "validation_failed")
 
@@ -1110,11 +1166,14 @@ class EmbeddingSpaceService:
                 params,
             )
 
-    def _check_before_batch(self, job_id: str, space_id: str) -> None:
-        """批间复查（一次查询）：作业仍须是 running 且空间未暂停，否则立刻停手。
+    def _check_before_batch(self, job_id: str, space_id: str, *,
+                            provider: str | None = None,
+                            model: str | None = None) -> None:
+        """批间复查（一次查询 + 启停闸）：作业仍须是 running、空间未暂停且空间
+        绑定的模型仍允许调用，否则立刻停手（暂停口径）。
 
-        取消（被新构建取代）与暂停都必须在「下一批请求之前」生效——这是
-        「暂停后不发请求 / 不出现两个构建抢上游」的落点。
+        取消（被新构建取代）、暂停与模型停用都必须在「下一批请求之前」生效——
+        这是「暂停/停用后不发请求 / 不出现两个构建抢上游」的落点。
         """
         with self._connect() as conn:
             row = conn.execute(
@@ -1130,6 +1189,14 @@ class EmbeddingSpaceService:
             raise _JobCanceled(str(job_id))
         if row[1] is not None:
             raise _SpacePaused(self._pause_row(space_id) or {"code": "embedding_paused"})
+        if provider is None or model is None:
+            info = load_space(self.dsn, schema=self.schema, space_id=space_id) or {}
+            if provider is None:
+                provider = str(info.get("provider") or "unknown")
+            if model is None:
+                model = str(info.get("model") or "")
+        if not self._embedder_allowed(provider, model):
+            raise _SpacePaused({"code": "embedder_unavailable", "label": "模型不可用"})
 
     def _fail_job(self, job_id: str, space_id: str, error: str, *,
                   keep_active: bool = False, error_code: str | None = None) -> dict:
@@ -1204,6 +1271,8 @@ class EmbeddingSpaceService:
         # 默认空间：只处理未绑定库 + 显式绑定目标空间的库（绑定其他空间的库排除，
         # 不把它的正文发给目标空间模型商、也不改动它的向量）。
         dims = int(target["dimensions"])
+        provider_name = str(target.get("provider") or "unknown")
+        model_name = str(target.get("model") or "")
         existing = self._vector_map(space_id)
         with self._connect() as conn:
             bindings = self._library_bindings(conn)
@@ -1233,10 +1302,13 @@ class EmbeddingSpaceService:
             try:
                 store = self.vector_store(space_id, embedder=embedder)
                 for start in range(0, len(missing), self.batch_size):
-                    # 补齐途中被标暂停（例如另一条构建失败）：立即停手
+                    # 补齐途中被标暂停（例如另一条构建失败）或模型被停用：立即停手
                     pause = self._pause_row(space_id)
                     if pause is not None:
                         raise _SpacePaused(pause)
+                    if not self._embedder_allowed(provider_name, model_name):
+                        raise _SpacePaused({
+                            "code": "embedder_unavailable", "label": "模型不可用"})
                     batch = missing[start:start + self.batch_size]
                     vectors = embedder.embed(
                         [str(row["text"]) for _key, row in batch]
@@ -1248,6 +1320,9 @@ class EmbeddingSpaceService:
                         vectors,
                     )
                     embedded += len(batch)
+                if not self._embedder_allowed(provider_name, model_name):
+                    raise _SpacePaused({
+                        "code": "embedder_unavailable", "label": "模型不可用"})
                 if not self._validate_space(space_id, dims, expected):
                     raise RuntimeError("validation_failed")
             except _SpacePaused as exc:  # 暂停期间不补嵌：还原状态，绝不激活

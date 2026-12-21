@@ -71,7 +71,7 @@ def test_unknown_api_path_answers_json_404(tmp_path):
             assert response.status_code == 404, (path, headers)
             assert response.headers["content-type"].startswith("application/json"), (path, headers)
     # 同前缀下真实存在的路由不受影响
-    assert client.get("/memory/status").json() == {}
+    assert client.get("/recall/status").json() == {}
 
 
 def test_removed_static_dir_env_is_ignored(tmp_path, monkeypatch):

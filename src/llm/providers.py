@@ -54,6 +54,13 @@
   不新增专门错误形态；被删渠道仍被角色绑定引用 → 悬空绑定 RuntimeError 原样
   上抛（点名角色与渠道——不自动改绑，修复 = 覆盖层手工改绑/摘墓碑）。
 
+渠道/模型启停（enabled）：providers.<name>.enabled 与 model_library.<ref>.enabled
+  可选布尔，缺省 true（旧配置零迁移）；非布尔值装载即拒（RuntimeError，不静默
+  转换）。显式 false = 停用：角色绑定解析到停用的渠道或模型时抛
+  ModelDisabledError（errors.py 身份锚，本模块重导出）——失败关闭，不回退到
+  其他渠道或模型；重新启用后恢复。判断口径单点 = disabled_binding_reason，
+  loader 与装配根合并视图兜底（main._pa_config_from_doc/_pa_config_from_ref）共用。
+
 流式回包的工具调用解析（实测）：delta.tool_calls 分片按 index
   聚合（首片携带 id/function.name，arguments 按字符跨分片拼接——并发调用
   靠 index 区分归属），finish_reason=="tool_calls" 时产出 ToolCallRequest
@@ -246,6 +253,8 @@ class ChatModelConfig:
 # `from src.llm.providers import UnknownRoleError` 与 isinstance 判定都有效）。
 # 语义见 errors.py。
 UnknownRoleError = _errors.UnknownRoleError
+# 停用绑定专用异常（同款身份锚：reload 后 isinstance 判定稳定）。
+ModelDisabledError = _errors.ModelDisabledError
 
 
 # ----------------------------------------------------------------- 配置装载
@@ -328,11 +337,66 @@ def _expand_api_key(raw_key: object, provider: str) -> str:
         store=store, error_type=RuntimeError)
 
 
+def _validate_enabled_flag(where: str, value: object) -> None:
+    """enabled 字段装载校验：只接受布尔（不把 "false"/0/1 静默转换）。"""
+    if not isinstance(value, bool):
+        raise RuntimeError(f"{where} 必须是布尔（true/false），得到 {value!r}")
+
+
+def validate_enabled_document(doc: Mapping | None) -> None:
+    """校验整个 models 文档里 providers / model_library 的 enabled 字段。
+
+    缺省合法（true），任何已声明值必须是布尔——装载器、装配根合并视图路径与
+    setup-status 共用同一拒绝口径（不把 "false"/0/1 静默当 true）；读面视图
+    不调用（宽容显示旧/手写配置）。deleted 墓碑 provider 不参与校验。
+    """
+    if not isinstance(doc, Mapping):
+        return
+    providers = doc.get("providers")
+    if isinstance(providers, Mapping):
+        for name, body in providers.items():
+            if not isinstance(body, Mapping) or body.get("deleted"):
+                continue
+            if "enabled" in body:
+                _validate_enabled_flag(f"providers.{name}.enabled", body.get("enabled"))
+    section = doc.get("model_library")
+    if section is None:
+        return
+    if not isinstance(section, Mapping):
+        raise RuntimeError("models.yaml 的 model_library 段必须是映射（ref → 元数据）")
+    for ref, entry in section.items():
+        if isinstance(entry, Mapping) and "enabled" in entry:
+            _validate_enabled_flag(f"model_library[{ref}].enabled", entry["enabled"])
+
+
+def disabled_binding_reason(doc: Mapping | None, provider: str, model: str) -> str | None:
+    """绑定解析后检查渠道/模型启停：返回停用原因；None = 可用。
+
+    enabled 缺省 true（旧配置零迁移），仅显式 false 视为停用；渠道停用优先于
+    模型停用。只回答原因，不改绑、不回退到其他渠道或模型（失败关闭）。
+    """
+    if not isinstance(doc, Mapping):
+        return None
+    providers = doc.get("providers")
+    entry = providers.get(provider) if isinstance(providers, Mapping) else None
+    if isinstance(entry, Mapping) and entry.get("enabled") is False:
+        return f"渠道 {provider} 已停用"
+    library = doc.get("model_library")
+    lib_entry = (library.get(f"{provider}/{model}")
+                 if isinstance(library, Mapping) else None)
+    if isinstance(lib_entry, Mapping) and lib_entry.get("enabled") is False:
+        return f"模型 {provider}/{model} 已停用"
+    return None
+
+
 def _parse_provider(raw: object, name: str) -> tuple[str, str]:
     """provider 段解析为 (base_url, 密钥引用)——密钥**懒展开**：只展开被
-    角色绑定的 provider。runtime 引用编码为 ``api_key_ref`` 原文。"""
+    角色绑定的 provider。runtime 引用编码为 ``api_key_ref`` 原文。
+    enabled 缺省 true；显式值必须是布尔（非法值装载即拒，不静默转换）。"""
     if not isinstance(raw, dict):
         raise RuntimeError(f"providers.{name} 必须是映射（base_url/api_key）")
+    if "enabled" in raw:
+        _validate_enabled_flag(f"providers.{name}.enabled", raw.get("enabled"))
     base_url = str(raw.get("base_url") or "").rstrip("/")
     if not base_url:
         raise RuntimeError(f"providers.{name}.base_url 缺失")
@@ -345,9 +409,13 @@ def _parse_provider(raw: object, name: str) -> tuple[str, str]:
     return base_url, str(raw.get("api_key") or "")
 
 
-def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]],
-               default_provider: str | None) -> ChatModelConfig:
-    """roles.<role> → provider 绑定：显式 "provider/model" 或裸 model → default。
+def _resolve_role_binding(value: object, role: str,
+                          providers: Mapping[str, tuple[str, str]],
+                          default_provider: str | None) -> tuple[str, str, str, str]:
+    """roles.<role> → (provider, model, base_url, 原始密钥引用)。
+
+    只解析绑定、**不展开密钥**：调用方先判渠道/模型是否停用（disabled 优先于
+    缺环境变量/密钥，抛 ModelDisabledError），通过后再调 `_expand_api_key`。
 
     悬空绑定诚实错误：显式形态引用的渠道
     不在（墓碑过滤后）providers 表 → RuntimeError 点名角色与渠道，不落裸名
@@ -356,7 +424,7 @@ def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]
     既有文案（不新增专门错误形态）。
 
     渠道维度校验（"渠道是感官配置不是人格分裂"）：
-    roles.<role> 写成映射（如 {web: …, terminal: …}）= 渠道维度的人格分裂配置，
+    roles.<role> 写成映射（如 {web: …}）= 渠道维度的人格分裂配置，
     装载即拒绝（RuntimeError， 冻结口径——配置错误装配时尽早暴露）。
     """
     if isinstance(value, dict):
@@ -370,8 +438,7 @@ def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]
     provider_key, _, rest = model_ref.partition("/")
     if rest and provider_key in providers:  # 显式绑定：首段命中 provider 键即成（其余全归 model 名）
         base_url, raw_key = providers[provider_key]
-        return ChatModelConfig(provider=provider_key, base_url=base_url,
-                               api_key=_expand_api_key(raw_key, provider_key), model=rest)
+        return provider_key, rest, base_url, raw_key
     if rest:
         # 显式形态但渠道不在（过滤后）providers 表：悬空绑定诚实错误
         # ——点名角色与渠道，不自动改绑（单 provider
@@ -402,8 +469,16 @@ def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]
             f"{default_provider!r} 解析，但其不在 providers（{sorted(providers)}）"
         )
     base_url, raw_key = providers[default_provider]
-    return ChatModelConfig(provider=default_provider, base_url=base_url,
-                           api_key=_expand_api_key(raw_key, default_provider), model=model_ref)
+    return default_provider, model_ref, base_url, raw_key
+
+
+def _bind_role(value: object, role: str, providers: Mapping[str, tuple[str, str]],
+               default_provider: str | None) -> ChatModelConfig:
+    """roles.<role> → provider 绑定（解析 + 展开密钥；见 _resolve_role_binding）。"""
+    provider, model, base_url, raw_key = _resolve_role_binding(
+        value, role, providers, default_provider)
+    return ChatModelConfig(provider=provider, base_url=base_url,
+                           api_key=_expand_api_key(raw_key, provider), model=model)
 
 
 def _lookup_caps(raw: dict, provider: str, model: str) -> dict:
@@ -523,6 +598,7 @@ def load_chat_config(path: str | Path | None = None, role: str = _DEFAULT_ROLE) 
     带可操作信息——配置错误在装配时尽早暴露，不降级不猜测。
     """
     raw = _load_effective(path)
+    validate_enabled_document(raw)
     raw_providers = raw.get("providers")
     if not isinstance(raw_providers, dict) or not raw_providers:
         raise RuntimeError("models.yaml 缺第一段 providers（非空映射）")
@@ -545,7 +621,15 @@ def load_chat_config(path: str | Path | None = None, role: str = _DEFAULT_ROLE) 
     default_provider = raw.get("default_provider")
     if default_provider is not None:
         default_provider = str(default_provider)
-    bound = _bind_role(raw_roles[role], role, providers, default_provider)
+    provider_key, model_name, base_url, raw_key = _resolve_role_binding(
+        raw_roles[role], role, providers, default_provider)
+    disabled_reason = disabled_binding_reason(raw, provider_key, model_name)
+    if disabled_reason is not None:
+        raise _errors.ModelDisabledError(
+            role, provider_key, model_name, disabled_reason)
+    bound = ChatModelConfig(
+        provider=provider_key, base_url=base_url,
+        api_key=_expand_api_key(raw_key, provider_key), model=model_name)
     # 能力声明（实测）：绑定完成后按 "provider/模型名" 取 model_caps
     # 条目（未声明 = 空 dict = 无裁剪依据）。显式构造而非 dataclasses.replace
     # ——静态面把 replace 词面识别为文件系统变更原语（llm/ 红线）。
@@ -572,8 +656,9 @@ def load_role_config(
 
     便宜/专用模型角色（soul_refine、task_runner、compress 等）用户未配置时回退
     chat（宁可用对话模型，不让装配失败）；role 与回退目标相同（chat 自身）时不回退。
-    显式配置了 role 但绑定悬空/密钥缺失等**非"角色缺失"错误**不回退——原样上抛
-    （配置错误尽早暴露）。
+    显式配置了 role 但绑定悬空/密钥缺失/绑定渠道或模型已停用（ModelDisabledError）
+    等**非"角色缺失"错误**不回退——原样上抛（配置错误尽早暴露；停用失败关闭，
+    不改用其他渠道或模型）。
     回退判定按专用异常类型 UnknownRoleError，与错误消息措辞无关。
 
      R3：回退不静默——每次回退落 info 日志点名「角色 → 回退角色」（回退

@@ -106,6 +106,8 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_album: '相册不存在，可能已被删除',
   invalid_tags: '标签不合法',
   invalid_name: '名称不能为空',
+  invalid_query: '搜索关键词不能为空',
+  invalid_filter: '筛选条件互相冲突，请清除筛选后重试',
   invalid_note: '备注太长（最多 2000 字）',
   library_type_mismatch: '这个库不收图片（不是图库）',
   library_not_found: '图库不存在',

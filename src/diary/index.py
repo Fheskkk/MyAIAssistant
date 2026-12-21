@@ -103,6 +103,12 @@ class DiaryIndexer:
                 raise ValueError("无激活的知识向量空间（日记索引缺席）")
             sid = str(info["space_id"])
             dims = int(info["dimensions"])
+            if self.embedder is None:
+                # embedding 停用/缺席（热载 set_embedder(None)）：不向上游发请求，
+                # 保留旧索引等待恢复；indexed_sha 仍需解析空间。
+                self.space_id = sid
+                self.dimensions = dims
+                return sid, dims, None
             resolver = getattr(self._spaces, "embedder_for_space", None)
             if callable(resolver):
                 # 有解析器时严格按空间模型解析：返回 None 必须失败关闭（保留待重试），
@@ -140,6 +146,10 @@ class DiaryIndexer:
         )
         return conn
 
+    def set_embedder(self, client) -> None:
+        """embedding 热载换入/停用：None = 暂停索引（不向上游发请求，保留旧向量等待恢复）。"""
+        self.embedder = client
+
     def indexed_sha(self, day: str) -> str | None:
         """当前正文已具备完整 chunk 与当前空间向量时返回 sha，否则 None。"""
         space_id, _dims, _embedder = self._resolve_target()
@@ -171,6 +181,9 @@ class DiaryIndexer:
                     reason="content_empty",
                 )
             return {"status": "empty", "error": None}
+        if embedder is None:
+            # embedding 停用/缺席：不向上游发请求、不动已落库的旧索引；待恢复后重试。
+            return {"status": "pending", "error": "embedding_unavailable"}
         embeddings = embedder.embed(chunks)
         if len(embeddings) != len(chunks):
             raise ValueError("embedding 数与 chunk 数不一致")

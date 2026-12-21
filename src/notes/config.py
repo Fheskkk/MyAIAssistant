@@ -37,6 +37,12 @@ MAX_PATH_CHARS = 300  # 相对路径总长度
 LIST_MAX_ENTRIES = 200  # notes_list 单次最多列 200 项
 READ_MAX_LINES = 200  # notes_read 默认/硬上限行数
 READ_MAX_CHARS = 6_000  # notes_read 正文字符硬上限（保证 < 执行边界 8000）
+SEARCH_MAX_RESULTS_DEFAULT = 50  # notes_search 缺省最多返回条数
+SEARCH_MAX_RESULTS_MAX = 200  # notes_search max_results 硬上限
+SEARCH_MAX_CHARS = 6_000  # notes_search 返回文本字符硬上限（保证 < 执行边界 8000）
+SEARCH_SNIPPET_CHARS = 120  # notes_search 每条命中内容片段的最大字符数
+TRASH_LIST_MAX_ENTRIES = 100  # notes_trash_list 单次最多显示条数
+TRASH_LIST_MAX_CHARS = 6_000  # notes_trash_list 返回文本字符硬上限（保证 < 执行边界 8000）
 TREE_MAX_ENTRIES = 1_000  # GET /notes/tree 防御性上限（正常配额下达不到）
 DELETE_MAX_ENTRIES = 50  # 删目录时子树条目上限（超过要求分批）
 
@@ -82,6 +88,12 @@ __all__ = [
     "LIST_MAX_ENTRIES",
     "READ_MAX_LINES",
     "READ_MAX_CHARS",
+    "SEARCH_MAX_RESULTS_DEFAULT",
+    "SEARCH_MAX_RESULTS_MAX",
+    "SEARCH_MAX_CHARS",
+    "SEARCH_SNIPPET_CHARS",
+    "TRASH_LIST_MAX_ENTRIES",
+    "TRASH_LIST_MAX_CHARS",
     "TREE_MAX_ENTRIES",
     "DELETE_MAX_ENTRIES",
     "TRASH_RETENTION_DAYS",

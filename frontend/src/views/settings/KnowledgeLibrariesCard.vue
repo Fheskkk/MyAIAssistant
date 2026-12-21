@@ -76,6 +76,7 @@ const rebuildMode = ref<'missing' | 'full'>('missing')
 const rebuilding = ref(false)
 const REBUILD_POLL_MS = 600
 let rebuildPollTimer: ReturnType<typeof setTimeout> | null = null
+let disposed = false
 
 const TYPE_OPTIONS: { value: LibraryType; label: string; hint: string }[] = [
   { value: 'text', label: '文本', hint: '放文档、笔记（上传 txt / md / pdf）' },
@@ -451,25 +452,30 @@ async function refreshAfterRebuild(
 ): Promise<void> {
   try {
     const status = await getLibraryIndex(libraryId)
+    // 请求在途时组件已卸载：不再写状态、不再安排下一次轮询
+    if (disposed) return
     if (selectedId.value === libraryId) indexState.value = status
     const job = status.job
     if (job && job.job_id === jobId
       && (job.state === 'queued' || job.state === 'running')) {
       // 大库重建可能持续数分钟：持续轮询直到作业结束或页面卸载（onUnmounted
-      // 清理定时器，不留下后台轮询）。
+      // 置位 disposed 并清理定时器，不留下后台轮询）。
       if (rebuildPollTimer) clearTimeout(rebuildPollTimer)
       rebuildPollTimer = setTimeout(() => {
         rebuildPollTimer = null
+        if (disposed) return
         void refreshAfterRebuild(libraryId, jobId)
       }, REBUILD_POLL_MS)
       return
     }
   } catch {
+    if (disposed) return
     // 作业状态读不到时仍刷新库列表，避免界面停在旧的「需要重建」提示上。
   }
   // 作业完成（或已读取不到运行中状态）：重新拉库列表/详情与 embedding 选择，
   // requires_rebuild 提示随服务器最新状态消失。
   await loadLibraries(true)
+  if (disposed) return
   syncEmbeddingChoice()
   emit('changed')
 }
@@ -497,6 +503,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
   if (rebuildPollTimer) {
     clearTimeout(rebuildPollTimer)
     rebuildPollTimer = null

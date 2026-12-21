@@ -154,7 +154,7 @@ class ProactivePublisher:
             "role": "assistant",
             "content": content,
             "model": model,
-            "channel": "terminal",
+            "channel": "web",
             "proactive": True,
         }
         if extra:
@@ -176,7 +176,7 @@ class ProactivePublisher:
         """主动消息多渠道推送（接口契约"handle_proactive
         的 renderer 回调"）：proactive 无会话归属（session=None）→ 渠道
         维度缺省 = 注册表全渠广播（已注册渠道逐一送达）；注册表为空时
-        回退缺省 renderer（冻结的终端渲染形态零影响）。final=True：单 chunk
+        回退缺省 renderer（可为 None = 静默丢弃）。final=True：单 chunk
         即完整消息，渲染消费者的卡片冲刷语义由 chunk 附着事实承载。
 
          回执粒度（错误与边界·广播分列）：每渠道独立 render + flush 检查点
@@ -356,7 +356,7 @@ class ProactiveConsumer:
         （IntentionView 三视图——本周完成率/目标进度/下周建议素材，投影是唯一
         数据源），再附周期复盘审查指令（当刻视图快照语义：素材组装一次性读
         投影，接受分钟级陈旧， 错误边界）。"""
-        ask = new_event("message", None, role="user", content=text, channel="terminal")
+        ask = new_event("message", None, role="user", content=text, channel="web")
         ctx = self._builder.build(self._publisher.fold, ask)
         if review:
             material = self._weekly_review_material()

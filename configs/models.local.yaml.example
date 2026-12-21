@@ -20,6 +20,8 @@ providers:
   openai:
     base_url: https://api.openai.com/v1
     api_key: ${OPENAI_API_KEY}
+    # 启停（可选，布尔，缺省 true）：enabled: false 停用该渠道（仍保留配置与
+    # 角色绑定；运行期拒绝调用、不回退其他渠道；重新启用后恢复）。
   # 也可只写你要用的渠道；不需要的渠道可整条删除。
   # 本地端点（Ollama 等）用字面哨兵密钥，不读环境变量：
   # local_ollama:

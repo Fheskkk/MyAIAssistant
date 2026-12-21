@@ -5,6 +5,7 @@
  *
  * A10b：模型归属渠道——展开渠道即看到该渠道的模型（名 + 用途标签），
  * 独立「模型库」页退场。被用途绑定的模型不允许直接删除，先提示改绑。
+ * 渠道与模型均显示真实 enabled 并提供启停开关（失败保留原状态并提示）。
  */
 import { computed, ref } from 'vue'
 import { apiRequest } from '../../api/client'
@@ -29,6 +30,8 @@ import {
   providersLoading,
   roleLabel,
   rolesBoundTo,
+  saveModelEnabled,
+  saveProviderEnabled,
   type LibraryModel,
   type ModelHealth,
   type ModelProviderRow,
@@ -119,6 +122,48 @@ function balanceText(name: string): string {
 
 async function refresh(): Promise<void> {
   await Promise.all([loadProviders(), loadLibrary()])
+}
+
+// ── 渠道 / 模型启停（真实 enabled 写面；失败保留原状态并就地提示） ──
+
+const providerToggleBusy = ref('')
+const providerToggleErrors = ref<Record<string, string>>({})
+const modelToggleBusy = ref('')
+const modelToggleErrors = ref<Record<string, string>>({})
+
+async function toggleProvider(row: ModelProviderRow): Promise<void> {
+  const id = providerId(row)
+  if (providerToggleBusy.value) return
+  const next = row.enabled === false
+  providerToggleBusy.value = id
+  providerToggleErrors.value = { ...providerToggleErrors.value, [id]: '' }
+  try {
+    await saveProviderEnabled(id, next)
+  } catch (error) {
+    providerToggleErrors.value = {
+      ...providerToggleErrors.value,
+      [id]: `渠道没有${next ? '启用' : '停用'}成功：${error instanceof Error ? error.message : String(error)}`,
+    }
+  } finally {
+    providerToggleBusy.value = ''
+  }
+}
+
+async function toggleModel(model: LibraryModel): Promise<void> {
+  if (modelToggleBusy.value) return
+  const next = model.enabled === false
+  modelToggleBusy.value = model.ref
+  modelToggleErrors.value = { ...modelToggleErrors.value, [model.ref]: '' }
+  try {
+    await saveModelEnabled(model, next)
+  } catch (error) {
+    modelToggleErrors.value = {
+      ...modelToggleErrors.value,
+      [model.ref]: `模型没有${next ? '启用' : '停用'}成功：${error instanceof Error ? error.message : String(error)}`,
+    }
+  } finally {
+    modelToggleBusy.value = ''
+  }
 }
 
 function openAdd(): void {
@@ -369,6 +414,7 @@ async function confirmDeleteModel(): Promise<void> {
         v-for="row in providers"
         :key="providerId(row)"
         class="mm-ch-row"
+        :class="{ 'is-disabled': row.enabled === false }"
         data-testid="model-channel-row"
         :data-provider-id="providerId(row)"
       >
@@ -385,6 +431,7 @@ async function confirmDeleteModel(): Promise<void> {
               <span class="mm-tag" :class="row.source === 'tracked' ? 'is-text' : 'is-other'">
                 {{ row.source === 'tracked' ? '出厂预置' : '本机自建' }}
               </span>
+              <span v-if="row.enabled === false" class="mm-tag is-warn" data-testid="channel-disabled-tag">已停用</span>
             </div>
             <div class="mm-ch-url" :title="row.base_url">{{ row.base_url }}</div>
           </div>
@@ -404,6 +451,20 @@ async function confirmDeleteModel(): Promise<void> {
         </div>
 
         <div class="mm-ch-status">
+          <button
+            type="button"
+            class="mm-switch"
+            :class="{ 'is-on': row.enabled !== false }"
+            :data-testid="`channel-enabled-toggle-${providerId(row)}`"
+            :aria-pressed="row.enabled !== false ? 'true' : 'false'"
+            :aria-label="row.enabled !== false ? `停用渠道 ${providerDisplayName(row)}` : `启用渠道 ${providerDisplayName(row)}`"
+            :title="row.enabled !== false ? '点击停用渠道（保留配置与用途绑定，运行期不可用）' : '点击启用渠道'"
+            :disabled="providerToggleBusy !== ''"
+            @click="toggleProvider(row)"
+          >
+            <i class="mm-switch-dot" aria-hidden="true"></i>
+            {{ row.enabled !== false ? '已启用' : '已停用' }}
+          </button>
           <span class="mm-status">
             <i class="mm-dot" :class="row.api_key_set ? 'is-ok' : 'is-warn'"></i>
             {{ row.api_key_set ? '密钥已设' : '密钥未设' }}
@@ -441,6 +502,16 @@ async function confirmDeleteModel(): Promise<void> {
           </div>
         </div>
 
+        <div v-if="providerToggleErrors[providerId(row)]" class="mm-ch-health">
+          <div
+            class="mm-banner mm-banner--err"
+            role="alert"
+            :data-testid="`channel-toggle-error-${providerId(row)}`"
+          >
+            {{ providerToggleErrors[providerId(row)] }}
+          </div>
+        </div>
+
         <!-- 渠道详情：该渠道的模型（模型名 + 用途标签）；独立模型库页已并入这里 -->
         <section
           v-if="expanded[providerId(row)]"
@@ -461,11 +532,13 @@ async function confirmDeleteModel(): Promise<void> {
               v-for="model in modelsOfProvider(providerId(row))"
               :key="model.ref"
               class="mm-ch-model"
+              :class="{ 'is-disabled': model.enabled === false }"
               :data-model-ref="model.ref"
             >
               <div class="mm-ch-model-main">
                 <span class="mm-model-name" :title="model.ref">{{ model.model }}</span>
                 <span class="mm-tag" :class="categoryClass(model.category)">{{ model.category }}</span>
+                <span v-if="model.enabled === false" class="mm-tag is-warn" data-testid="model-disabled-tag">已停用</span>
                 <span
                   v-for="token in rolesBoundTo(model.ref)"
                   :key="token"
@@ -483,8 +556,30 @@ async function confirmDeleteModel(): Promise<void> {
                 <span class="mm-ch-model-price">{{ priceSummary(model.price) }}</span>
               </div>
               <div class="mm-row-actions">
+                <button
+                  type="button"
+                  class="mm-switch mm-switch--sm"
+                  :class="{ 'is-on': model.enabled !== false }"
+                  :data-testid="`model-enabled-toggle-${model.ref}`"
+                  :aria-pressed="model.enabled !== false ? 'true' : 'false'"
+                  :aria-label="model.enabled !== false ? `停用模型 ${model.ref}` : `启用模型 ${model.ref}`"
+                  :title="model.enabled !== false ? '停用该模型（保留标签与用途绑定，运行期不可用）' : '启用该模型'"
+                  :disabled="modelToggleBusy !== ''"
+                  @click="toggleModel(model)"
+                >
+                  <i class="mm-switch-dot" aria-hidden="true"></i>
+                  {{ model.enabled !== false ? '已启用' : '已停用' }}
+                </button>
                 <button type="button" class="mm-icon-btn" title="编辑模型" aria-label="编辑模型" @click="openEditModel(model)">✎</button>
                 <button type="button" class="mm-icon-btn is-danger" title="删除模型" aria-label="删除模型" @click="askDeleteModel(model)">🗑</button>
+              </div>
+              <div
+                v-if="modelToggleErrors[model.ref]"
+                class="mm-ch-model-error"
+                role="alert"
+                :data-testid="`model-toggle-error-${model.ref}`"
+              >
+                {{ modelToggleErrors[model.ref] }}
               </div>
             </div>
           </div>

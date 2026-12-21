@@ -985,4 +985,72 @@ describe('重建完成后的刷新', () => {
       vi.useRealTimers()
     }
   })
+
+  it('轮询请求在途时卸载：返回后不再写状态也不再安排下一次轮询', async () => {
+    vi.useFakeTimers()
+    try {
+      let statusCalls = 0
+      let releaseInFlight: (value: unknown) => void = () => undefined
+      api.listEmbeddingSpaces.mockResolvedValue(EMBEDDING_SPACES)
+      api.listLibraries.mockResolvedValue({
+        default_library_id: 'default',
+        libraries: [DEFAULT_LIB, DIARY_LIB],
+        count: 2,
+      })
+      api.getLibraryIndex.mockImplementation(async () => {
+        statusCalls += 1
+        if (statusCalls === 1) {
+          return DEFAULT_LIB.index ?? {
+            state: 'empty', documents: 0, failed_documents: 0,
+            chunks: 0, vectors: 0, missing_vectors: 0,
+          }
+        }
+        if (statusCalls === 2) {
+          return new Promise((resolve) => {
+            releaseInFlight = resolve
+          })
+        }
+        return {
+          ...(DEFAULT_LIB.index ?? {
+            state: 'empty', documents: 0, failed_documents: 0,
+            chunks: 0, vectors: 0, missing_vectors: 0,
+          }),
+          job: {
+            job_id: 'kjob_inflight', library_id: 'default', mode: 'full',
+            state: 'running', processed: 1, total: 8, error: null,
+          },
+        }
+      })
+      api.rebuildLibraryIndex.mockResolvedValue({
+        job_id: 'kjob_inflight', library_id: 'default', mode: 'full',
+        state: 'queued', processed: 0, total: 8,
+      })
+      const { host, app } = mount()
+      await flush()
+      await flush()
+      ;(host.querySelector('[data-testid="library-rebuild"]') as HTMLButtonElement).click()
+      await flush()
+      ;(host.querySelector('[data-testid="library-rebuild-confirm"]') as HTMLButtonElement).click()
+      await flush()
+      // 第二次 getLibraryIndex 仍在途：此时卸载组件
+      expect(statusCalls).toBe(2)
+      app.unmount()
+      releaseInFlight({
+        ...(DEFAULT_LIB.index ?? {
+          state: 'empty', documents: 0, failed_documents: 0,
+          chunks: 0, vectors: 0, missing_vectors: 0,
+        }),
+        job: {
+          job_id: 'kjob_inflight', library_id: 'default', mode: 'full',
+          state: 'running', processed: 1, total: 8, error: null,
+        },
+      })
+      await flush()
+      await vi.advanceTimersByTimeAsync(5000)
+      // 在途响应回来后不得再发请求或安排下一次轮询
+      expect(statusCalls).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

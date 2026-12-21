@@ -2,16 +2,34 @@
 
 游标对客户端是**不透明字符串**：本模块只保证「编码 → 原样解码」，
 不承诺内部格式稳定（客户端不得解析）。格式 = urlsafe base64(``<ts>|<id>``)，
-解码失败返回 ``None``，由调用方按「忽略游标、从第一页开始」降级——
-不因手改游标值抛 5xx。
+解码失败或时间戳不是合法 ISO-8601 时返回 ``None``，由调用方按「忽略游标、
+从第一页开始」降级——不因手改游标值抛 5xx。
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+from datetime import datetime
 
 _SEP = "|"
+
+
+def _parse_timestamp(value: str) -> str | None:
+    """游标左侧 → 归一化的 ISO-8601 时间串；非法返回 ``None``。
+
+    Python ``fromisoformat`` 接受的扩展格式（如 ``2026-W01-1``、``20261221T000000``、
+    逗号小数秒）PostgreSQL ``timestamptz`` 不认，这里统一转成 ``datetime.isoformat()``
+    的规范形态再交给 SQL，避免手改游标触发 503。
+    """
+    text = str(value or "").strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed.isoformat()
 
 
 def encode_cursor(ts, identity) -> str | None:
@@ -25,7 +43,7 @@ def encode_cursor(ts, identity) -> str | None:
 
 
 def decode_cursor(cursor) -> tuple[str, str] | None:
-    """游标 → ``(ts, id)``；空值或任何解析失败返回 ``None``。"""
+    """游标 → ``(ts, id)``；空值、编码失败或时间非法均返回 ``None``。"""
     text = str(cursor or "").strip()
     if not text:
         return None
@@ -37,7 +55,10 @@ def decode_cursor(cursor) -> tuple[str, str] | None:
     left, sep, right = raw.partition(_SEP)
     if not sep or not left.strip() or not right.strip():
         return None
-    return left.strip(), right.strip()
+    ts = _parse_timestamp(left)
+    if ts is None:
+        return None
+    return ts, right.strip()
 
 
 __all__ = ["decode_cursor", "encode_cursor"]

@@ -3,8 +3,8 @@
  *
  * 契约来源：`.agent/docs/notes/design/knowledge-api.md` §2 / §4（A2 唯一资料入口 + 硬删除）：
  * - 唯一入口是 `/knowledge/files`；旧 `/files*`、
- *   `/knowledge/libraries/{id}/files*`、`/knowledge/libraries/{id}/restore` 一律
- *   410 `endpoint_gone`，客户端不再调用；
+ *   `/knowledge/libraries/{id}/files*`、`/knowledge/libraries/{id}/restore` 已移除
+ *   （访问返回 404），客户端不再调用；
  * - 列表默认由服务端排除 `diary` / `gallery`，显式 `library_id` 才按库查；
  *   `q` / `status` / `limit` / `cursor` 都交给服务端，客户端不本地筛选；
  * - `total` / `total_bytes` 是「过滤后全库」口径，与 `limit` / `cursor` 无关；
@@ -56,21 +56,17 @@ export interface KnowledgeFilesPage {
 
 /**
  * 资料面失败分类（服务端稳定错误码 → 客户端分支）：
- * - `endpoint_gone`：410，旧资料入口已下线（`/files*`、
- *   `/knowledge/libraries/{id}/files*`、库恢复）→ 提示升级，不重试；
  * - `library_readonly`：403，日记等只读库 → 不重试，不提供删除入口；
  * - `not_found`：404，条目已不存在 → 按「已删除」处理并从列表移除；
  * - `pg_failed`：503，服务端数据库暂时不可用 → 保留条目，可重试。
  */
 export type KnowledgeFailure =
-  | 'endpoint_gone'
   | 'library_readonly'
   | 'not_found'
   | 'pg_failed'
   | 'unknown'
 
 export const KNOWLEDGE_FAILURE_TEXT: Record<KnowledgeFailure, string> = {
-  endpoint_gone: '服务端已下线旧资料接口（410），请把服务端与安卓端升级到同一版本后再试。',
   library_readonly: '这个知识库是只读的（如日记），不能删除其中的资料。',
   not_found: '资料已不存在，已从列表移除。',
   pg_failed: '服务端数据库暂时不可用（503），资料已保留，可稍后重试。',
@@ -104,9 +100,9 @@ export function knowledgeFailure(error: unknown): KnowledgeFailure {
   if (error instanceof KnowledgeApiError) return error.kind
   const status = errorField(error, 'status')
   const code = errorField(error, 'code')
-  if (status === 410 || code === 'endpoint_gone') return 'endpoint_gone'
   if (status === 403 || code === 'library_readonly') return 'library_readonly'
-  if (status === 404 || code === 'not_found' || code === 'library_not_found' || code === 'gone') {
+  if (status === 404 || status === 410 || code === 'not_found'
+    || code === 'library_not_found' || code === 'gone') {
     return 'not_found'
   }
   // 503 里的配置类错误（令牌/模型）不是数据库故障，保留原始提示，不归 pg_failed
@@ -176,7 +172,7 @@ export async function listKnowledgeFiles(
       })}`,
     )
   } catch (error) {
-    // 410 旧入口 / 403 只读库：分类上抛，界面据此换文案且不重试。
+    // 403 只读库 / 404·410 已不存在 / 503 等：分类上抛，界面据此分支。
     throw asKnowledgeError(error)
   }
   const documents = Array.isArray(raw?.documents)

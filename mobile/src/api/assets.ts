@@ -52,39 +52,62 @@ export function resetAssetCache(): void {
   releaseAll()
 }
 
-/** 取附件 Blob URL（带 Authorization）；失败返回 null，由调用方降级展示。 */
-export async function loadAssetUrl(assetId: string): Promise<string | null> {
-  if (!assetId) return null
+/** 带 Authorization 取任意受保护图片路径 → Blob URL（缓存键与请求路径分离）。 */
+async function loadAuthedBlobUrl(cacheKey: string, path: string): Promise<string | null> {
+  if (!cacheKey) return null
   const base = settings.serverBase
   if (!base) return null
   if (base !== activeBase) resetAssetCache()
 
-  const cached = objectUrls.get(assetId)
+  const cached = objectUrls.get(cacheKey)
   if (cached) return cached
-  const pending = inFlight.get(assetId)
+  const pending = inFlight.get(cacheKey)
   if (pending) return pending
 
   const current = generation
   const request = (async (): Promise<string | null> => {
     try {
       const token = settings.apiToken.trim()
-      const response = await fetch(joinUrl(base, `assets/${encodeURIComponent(assetId)}`), {
+      const response = await fetch(joinUrl(base, path), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       })
       if (!response.ok) return null
       const blob = await response.blob()
       if (current !== generation || base !== settings.serverBase) return null
       const url = URL.createObjectURL(blob)
-      objectUrls.set(assetId, url)
+      objectUrls.set(cacheKey, url)
       return url
     } catch {
       return null
     } finally {
-      inFlight.delete(assetId)
+      inFlight.delete(cacheKey)
     }
   })()
-  inFlight.set(assetId, request)
+  inFlight.set(cacheKey, request)
   return request
+}
+
+/** 取附件 Blob URL（带 Authorization）；失败返回 null，由调用方降级展示。 */
+export async function loadAssetUrl(assetId: string): Promise<string | null> {
+  if (!assetId) return null
+  return loadAuthedBlobUrl(
+    `asset:${assetId}`, `assets/${encodeURIComponent(assetId)}`)
+}
+
+/**
+ * 取图库条目缩略图 Blob URL（服务端切图并缓存；直接返回图片字节，不再 302 到原图）。
+ * 失败返回 null，由调用方显示占位。
+ */
+export async function loadGalleryThumbUrl(
+  docId: string,
+  libraryId = 'gallery',
+): Promise<string | null> {
+  if (!docId) return null
+  return loadAuthedBlobUrl(
+    `thumb:${libraryId}:${docId}`,
+    `knowledge/libraries/${encodeURIComponent(libraryId)}/items/`
+      + `${encodeURIComponent(docId)}/thumbnail`,
+  )
 }
 
 /** 点击语音条：同一资产再点一次 = 暂停；换一条 = 抢占上一条。 */

@@ -37,6 +37,8 @@ loguru==0.7.3
     # via -r requirements.in
 opentelemetry-api==1.46.1
     # via fastapi
+pillow==13.0.0
+    # via -r requirements.in
 psycopg==3.3.10
     # via -r requirements.in
 psycopg-binary==3.3.10

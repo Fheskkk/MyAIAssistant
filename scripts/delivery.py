@@ -415,7 +415,7 @@ def cmd_plan(args, *, environ=None, out=print, repo: Path = paths.REPO_ROOT) -> 
     if args.frontend:
         lines += [
             f"(cd {q}/frontend && npm ci && npm run build)"
-            + ("" if fe_changed else "   # 前端未变，可跳过"),
+            + ("" if fe_changed else "   # 前端未变，可跳过") + "   # 桌面客户端产物（服务端不托管静态页面）",
         ]
     lines += [
         "",
@@ -431,16 +431,15 @@ def cmd_plan(args, *, environ=None, out=print, repo: Path = paths.REPO_ROOT) -> 
         "## 6. 启动与健康检查（端口取服务 EnvironmentFile 中的 ASSISTANT_WEB_PORT / ASSISTANT_PROXY_PORT）",
         f"sudo systemctl start {backend}",
         f"journalctl -u {backend} -n 50 --no-pager   # 无 Traceback / 拒绝启动信息",
-        "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_WEB_PORT}/memory/status   # 期望 200",
+        "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_WEB_PORT}/healthz   # 期望 200（/healthz 回环探针，无需令牌）",
     ]
     if args.frontend:
         lines += [
             f"sudo systemctl start {proxy}",
-            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/   # 期望 200（SPA）",
-            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/sessions   # 期望 200（经反代到后端）",
+            "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${ASSISTANT_PROXY_PORT}/healthz   # 期望 200（经反代到后端；无需令牌）",
         ]
     lines += [
-        "# 冒烟：界面中打开既有会话（历史仍在 = 数据保留），再发一条消息并收到回复。",
+        "# 冒烟：界面中打开对话（历史仍在 = 数据保留），再发一条消息并收到回复。",
         "",
         "## 回滚（需要时；破坏性步骤须运维者明确批准）",
         f"#  代码：git -C {q} -c advice.detachedHead=false checkout --detach {head}；"
@@ -532,9 +531,10 @@ def _ident(st: os.stat_result) -> tuple[int, int, int]:
     return (st.st_dev, st.st_ino, st.st_ctime_ns)
 
 
-def _walk_files(root: Path, *, skip=()) -> list[tuple[str, tuple[int, int, int]]]:
+def _walk_files(root: Path, *, skip=(), skip_dirs=()) -> list[tuple[str, tuple[int, int, int]]]:
     """源树 → [(相对路径, (st_dev, st_ino))]。经目录 fd 逐层 nofollow 枚举：
-    符号链接/特殊文件 → 拒绝；任何子树不可读（含 scandir/打开失败）→ 拒绝。"""
+    符号链接/特殊文件 → 拒绝；任何子树不可读（含 scandir/打开失败）→ 拒绝。
+    ``skip_dirs`` 是按相对路径整棵跳过的目录（如派生缓存 data/thumbnails）。"""
     out: list[tuple[str, tuple[int, int, int]]] = []
 
     def scan(dfd: int, prefix: str) -> None:
@@ -547,6 +547,8 @@ def _walk_files(root: Path, *, skip=()) -> list[tuple[str, tuple[int, int, int]]
             if stat.S_ISLNK(st.st_mode):
                 raise DeliveryError(f"源内含符号链接：{rel}——拒绝（避免越界拷贝）")
             if stat.S_ISDIR(st.st_mode):
+                if rel in skip_dirs:
+                    continue
                 try:
                     sub = os.open(name, _DIR_FLAGS, dir_fd=dfd)
                 except OSError as exc:
@@ -623,9 +625,10 @@ def _component_files(name: str, root: Path, is_dir: bool, rp) -> list[tuple[str,
         files = [(root.name, _ident(st))]
     else:
         skip = {runtime_lock.LOCK_NAME} if name == "data" else set()
+        skip_dirs = {"thumbnails"} if name == "data" else set()
         if name == "local-config":
             skip.add(".secrets.local.yaml.lock")
-        files = _walk_files(root, skip=skip)
+        files = _walk_files(root, skip=skip, skip_dirs=skip_dirs)
         if name == "local-config" and _within(root, _real(paths.TRACKED_CONFIG_DIR)):
             # dev 缺省：覆盖层根 = 代码目录 configs——只取本机层，不拷 tracked 默认
             files = [(r, i) for r, i in files
@@ -1064,7 +1067,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--show-paths", action="store_true", help="输出真实路径（仅本机诊断）")
     p = sub.add_parser("plan", help="打印经校验的部署步骤（只读，不执行）")
     p.add_argument("--target", required=True, help="批准的提交号")
-    p.add_argument("--frontend", action="store_true", help="包含前端构建与反代服务")
+    p.add_argument("--frontend", action="store_true", help="包含前端客户端构建（桌面安装包用）与反代服务")
     p.add_argument("--backend-service", help="后端 systemd 单元名（缺省打印占位）")
     p.add_argument("--proxy-service", help="反代 systemd 单元名（缺省打印占位）")
     p.add_argument("--venv-root", help="每发布独立 conda 环境的父目录（缺省打印占位）")

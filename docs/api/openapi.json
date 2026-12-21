@@ -266,6 +266,7 @@
               "invalid_cursor",
               "invalid_description",
               "invalid_doc_ids",
+              "invalid_filter",
               "invalid_key_reference",
               "invalid_library",
               "invalid_limit",
@@ -371,7 +372,7 @@
     }
   },
   "info": {
-    "description": "自部署个人 AI 助手的服务端 HTTP 接口契约。\n\n## 鉴权\n除 `GET /healthz`（仅回环可达）外，所有接口都需要 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。\n未配置令牌时，非回环请求返回 503 `token_not_configured`；令牌缺失或错误返回 401 `unauthorized`。\n\n## 错误信封\n所有错误（参数校验、鉴权失败、业务错误、未捕获异常）统一为同一 JSON 结构：\n\n```json\n{\"error\": \"<稳定错误码>\", \"detail\": \"<给用户看的中文提示>\"}\n```\n\n`error` 恒为稳定码（ASCII，`ErrorResponse.error` 的 enum 即全部取值），\n`detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、\n`current_revision`），客户端可从错误体直接读取。\n\n## 请求编号\n\n每个接口响应都带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）；\n错误体同时带同值的 `request_id`，服务端日志也用同一编号。客户端可传合法\n`X-Request-ID`（8–64 字符，仅字母、数字、`.`、`_`、`-`）便于跨系统关联；\n非法值由服务端替换为 `req_<32 位十六进制>`。401 响应带\n`WWW-Authenticate: Bearer`。\n\n## 分组\n接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除/\n转长期都在 `/knowledge/files*`）。旧 `/files*` 已不在 OpenAPI 中，请求会得到\n410 `endpoint_gone`。状态码约定：语法/类型错误 422，语义/业务规则错误 400，\n业务冲突 409，组件未装配 503。\n",
+    "description": "自部署个人 AI 助手的服务端 HTTP 接口契约。\n\n## 鉴权\n除 `GET /healthz`（仅回环可达）外，所有接口都需要 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。\n未配置令牌时，非回环请求返回 503 `token_not_configured`；令牌缺失或错误返回 401 `unauthorized`。\n\n## 错误信封\n所有错误（参数校验、鉴权失败、业务错误、未捕获异常）统一为同一 JSON 结构：\n\n```json\n{\"error\": \"<稳定错误码>\", \"detail\": \"<给用户看的中文提示>\"}\n```\n\n`error` 恒为稳定码（ASCII，`ErrorResponse.error` 的 enum 即全部取值），\n`detail` 恒为一句中文提示；个别端点另带附加字段（如 `field`、`reason`、\n`current_revision`），客户端可从错误体直接读取。\n\n## 请求编号\n\n每个接口响应都带 `X-Request-ID`（CORS 预检由中间件短路，不带业务编号）；\n错误体同时带同值的 `request_id`，服务端日志也用同一编号。客户端可传合法\n`X-Request-ID`（8–64 字符，仅字母、数字、`.`、`_`、`-`）便于跨系统关联；\n非法值由服务端替换为 `req_<32 位十六进制>`。401 响应带\n`WWW-Authenticate: Bearer`。\n\n## 分组\n接口按域标签分组；`/knowledge/*` 是知识域唯一入口（资料上传/列表/详情/删除/\n转长期都在 `/knowledge/files*`）。旧 `/files*`、旧按库资料入口与旧恢复别名已移除，\n不在 OpenAPI 中，访问按未知路径返回 404 `not_found`。状态码约定：语法/类型错误 422，\n语义/业务规则错误 400，业务冲突 409，组件未装配 503。\n",
     "title": "MyAIAssistant 服务端 API",
     "version": "0.11.0"
   },
@@ -3233,7 +3234,7 @@
         ]
       },
       "get": {
-        "description": "GET /config/models（端点族）：模型库视图 [{ref, provider, model,\ncategory, input_modalities, output_modalities, price}]——用户主动\n入库的模型与标签/价格（模型名即调用参数名）。桥缺席 503。",
+        "description": "GET /config/models（端点族）：模型库视图 [{ref, provider, model,\ncategory, input_modalities, output_modalities, price, enabled, health}]——\n用户主动入库的模型与标签/价格（模型名即调用参数名），每行含 enabled\n（缺省 true，false = 已停用）与运行期健康。桥缺席 503。",
         "operationId": "models_list_config_models_get",
         "responses": {
           "200": {
@@ -3276,7 +3277,7 @@
         ]
       },
       "put": {
-        "description": "PUT /config/models（端点族）：模型库新增/更新\n{provider, model, category, input_modalities, output_modalities,\nprice:{input, output, cache_write, cache_hit_5m, cache_hit_1h}}——\n落覆盖层 model_library 段（不触发模型重载）。201 新增 / 200 更新；\n400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体校验可达。",
+        "description": "PUT /config/models（端点族）：模型库新增/更新\n{provider, model, category, input_modalities, output_modalities,\nprice:{input, output, cache_write, cache_hit_5m, cache_hit_1h}, enabled?}——\n落覆盖层 model_library 段。`enabled` 只接受布尔（非布尔 400，不静默转换）；\n缺省时更新保留旧启停值、新建默认 true；启停变化触发热载并清该模型健康状态。\n201 新增 / 200 更新；400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体\n校验可达。",
         "operationId": "models_upsert_config_models_put",
         "requestBody": {
           "content": {
@@ -3349,7 +3350,7 @@
     },
     "/config/providers": {
       "get": {
-        "description": "GET /config/providers（端点族）：合并视图台账（local >\ntracked，影删吞同名）——行形态 {name, id, display_name, base_url,\napi_key_set, env_var, source}，零密钥值（api_key_set 是布尔不是值）。\n`name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、\n健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。\n顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,\nprotocol, base_url_shape, dialect, notes_measured}，加法字段）。桥缺席 =\n503 声明式缺席（与 /mcp 同型）。",
+        "description": "GET /config/providers（端点族）：合并视图台账（local > tracked，影删吞同名）——每行含 enabled 启停（缺省 true）与健康，零密钥值。\n行形态 {name, id, display_name, base_url, api_key_set, env_var, api_key_ref,\nsource, enabled, health}（api_key_set 是布尔不是值；enabled=false 仅表示\n已停用，渠道仍在台账，运行期拒绝调用并在状态/顶栏给出停用原因）。\n`name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、\n健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。\n顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,\nprotocol, base_url_shape, dialect, notes_measured}，加法字段）。桥缺席 =\n503 声明式缺席（与 /mcp 同型）。",
         "operationId": "providers_list_config_providers_get",
         "responses": {
           "200": {
@@ -3392,7 +3393,7 @@
         ]
       },
       "post": {
-        "description": "POST /config/providers（端点族）：添加 OpenAI 协议渠道\n{name, base_url, api_key, display_name?}——校验/落盘（secrets.local.yaml +\noverlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、\n400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）。\n响应体零密钥值。载荷可选形参：桥缺席的 503 声明式缺席先于报体校验可达\n（FastAPI 缺报体 422 会遮蔽 503）。",
+        "description": "POST /config/providers（端点族）：添加 OpenAI 协议渠道\n{name, base_url, api_key, display_name?, enabled?}——校验/落盘（secrets.local.yaml +\noverlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、\n400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）；\n`enabled` 只接受布尔，缺省 true。响应体零密钥值。载荷可选形参：桥缺席的\n503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。",
         "operationId": "providers_add_config_providers_post",
         "requestBody": {
           "content": {
@@ -3539,7 +3540,7 @@
         ]
       },
       "put": {
-        "description": "PUT /config/providers/{name}（端点族）：改配\n{base_url?, api_key?, display_name?}（缺席 = 保留旧值）——tracked 声明以\nlocal 同名覆盖条目表达（tracked 逐字不动）。`display_name` 只改展示名：\n不触发热载、不清健康状态、不动模型绑定与向量空间；报体若带 `name`/`id`\n且与路径不一致 → 400（渠道 ID 不可修改）。状态码/报文桥直译。",
+        "description": "PUT /config/providers/{name}（端点族）：改配\n{base_url?, api_key?, display_name?, enabled?}（缺席 = 保留旧值）——tracked 声明以\nlocal 同名覆盖条目表达（tracked 逐字不动）。`enabled` 只接受布尔（非布尔\n400，不静默转换）；允许停用被角色绑定的渠道（运行期失败关闭、不回退其他\n渠道，状态接口与顶栏给出原因），启停变化触发热载并清渠道健康状态。\n`display_name` 只改展示名：不触发热载、不清健康状态、不动模型绑定与向量\n空间；报体若带 `name`/`id` 且与路径不一致 → 400（渠道 ID 不可修改）。\n状态码/报文桥直译。",
         "operationId": "providers_update_config_providers__name__put",
         "parameters": [
           {
@@ -3709,7 +3710,7 @@
     },
     "/config/providers/{name}/models": {
       "get": {
-        "description": "GET /config/providers/{name}/models（端点族）：模型清单\n活拉取——GET {base_url}/models 经桥 http_get 注入缝（装配根真实\ntransport；测试 fake 零网络）。200 {models:[...]}（空清单 = 正常面）；\n上游失败/超时 502；未知 provider 404。",
+        "description": "GET /config/providers/{name}/models（端点族）：模型清单\n活拉取——GET {base_url}/models 经桥 http_get 注入缝（装配根真实\ntransport；测试 fake 零网络）。200 {models:[...], enabled:<渠道是否启用>}\n（模型名仍是字符串数组，外层加法字段带渠道启停；空清单 = 正常面）；\n上游失败/超时 502；未知 provider 404。",
         "operationId": "providers_models_config_providers__name__models_get",
         "parameters": [
           {
@@ -3871,7 +3872,7 @@
     },
     "/config/roles": {
       "get": {
-        "description": "GET /config/roles（端点族）：全角色绑定合并视图\n{role: \"provider/model\"}（local > tracked）。顶层另附只读 `availability`\n（加法字段：当前重排用途的可用性 {state, model, protocol, reason, error,\nretry_at}——state ∈ enabled / cooldown / failed_last / unconfigured / off；\n装配根未注入该数据源时不出此键）。桥缺席 = 503。",
+        "description": "GET /config/roles（端点族）：全角色绑定合并视图\n{role: \"provider/model\"}（local > tracked）。顶层另附只读 `availability`\n（加法字段：`rerank` = 当前重排用途的可用性 {state, model, protocol,\nreason, error, retry_at}——state ∈ enabled / cooldown / failed_last /\nunconfigured / off，绑定渠道或模型停用时 reason=model_disabled；\n`roles` = 各绑定角色 {state: enabled|disabled, provider, model, reason?}）；\n装配根未注入该数据源时不出此键。桥缺席 = 503。",
         "operationId": "roles_view_config_roles_get",
         "responses": {
           "200": {
@@ -4010,7 +4011,7 @@
     },
     "/config/setup-status": {
       "get": {
-        "description": "GET /config/setup-status：首次安装的配置就绪状态（只读、需鉴权）。\n\n返回 `ready`、`missing`（未就绪项，含 optional）、`items`（固定用途全集）、\n`required_missing` 与 `config`（来源/渠道名/角色引用）。每项含 role /\nlabel / required / optional / state / code / reason / provider / model /\nfix；只出现渠道名、模型名与环境变量名，绝不返回值。完全空配置也照常\n200（无渠道即逐项报「未配置」）。数据源缺席时 `ready=null` 表示未知。",
+        "description": "GET /config/setup-status：首次安装的配置就绪状态（只读、需鉴权）。\n\n返回 `ready`、`missing`（未就绪项，含 optional）、`items`（固定用途全集）、\n`required_missing` 与 `config`（来源/渠道名/角色引用）。每项含 role /\nlabel / required / optional / state / code / reason / provider / model /\nfix；只出现渠道名、模型名与环境变量名，绝不返回值。`state` ∈ ready /\nmissing / disabled：绑定渠道或模型已停用（enabled=false）时为 disabled\n（计入 missing 与 required_missing），code 为 provider_disabled /\nmodel_disabled 并在 reason 点名停用对象；任一 providers / model_library\n条目的 enabled 非布尔（含未绑定条目）时全部用途报 config_invalid。完全\n空配置也照常 200（无渠道即逐项报「未配置」）。数据源缺席时 `ready=null`\n表示未知。",
         "operationId": "setup_status_config_setup_status_get",
         "responses": {
           "200": {
@@ -5048,7 +5049,7 @@
     },
     "/history": {
       "get": {
-        "description": "GET /history：唯一历史主路径（只读分页）。\n\n口径：type==\"message\" 事件收集（web/terminal 全渠道；tool/系统\n事件不入窗），按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 =\n\"严格更旧\"——(ts < cursor_ts) or (ts == cursor_ts and event_id <\ncursor_id)（event_id 字典序 tiebreak，稳定且实现无关）；缺席游标 = 从\n最新起。信封 {\"messages\", \"has_more\", \"next_before\", \"oldest_ts\",\n\"oldest_id\"}；条目形态 = _message_view（零新字段）。读路径 CQRS：\niter_events 复用、零写入、零新事件类型；全量收集后内存排序（当前量级\n千条/日可接受，按事件日倒序短路 = 后续优化位）。\n\n统一契约（A3）：`before` = 上一页 next_before（不透明串 \"<ts>|<event_id>\"）；\n`session_id` = 可选会话作用域过滤（取代客户端对 GET /history/{sid} 的\n调用）。next_before 仅在 has_more=true 时给出。oldest_ts/oldest_id 与\nbefore_ts/before_id 为兼容窗口字段（旧客户端），新客户端不再读取/发送。\n\nUI2 追加（向旧客户端兼容，纯增量键）：\n- `total`：作用域内（会话过滤后、游标之前）的 message 总数——侧栏总消息数。\n- `anchor`：跳转锚点 event_id。给出时忽略 before/before_ts，返回以锚点为\n  最新端的 limit 条（锚点及其更旧），供「搜索 → 跳到对应消息」定位。\n  锚点不在作用域内 → 404（消息可能属于其他会话或已不存在）。\n- `has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此\n  显形；普通首页恒 false）。\n\n错误与边界：空日志 → 冻结空信封；before/before_ts 非法 → 400（显式拒绝\n不猜）；limit 非数字 → 400、超限钳制 200；session_id 空串 → 400。\nbefore_ts 缺席 = 无游标（before_id 单独出现被忽略）；before 与 before_ts\n同时出现以 before 为准。GET /history/{session_id} 保留为 deprecated\n兼容面（旧客户端），本路由先注册表意精确面优先。",
+        "description": "GET /history：唯一历史主路径（只读分页）。\n\n口径：type==\"message\" 事件收集（全渠道；tool/系统\n事件不入窗），按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 =\n\"严格更旧\"——(ts < cursor_ts) or (ts == cursor_ts and event_id <\ncursor_id)（event_id 字典序 tiebreak，稳定且实现无关）；缺席游标 = 从\n最新起。信封 {\"messages\", \"has_more\", \"next_before\", \"oldest_ts\",\n\"oldest_id\"}；条目形态 = _message_view（零新字段）。读路径 CQRS：\niter_events 复用、零写入、零新事件类型；全量收集后内存排序（当前量级\n千条/日可接受，按事件日倒序短路 = 后续优化位）。\n\n统一契约（A3）：`before` = 上一页 next_before（不透明串 \"<ts>|<event_id>\"）；\n`session_id` = 可选会话作用域过滤（取代客户端对 GET /history/{sid} 的\n调用）。next_before 仅在 has_more=true 时给出。oldest_ts/oldest_id 与\nbefore_ts/before_id 为兼容窗口字段（旧客户端），新客户端不再读取/发送。\n\nUI2 追加（向旧客户端兼容，纯增量键）：\n- `total`：作用域内（会话过滤后、游标之前）的 message 总数——侧栏总消息数。\n- `anchor`：跳转锚点 event_id。给出时忽略 before/before_ts，返回以锚点为\n  最新端的 limit 条（锚点及其更旧），供「搜索 → 跳到对应消息」定位。\n  锚点不在作用域内 → 404（消息可能属于其他会话或已不存在）。\n- `has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此\n  显形；普通首页恒 false）。\n\n错误与边界：空日志 → 冻结空信封；before/before_ts 非法 → 400（显式拒绝\n不猜）；limit 非数字 → 400、超限钳制 200；session_id 空串 → 400。\nbefore_ts 缺席 = 无游标（before_id 单独出现被忽略）；before 与 before_ts\n同时出现以 before 为准。GET /history/{session_id} 保留为 deprecated\n兼容面（旧客户端），本路由先注册表意精确面优先。",
         "operationId": "global_history_history_get",
         "parameters": [
           {
@@ -5971,7 +5972,7 @@
     },
     "/knowledge/embeddings/spaces/{space_id}/archive": {
       "post": {
-        "description": "POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use。",
+        "description": "POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use，构建中或有排队/运行中作业返回 409 space_busy。",
         "operationId": "knowledge_embedding_archive_knowledge_embeddings_spaces__space_id__archive_post",
         "parameters": [
           {
@@ -7716,6 +7717,7 @@
     },
     "/knowledge/libraries/{library_id}/items": {
       "get": {
+        "description": "GET items：条目列表（unfiled=true 只看无相册；与 album_id 互斥）。",
         "operationId": "library_items_list_knowledge_libraries__library_id__items_get",
         "parameters": [
           {
@@ -7741,6 +7743,16 @@
                 }
               ],
               "title": "Album Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unfiled",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Unfiled",
+              "type": "boolean"
             }
           },
           {
@@ -8318,7 +8330,7 @@
     },
     "/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail": {
       "get": {
-        "description": "缩略图：302 到 `/assets/{ast_id}`（A9a 不做服务端缩放）。",
+        "description": "缩略图：服务端切图并缓存（最长边 480px，不放大）；超大像素/损坏/不支持格式回退原图。",
         "operationId": "library_item_thumbnail_knowledge_libraries__library_id__items__doc_id__thumbnail_get",
         "parameters": [
           {
@@ -8403,7 +8415,7 @@
     },
     "/knowledge/libraries/{library_id}/search": {
       "get": {
-        "description": "GET search：图库文本检索（备注/标签/画面描述/标题，不做以图搜图）。",
+        "description": "GET search：图库文本检索（相关度排序、游标分页；不做以图搜图）。",
         "operationId": "library_search_knowledge_libraries__library_id__search_get",
         "parameters": [
           {
@@ -8443,6 +8455,22 @@
           },
           {
             "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
             "name": "album_id",
             "required": false,
             "schema": {
@@ -8471,6 +8499,16 @@
                 }
               ],
               "title": "Tag"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unfiled",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Unfiled",
+              "type": "boolean"
             }
           }
         ],
@@ -9560,404 +9598,6 @@
         ]
       }
     },
-    "/memory/embedding/jobs/{job_id}": {
-      "get": {
-        "deprecated": true,
-        "description": "GET /memory/embedding/jobs/{job_id}（**deprecated**，同上）。",
-        "operationId": "embedding_job_memory_embedding_jobs__job_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "job_id",
-            "required": true,
-            "schema": {
-              "title": "Job Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Embedding Job",
-        "tags": [
-          "记忆与检索"
-        ]
-      }
-    },
-    "/memory/embedding/jobs/{job_id}/retry": {
-      "post": {
-        "deprecated": true,
-        "description": "POST /memory/embedding/jobs/{job_id}/retry（**deprecated**，同上）。",
-        "operationId": "embedding_retry_memory_embedding_jobs__job_id__retry_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "job_id",
-            "required": true,
-            "schema": {
-              "title": "Job Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Embedding Retry",
-        "tags": [
-          "记忆与检索"
-        ]
-      }
-    },
-    "/memory/embedding/spaces": {
-      "get": {
-        "deprecated": true,
-        "description": "GET /memory/embedding/spaces（**deprecated**，A7 起改用\n/knowledge/embeddings/spaces；同一实现）。",
-        "operationId": "embedding_spaces_memory_embedding_spaces_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Embedding Spaces",
-        "tags": [
-          "记忆与检索"
-        ]
-      },
-      "post": {
-        "deprecated": true,
-        "description": "POST /memory/embedding/spaces（**deprecated**，同上）。",
-        "operationId": "embedding_build_memory_embedding_spaces_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Embedding Build",
-        "tags": [
-          "记忆与检索"
-        ]
-      }
-    },
-    "/memory/embedding/spaces/{space_id}/probe": {
-      "post": {
-        "deprecated": true,
-        "description": "POST /memory/embedding/spaces/{space_id}/probe（**deprecated**，同上）。",
-        "operationId": "embedding_probe_memory_embedding_spaces__space_id__probe_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "space_id",
-            "required": true,
-            "schema": {
-              "title": "Space Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Embedding Probe",
-        "tags": [
-          "记忆与检索"
-        ]
-      }
-    },
-    "/memory/embedding/spaces/{space_id}/switch": {
-      "post": {
-        "deprecated": true,
-        "description": "POST /memory/embedding/spaces/{space_id}/switch（**deprecated**，同上）。",
-        "operationId": "embedding_switch_memory_embedding_spaces__space_id__switch_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "space_id",
-            "required": true,
-            "schema": {
-              "title": "Space Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Embedding Switch",
-        "tags": [
-          "记忆与检索"
-        ]
-      }
-    },
     "/memory/sensitive/assets": {
       "get": {
         "operationId": "assets_memory_sensitive_assets_get",
@@ -10354,52 +9994,6 @@
           }
         ],
         "summary": "Undo",
-        "tags": [
-          "记忆与检索"
-        ]
-      }
-    },
-    "/memory/status": {
-      "get": {
-        "deprecated": true,
-        "description": "GET /memory/status（**deprecated 兼容面**，A7 起）：与 /recall/status\n同一实现、同一响应形状；旧客户端/脚本保留一个发布周期，之后移除。",
-        "operationId": "memory_status_memory_status_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Memory Status",
         "tags": [
           "记忆与检索"
         ]
@@ -11030,7 +10624,7 @@
     },
     "/recall/status": {
       "get": {
-        "description": "GET /recall/status（接口契约，A7 起的规范路径）：只读状态卡，只有\nconversation_index 一个键（对话原文索引状态）；数据源缺席或读取失败 =\n键缺席，body 为 {}。不读取任何记忆表——PG 里没有记忆表时照常 200。\n零写入零新事件类型。",
+        "description": "GET /recall/status（接口契约）：只读状态卡，只有\nconversation_index 一个键（对话原文索引状态）；数据源缺席或读取失败 =\n键缺席，body 为 {}。不读取任何记忆表——PG 里没有记忆表时照常 200。\n零写入零新事件类型。",
         "operationId": "recall_status_recall_status_get",
         "responses": {
           "200": {

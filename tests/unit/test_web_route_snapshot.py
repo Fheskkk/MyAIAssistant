@@ -52,30 +52,20 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/config/brand', 'get_brand_config'),
     ('APIRoute', 'POST', '/config/brand/avatar/{role}', 'upload_brand_avatar'),
     ('APIRoute', 'DELETE', '/config/brand/avatar/{role}', 'delete_brand_avatar'),
-    # 旧 /files 族只留 410 声明（不进 OpenAPI），不再是第二套实现
-    ('APIRoute', 'POST', '/files', 'legacy_upload_file_gone'),
-    ('APIRoute', 'GET', '/files/{kb_id}', 'legacy_file_meta_gone'),
-    ('APIRoute', 'DELETE', '/files/{kb_id}', 'legacy_delete_file_gone'),
-    ('APIRoute', 'POST', '/files/{kb_id}/promote', 'legacy_promote_file_gone'),
     ('APIRoute', 'GET', '/knowledge/libraries', 'knowledge_libraries'),
     ('APIRoute', 'POST', '/knowledge/files/{doc_id}/promote', 'knowledge_file_promote'),
     ('APIRoute', 'GET', '/knowledge/files', 'knowledge_files_list'),
     ('APIRoute', 'POST', '/knowledge/files', 'knowledge_files_upload'),
     ('APIRoute', 'GET', '/knowledge/files/{doc_id}', 'knowledge_file_detail'),
     ('APIRoute', 'DELETE', '/knowledge/files/{doc_id}', 'knowledge_file_delete'),
-    # A9a：库实体与图库端点（追加注册在资料面之后，旧路由逐条不动）
+    # A9a：库实体与图库端点（追加注册在资料面之后）
     ('APIRoute', 'POST', '/knowledge/libraries', 'library_create'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}', 'library_detail'),
     ('APIRoute', 'PATCH', '/knowledge/libraries/{library_id}', 'library_update'),
     ('APIRoute', 'DELETE', '/knowledge/libraries/{library_id}', 'library_delete'),
-    ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/restore', 'library_restore'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/index', 'library_index_status'),
     ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/index/rebuild', 'library_index_rebuild'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/index/jobs/{job_id}', 'library_index_job'),
-    ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/files', 'library_files_list'),
-    ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/files', 'library_files_upload'),
-    ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/files/{doc_id}', 'library_file_detail'),
-    ('APIRoute', 'DELETE', '/knowledge/libraries/{library_id}/files/{doc_id}', 'library_file_delete'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/items', 'library_items_list'),
     ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/items/batch', 'library_items_batch'),
     ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/items', 'library_item_reference'),
@@ -148,7 +138,6 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'PUT', '/config/speech/params', 'speech_params_set'),
     ('APIRoute', 'POST', '/config/speech/tts/test', 'speech_tts_test'),
     ('APIRoute', 'GET', '/recall/status', 'recall_status'),
-    ('APIRoute', 'GET', '/memory/status', 'memory_status'),
     ('APIRoute', 'GET', '/soul/operations/{request_id}', 'status'),
     ('APIRoute', 'GET', '/soul/history', 'history'),
     ('APIRoute', 'GET', '/soul/history/{version}', 'version'),
@@ -162,12 +151,6 @@ ROUTE_SNAPSHOT = [
     # 暂停后的人工检测（成功解除暂停 / 失败保持并更新原因）
     ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/probe', 'knowledge_embedding_probe'),
     ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/archive', 'knowledge_embedding_archive'),
-    ('APIRoute', 'GET', '/memory/embedding/spaces', 'embedding_spaces'),
-    ('APIRoute', 'POST', '/memory/embedding/spaces', 'embedding_build'),
-    ('APIRoute', 'GET', '/memory/embedding/jobs/{job_id}', 'embedding_job'),
-    ('APIRoute', 'POST', '/memory/embedding/spaces/{space_id}/switch', 'embedding_switch'),
-    ('APIRoute', 'POST', '/memory/embedding/jobs/{job_id}/retry', 'embedding_retry'),
-    ('APIRoute', 'POST', '/memory/embedding/spaces/{space_id}/probe', 'embedding_probe'),
     ('APIRoute', 'GET', '/config/rerank', 'rerank_status'),
     ('APIRoute', 'PUT', '/config/rerank', 'rerank_update'),
     ('APIRoute', 'POST', '/memory/sensitive/preview', 'preview'),
@@ -244,7 +227,7 @@ def test_route_snapshot_matches_baseline(tmp_path):
 
 def test_snapshot_covers_every_router_domain():
     paths = {row[2] for row in ROUTE_SNAPSHOT}
-    for prefix in ("/chat", "/history", "/files", "/knowledge", "/diary",
+    for prefix in ("/chat", "/history", "/knowledge", "/diary",
                    "/accounting", "/assets", "/audio", "/images", "/mcp",
                    "/config", "/memory", "/soul", "/monitor", "/companion",
                    "/notes", "/intentions"):

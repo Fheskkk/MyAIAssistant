@@ -136,6 +136,43 @@ def test_next_page_continues_after_last_item_and_count_ignores_cursor():
     assert "kdoc_last" not in count_params  # 总数覆盖全库，不随翻页缩小
 
 
+def test_decodable_cursor_with_invalid_timestamp_degrades_to_first_page():
+    from src.common.cursor import encode_cursor
+
+    bad = encode_cursor("not-a-timestamp", "kdoc_x")
+    assert bad and decode_cursor(bad) is None
+    edge = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+    conn = _RecordingConn([_row("kdoc_page2", edge)], total=2)
+
+    _store(conn).page_documents("notes", limit=1, cursor=bad)
+
+    sql, params = _page_call(conn)
+    assert "(d.created_at, d.doc_id) <" not in sql
+    assert params[-1] == 2
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("2026-W01-1", "2025-12-29T00:00:00"),
+    ("20261221T000000", "2026-12-21T00:00:00"),
+    ("2026-12-21T00:00:00,5", "2026-12-21T00:00:00.500000"),
+    ("2026-12-21T00:00:00Z", "2026-12-21T00:00:00+00:00"),
+])
+def test_python_iso_extensions_are_normalized_before_sql(raw, expected):
+    """Python 接受但 PostgreSQL timestamptz 不认的格式归一化后再交给 SQL。"""
+    from src.common.cursor import encode_cursor
+
+    cursor = encode_cursor(raw, "kdoc_x")
+    assert cursor and decode_cursor(cursor) == (expected, "kdoc_x")
+    edge = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+    conn = _RecordingConn([_row("kdoc_page2", edge)], total=2)
+
+    _store(conn).page_documents("notes", limit=1, cursor=cursor)
+
+    sql, params = _page_call(conn)
+    assert "(d.created_at, d.doc_id) <" in sql
+    assert params[-3:-1] == (expected, "kdoc_x")
+
+
 def _cursor_for(created_at: datetime, doc_id: str) -> str:
     from src.common.cursor import encode_cursor
 

@@ -60,7 +60,7 @@ class ChannelSink:
     def attach_citations(chunk, citations) -> None:
         """chunk 附着本轮引用 DTO（鸭子面）。
 
-        引用与正文分离：只挂独立字段，web 消费者按帧下发（终端等渠道零感知）；
+        引用与正文分离：只挂独立字段，web 消费者按帧下发（其他消费者零感知）；
         chunk 不可写时静默容忍（引用是展示增强面，不阻断回答）。
         """
         try:
@@ -69,9 +69,11 @@ class ChannelSink:
             pass
 
     async def render_via(self, consumer, chunk) -> None:
-        """单渠道交付：注册表消费者优先，缺席回退缺省 renderer（冻结
-        调用形态 render(chunk) 零改动）；同步/异步 render 返回皆容忍。"""
+        """单渠道交付：注册表消费者优先，缺席回退缺省 renderer（构造注入，
+        可为 None = 无缺省渲染静默丢弃）；同步/异步 render 返回皆容忍。"""
         if consumer is None:
+            if self._renderer is None:
+                return
             result = self._renderer.render(chunk)
         else:
             result = consumer.render(chunk)
@@ -81,7 +83,7 @@ class ChannelSink:
     async def flush_via(self, consumer, session_id: str | None):
         """生成完成信号：一轮流收尾后冲刷渠道缓冲——真实 provider 的
         流尾没有终结 chunk（SSE 正常结束即止），卡片"生成完成后一次发出"由
-        此保证；无 flush 缝的消费者（终端）为 noop。 flush 兼任投递
+        此保证；无 flush 缝的消费者为 noop。 flush 兼任投递
         检查点（web 零连接抛错）——失败上抛由调用方定夺（不落回执）。
         返回值透传播放器 flush() 的结果（web = 本轮已投递资产引用列表；
         其余渠道 None）——调用方只作 delivery 可选载荷，不解释业务语义。"""
@@ -120,8 +122,7 @@ class ChannelSink:
 
         四道门（缺一不落）：
         - flush 成功（delivered）——投递失败不落回执（未送达不是事实）；
-        - 渠道在注册表——注册表为空 = 缺省 renderer 时代（形态，零回执、
-          既有测试零影响）；
+        - 渠道在注册表——未注册渠道（含注册表为空）零回执；
         - 能力表声明 delivery_receipt=kernel——self 模式归适配器自写（平台 id
           只有发送方拿得到），none 声明豁免；
         - 本轮 assistant 事件已落账（锚点在场）——流中断轮无锚点事件即无回执

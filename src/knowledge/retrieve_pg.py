@@ -307,7 +307,7 @@ class PgKnowledgeRetriever:
                  plan_provider=None, reranker=None, vector_store_provider=None,
                  rerank_enabled=None, embedding_pause_gate=None,
                  space_resolver=None, vector_store_for_space=None,
-                 space_pause_gate=None) -> None:
+                 space_pause_gate=None, embedder_enabled=None) -> None:
         self._store = knowledge_store
         self._vector_store = vector_store
         self._embedder = embedder
@@ -319,6 +319,9 @@ class PgKnowledgeRetriever:
         # 向量空间暂停闸（() -> 暂停描述 | None；装配根注入）：暂停期间上传钩子、
         # 启动补嵌与逐库重建一律不向上游发请求，返回 paused 报告由调用方落作业状态。
         self._embedding_pause_gate = embedding_pause_gate
+        # 启停闸（(provider, model) -> bool；装配根注入）：补嵌批次间复查，
+        # 模型在途被停用即停手，不再向上游发请求。
+        self._embedder_enabled = embedder_enabled
         # 逐库 embedding（装配根注入）：space_resolver(library_id) -> 有效空间 dict |
         # None；vector_store_for_space(space_id) -> PgVectorStore | None（带缓存）。
         self._space_resolver = space_resolver if callable(space_resolver) else None
@@ -382,22 +385,74 @@ class PgKnowledgeRetriever:
         pipeline = self._last_pipeline or self._default_pipeline
         return dict(pipeline.legs)
 
-    @property
-    def space_id(self) -> str | None:
-        return self._vector_store.space_id if self._vector_store is not None else None
+    def _embedder_allowed(self, provider, model) -> bool:
+        """当前启停闸是否允许该 provider/model 调用 embedding（失败关闭）。"""
+        gate = self._embedder_enabled
+        if gate is None:
+            return True
+        try:
+            return bool(gate(str(provider or ""), str(model or "")))
+        except Exception:  # noqa: BLE001 — 判定失败按不可用（不发请求）
+            return False
 
-    def space_info(self) -> dict | None:
-        """当前 active 空间的描述（A9a 库响应里的 ``embedding`` 显示块用）。
+    @staticmethod
+    def _space_identity(store) -> tuple[str, str]:
+        space = getattr(store, "space", None)
+        return (
+            str(getattr(space, "provider", "") or ""),
+            str(getattr(space, "model", "") or ""),
+        )
 
-        空间未就绪/读取失败返回 ``None``——库详情按「向量空间不可用」显示，
-        不阻断库元信息读取。
-        """
-        store = self._vector_store
-        if store is None and self._vector_store_provider is not None:
+    def _active_vector(self):
+        """当前有效 (vector_store, embedder)：provider 在场时每次动态取（模型停用/
+        空间不可用 = (None, None)，绝不回退到构造期旧 store/embedder）；逐库装配
+        无 provider 时取默认库有效空间的 store；否则沿用构造注入的固定组合。"""
+        if self._vector_store_provider is not None:
             try:
                 store = self._vector_store_provider()
-            except Exception:  # noqa: BLE001 — 空间装配失败 = 不可用
-                return None
+            except Exception:  # noqa: BLE001 — 空间装配失败 = 不可用（降级关键词）
+                store = None
+            embedder = getattr(store, "embedder", None) if store is not None else None
+            return store, embedder
+        if self._multi_space:
+            try:
+                info = self._space_resolver("default")
+            except Exception:  # noqa: BLE001 — 解析失败按不可用
+                info = None
+            sid = str(info["space_id"]) if isinstance(info, dict) and info.get("space_id") else None
+            if sid:
+                try:
+                    store = self._vector_store_for_space(sid)
+                except Exception:  # noqa: BLE001
+                    store = None
+                if store is not None:
+                    provider, model = self._space_identity(store)
+                    if self._embedder_allowed(provider, model):
+                        return store, getattr(store, "embedder", None)
+            return None, None
+        return self._vector_store, self._embedder
+
+    def set_embedder(self, client) -> None:
+        """embedding 热载换入/停用缝：更新构造期 embedder，丢弃旧向量 store 引用并
+        按当前有效空间重建默认管线（停用 = None → 状态面与检索即时不可用）。"""
+        self._embedder = client
+        if self._vector_store_provider is not None:
+            self._vector_store = None
+        self._last_pipeline = None
+        self._default_pipeline = self._build_pipeline(self.default_plan(), None)
+
+    @property
+    def space_id(self) -> str | None:
+        store, _embedder = self._active_vector()
+        return store.space_id if store is not None else None
+
+    def space_info(self) -> dict | None:
+        """当前有效空间的描述（A9a 库响应里的 ``embedding`` 显示块用）。
+
+        空间未就绪/模型停用/读取失败返回 ``None``——库详情按「向量空间不可用」显示，
+        不阻断库元信息读取。
+        """
+        store, _embedder = self._active_vector()
         if store is None:
             return None
         try:
@@ -456,6 +511,9 @@ class PgKnowledgeRetriever:
                 embedder = getattr(store, "embedder", None)
                 if embedder is None:
                     continue
+                provider_name, model_name = self._space_identity(store)
+                if not self._embedder_allowed(provider_name, model_name):
+                    continue  # 该空间模型已停用：不装配该组（不发上游请求）
                 groups.append({
                     "space_id": sid, "store": store, "embedder": embedder,
                     "library_ids": list(libs),
@@ -550,20 +608,16 @@ class PgKnowledgeRetriever:
             return {"chunks": 0, "existing": 0, "embedded": 0, "space_id": None,
                     "paused": True, "pause": dict(pause)}
         ids = _library_set(library_ids)
-        vector_store = self._vector_store
-        embedder = self._embedder
-        if vector_store is None and self._vector_store_provider is not None:
-            vector_store = self._vector_store_provider()
-            embedder = getattr(vector_store, "embedder", None) if vector_store else None
+        rows = self._store.iter_chunks()
+        if ids is not None:
+            allowed = set(ids)
+            rows = [row for row in rows if str(row["library_id"]) in allowed]
+        vector_store, embedder = self._active_vector()
         target_space = str(space_id).strip() if space_id not in (None, "") else None
         if target_space is not None and (
                 vector_store is None or str(vector_store.space_id) != target_space):
             # 旧单空间装配：space_id 不能指向别的空间（不忽略调用方约束）
             raise ValueError("embedding_space_incompatible")
-        rows = self._store.iter_chunks()
-        if ids is not None:
-            allowed = set(ids)
-            rows = [row for row in rows if str(row["library_id"]) in allowed]
         report = {
             "chunks": len(rows),
             "existing": 0,
@@ -585,7 +639,18 @@ class PgKnowledgeRetriever:
         batch_size = max(1, int(getattr(embedder, "batch_size", 1) or 1))
         sid = vector_store.space_id
         embedded = 0
+        gate = self._embedder_enabled
+        gate_provider = str(getattr(getattr(vector_store, "space", None), "provider", "") or "unknown")
+        gate_model = str(getattr(getattr(vector_store, "space", None), "model", "") or "")
         for start in range(0, len(missing), batch_size):
+            if callable(gate):
+                try:
+                    allowed = bool(gate(gate_provider, gate_model))
+                except Exception:  # noqa: BLE001 — 判定失败按不可用（失败关闭）
+                    allowed = False
+                if not allowed:
+                    report["stopped"] = "embedder_unavailable"
+                    break
             batch = missing[start:start + batch_size]
             vectors = embedder.embed([row["text"] for row in batch])
             chunks = [
@@ -671,9 +736,17 @@ class PgKnowledgeRetriever:
                 else:
                     missing, existing_count = self._missing_rows(store, group_rows)
                 embedded_count = 0
+                gate_provider, gate_model = self._space_identity(store)
+                gate_closed = False
                 if missing:
                     batch_size = max(1, int(getattr(embedder, "batch_size", 1) or 1))
                     for start in range(0, len(missing), batch_size):
+                        if not self._embedder_allowed(gate_provider, gate_model):
+                            if strict:
+                                raise RuntimeError("embedder_unavailable")
+                            gate_closed = True
+                            report["stopped"] = "embedder_unavailable"
+                            break
                         batch = missing[start:start + batch_size]
                         vectors = embedder.embed([row["text"] for row in batch])
                         chunks = [
@@ -720,24 +793,31 @@ class PgKnowledgeRetriever:
     def _build_pipeline(self, plan: LibraryPlan,
                         library_ids) -> RetrievalPipeline:
         recallers = []
-        space_id = None if self._multi_space else (
-            self._vector_store.space_id if self._vector_store is not None else None)
+        if self._multi_space:
+            space_id = None
+            vector_store, embedder = None, None
+        else:
+            vector_store, embedder = self._active_vector()
+            space_id = vector_store.space_id if vector_store is not None else None
         if plan.retrieval.bm25:
             recallers.append(PgBM25Recaller(
                 self._store, plan.retrieval.bm25_k1, plan.retrieval.bm25_b,
                 library_ids=library_ids, space_id=space_id,
                 space_resolver=(self._library_space_id if self._multi_space else None),
             ))
-        vector_ready = self._multi_space or self._vector_store_provider is not None or (
-            self._vector_store is not None and self._embedder is not None
-        )
-        if plan.retrieval.vector and vector_ready:
-            if self._multi_space:
+        if self._multi_space:
+            # 逐库 embedding：每组在召回时按空间解析 store/embedder 并过启停闸；
+            # 全部停用/不可用时分组为空，向量腿返回空（BM25 照常）。
+            if plan.retrieval.vector:
                 recallers.append(PgSpaceVectorRecaller(
                     self._group_builder(library_ids), library_ids=library_ids))
-            else:
+        else:
+            # 向量腿只在当前有效空间与 embedder 都在场时装配（模型停用/无 active 空间 =
+            # 不装配，状态面按活状态报告不可用，绝不回退构造期旧 embedder）。
+            vector_ready = vector_store is not None and embedder is not None
+            if plan.retrieval.vector and vector_ready:
                 recallers.append(PgVectorRecaller(
-                    self._vector_store, self._embedder,
+                    vector_store, embedder,
                     provider=self._vector_store_provider,
                     library_ids=library_ids,
                 ))
@@ -790,9 +870,15 @@ class PgKnowledgeRetriever:
         pipeline = self._last_pipeline or self._default_pipeline
         status = pipeline.status()
         plan = self._last_plan or self.default_plan()
-        embedding_available = bool(
-            self._embedder is not None or self._vector_store_provider is not None
-            or self._multi_space)
+        # 读活状态：按当前有效空间与 embedder 判定（停用后立即不可用，不报旧可用）。
+        vector_store, embedder = self._active_vector()
+        if self._multi_space and vector_store is not None:
+            provider_name, model_name = self._space_identity(vector_store)
+            embedding_available = (
+                embedder is not None
+                and self._embedder_allowed(provider_name, model_name))
+        else:
+            embedding_available = vector_store is not None and embedder is not None
         status.update(
             plan=plan.library_id,
             top_k=plan.retrieval.top_k,
@@ -805,7 +891,7 @@ class PgKnowledgeRetriever:
             vector_search="ready" if embedding_available else "unavailable",
         )
         if not embedding_available:
-            status["embedding_reason"] = "向量模型未配置（知识库检索降级为关键词）"
+            status["embedding_reason"] = "向量模型未配置或已停用（知识库检索降级为关键词）"
         return status
 
     @property
