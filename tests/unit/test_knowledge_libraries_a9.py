@@ -497,6 +497,21 @@ def test_retired_directory_entry_does_not_block_delete():
     assert trash.calls == [("trash_library", "lib_a", False)]
 
 
+def test_delete_failure_restores_ai_access_when_trash_raises():
+    store = _Store([_row("lib_a", name="项目")])
+    access = _Access(authorised=("default", "lib_a"))
+    trash = _Trash(error=TrashError("pg_failed", 503, "知识库移入最近删除失败"))
+    service = _service(store=store, access=access, trash_service=trash)
+
+    with pytest.raises(LibraryError) as excinfo:
+        service.delete_library("lib_a", confirm="lib_a")
+
+    assert excinfo.value.code == "pg_failed" and excinfo.value.status == 503
+    assert access.calls == [("lib_a", False), ("lib_a", True)]
+    assert "lib_a" in access.authorised
+    assert "lib_a" in store.data  # 库仍在原处，未归档
+
+
 def test_restore_library_delegates_to_trash_and_returns_view():
     store = _Store([_row("lib_a", name="项目")])
     trash = _Trash()

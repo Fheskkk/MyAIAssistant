@@ -355,11 +355,11 @@ describe('记忆页保留的授权卡', () => {
     })
     const host = mountPage()
     await flush()
-    const count = (prefix: string): number => mockedRequest.mock.calls.filter(
-      (call) => String(call[1]).startsWith(prefix)).length
-    const librariesBefore = count('knowledge/libraries')
-    const accessBefore = count('knowledge/access')
-    const filesBefore = count('knowledge/files')
+    const countGet = (prefix: string): number => mockedRequest.mock.calls.filter(
+      (call) => call[0] === 'GET' && String(call[1]).startsWith(prefix)).length
+    const librariesBefore = countGet('knowledge/libraries')
+    const accessBefore = countGet('knowledge/access')
+    const filesBefore = countGet('knowledge/files')
 
     ;(host.querySelector('[data-testid="trash-restore"]') as HTMLButtonElement).click()
     await flush()
@@ -367,9 +367,9 @@ describe('记忆页保留的授权卡', () => {
 
     expect(mockedRequest.mock.calls.some((call) => call[0] === 'POST'
       && call[1] === 'knowledge/libraries/lib_old/trash/restore')).toBe(true)
-    expect(count('knowledge/libraries')).toBeGreaterThan(librariesBefore)
-    expect(count('knowledge/access')).toBeGreaterThan(accessBefore)
-    expect(count('knowledge/files')).toBeGreaterThan(filesBefore)
+    expect(countGet('knowledge/libraries')).toBeGreaterThan(librariesBefore)
+    expect(countGet('knowledge/access')).toBeGreaterThan(accessBefore)
+    expect(countGet('knowledge/files')).toBeGreaterThan(filesBefore)
   })
 
   it('知识库授权卡：渲染开关并带 expected_revision 切换', async () => {

@@ -350,26 +350,30 @@ class TrashStore:
                 ).fetchone()
             if row is not None:
                 return True
-            for sql_exclude, params_exclude in (
-                ("AND NOT (doc_id = ANY(%s))", (str(asset_id), exclude)),
-                ("", (str(asset_id),)),
-            ):
-                if sql_exclude and not exclude:
-                    continue
-                item = conn.execute(
-                    "SELECT 1 FROM knowledge_trash_items "
-                    f"WHERE asset_id = %s {sql_exclude} LIMIT 1",
-                    params_exclude,
-                ).fetchone()
-                if item is not None:
-                    return True
-                file_row = conn.execute(
-                    "SELECT 1 FROM knowledge_trash_files "
-                    f"WHERE asset_id = %s {sql_exclude} LIMIT 1",
-                    params_exclude,
-                ).fetchone()
-                if file_row is not None:
-                    return True
+            # 回收站里的条目/文件行也算引用；exclude 非空时同一排除条件必须一致
+            # 应用到两段查询（否则会把本次要排除的自身回收条目计入引用，导致共享
+            # 资产/旧迁移预删文档被重复复制）。doc_id 为 NULL 的条目（整库条目）
+            # 没有单文档身份，始终算引用。
+            if exclude:
+                extra = "AND (doc_id IS NULL OR NOT (doc_id = ANY(%s)))"
+                trash_params = (str(asset_id), exclude)
+            else:
+                extra = ""
+                trash_params = (str(asset_id),)
+            item = conn.execute(
+                "SELECT 1 FROM knowledge_trash_items "
+                f"WHERE asset_id = %s {extra} LIMIT 1",
+                trash_params,
+            ).fetchone()
+            if item is not None:
+                return True
+            file_row = conn.execute(
+                "SELECT 1 FROM knowledge_trash_files "
+                f"WHERE asset_id = %s {extra} LIMIT 1",
+                trash_params,
+            ).fetchone()
+            if file_row is not None:
+                return True
             event = conn.execute(
                 "SELECT 1 FROM events WHERE payload->'assets' ? %s LIMIT 1",
                 (str(asset_id),),

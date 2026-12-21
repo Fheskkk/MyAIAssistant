@@ -831,6 +831,46 @@ def test_library_delete_boundaries_builtin_directory_and_restore_states(tmp_path
     assert gone.value.code == "library_not_found"
 
 
+def test_library_trash_skips_pretrashed_doc_and_does_not_recopy_shared_asset(tmp_path):
+    """预删文档（共享资产）整库回收时跳过重新搬运，不产生 name (2).ext 重复副本。"""
+    service, store, assets, *_ = _setup(tmp_path)
+    store.add_library("lib_a", name="共享库")
+    store.add_library("other", name="外部库")
+    shared_content = b"shared asset original"
+    pre = _doc(store, assets, library_id="lib_a", filename="orig.md",
+               content=shared_content)
+    external = _doc(store, assets, library_id="other", filename="orig.md",
+                    content=shared_content)
+    assert pre["asset_id"] == external["asset_id"]
+    fresh = _doc(store, assets, library_id="lib_a", filename="fresh.md",
+                 content=b"fresh body")
+
+    service.trash_document(pre["doc_id"])
+    base = tmp_path / "knowledge_trash" / "lib_a"
+    assert (base / "orig.md").is_file()
+    assert assets.find(pre["asset_id"]) is not None  # 共享原件仍留在 assets
+
+    service.trash_library("lib_a")
+
+    page = service.list_items(library_id="lib_a")
+    assert page["count"] == 1 and page["items"][0]["item_type"] == "library"
+    files = store.trash_files(page["items"][0]["trash_id"])
+    assert sorted(row["trash_path"] for row in files) == ["fresh.md", "orig.md"]
+    assert [row["doc_id"] for row in files if row["doc_id"] == pre["doc_id"]] == [
+        pre["doc_id"]]
+    assert [row["doc_id"] for row in files if row["doc_id"] == fresh["doc_id"]] == [
+        fresh["doc_id"]]
+    assert not (base / "orig (2).md").exists()
+    assert assets.find(pre["asset_id"]) is not None
+
+    service.restore_library("lib_a")
+    assert store.docs[pre["doc_id"]]["status"] == "ready"
+    assert store.docs[fresh["doc_id"]]["status"] == "ready"
+    assert assets.find(pre["asset_id"]) is not None
+    assert assets.load(fresh["asset_id"]) == (b"fresh body", "md")
+    assert not (base / "orig (2).md").exists()
+
+
 def test_library_trash_skips_missing_asset_files(tmp_path):
     """只有失败行（没有原件）的库也能进回收站并恢复。"""
     service, store, assets, *_ = _setup(tmp_path)

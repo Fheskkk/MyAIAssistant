@@ -540,9 +540,16 @@ class TrashService:
         try:
             for doc in docs:
                 doc_id = str(doc.get("doc_id"))
+                if str(doc.get("status") or "") == "deleted":
+                    # 已在最近删除里的单文档/图库条目：原件已在回收目录或仍在
+                    # assets（旧迁移条目），由 TrashStore.trash_library 在同一事务
+                    # 内查旧条目合并 file 行与 previous_status；这里不重复搬运/复制。
+                    continue
                 previous = str(doc.get("status") or "ready")
                 doc_statuses[doc_id] = (
                     previous if previous != "deleted" else "ready")
+                # 文件搬运发生在 DB 事务之外（锁只能串行化 DB 状态）；失败由
+                # _undo_ops 回滚，进程崩溃留下的孤儿/缺失由 reconcile 告警。
                 op = self._make_file_op(
                     doc, library_id=key, exclude_doc_ids=doc_ids)
                 if op is not None:

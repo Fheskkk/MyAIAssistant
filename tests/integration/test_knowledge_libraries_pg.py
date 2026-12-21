@@ -698,6 +698,45 @@ def test_library_trash_absorbs_pretrashed_document_without_duplicate_files(env):
     assert assets.find(second["asset_id"]) is not None
 
 
+def test_library_trash_pretrashed_shared_asset_not_recopied(env):
+    """共享资产预删文档整库回收：只保留一条 files 行，不重复复制 orig (2).md。"""
+    service = env["libraries"]
+    store = env["store"]
+    assets = env["assets"]
+    trash = env["trash"]
+
+    lib_id = service.create_library({"name": "共享库"})["library_id"]
+    other_id = service.create_library({"name": "外部库"})["library_id"]
+    text = "共享资产预删测试正文。".encode("utf-8")
+    pre = store.ingest("orig.md", text, library_id=lib_id)
+    external = store.ingest("orig.md", text, library_id=other_id)
+    fresh = store.ingest("fresh.md", b"fresh body", library_id=lib_id)
+    assert pre["asset_id"] == external["asset_id"]
+
+    trash.trash_document(pre["doc_id"])
+    trash_dir = env["data_root"] / "knowledge_trash" / lib_id
+    assert sorted(path.name for path in trash_dir.iterdir()) == ["orig.md"]
+    assert assets.find(pre["asset_id"]) is not None
+
+    service.delete_library(lib_id, confirm=lib_id)
+
+    page = trash.list_items(library_id=lib_id)
+    assert page["count"] == 1 and page["items"][0]["item_type"] == "library"
+    files = trash._store.trash_files(page["items"][0]["trash_id"])
+    assert sorted(row["trash_path"] for row in files) == ["fresh.md", "orig.md"]
+    assert len(files) == 2
+    assert not (trash_dir / "orig (2).md").exists()
+    assert assets.find(pre["asset_id"]) is not None
+
+    restored = service.restore_library(lib_id)
+    assert restored["restored"] is True
+    assert store.get(pre["doc_id"]) is not None
+    assert store.get(fresh["doc_id"]) is not None
+    assert assets.find(pre["asset_id"]) is not None
+    assert assets.find(fresh["asset_id"]) is not None
+    assert assets.find(external["asset_id"]) is not None
+
+
 def test_trash_library_transaction_merges_existing_items_without_service_snapshot(env):
     """事务内吸收并发/已存在的单文档回收条目与状态（模拟调用方快照过期）。"""
     service = env["libraries"]
