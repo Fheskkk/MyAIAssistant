@@ -4,10 +4,11 @@
 状态与重建的编排。我不是：SQL（`catalog.store`）、文档写入（`knowledge.documents`）、
 AI 访问授权（`knowledge.access.LibraryAccess` 仍是唯一权威）。
 
-两条产品默认在这里落地：
+产品规则：
 - **内置库不可删除**、类型不可改（`default` / `diary` / `gallery`）；
-- **删库不可恢复**：文档/切片/向量/库行与原件一起硬删除，删除事实写墓碑，
-  重建索引、目录同步与备份恢复对账都不得复活（见 .agent/docs/notes/design/knowledge-api.md §4）。
+- **删除自建库 = 整库移入最近删除**（`knowledge.trash.TrashService`）：库行归档、
+  文档/切片/向量保留但不可见、原件挪进回收目录，保留 N 天可恢复；删除写墓碑，
+  重建索引、目录同步与备份恢复对账都不得复活；到期/清空才永久删除并释放空间。
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from src.common.library import (
 )
 from src.knowledge.catalog.store import LibraryStore
 from src.knowledge.config import GenerationPlan, RetrievalPlan
+from src.knowledge.trash import TrashError
 
 LIBRARY_TYPES = ("text", "image", "mixed")
 _TYPE_NAME = {"text": "文本", "image": "图片", "mixed": "混合"}
@@ -64,8 +66,7 @@ class LibraryService:
 
     def __init__(self, store: LibraryStore, *, library_access=None,
                  plans_provider=None, registry_provider=None, pg_library_ids=None,
-                 embedding_view=None, reindex=None, asset_store=None,
-                 asset_referenced=None) -> None:
+                 embedding_view=None, reindex=None, trash_service=None) -> None:
         self._store = store
         self._access = library_access
         self._plans = plans_provider
@@ -73,8 +74,7 @@ class LibraryService:
         self._pg_ids = pg_library_ids
         self._embedding_view = embedding_view
         self._reindex = reindex
-        self._asset_store = asset_store
-        self._asset_referenced = asset_referenced
+        self._trash = trash_service
         self._ready = False
 
     # ------------------------------------------------------------- 启动准备
@@ -180,10 +180,13 @@ class LibraryService:
         }
 
     def get_library(self, library_id: str) -> dict:
-        """单库详情（含 index/embedding）；未知库 404。"""
+        """单库详情（含 index/embedding）；未知库与已删除（回收站）库 404。"""
         self._ensure()
         key = str(library_id or "").strip()
         row = self._store.get(key)
+        if row is not None and str(row.get("status") or "") == "archived":
+            # 已删除库（在最近删除里）不在读面返回，改由 GET /knowledge/trash 列出。
+            raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
         known = set(self.catalog_ids())
         if row is None and key not in known:
             raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
@@ -420,7 +423,7 @@ class LibraryService:
         self._ensure()
         key = str(library_id or "").strip()
         row = self._store.get(key)
-        if row is None:
+        if row is None or str(row.get("status") or "") == "archived":
             raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
         builtin = row.get("builtin")
         fields: dict = {}
@@ -473,15 +476,16 @@ class LibraryService:
         return self.get_library(key)
 
     def delete_library(self, library_id: str, *, confirm: str | None) -> dict:
-        """硬删除知识库：文档/切片/向量/库行/原件一起清理，不可恢复。
+        """把自建知识库整体移入最近删除（可恢复，保留 N 天）。
 
-        产品决定：删库要释放空间，原件物理删除；删除前必须 ``?confirm=<id>``。
-        删除事实写库/文档墓碑，之后重建索引、目录同步与备份恢复对账都不得复活。
+        内置库 403；缺 ``?confirm=<id>`` 400；重建作业进行中 409；目录同步库 409。
+        删除时尽力关闭 AI 访问（授权状态记在回收条目里，恢复整库时还原），
+        写库/文档墓碑并隐藏读面；到期或清空才永久删除全部数据与原件。
         """
         self._ensure()
         key = str(library_id or "").strip()
         row = self._store.get(key)
-        if row is None:
+        if row is None or str(row.get("status") or "") == "archived":
             raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
         if row.get("builtin") or key in BUILTIN_LIBRARY_IDS:
             raise LibraryError(
@@ -489,52 +493,85 @@ class LibraryService:
         if str(confirm or "").strip() != key:
             raise LibraryError(
                 "confirm_required", 400, f"删库需要显式确认：?confirm={key}")
+        if self._directory_managed(key, row):
+            raise LibraryError(
+                "library_directory_managed", 409,
+                "目录同步的知识库由源目录管理，不能移入最近删除")
         running = self._store.running_job(key)
         if running is not None:
             raise LibraryError(
                 "index_job_running", 409, "该库正在重建索引，稍后再删",
                 job_id=running["job_id"])
-        # 先关 AI 访问：即使后面的物理清理失败，已删库也不会继续被检索。
+        if self._trash is None:
+            raise LibraryError(
+                "catalog_unavailable", 503, "知识回收站未装配，无法删除知识库")
+        previous_access = False
+        if self._access is not None:
+            try:
+                previous_access = key in set(self._access.authorised_ids())
+            except Exception:  # noqa: BLE001 — 授权读取失败按未授权记录
+                previous_access = False
+        # 先关 AI 访问：即使后面的清理失败，已删库也不会继续被检索。
+        if self._access is not None:
+            try:
+                self._set_access(key, False)
+            except LibraryError as exc:
+                logger.warning("删库时关闭 AI 访问失败（{}）：{}", key, exc.code)
         try:
-            self._set_access(key, False)
-        except LibraryError as exc:
-            logger.warning("硬删除库时关闭 AI 访问失败（{}）：{}", key, exc.code)
-        result = self._store.delete_library(key)
-        if result is None:
-            raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
-        assets_purged = self._purge_assets(result.get("assets") or [])
-        logger.info(
-            "知识库已硬删除：{}（{} 份文档，物理清理 {} 个原件）",
-            key, result["documents"], assets_purged,
-        )
+            result = self._trash.trash_library(key, ai_access=previous_access)
+        except TrashError as exc:
+            if previous_access and self._access is not None:
+                try:
+                    self._set_access(key, True)
+                except LibraryError as restore_exc:
+                    logger.warning(
+                        "删库失败后恢复 AI 访问失败（{}）：{}", key, restore_exc.code)
+            raise LibraryError(
+                exc.code, exc.status, exc.detail, **exc.extra) from exc
+        return result
+
+    def restore_library(self, library_id: str) -> dict:
+        """从最近删除恢复整库（同名在用库冲突 409 library_name_conflict）。"""
+        self._ensure()
+        key = str(library_id or "").strip()
+        if self._trash is None:
+            raise LibraryError(
+                "catalog_unavailable", 503, "知识回收站未装配，无法恢复知识库")
+        try:
+            result = self._trash.restore_library(key)
+        except TrashError as exc:
+            raise LibraryError(
+                exc.code, exc.status, exc.detail, **exc.extra) from exc
+        try:
+            view = self.get_library(key)
+        except LibraryError:
+            view = None
         return {
-            "deleted": True,
-            "mode": "hard",
-            "library_id": key,
-            "documents_removed": int(result["documents"]),
-            "assets_removed": assets_purged,
-            "restorable": False,
+            "restored": True,
+            "item_type": "library",
+            "library_id": str(result.get("library_id") or key),
+            "name": str(result.get("name") or ""),
+            "ai_access": bool(result.get("ai_access")),
+            "documents_restored": int(result.get("documents_restored") or 0),
+            "library": view,
         }
 
-    def _purge_assets(self, asset_ids) -> int:
-        """原件物理清理（共享引用保留）。失败只记日志，不反转已提交的库删除。"""
-        if self._asset_store is None:
-            return 0
-        purged = 0
-        for asset_id in dict.fromkeys(str(item or "") for item in asset_ids):
-            if not asset_id:
-                continue
-            try:
-                if self._asset_referenced is not None and self._asset_referenced(asset_id):
-                    continue
-                purge = getattr(self._asset_store, "purge", None)
-                if callable(purge):
-                    purged += 1 if purge(asset_id) else 0
-                else:  # 旧资产存储只有 delete（移入 trash）
-                    purged += 1 if self._asset_store.delete(asset_id) else 0
-            except Exception as exc:  # noqa: BLE001 — 原件清理失败留日志
-                logger.warning("知识库原件物理清理失败（{}）：{!r}", asset_id, exc)
-        return purged
+    def _directory_managed(self, key: str, row: dict) -> bool:
+        """目录同步来的知识库（登记表/Wik在建或 source_kind='directory'）不在回收站范围。"""
+        if str(row.get("source_kind") or "") == "directory":
+            return True
+        if self._registry is None:
+            return False
+        try:
+            registry = dict(self._registry() or {})
+        except Exception:  # noqa: BLE001 — 登记表不可读时交给回收站按文档 mode 兜底
+            return False
+        entry = registry.get(key)
+        if entry is None:
+            return False
+        if isinstance(entry, dict) and entry.get("retired"):
+            return False
+        return True
 
     def _set_access(self, library_id: str, ai_access: bool) -> None:
         if self._access is None:

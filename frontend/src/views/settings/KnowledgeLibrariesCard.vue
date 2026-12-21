@@ -3,12 +3,12 @@
  * KnowledgeLibrariesCard ——记忆页的「知识库」管理面（A2 唯一资料入口契约）。
  *
  * 覆盖：内置 default / 日记 / 图库 + 用户自建库的列表与详情；类型、说明、
- * AI 访问开关、索引状态；新建、改名/改说明/改类型、硬删除、按库重建。
+ * AI 访问开关、索引状态；新建、改名/改说明/改类型、删除进最近删除、按库重建。
  *
  * 边界（A2 契约）：
  * - 日记库只读：不可改名/改类型/删除，索引由日记页驱动（重建 403）。
- * - 内置库不可删除；删除 = **硬删除**（文档/切片/向量/库行与原件一起清理，
- *   不可恢复，没有恢复入口）。
+ * - 内置库不可删除；删除自建库 = **整库移入最近删除**（库名、说明、类型、AI 授权、
+ *   资料与原件都保留，保留 N 天可在「最近删除」恢复；到期或清空才永久删除并释放空间）。
  * - 删库与重建都是破坏性/耗时操作，界面强制二次确认。
  * - 逐库 embedding 恒「跟随全局」（不做逐库模型选择）。
  * - 类型变更要求库内为空（服务端 409 library_type_change_requires_rebuild）。
@@ -108,6 +108,12 @@ function describeError(error: unknown): string {
     if (code === 'library_readonly') return '内置日记库只读：内容请在日记页维护'
     if (code === 'confirm_required') return '删库需要显式确认，资料没有被删除，请刷新后重试'
     if (code === 'library_builtin_protected') return '内置库不能删除'
+    if (code === 'library_directory_managed') {
+      return '目录同步的知识库由源目录管理，不能移入最近删除'
+    }
+    if (code === 'library_name_conflict') {
+      return '已有同名知识库，请先给在用的同名库改名后再恢复'
+    }
     if (code === 'library_not_found') return '这个知识库已经不存在（可能已被删除）'
     if (code === 'index_job_running') return '这个库正在重建索引，等它完成后再删除'
     if (code === 'catalog_unavailable') return '知识库目录暂不可用，资料没有被删除，请稍后重试'
@@ -293,17 +299,17 @@ async function submitDelete(): Promise<void> {
   try {
     const result = await deleteLibrary(row.library_id)
     confirmDelete.value = false
-    const removed = numericCount(result.documents_removed)
-    const assets = numericCount(result.assets_removed)
-    // 旧服务端仍是软删除应答（无这两个计数）：只报结果，不拿 0 冒充。
+    const days = numericCount(result.retention_days) ?? 30
+    const docs = numericCount(result.document_count)
+    const until = formatDate(result.expires_at)
     noticeWarn.value = false
-    notice.value = removed !== null && assets !== null
-      ? `已永久删除「${row.name}」：移除 ${removed} 份资料、清理 ${assets} 个原件，`
-        + '空间已释放；不可恢复。'
-      : `已永久删除「${row.name}」；不可恢复。`
+    notice.value = `已将「${row.name}」移入最近删除`
+      + (docs !== null ? `（${docs} 份资料）` : '')
+      + `，保留 ${days} 天${until ? `（到 ${until}）` : ''}，期间可在「最近删除」恢复；`
+      + '到期或清空后才会永久删除并释放空间。'
     selectedId.value = ''
     await loadLibraries(true)
-    // 通知记忆页：刷新资料列表与存储占用（删库后原件已释放）。
+    // 通知记忆页：刷新资料列表、最近删除与存储占用。
     emit('changed')
   } catch (error) {
     errorText.value = describeError(error)
@@ -341,6 +347,8 @@ async function submitRebuild(): Promise<void> {
 onMounted(() => {
   void loadLibraries(false)
 })
+
+defineExpose({ reload: () => loadLibraries(true) })
 </script>
 
 <template>
@@ -350,7 +358,8 @@ onMounted(() => {
         <div class="text-sm font-semibold text-slate-200">知识库</div>
         <div class="text-xs text-slate-500 mt-1">
           内置「默认」「日记」「图库」+ 你自建的库。每个库有独立的类型、AI 访问与索引状态；
-          删除是不可恢复的硬删除（库内资料与原件一起清理、释放空间），重建只影响该库。
+          删除会把整个库移入「最近删除」（保留期内可恢复，到期或清空才永久删除并释放空间），
+          重建只影响该库。
         </div>
       </div>
       <div class="knowledge-upload-actions">
@@ -581,11 +590,12 @@ onMounted(() => {
               <button type="button" class="btn-sm library-delete" data-testid="library-delete" @click="confirmDelete = true">
                 删除这个知识库
               </button>
-              <span class="library-hint">删除不可恢复：会删除原件并释放空间。</span>
+              <span class="library-hint">删除后移入最近删除：保留期内可恢复，不会立刻删除原件。</span>
             </template>
             <template v-else>
               <span class="library-confirm">
-                确认删除「{{ selected.name }}」？不可恢复，会删除原件并释放空间。
+                确认删除「{{ selected.name }}」？整个库会移入最近删除，可在保留期内恢复；
+                到期或清空后才会永久删除并释放空间。
               </span>
               <button
                 type="button"
@@ -593,7 +603,7 @@ onMounted(() => {
                 :disabled="deleting"
                 data-testid="library-delete-confirm"
                 @click="submitDelete"
-              >{{ deleting ? '删除中…' : '确认删除' }}</button>
+              >{{ deleting ? '移入中…' : '移入最近删除' }}</button>
               <button type="button" class="btn-sm" @click="confirmDelete = false">取消</button>
             </template>
           </template>

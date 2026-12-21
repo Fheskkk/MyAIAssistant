@@ -63,6 +63,7 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}', 'library_detail'),
     ('APIRoute', 'PATCH', '/knowledge/libraries/{library_id}', 'library_update'),
     ('APIRoute', 'DELETE', '/knowledge/libraries/{library_id}', 'library_delete'),
+    ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/trash/restore', 'library_trash_restore_library'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/index', 'library_index_status'),
     ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/index/rebuild', 'library_index_rebuild'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/index/jobs/{job_id}', 'library_index_job'),
@@ -87,6 +88,12 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/trash', 'library_trash_list'),
     ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/trash/{doc_id}/restore', 'library_trash_restore'),
     ('APIRoute', 'DELETE', '/knowledge/libraries/{library_id}/trash', 'library_trash_purge'),
+    # 最近删除条目的鉴权预览（从回收目录读原件字节，不恢复/不删除）
+    ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/trash/{doc_id}/thumbnail', 'library_trash_item_thumbnail'),
+    # 统一最近删除（资料 / 图库 / 自建库；跨库查询、恢复、清空）
+    ('APIRoute', 'GET', '/knowledge/trash', 'knowledge_trash_list'),
+    ('APIRoute', 'POST', '/knowledge/trash/{doc_id}/restore', 'knowledge_trash_restore'),
+    ('APIRoute', 'DELETE', '/knowledge/trash', 'knowledge_trash_purge'),
     ('APIRoute', 'GET', '/diary', 'diary_list'),
     ('APIRoute', 'GET', '/diary/calendar', 'diary_calendar'),
     ('APIRoute', 'GET', '/diary/{day}', 'diary_read'),

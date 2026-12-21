@@ -87,7 +87,11 @@ function serve(rows: Row[], onDelete?: (docId: string) => unknown): void {
   mockedRequest.mockImplementation(async (method: string, path: string) => {
     if (method === 'DELETE') {
       const docId = decodeURIComponent(path.replace(/^knowledge\/files\//, ''))
-      return onDelete ? onDelete(docId) : { deleted: true, status: 'ok' }
+      return onDelete ? onDelete(docId) : {
+        deleted: true, trash: true, doc_id: docId, library_id: 'default',
+        item_type: 'document', retention_days: 30,
+        expires_at: '2027-01-19T12:00:00Z', status: 'ok',
+      }
     }
     if (path.startsWith('knowledge/files?')) return pageFor(rows, path)
     return {}
@@ -400,7 +404,7 @@ describe('KnowledgeFilesTable', () => {
     expect(pageCalls().at(-1) || '').not.toContain('cursor=')
   })
 
-  it('删除需二次确认；200 后从本地列表移除该条并扣减统计', async () => {
+  it('删除需二次确认且写明移入最近删除；200 后从本地列表移除该条、提示保留期并扣减统计', async () => {
     serve(makeDocs(3))
     const { host } = mountTable()
     await flush()
@@ -409,14 +413,41 @@ describe('KnowledgeFilesTable', () => {
     await flush()
     const confirm = host.querySelector('[data-testid="knowledge-delete-confirm"]') as HTMLButtonElement
     expect(confirm).not.toBeNull()
+    expect(confirm.textContent).toContain('移入最近删除')
+    expect(host.textContent).toContain('保留期内可恢复')
     confirm.click()
     await flush()
 
     const deleteCall = mockedRequest.mock.calls.find((item) => item[0] === 'DELETE')
     expect(deleteCall?.[1]).toBe('knowledge/files/kdoc_0')
     expect(rows(host)).toHaveLength(2)
-    expect(host.textContent).not.toContain('note-000.md')
+    expect(host.querySelector('[data-testid="knowledge-files-table"]')?.textContent)
+      .not.toContain('note-000.md')
     expect(summary(host)).toContain('共 2 件资料')
+    const notice = host.querySelector('[data-testid="knowledge-delete-notice"]')?.textContent || ''
+    expect(notice).toContain('移入最近删除')
+    expect(notice).toContain('30 天内可恢复')
+    expect(notice).not.toContain('不可恢复')
+  })
+
+  it('删除 409 library_directory_managed：保留条目并提示目录同步资料不可删', async () => {
+    serve(makeDocs(1), () => {
+      throw new ApiError(
+        'http', 409, '请求失败（HTTP 409）：library_directory_managed',
+        undefined, { error: 'library_directory_managed' },
+      )
+    })
+    const { host } = mountTable()
+    await flush()
+
+    ;(host.querySelector('[data-testid="knowledge-delete-request"]') as HTMLButtonElement).click()
+    await flush()
+    ;(host.querySelector('[data-testid="knowledge-delete-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(rows(host)).toHaveLength(1)
+    expect(host.textContent).toContain('目录同步')
+    expect(host.querySelector('[data-testid="knowledge-delete-notice"]')).toBeNull()
   })
 
   it('删除返回 404 视为已删除：本地移除，不报错', async () => {

@@ -188,6 +188,19 @@ class PGKnowledgeStore:
         existing = self._existing_for_ingest(digest, library)
         if existing is not None and existing.get("error_kind"):
             return existing
+        if existing is not None and str(existing.get("status") or "") == "deleted":
+            # 同内容资料在最近删除里：显式重新上传 = 新的用户动作，先恢复它再按
+            # 重复上传返回（墓碑由恢复流程清除，避免“已删内容被自动复活”）。
+            restored = self._restore_trashed_document(existing["doc_id"])
+            if restored is not None:
+                existing = self._existing_by_sha(digest, library)
+            elif self._has_trash_item(existing["doc_id"]):
+                # 恢复失败不得改写回收站里文档的状态（不登记 failed 行）。
+                return self._invalid(
+                    name, digest,
+                    "这份资料在最近删除里，恢复原件失败；请稍后重试",
+                    kind="storage_failed", library_id=library,
+                )
         if existing is not None and existing["status"] == "ready":
             detail = self.get(existing["doc_id"]) or {}
             return {
@@ -397,6 +410,39 @@ class PGKnowledgeStore:
         with self._connect() as conn:
             self._writes.delete_document_row(conn, doc_id)
 
+    def _has_trash_item(self, doc_id: str) -> bool:
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM knowledge_trash_items WHERE doc_id = %s "
+                    "AND item_type IN ('document', 'gallery')",
+                    (str(doc_id),),
+                ).fetchone()
+        except Exception:  # noqa: BLE001 — 旧库/测试库没有回收站表按无回收项处理
+            return False
+        return row is not None
+
+    def _restore_trashed_document(self, doc_id: str) -> dict | None:
+        """重新上传撞上最近删除里的同内容资料：把它从回收站恢复出来。
+
+        只服务显式上传路径（自动同步/重建仍受墓碑拦截）。恢复失败返回 None，
+        由调用方按结构化失败登记。
+        """
+        if not self._has_trash_item(doc_id):
+            return None
+        try:
+            from src.knowledge.trash import TrashService, TrashStore
+            from src.knowledge.trash.service import trash_root_for
+
+            root = trash_root_for(asset_store=self.asset_store)
+            service = TrashService(
+                TrashStore(self.dsn, schema=self.schema),
+                asset_store=self.asset_store, data_root=root.parent)
+            return service.restore_document(doc_id)
+        except Exception as exc:  # noqa: BLE001 — 恢复失败按结构化失败返回
+            logger.warning("重新上传时恢复最近删除资料失败（{}）：{!r}", doc_id, exc)
+            return None
+
     def _existing_for_ingest(self, digest: str,
                              library_id: str = DEFAULT_LIBRARY_ID) -> dict | None:
         """库内查重；PG 不可用时返回结构化失败哨兵（不抛到路由层）。"""
@@ -573,7 +619,7 @@ class PGKnowledgeStore:
         return documents
 
     def _library_tombstoned(self, library_id: str) -> bool:
-        """库是否已被硬删除（删库后任何自动/显式写入都不得复活）。"""
+        """库是否有删除墓碑（删库进回收站后任何自动/显式写入都不得复活）。"""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT 1 FROM knowledge_library_tombstones WHERE library_id = %s",
@@ -595,6 +641,7 @@ class PGKnowledgeStore:
                     WHERE doc_id = d.doc_id ORDER BY version DESC LIMIT 1
                 ) v ON true
                 WHERE d.doc_id = %s
+                  AND d.status <> 'deleted'
                   AND NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t
                                   WHERE t.doc_id = d.doc_id)
                 """,
@@ -764,17 +811,21 @@ class PGKnowledgeStore:
     def tombstone_stats(self) -> dict:
         """删除墓碑统计（备份/恢复对账用）：文档墓碑、库墓碑、复活嫌疑数。
 
-        ``resurrected`` = 同时存在删除墓碑与 ready 文档行的 doc_id 数；正常应为 0，
-        大于 0 说明读面之外有旧路径/旧备份把已删内容写回来了，恢复对账应失败。
+        ``resurrected`` = 同时存在删除墓碑、文档行状态却不是 ``deleted`` 的 doc_id 数
+        （在回收站里的文档状态为 deleted，是合法的）；正常应为 0，大于 0 说明读面
+        之外有旧路径/旧备份把已删内容写回来了，恢复对账应失败。
         """
         with self._connect() as conn:
             documents = conn.execute(
                 "SELECT count(*) FROM knowledge_document_tombstones").fetchone()[0]
             libraries = conn.execute(
                 "SELECT count(*) FROM knowledge_library_tombstones").fetchone()[0]
+            # 回收站里的文档（status='deleted' + 墓碑 + 回收条目）是合法的；
+            # 复活嫌疑 = 有墓碑却以非 deleted 状态出现在文档表里。
             resurrected = conn.execute(
                 "SELECT count(*) FROM knowledge_documents d "
-                "JOIN knowledge_document_tombstones t ON t.doc_id = d.doc_id"
+                "JOIN knowledge_document_tombstones t ON t.doc_id = d.doc_id "
+                "WHERE d.status <> 'deleted'"
             ).fetchone()[0]
         return {
             "documents": int(documents or 0),
@@ -783,14 +834,15 @@ class PGKnowledgeStore:
         }
 
     def delete(self, doc_id: str) -> bool:
-        """硬删除文档：写墓碑 + 级联版本/chunk/向量 + 原件物理清理。
+        """底层永久删除文档：写墓碑 + 级联版本/chunk/向量 + 原件物理清理。
 
-        删除是不可恢复的用户动作（产品决定）：墓碑与行删除同一事务提交，之后
-        自动重建/同步/旧备份恢复对账都不得再把该 ``doc_id`` 当作 ready 文档；
-        用户显式重新上传同一内容时由上传路径清墓碑（显式动作允许重建）。
+        用户可见的删除（`DELETE /knowledge/files/{doc_id}`）走统一最近删除
+        ``knowledge.trash.TrashService.trash_document``（可恢复，到期/清空才调用
+        永久清理）；本方法只作为内部/测试用的不可恢复硬删除原语保留。
 
-        原件按引用计数处理：仍被其他文档/会话事件引用则保留；否则调用
-        ``AssetStore.purge`` 物理删除（活动文件与 trash 副本），释放磁盘空间。
+        墓碑与行删除同一事务提交，之后自动重建/同步/旧备份恢复对账都不得再把该
+        ``doc_id`` 当作 ready 文档；原件按引用计数处理：仍被其他文档/会话事件引用
+        则保留，否则调用 ``AssetStore.purge`` 物理删除（活动文件与 trash 副本）。
         内置只读库（日记）仍拒绝删除：日记索引的权威是原文，删索引会被对账重建。
         """
         with self._connect() as conn:

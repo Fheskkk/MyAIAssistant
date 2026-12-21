@@ -944,6 +944,7 @@ class WebAdapter:
                  diary_service=None, accounting_service=None,
                  library_access=None, summary_refiner=None,
                  library_service=None, gallery_service=None,
+                 trash_service=None,
                  setup_status_source=None, notes_service=None,
                  intention_view=None) -> None:
         self._storage = storage
@@ -1026,6 +1027,8 @@ class WebAdapter:
         # 鸭子面注入（装配根 main 接线）；None = 新端点族声明式 503。
         self._library_service = library_service
         self._gallery_service = gallery_service
+        # 统一最近删除回收站（资料/图库/自建库删除、恢复、清空）。
+        self._trash_service = trash_service
         # 首次安装配置状态零参数据源（装配根 main 注入；None = 端点返回
         # unavailable/ready=null，/chat 不做前置拦截——未知不冒充缺失）。
         self._setup_status_source = setup_status_source

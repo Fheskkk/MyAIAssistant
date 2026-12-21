@@ -38,6 +38,7 @@ PENDING_LIMIT = 50              # 待注入态条数上限（洪泛保护，超�
 FILE_SEARCH_K = 3               # file_search 每文件召回数
 INGEST_BACKFILL_LIMIT = 50      # backfill 每轮最多摄取文件数
 INGEST_PREWARM_MONTHS = 3       # 首次 backfill 近 N 月预热窗口（0=关）
+TRASH_RETENTION_DAYS = 30       # 最近删除保留天数（正整数；到期清理）
 
 # 逐库策略覆盖键（缺省继承全局 chunk_target_chars /
 # chunk_hard_max_chars；未知键按非法拒绝）
@@ -120,6 +121,13 @@ class IngestConfig:
     backfill_limit: int = INGEST_BACKFILL_LIMIT
     prewarm_months: int = INGEST_PREWARM_MONTHS
     libraries: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TrashConfig:
+    """最近删除（回收站）配置（knowledge.yaml `knowledge.trash` 子段）。"""
+
+    retention_days: int = TRASH_RETENTION_DAYS
 
 
 def _read_yaml(path: Path | None) -> dict:
@@ -385,6 +393,32 @@ def load_ingest_config(environ=None, *, tracked_path: Path | None = None,
                 CHUNK_HARD_MAX_CHARS),
         ),
     )
+
+
+def load_trash_config(environ=None, *, tracked_path: Path | None = None,
+                      local_path: Path | None = None) -> TrashConfig:
+    """knowledge.trash 子段装载（回收站保留天数）。
+
+    与 `load_ingest_config` 同一 tracked ⊕ local 路径解析与逐键覆盖语义：
+    `retention_days` 必须是正整数，非法/缺席回落出厂默认 30（只报键名不回显值）。
+    """
+    tracked_path, local_path = _resolve_config_paths(
+        environ, tracked_path, local_path)
+    if tracked_path is None or local_path is None:
+        return TrashConfig()
+    knowledge_section = _merged_knowledge_section(tracked_path, local_path)
+    raw = knowledge_section.get("trash")
+    if raw is None:
+        return TrashConfig()
+    if not isinstance(raw, Mapping):
+        logger.warning("知识库配置 knowledge.trash 非法（必须是映射），回落出厂默认")
+        return TrashConfig()
+    days = raw.get("retention_days", TRASH_RETENTION_DAYS)
+    if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
+        logger.warning(
+            "知识库配置 knowledge.trash.retention_days 非法（正整数），回落出厂默认")
+        days = TRASH_RETENTION_DAYS
+    return TrashConfig(retention_days=int(days))
 
 
 # ---------------------------------------------------------------- 逐库检索/生成方案

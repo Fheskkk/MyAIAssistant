@@ -46,6 +46,7 @@ def test_joint_backup_table_order_respects_foreign_keys():
     assert order.index("vector_spaces") < order.index("conversation_vector_rejects")
     assert order.index("knowledge_documents") < order.index("knowledge_document_versions")
     assert order.index("knowledge_document_versions") < order.index("knowledge_chunks")
+    assert order.index("knowledge_trash_items") < order.index("knowledge_trash_files")
 
 
 def test_joint_backup_tables_cover_all_migrations():
@@ -66,7 +67,7 @@ def test_data_dirs_include_soul_and_diary_version_history(tmp_path):
     数据根里存在才复制进包，缺席就是空结果，不报错。"""
     from src.storage.joint_backup import _DATA_DIRS, _copy_tree
 
-    assert {"soul_versions", "diary_versions"} <= set(_DATA_DIRS)
+    assert {"soul_versions", "diary_versions", "knowledge_trash"} <= set(_DATA_DIRS)
 
     data_root = tmp_path / "data"
     (data_root / "soul_versions").mkdir(parents=True)

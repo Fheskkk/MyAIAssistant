@@ -1435,6 +1435,45 @@ def _recall_heartbeat_sync(indexer):
     return sync
 
 
+# 知识回收站维护（到期清理 + 轻量对账）在时钟心跳里的节流间隔（滴答数；约 15 分钟 @45s）
+TRASH_MAINTENANCE_EVERY_TICKS = 20
+
+
+def _trash_maintenance_sync(trash_service, recall_indexer=None):
+    """时钟心跳用的维护：对话原文索引追平 + 知识最近删除到期清理/对账（节流）。
+
+    复用 clock 的既有周期驱动（工作线程执行、不重入）：首个滴答与之后每
+    ``TRASH_MAINTENANCE_EVERY_TICKS`` 个滴答清理到期条目并跑一次只读对账；
+    失败只告警，不影响原文索引同步与启动。`trash_service` 缺席时只做原文索引同步。
+    """
+    recall = _recall_heartbeat_sync(recall_indexer) if recall_indexer is not None else None
+    state = {"ticks": 0}
+
+    def sync() -> dict:
+        result = recall() if recall is not None else {}
+        if trash_service is not None:
+            state["ticks"] += 1
+            if (state["ticks"] == 1
+                    or state["ticks"] % max(1, TRASH_MAINTENANCE_EVERY_TICKS) == 0):
+                try:
+                    purged = trash_service.purge_expired()
+                    report = trash_service.reconcile()
+                    if (purged or report.get("missing_files")
+                            or report.get("orphan_files")
+                            or report.get("unsafe_paths")):
+                        logger.warning(
+                            "知识回收站维护：清理到期 {} 条，缺失原件 {} 个，"
+                            "孤儿文件 {} 个，非法路径 {} 个",
+                            purged, len(report.get("missing_files") or []),
+                            len(report.get("orphan_files") or []),
+                            len(report.get("unsafe_paths") or []))
+                except Exception as exc:  # noqa: BLE001 — 维护失败只告警，下轮重试
+                    logger.warning("知识回收站维护失败（下轮重试）：{!r}", exc)
+        return result
+
+    return sync
+
+
 def _build_recall_runtime(settings, embedding_client):
     """装配对话原文库：store → indexer(embedder) → retriever → service，并绑定回忆工具。
 
@@ -2710,6 +2749,7 @@ def _wire_multichannel_sensory(writer, queue, brain, kb=None, mcp_bridge=None,
                                summary_refiner=None,
                                setup_status_source=None,
                                library_service=None, gallery_service=None,
+                               trash_service=None,
                                notes_service=None, intention_view=None):
     """web 感官装配（生命周期为工厂形态）。
 
@@ -2785,6 +2825,7 @@ def _wire_multichannel_sensory(writer, queue, brain, kb=None, mcp_bridge=None,
             setup_status_source=setup_status_source, # 首次安装配置状态（None = 不探测）
             library_service=library_service, # A9a 库实体面（None = 端点 503）
             gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
+            trash_service=trash_service, # 统一最近删除回收站（None = 端点 503）
             notes_service=notes_service, # AI 文档区只读面（None = /notes 不注册）
             intention_view=intention_view, # 待办/日程只读总览（None = 503 缺席）
         )
@@ -3276,12 +3317,25 @@ async def _amain() -> None:
 
     library_service = None
     gallery_service = None
+    trash_service = None
     try:
         from src.knowledge.catalog import LibraryService, LibraryStore
         from src.knowledge.gallery import GalleryService, GalleryStore
+        from src.knowledge.trash import TrashService, TrashStore
 
         knowledge_store = knowledge_retriever.knowledge_store
         library_store = LibraryStore(knowledge_store.dsn, schema=knowledge_store.schema)
+        # 统一最近删除回收站：资料/图库/自建库删除进 data/knowledge_trash/<library_id>/，
+        # 保留天数读 knowledge.trash.retention_days；恢复后按库补索引。
+        trash_service = TrashService(
+            TrashStore(knowledge_store.dsn, schema=knowledge_store.schema),
+            asset_store=asset_store,
+            data_root=_DATA_ROOT,
+            retention_days=knowledge_unit.load_trash_config().retention_days,
+            library_access=library_access,
+            reindex=lambda library_id: knowledge_retriever.reindex(
+                library_ids=[library_id]),
+        )
         library_service = LibraryService(
             library_store,
             library_access=library_access,  # ai_access 仍由授权面唯一裁定
@@ -3290,8 +3344,7 @@ async def _amain() -> None:
             pg_library_ids=knowledge_store.permanent_library_ids,
             embedding_view=_embedding_view,  # 逐库 embedding 恒「跟随全局」
             reindex=knowledge_retriever.reindex,
-            asset_store=asset_store,  # 删库不可恢复：原件物理清理
-            asset_referenced=knowledge_store.asset_referenced,
+            trash_service=trash_service,  # 删自建库 = 整库移入最近删除（可恢复）
         )
         logger.info("知识库实体初始化：{}", library_service.ensure_ready())
         gallery_service = GalleryService(
@@ -3301,11 +3354,28 @@ async def _amain() -> None:
             reindex=lambda library_id: knowledge_retriever.reindex(
                 library_ids=[library_id]),
             asset_referenced=knowledge_store.asset_referenced,
+            trash_service=trash_service,  # 图库最近删除走统一回收站
         )
+        # 启动时清理已到期的最近删除条目并跑一次只读对账；失败只告警，不影响启动。
+        try:
+            startup_purged = trash_service.purge_expired()
+            startup_report = trash_service.reconcile()
+            if (startup_purged or startup_report.get("missing_files")
+                    or startup_report.get("orphan_files")
+                    or startup_report.get("unsafe_paths")):
+                logger.info(
+                    "启动时知识回收站维护：清理到期 {} 条，缺失原件 {} 个，"
+                    "孤儿文件 {} 个，非法路径 {} 个",
+                    startup_purged, len(startup_report.get("missing_files") or []),
+                    len(startup_report.get("orphan_files") or []),
+                    len(startup_report.get("unsafe_paths") or []))
+        except Exception as exc:  # noqa: BLE001 — 维护失败不影响启动
+            logger.warning("启动时知识回收站维护失败（不影响启动）：{!r}", exc)
     except Exception as exc:  # noqa: BLE001 — 实体面缺席不拦启动
         logger.warning("知识库实体面装配失败（A9a 端点按 503 缺席）：{!r}", exc)
         library_service = None
         gallery_service = None
+        trash_service = None
     # knowledge_libraries 工具后端：库实体面缺席时也让槽位有明确降级文案
     # （只列 ai_access=true 的库，授权口径仍在 LibraryAccess）。
     extension_unit.set_knowledge_libraries_backend(
@@ -3334,6 +3404,7 @@ async def _amain() -> None:
         setup_status_source=_setup_status_source(provider_admin), # 首次安装配置状态（/config/setup-status）
         library_service=library_service, # A9a 库实体面（None = 端点 503）
         gallery_service=gallery_service, # A9a 图库面（None = 端点 503）
+        trash_service=trash_service, # 统一最近删除回收站（None = 端点 503）
         notes_service=notes_store, # AI 文档区只读面（None = 两个 GET 不注册）
         intention_view=intention_view, # 待办/日程只读总览（复用唯一活投影）
     )
@@ -3514,10 +3585,12 @@ async def _amain() -> None:
                     logger.warning("夜间日记索引对账失败（下轮重试）：{!r}", exc)
 
         clock.ingest_runner = _nightly_ingest_and_diary
-        if recall_indexer is not None:
-            # 对话原文索引后台追平：每个滴答一次（Clock 内部丢线程池、上一轮未完则跳过、
-            # 失败只记日志），绝不占用心跳。原文库装配降级 = 不挂。
-            clock.recall_sync = _recall_heartbeat_sync(recall_indexer)
+        if trash_service is not None or recall_indexer is not None:
+            # 对话原文索引后台追平 + 知识最近删除到期清理/对账（节流）：
+            # 每个滴答一次（Clock 内部丢线程池、上一轮未完则跳过、失败只记日志），
+            # 绝不占用心跳。
+            clock.recall_sync = _trash_maintenance_sync(
+                trash_service, recall_indexer)
         return asyncio.create_task(clock.run(), name="clock")
 
     def diary_factory(*_mailbox) -> asyncio.Task:

@@ -6,7 +6,8 @@
  * - 列表按相册 / 未整理 / 标签过滤，服务端游标分页；有关键词时走 `.../search`
  *   （相关度排序 + 游标分页 + total），关键词覆盖备注、标签、标题/文件名与画面描述。
  * - 上传 = `POST .../images`（服务端做画面描述 + 文本索引；音视频 415 拦截）。
- * - 删除 = 进「最近删除」（30 天可恢复），清空才真删。
+ * - 删除 = 进统一「最近删除」（原件挪进 data/knowledge_trash/gallery/，保留期内可恢复），
+ *   清空或到期才永久删除原件并释放空间。
  * - 批量：加相册 / 加标签 / 删除（逐条报告失败，界面区分「全部失败」与「部分失败」）。
  *
  * 不做（设计边界）：以图搜图、逐库 embedding 选择（恒「跟随全局」）。
@@ -144,12 +145,20 @@ function daysLeft(expiresAt: string | null | undefined): number | null {
   return Math.max(0, Math.ceil(diff / 86_400_000))
 }
 
-/** 缩略图地址：服务端切图并缓存的 thumbnail 端点（失败由 AuthedImage 显示占位，不破版）。 */
-function thumbUrl(item: GalleryItem): string {
+/** 缩略图地址：在架条目走服务端切图并缓存的 thumbnail 端点；最近删除条目走回收
+ *  目录预览端点（失败由 AuthedImage 显示占位，不破版）。 */
+function thumbUrl(item: GalleryItem, trashed = false): string {
   try {
+    const base = `knowledge/libraries/${GALLERY_LIBRARY}`
+    if (trashed || item.trash === true) {
+      return joinUrl(
+        currentApiBase(),
+        `${base}/trash/${encodeURIComponent(item.doc_id)}/thumbnail`,
+      )
+    }
     return joinUrl(
       currentApiBase(),
-      `knowledge/libraries/${GALLERY_LIBRARY}/items/${encodeURIComponent(item.doc_id)}/thumbnail`,
+      `${base}/items/${encodeURIComponent(item.doc_id)}/thumbnail`,
     )
   } catch {
     return ''
@@ -289,7 +298,7 @@ async function loadTrash(reset = true): Promise<void> {
         items: [...(trash.value?.items || []), ...(page.items || [])],
       }
     if (page.purged_expired > 0) {
-      notice.value = `已自动清理 ${page.purged_expired} 张到期照片（保留 30 天）`
+      notice.value = `已自动清理 ${page.purged_expired} 张到期照片并释放空间（保留 ${page.retention_days ?? 30} 天）`
     }
   } catch (error) {
     if (epoch !== connectionEpoch.value) return
@@ -388,8 +397,9 @@ async function removeItem(item: GalleryItem): Promise<void> {
   deletingId.value = item.doc_id
   errorText.value = ''
   try {
-    await deleteGalleryItem(GALLERY_LIBRARY, item.doc_id)
-    notice.value = '已移入最近删除，30 天内可以恢复'
+    const result = await deleteGalleryItem(GALLERY_LIBRARY, item.doc_id)
+    const days = Number(result?.retention_days || 30)
+    notice.value = `已移入最近删除，${Number.isFinite(days) && days > 0 ? days : 30} 天内可以恢复`
     await reload()
   } catch (error) {
     errorText.value = describeError(error)
@@ -533,7 +543,8 @@ async function emptyTrash(): Promise<void> {
   try {
     const result = await purgeTrash(GALLERY_LIBRARY)
     confirmPurge.value = false
-    notice.value = `最近删除已清空：${result.documents_removed} 张照片的索引被移除，原件进入资产回收站`
+    notice.value = `最近删除已清空：永久删除 ${Number(result.documents_removed || 0)} 张照片与原件，`
+      + `释放 ${formatBytes(Number(result.bytes_freed || 0))}`
     await reload()
   } catch (error) {
     errorText.value = describeError(error)
@@ -872,7 +883,7 @@ onMounted(() => {
               data-testid="gallery-trash-purge"
               @click="confirmPurge ? emptyTrash() : (confirmPurge = true)"
             >
-              {{ confirmPurge ? `确认清空（不可恢复）` : '清空最近删除' }}
+              {{ confirmPurge ? '确认清空（永久删除）' : '清空最近删除' }}
             </button>
             <button
               v-if="confirmPurge"
@@ -1062,11 +1073,12 @@ onMounted(() => {
           </div>
           <div v-else class="gallery-trash-list">
             <div class="gallery-trash-note">
-              这里的照片保留 {{ trash.retention_days }} 天，到期自动清理；清空后不可恢复。
+              这里的照片保留 {{ trash.retention_days }} 天，原件存放在回收目录（data/knowledge_trash/gallery/）；
+              到期自动清理，清空会永久删除照片、索引与原件并释放空间，不可恢复。
             </div>
             <article v-for="item in trash.items" :key="item.doc_id" class="gallery-trash-row">
               <div class="gallery-thumb-small">
-                <AuthedImage :src="thumbUrl(item)" :alt="itemTitle(item)" loading="lazy" />
+                <AuthedImage :src="thumbUrl(item, true)" :alt="itemTitle(item)" loading="lazy" />
               </div>
               <div class="gallery-trash-main">
                 <div class="gallery-card-title">{{ itemTitle(item) }}</div>
