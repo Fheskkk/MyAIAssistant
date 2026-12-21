@@ -408,7 +408,8 @@ def _seed_speech_local(configs_dir: str | Path | None = None) -> None:
 
 
 def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
-                               embedder_factory=None, embedder_enabled=None):
+                               embedder_factory=None, events=None,
+                               embedder_enabled=None):
     """PG 知识域检索器装配：启动期唯一的检索器，工具与管理面共用同一实例。
 
     `knowledge_chunks` + `knowledge_chunk_vectors`（单逻辑 collection，`library_id`
@@ -429,7 +430,7 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
 
         resolved = storage_config.resolve_storage_config()
         dsn, schema = resolved.dsn, resolved.schema
-        store = PGKnowledgeStore(dsn, schema=schema)
+        store = PGKnowledgeStore(dsn, schema=schema, events=events)
         service = EmbeddingSpaceService(
             dsn, schema=schema, knowledge_store=store,
             embedder=embedding_client, embedder_factory=embedder_factory,
@@ -470,6 +471,13 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
             embedding_pause_gate=service.active_pause,
             # 启停闸：补嵌批次间复查，在途停用即停手不再发请求
             embedder_enabled=embedder_enabled,
+            # 逐库 embedding：检索/补嵌按库的有效向量空间分组；暂停按空间判断
+            space_resolver=(getattr(service, "effective_space", None)
+                            if can_embed else None),
+            vector_store_for_space=(getattr(service, "store_for_space", None)
+                                    if can_embed else None),
+            space_pause_gate=(getattr(service, "pause", None)
+                              if can_embed else None),
             rerank_enabled=(
                 (lambda: read_rerank_enabled(dsn, schema)) if can_embed or reranker else None
             ),
@@ -1058,6 +1066,9 @@ def _quality_sources(retriever, embedding_client, pa=None, embedding_source=None
             "rerank_status_source": admin.get_rerank,
             "rerank_update_source": admin.set_rerank,
         })
+        archive_fn = getattr(admin, "archive_space", None)
+        if callable(archive_fn):
+            sources["embedding_archive_source"] = archive_fn
     return sources
 
 
@@ -2750,7 +2761,8 @@ def _wire_multichannel_sensory(writer, queue, brain, kb=None, mcp_bridge=None,
                                setup_status_source=None,
                                library_service=None, gallery_service=None,
                                trash_service=None,
-                               notes_service=None, intention_view=None):
+                               notes_service=None, intention_view=None,
+                               knowledge_events=None):
     """web 感官装配（生命周期为工厂形态）。
 
     tts_client/asr_client：语音客户端直通参——装配根（_amain）已把
@@ -2828,6 +2840,7 @@ def _wire_multichannel_sensory(writer, queue, brain, kb=None, mcp_bridge=None,
             trash_service=trash_service, # 统一最近删除回收站（None = 端点 503）
             notes_service=notes_service, # AI 文档区只读面（None = /notes 不注册）
             intention_view=intention_view, # 待办/日程只读总览（None = 503 缺席）
+            knowledge_events=knowledge_events, # 生命周期事件（资料上传/删除落账）
         )
         if refinement_runtime is not None:
             web_sensory.soul_operations = refinement_runtime.soul_operations
@@ -3080,11 +3093,15 @@ async def _amain() -> None:
     kb = knowledge_unit.KnowledgeBase(knowledge_collections)
     reranker = _build_reranker(provider_admin) #  精排缝（客户端缺席 = 融合序直出）
     embedder_factory = _build_embedder_factory(provider_admin) # 向量空间按渠道/模型装配
+    # 知识库/图库生命周期事件发射器（T0 审计；事件失败不反转业务操作）。
+    from src.knowledge.lifecycle_events import LifecycleEvents
+
+    lifecycle_events = LifecycleEvents(writer=writer)
     # 辐条②：启动期唯一检索器 = PG 知识域（向量空间管理与精排开关随它挂载）。
     # 主对话回忆对话原文走 conversation_search/conversation_read（上方对话原文库）。
     knowledge_retriever = _build_knowledge_retriever(
         reranker=reranker, embedding_client=embedding_client,
-        embedder_factory=embedder_factory,
+        embedder_factory=embedder_factory, events=lifecycle_events,
         embedder_enabled=_embedding_allowed_probe(provider_admin))
     pa_cells["knowledge_retriever"] = knowledge_retriever
     # 上传等写入后增量补嵌（ingest 投影除外，由夜间/手动索引链统一处理）。
@@ -3302,19 +3319,9 @@ async def _amain() -> None:
         storage_settings, refinement_runtime)
     # A9a 知识库实体面与图库面：库表（PG）+ 只读并集（配置方案 / 摄取登记表 /
     # PG 里出现过的库）+ 逐库索引状态与重建（复用检索器 reindex，只重建指定库）。
+    # 逐库 embedding：库实体面直接拿向量空间服务解析有效空间（绑定/继承/重建）。
     # 装配失败 = 新端点族 503 声明式缺席，既有资料面与对话零影响（降级绿）。
-    def _embedding_view():
-        info = knowledge_retriever.space_info()
-        if not info:
-            return None
-        return {
-            "space_id": info.get("space_id"),
-            "provider": info.get("provider"),
-            "model": info.get("model"),
-            "dimensions": info.get("dimensions"),
-            "status": info.get("status"),
-        }
-
+    embedding_admin = getattr(knowledge_retriever, "embedding_admin", None)
     library_service = None
     gallery_service = None
     trash_service = None
@@ -3335,6 +3342,7 @@ async def _amain() -> None:
             library_access=library_access,
             reindex=lambda library_id: knowledge_retriever.reindex(
                 library_ids=[library_id]),
+            events=lifecycle_events,  # 回收站生命周期事件落账
         )
         library_service = LibraryService(
             library_store,
@@ -3342,9 +3350,10 @@ async def _amain() -> None:
             plans_provider=knowledge_unit.load_library_plans,
             registry_provider=library_registry.libraries,
             pg_library_ids=knowledge_store.permanent_library_ids,
-            embedding_view=_embedding_view,  # 逐库 embedding 恒「跟随全局」
+            embedding_spaces=embedding_admin,  # 逐库 embedding（有效空间/绑定校验）
             reindex=knowledge_retriever.reindex,
             trash_service=trash_service,  # 删自建库 = 整库移入最近删除（可恢复）
+            events=lifecycle_events,  # 库生命周期事件落账
         )
         logger.info("知识库实体初始化：{}", library_service.ensure_ready())
         gallery_service = GalleryService(
@@ -3355,6 +3364,7 @@ async def _amain() -> None:
                 library_ids=[library_id]),
             asset_referenced=knowledge_store.asset_referenced,
             trash_service=trash_service,  # 图库最近删除走统一回收站
+            events=lifecycle_events,  # 图库条目生命周期事件落账
         )
         # 启动时清理已到期的最近删除条目并跑一次只读对账；失败只告警，不影响启动。
         try:
@@ -3407,6 +3417,7 @@ async def _amain() -> None:
         trash_service=trash_service, # 统一最近删除回收站（None = 端点 503）
         notes_service=notes_store, # AI 文档区只读面（None = 两个 GET 不注册）
         intention_view=intention_view, # 待办/日程只读总览（复用唯一活投影）
+        knowledge_events=lifecycle_events, # 资料上传/删除生命周期事件
     )
     diary_index_worker = None
     for channel, consumer in renderer_pairs:
@@ -3426,6 +3437,8 @@ async def _amain() -> None:
                         storage_settings.dsn,
                         schema=storage_settings.schema,
                         embedder=embedding_client,
+                        spaces=embedding_admin,  # 每次按 effective_space('diary') 解析
+                        events=lifecycle_events,  # 日记资料生命周期事件
                     )
                     diary_service.set_indexer(diary_indexer.index)
                     diary_index_worker = DiaryIndexWorker(

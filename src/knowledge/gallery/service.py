@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from loguru import logger
 
@@ -36,6 +36,10 @@ from src.knowledge.gallery.thumbnails import (
     THUMBNAIL_MAX_EDGE,
     ThumbnailCache,
     ThumbnailRenderer,
+)
+from src.knowledge.lifecycle_events import (
+    EVENT_DOCUMENT_ADDED,
+    EVENT_DOCUMENT_REMOVED,
 )
 from src.knowledge.trash import TrashError
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
@@ -72,7 +76,7 @@ class GalleryService:
     def __init__(self, store: GalleryStore, library_service, *, writes=None,
                  asset_store=None, reindex=None, trash_service=None,
                  asset_referenced=None,
-                 retention_days: int = TRASH_RETENTION_DAYS,
+                 retention_days: int = TRASH_RETENTION_DAYS, events=None,
                  thumbnail_cache: ThumbnailCache | None = None,
                  thumbnail_max_edge: int = THUMBNAIL_MAX_EDGE) -> None:
         self._store = store
@@ -84,6 +88,7 @@ class GalleryService:
         self._trash = trash_service
         self._asset_referenced = asset_referenced
         self._retention_days = int(retention_days)
+        self._events = events
         if thumbnail_cache is None and asset_store is not None:
             data_root = getattr(asset_store, "root", None)
             if data_root is not None:
@@ -91,6 +96,38 @@ class GalleryService:
                     Path(data_root) / "thumbnails", max_edge=thumbnail_max_edge)
         self._thumbnails = ThumbnailRenderer(
             thumbnail_cache, max_edge=thumbnail_max_edge)
+
+    def _emit(self, event_type: str, **payload) -> bool:
+        """生命周期事件落账（尽力：失败只记日志，不反转已提交的图库操作）。"""
+        if self._events is None:
+            return False
+        try:
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            return bool(emitter(event_type, **payload))
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
+            logger.warning("图库生命周期事件发射失败（{}）：{!r}",
+                           event_type, exc.__class__.__name__)
+            return False
+
+    def _emit_batch(self, items: list[tuple[str, dict]]) -> bool:
+        if not items or self._events is None:
+            return False
+        try:
+            batch = getattr(self._events, "emit_batch", None)
+            if callable(batch):
+                return bool(batch(items))
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            ok = True
+            for event_type, payload in items:
+                ok = bool(emitter(event_type, **payload)) and ok
+            return ok
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("图库生命周期事件批量发射失败：{!r}", exc.__class__.__name__)
+            return False
 
     # ------------------------------------------------------------- 库判定
 
@@ -223,6 +260,13 @@ class GalleryService:
             logger.warning("图库条目入库失败（{}）：{!r}", library_id, exc)
             raise GalleryError(
                 "pg_failed", 503, f"图库条目写入失败：{exc.__class__.__name__}") from exc
+        self._emit(
+            EVENT_DOCUMENT_ADDED,
+            library_id=library_id, doc_id=doc_id, sha256=digest,
+            modality="image", source="gallery",
+            filename=PurePosixPath(str(name).replace("\\", "/")).name or name,
+            chunk_count=len(chunks), asset_id=asset_id,
+        )
         self._trigger_reindex(library_id)
         logger.info("图库条目已入库：{}（库 {}，{} 片）", doc_id, library_id, len(chunks))
         return self.get_item(library_id, doc_id)
@@ -357,6 +401,10 @@ class GalleryService:
             raise GalleryError("unavailable", 503, "知识回收站未装配")
         return self._trash
 
+    def _trash_emits_events(self) -> bool:
+        """回收站服务是否已在内部落账生命周期事件（是则本层不重复发）。"""
+        return bool(getattr(self._trash, "emits_lifecycle_events", False))
+
     @staticmethod
     def _translate(exc: TrashError) -> GalleryError:
         code = "item_not_found" if exc.code == "document_not_found" else exc.code
@@ -369,10 +417,22 @@ class GalleryService:
         key = str(row["library_id"])
         trash = self._require_trash()
         try:
-            return trash.trash_document(
+            result = trash.trash_document(
                 doc_id, expected_library_id=key, expected_item_type="gallery")
         except TrashError as exc:
             raise self._translate(exc) from exc
+        if not self._trash_emits_events() and self._events is not None:
+            item: dict = {}
+            try:
+                item = self._store.get_item(key, doc_id, include_deleted=True) or {}
+            except Exception:  # noqa: BLE001 — 事件字段读取失败按无原件处理
+                item = {}
+            self._emit(
+                EVENT_DOCUMENT_REMOVED,
+                library_id=key, doc_id=doc_id, reason="gallery_trashed",
+                asset_disposition="trashed" if item.get("asset_id") else "none",
+            )
+        return result
 
     def batch(self, library_id: str, payload: dict) -> dict:
         """批量操作：删除/恢复/加标签/去标签/改相册（部分失败逐条报告）。"""
@@ -476,18 +536,50 @@ class GalleryService:
                 doc_id, expected_library_id=key, expected_item_type="gallery")
         except TrashError as exc:
             raise self._translate(exc) from exc
-        return {"restored": True, "item": self.get_item(key, doc_id)}
+        item = self.get_item(key, doc_id)
+        if not self._trash_emits_events() and self._events is not None:
+            info = item or {}
+            filename = str(info.get("filename") or info.get("title") or doc_id)
+            self._emit(
+                EVENT_DOCUMENT_ADDED,
+                library_id=key, doc_id=doc_id,
+                sha256=str(info.get("sha256") or doc_id),
+                modality="image", source="gallery",
+                filename=PurePosixPath(filename.replace("\\", "/")).name or filename,
+                asset_id=info.get("asset_id"), restored=True,
+            )
+        return {"restored": True, "item": item}
 
     def purge_trash(self, library_id: str, *, confirm=None) -> dict:
         """清空图库最近删除：永久删除文档/切片/向量与回收目录原件，释放空间。"""
         row = self._row(library_id)
         key = str(row["library_id"])
         trash = self._require_trash()
+        pending: list[dict] = []
+        if not self._trash_emits_events() and self._events is not None:
+            try:
+                page = trash.list_items(
+                    library_id=key, limit=200, cursor=None, item_types=("gallery",))
+                pending = list(page.get("items") or [])
+            except Exception:  # noqa: BLE001 — 事件字段读取失败不反转清空
+                pending = []
         try:
             stats = trash.purge_trash(
                 confirm=confirm, library_id=key, item_types=("gallery",))
         except TrashError as exc:
             raise self._translate(exc) from exc
+        if pending and not self._trash_emits_events() and self._events is not None:
+            batch: list[tuple[str, dict]] = []
+            for entry in pending:
+                doc_id = entry.get("doc_id")
+                if not doc_id:
+                    continue
+                batch.append((EVENT_DOCUMENT_REMOVED, {
+                    "library_id": key, "doc_id": str(doc_id),
+                    "reason": "trash_purged",
+                    "asset_disposition": "purged" if entry.get("asset_id") else "none",
+                }))
+            self._emit_batch(batch)
         return {
             "purged": int(stats.get("purged") or 0),
             "documents_removed": int(stats.get("documents_removed") or 0),

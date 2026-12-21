@@ -1061,6 +1061,10 @@ def test_in_flight_build_stops_when_embedder_disabled_midway():
         def fetchone(self):
             return ("running", None)
 
+        def fetchall(self):
+            # 知识库 default 显式绑定到当前构建空间（逐库 embedding 的正文外发边界）
+            return [("default", "sp")]
+
     service = object.__new__(spaces.EmbeddingSpaceService)
     service.dsn = "dsn"
     service.schema = "public"
@@ -1134,6 +1138,9 @@ def test_in_flight_switch_stops_when_embedder_disabled_midway(monkeypatch):
 
         def fetchone(self):
             return ("knowledge",)
+
+        def fetchall(self):
+            return []
 
     service = object.__new__(spaces.EmbeddingSpaceService)
     service.dsn = "dsn"

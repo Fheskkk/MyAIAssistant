@@ -33,6 +33,10 @@
 * 测试：`frontend/tests/model-enabled.test.ts`（渠道/模型开关成功与失败提示、在途时同组开关禁用、搜索后停用项仍不可选、切换渠道后回车跳过停用模型、手工条目缺模态回落、顶栏与用途下拉停用项不可选、当前绑定停用警告与请求载荷）、`frontend/tests/model-setup-status.test.ts` 新增停用原因提示条/输入区/503 原因用例、`frontend/tests/rerank-settings.test.ts` 新增 `model_disabled` 文案用例；`npm run typecheck`、`npm test -- --run`、`npm run build` 全绿。
 * 说明：本批不新增桌面端视觉改动；以上对桌面端的补充是修正停用项在搜索/切换/并发点击/手工条目下的可选与请求边界。
 
+* 变更内容（逐库 embedding 模型选择与向量空间绑定展示）：设置 → 记忆 → 知识库管理卡新增「向量模型」下拉：默认项「跟随全局（默认：模型名）」，并列出已构建可用的向量空间（active/ready）；选中其他空间即调用 `PATCH /knowledge/libraries/{id}`（带 `expected_revision`，`embedding_space_id=空间 ID`；选回「跟随全局」传 `null`）。页面实时显示「跟随全局（继承默认空间）」或「单独指定模型（覆盖默认空间）」，换模型后提示该库需要重建（沿用既有「重建索引」按钮，只重建这个库；日记库提示由下次保存或夜间对账重建）。保存失败保留原选择并提示原因（409 `embedding_space_incompatible` / `library_embedding_binding_locked` / 版本冲突等）。「设置 → 模型设置」的向量空间卡新增「默认空间」标记与每个空间被几个知识库单独绑定的可读名称列表（`library_names`，缺省回退内部 ID），当前激活行按 `default_space_id` 展示（兼容旧 `active_space_id`）；默认空间与已绑定的 active 空间并存时，非默认 active 行也展示模型/维度并提供「设为默认空间」按钮。知识库重建作业提交后轮询该库索引作业状态，完成后自动重新拉取库列表/详情并同步向量模型选择，「需要重建」提示随最新状态消失。
+* 是否不兼容：否。只读取既有端点的加法字段（库 `embedding.requires_rebuild`/`override`、`GET /knowledge/embeddings/spaces` 的 `default_space_id`/`is_default`/`libraries`/`library_count`）并使用 `PATCH` 新字段；连旧服务端时下拉仍显示「跟随全局」，不报错。
+* 用户操作：进入「记忆 → 知识库」，选中某个库后在「向量模型」里选择目标模型；换模型后点下方「重建索引」；想恢复默认模型选「跟随全局」。
+* 影响范围：`frontend/src/api/knowledge.ts`（新增 `listEmbeddingSpaces`、`updateLibrary`/`createLibrary` 支持 `embedding_space_id`、`LibraryEmbedding` 新键）、`frontend/src/views/settings/KnowledgeLibrariesCard.vue`、`frontend/src/views/settings/EmbeddingSpacesCard.vue`；新增/更新组件与 API 契约测试。
 * 变更内容（AI 的笔记页）：侧栏「日常」新增「<助手名> 的笔记」只读页（`/notes`），左侧目录树、右侧 Markdown 正文预览（窄窗为目录/正文二选一）。数据只来自服务端两个只读接口 `GET /notes/tree` 与 `GET /notes/file?path=`，页面没有新建、编辑、删除、恢复或上传入口，只有刷新、重试、复制正文与目录/文件选择；标题取当前助手名，取不到时显示「助手笔记」。Markdown 以先转义再放行安全子集的规则渲染，引用块正常显示。
 * 是否不兼容：否。只新增桌面端只读页面与 `/notes` 路由，不改接口、配置与数据。
 * 用户操作：无需操作。想看 AI 记了什么，点侧栏「日常 → <助手名> 的笔记」。

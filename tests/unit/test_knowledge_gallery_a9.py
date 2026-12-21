@@ -490,7 +490,7 @@ class _Trash:
 
 
 def _service(*, type_="image", assets=None, writes=None, reindex=None,
-             missing=(), trash_service=None) -> tuple[GalleryService, _GalleryStore]:
+             missing=(), events=None, trash_service=None) -> tuple[GalleryService, _GalleryStore]:
     store = _GalleryStore()
     writer = writes or _Writes()
     writer.store = store  # delete_documents 反映到替身表（级联语义）
@@ -499,10 +499,11 @@ def _service(*, type_="image", assets=None, writes=None, reindex=None,
         writes=writer,
         asset_store=assets or _AssetStore(),
         reindex=reindex,
+        asset_referenced=lambda asset_id: False,
+        events=events,
         trash_service=trash_service if trash_service is not None else _Trash(store),
     )
     return service, store
-
 
 def _image(tag: bytes = b"1") -> bytes:
     return b"\x89PNG\r\n\x1a\n" + tag
@@ -867,6 +868,101 @@ def test_storage_passes_through_counts():
     assert usage["items"] == 1
     assert usage["trash_items"] == 0
 
+
+# ---------------------------------------------------------------- 生命周期事件
+
+
+def test_gallery_ingest_and_reference_emit_document_added():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    assets = _AssetStore(existing=("ast_chat",))
+    service, _store = _service(assets=assets, events=LifecycleEvents(sink=sink))
+
+    item = service.ingest_image(
+        LIB, "nested/IMG_0001.png", _image(), "png", "海边日落", title="海边")
+
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 1
+    payload = added[0].payload
+    assert payload["library_id"] == LIB
+    assert payload["doc_id"] == item["doc_id"]
+    assert payload["modality"] == "image"
+    assert payload["source"] == "gallery"
+    assert payload["filename"] == "IMG_0001.png"  # 事件只记录 basename
+    assert payload["asset_id"] == item["asset_id"]
+    assert payload["chunk_count"] >= 1
+    assert payload["sha256"]
+
+    referenced = service.reference_asset(
+        LIB, "ast_chat", b"img", "png", "对话里收藏的图", source="chat_favorite")
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 2
+    assert added[1].payload["doc_id"] == referenced["doc_id"]
+    assert added[1].payload["asset_id"] == "ast_chat"
+
+
+def test_gallery_trash_purge_emit_document_removed_with_reasons():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    service, _store = _service(events=LifecycleEvents(sink=sink))
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+
+    service.delete_item(LIB, item["doc_id"])
+    removed = sink.of_type("knowledge_document_removed")
+    assert len(removed) == 1
+    assert removed[0].payload == {
+        "library_id": LIB, "doc_id": item["doc_id"],
+        "reason": "gallery_trashed", "asset_disposition": "trashed",
+    }
+
+    service.purge_trash(LIB, confirm="1")
+    removed = sink.of_type("knowledge_document_removed")
+    assert len(removed) == 2
+    assert removed[1].payload["doc_id"] == item["doc_id"]
+    assert removed[1].payload["reason"] == "trash_purged"
+    assert removed[1].payload["asset_disposition"] == "purged"
+
+
+def test_gallery_event_failure_does_not_break_ingest_or_delete():
+    from src.knowledge.lifecycle_events import LifecycleEvents
+
+    def boom(_event):
+        raise RuntimeError("sink down")
+
+    service, _store = _service(events=LifecycleEvents(sink=boom))
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    assert item["doc_id"]
+    assert service.delete_item(LIB, item["doc_id"])["trash"] is True
+
+
+def test_gallery_restore_emits_document_added_marked_restored():
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    sink = EventSink()
+    service, _store = _service(events=LifecycleEvents(sink=sink))
+    item = service.ingest_image(
+        LIB, "restore.png", _image(), "png", "一只猫", title="猫")
+    service.delete_item(LIB, item["doc_id"])
+    assert sink.of_type("knowledge_document_removed")[-1].payload["reason"] == (
+        "gallery_trashed")
+
+    service.restore(LIB, item["doc_id"])
+
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 2
+    payload = added[-1].payload
+    assert payload["library_id"] == LIB
+    assert payload["doc_id"] == item["doc_id"]
+    assert payload["modality"] == "image"
+    assert payload["source"] == "gallery"
+    assert payload["restored"] is True
+    assert payload["asset_id"] == item["asset_id"]
+    assert payload["filename"] == item["filename"]
+    # 恢复后重新进入检索面：再次触发该库补嵌
+    removed = sink.of_type("knowledge_document_removed")
+    assert removed[-1].payload["reason"] == "gallery_trashed"
 
 # ---------------------------------------------------------------- 未整理筛选
 

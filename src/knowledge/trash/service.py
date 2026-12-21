@@ -13,7 +13,15 @@
 - 清空/到期真正删除回收目录原件并物理清理不再被引用的资产（不再把原件丢进
   资产 trash 占空间）；
 - 内置库不可删除；日记库只读；目录同步库（source_kind='directory' / 目录摄取
-  文档）不在回收站范围；已删除库重名恢复返回 409 ``library_name_conflict``。
+  文档）不在回收站范围；已删除库重名恢复返回 409 ``library_name_conflict``；
+- 生命周期事件（T0 审计）在业务提交成功后尽力落账（失败只告警不反转业务）：
+  移入回收站发 ``knowledge_document_removed``（reason=document_trashed /
+  gallery_trashed / library_trashed），恢复发 ``knowledge_document_added``
+  （restored=true），永久清空/到期发 ``knowledge_document_removed``
+  （reason=trash_purged）；整库移入/恢复/永久清除同时发库级事件
+  （``knowledge_library_deleted`` mode=trash / ``knowledge_library_created``
+  restored=true / ``knowledge_library_deleted`` mode=hard），批量经
+  ``emit_batch`` 一次写入。
 """
 
 from __future__ import annotations
@@ -26,7 +34,7 @@ import re
 import secrets
 import shutil
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from loguru import logger
 
@@ -40,6 +48,12 @@ from src.common.library import (
     READONLY_LIBRARY_IDS,
 )
 from src.knowledge.config import TRASH_RETENTION_DAYS
+from src.knowledge.lifecycle_events import (
+    EVENT_DOCUMENT_ADDED,
+    EVENT_DOCUMENT_REMOVED,
+    EVENT_LIBRARY_CREATED,
+    EVENT_LIBRARY_DELETED,
+)
 from src.knowledge.trash.store import TrashStore
 from src.storage.assets import image_media_type
 
@@ -204,7 +218,8 @@ class TrashService:
 
     def __init__(self, store: TrashStore, *, asset_store=None, data_root=None,
                  retention_days: int = DEFAULT_RETENTION_DAYS,
-                 library_access=None, reindex=None, now_provider=None) -> None:
+                 library_access=None, reindex=None, now_provider=None,
+                 events=None) -> None:
         self._store = store
         self._asset_store = asset_store
         if data_root is None and getattr(asset_store, "root", None) is not None:
@@ -214,6 +229,7 @@ class TrashService:
             1, int(retention_days or DEFAULT_RETENTION_DAYS))
         self._access = library_access
         self._reindex = reindex
+        self._events = events
         self._now = now_provider or (lambda: datetime.now(timezone.utc))
 
     @property
@@ -223,6 +239,47 @@ class TrashService:
     @property
     def trash_root(self) -> Path:
         return self._trash_root
+
+    @property
+    def emits_lifecycle_events(self) -> bool:
+        """本实例是否负责落账生命周期事件（装配层包装器据此避免重复发）。"""
+        return self._events is not None
+
+    def _emit(self, event_type: str, **payload) -> bool:
+        """生命周期事件落账（尽力：失败只记日志，不反转已提交的业务操作）。"""
+        if self._events is None:
+            return False
+        try:
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            return bool(emitter(event_type, **payload))
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
+            logger.warning(
+                "知识回收站生命周期事件发射失败（{}）：{!r}",
+                event_type, exc.__class__.__name__)
+            return False
+
+    def _emit_batch(self, items: list[tuple[str, dict]]) -> bool:
+        """批量事件落账（单次 writer 调用/单事务；失败只记日志）。"""
+        if not items or self._events is None:
+            return False
+        try:
+            batch = getattr(self._events, "emit_batch", None)
+            if callable(batch):
+                return bool(batch(items))
+            emitter = getattr(self._events, "emit", self._events)
+            if not callable(emitter):
+                return False
+            ok = True
+            for event_type, payload in items:
+                ok = bool(emitter(event_type, **payload)) and ok
+            return ok
+        except Exception as exc:  # noqa: BLE001 — 事件不拖垮业务
+            logger.warning(
+                "知识回收站生命周期事件批量发射失败：{!r}",
+                exc.__class__.__name__)
+            return False
 
     # ------------------------------------------------------------- 目录与文件
 
@@ -491,6 +548,13 @@ class TrashService:
             raise TrashError(
                 "document_not_found", 404, f"资料不存在或已删除：{doc_id}")
         logger.info("资料已移入最近删除：{}（库 {}）", doc_id, library_id)
+        self._emit(
+            EVENT_DOCUMENT_REMOVED,
+            library_id=library_id,
+            doc_id=str(doc_id),
+            reason="gallery_trashed" if item_type == "gallery" else "document_trashed",
+            asset_disposition="trashed" if doc.get("asset_id") else "none",
+        )
         return {
             "deleted": True,
             "trash": True,
@@ -560,6 +624,7 @@ class TrashService:
                 "description": str(lib.get("description") or ""),
                 "type": str(lib.get("type") or "text"),
                 "source_kind": str(lib.get("source_kind") or "upload"),
+                "embedding_space_id": lib.get("embedding_space_id"),
                 "ai_access": bool(ai_access),
                 "document_count": len(docs),
                 "doc_statuses": doc_statuses,
@@ -582,6 +647,25 @@ class TrashService:
             self._undo_ops(ops)
             raise TrashError("library_not_found", 404, f"知识库不存在：{library_id}")
         logger.info("知识库已移入最近删除：{}（{} 份文档）", key, len(docs))
+        active_docs = [
+            doc for doc in docs
+            if str(doc.get("status") or "") != "deleted"
+        ]
+        batch: list[tuple[str, dict]] = [
+            (EVENT_DOCUMENT_REMOVED, {
+                "library_id": key,
+                "doc_id": str(doc.get("doc_id")),
+                "reason": "library_trashed",
+                "asset_disposition": "trashed" if doc.get("asset_id") else "none",
+            })
+            for doc in sorted(active_docs, key=lambda item: str(item.get("doc_id") or ""))
+        ]
+        batch.append((EVENT_LIBRARY_DELETED, {
+            "library_id": key,
+            "mode": "trash",
+            "documents_removed": len(active_docs),
+        }))
+        self._emit_batch(batch)
         return {
             "deleted": True,
             "trash": True,
@@ -838,6 +922,9 @@ class TrashService:
             failed, _freed = self._unlink_path(path)
             if failed:
                 cleanup_failed += 1
+        added_payload = self._restored_added_payload(doc_id, item=item)
+        if added_payload is not None:
+            self._emit(EVENT_DOCUMENT_ADDED, **added_payload)
         self._trigger_reindex(str(item["library_id"]))
         restore_result = {
             "restored": True,
@@ -848,6 +935,43 @@ class TrashService:
             "cleanup_failed": cleanup_failed,
         }
         return restore_result
+
+    def _restored_added_payload(self, doc_id: str, *, item: dict | None = None) -> dict | None:
+        """构造恢复后的 knowledge_document_added 载荷（资料/图库统一，restored=true）。
+
+        只对恢复后可检索（status 非 failed/deleted）的文档落账；字段取自恢复后的
+        文档事实，filename 只记录 basename（事件不含绝对路径或正文）。"""
+        doc: dict = {}
+        try:
+            found = self._store.document(str(doc_id))
+            if isinstance(found, dict):
+                doc = found
+        except Exception:  # noqa: BLE001 — 读详情失败不拖垮恢复
+            doc = {}
+        item = item if isinstance(item, dict) else {}
+        status = str(doc.get("status") or "ready")
+        if status in ("deleted", "failed"):
+            return None
+        item_type = str(item.get("item_type") or "")
+        is_gallery = item_type == "gallery" or bool(doc.get("is_gallery"))
+        library_id = str(doc.get("library_id") or item.get("library_id") or "")
+        if not library_id:
+            return None
+        raw_name = str(doc.get("filename") or item.get("filename") or doc_id)
+        filename = PurePosixPath(raw_name.replace("\\", "/")).name or raw_name
+        modality = "image" if is_gallery else str(doc.get("modality") or "text")
+        if modality not in ("text", "image"):
+            modality = "text"
+        return {
+            "library_id": library_id,
+            "doc_id": str(doc_id),
+            "sha256": str(doc.get("sha256") or item.get("sha256") or doc_id),
+            "modality": modality,
+            "source": "gallery" if is_gallery else "upload",
+            "filename": filename,
+            "asset_id": doc.get("asset_id") or item.get("asset_id"),
+            "restored": True,
+        }
 
     def restore_library(self, library_id: str) -> dict:
         """恢复整库：同名冲突 409；恢复文档状态、AI 授权与索引。"""
@@ -905,6 +1029,39 @@ class TrashService:
             except Exception as exc:  # noqa: BLE001 — 授权恢复失败不回滚恢复
                 logger.warning("恢复知识库时恢复 AI 访问失败（{}）：{!r}", key, exc)
                 restored_access = False
+        doc_ids: list[str] = []
+        if isinstance(doc_statuses, dict):
+            doc_ids = [str(doc_id) for doc_id in doc_statuses.keys()]
+        else:
+            try:
+                doc_ids = [
+                    str(row.get("doc_id"))
+                    for row in (self._store.library_docs(key) or [])
+                    if row.get("doc_id")
+                    and str(row.get("status") or "") not in ("deleted", "failed")
+                ]
+            except Exception:  # noqa: BLE001 — 读不到文档清单仍可恢复库
+                doc_ids = []
+        batch: list[tuple[str, dict]] = []
+        for doc_id in sorted(dict.fromkeys(doc_ids)):
+            payload = self._restored_added_payload(
+                doc_id, item={"library_id": key, "filename": name})
+            if payload is not None:
+                batch.append((EVENT_DOCUMENT_ADDED, payload))
+        type_ = str(metadata.get("type") or "text")
+        if type_ not in ("text", "image", "mixed"):
+            type_ = "text"
+        space_id = metadata.get("embedding_space_id")
+        batch.append((EVENT_LIBRARY_CREATED, {
+            "library_id": key,
+            "name": name,
+            "type": type_,
+            "builtin": None,
+            "description": str(metadata.get("description") or ""),
+            "embedding_space_id": str(space_id) if space_id else None,
+            "restored": True,
+        }))
+        self._emit_batch(batch)
         self._trigger_reindex(key)
         logger.info("知识库已从最近删除恢复：{}", key)
         return {
@@ -920,15 +1077,48 @@ class TrashService:
 
     # ------------------------------------------------------------- 清空/到期
 
+    def _asset_still_exists(self, asset_id: str) -> bool:
+        finder = getattr(self._asset_store, "find", None)
+        if not callable(finder):
+            return True
+        try:
+            return finder(asset_id) is not None
+        except Exception:  # noqa: BLE001 — 查询失败按仍存在处理
+            return True
+
+    def _purge_asset(self, asset_id: str, stats: dict) -> str:
+        """清理不再被引用的原件并返回事件 asset_disposition（purged/trashed/kept/none/failed）。"""
+        if not asset_id or self._asset_store is None:
+            return "none"
+        try:
+            if self._store.asset_referenced_excluding(asset_id, ()):
+                return "kept"
+            purge = getattr(self._asset_store, "purge", None)
+            if callable(purge):
+                if purge(asset_id):
+                    stats["assets_purged"] += 1
+                    return "purged"
+                return "failed" if self._asset_still_exists(asset_id) else "none"
+            if self._asset_store.delete(asset_id):
+                stats["assets_purged"] += 1
+                return "trashed"
+            return "failed" if self._asset_still_exists(asset_id) else "none"
+        except Exception as exc:  # noqa: BLE001 — 原件清理失败留日志
+            logger.warning(
+                "最近删除原件物理清理失败（{}）：{!r}", asset_id, exc)
+            return "failed"
+
     def _purge_items(self, items: list[dict]) -> dict:
         stats = {
             "purged": 0, "documents_removed": 0, "libraries_removed": 0,
             "assets_purged": 0, "files_removed": 0, "bytes_freed": 0,
             "cleanup_failed": 0,
         }
+        batch: list[tuple[str, dict]] = []
         for item in items or ():
             trash_id = str(item.get("trash_id") or "")
             item_type = str(item.get("item_type") or "document")
+            library_id = str(item.get("library_id") or DEFAULT_LIBRARY_ID)
             try:
                 if item_type == "library":
                     result = self._store.purge_library(trash_id)
@@ -940,14 +1130,23 @@ class TrashService:
             if result is None:
                 continue
             stats["purged"] += 1
-            stats["documents_removed"] += int(result.get("documents_removed") or 0)
+            docs_removed = int(result.get("documents_removed") or 0)
+            stats["documents_removed"] += docs_removed
             stats["libraries_removed"] += int(result.get("libraries_removed") or 0)
+            files = [
+                row for row in (result.get("files") or ())
+                if isinstance(row, dict)
+            ]
             asset_ids: list[str] = []
             if item.get("asset_id"):
                 asset_ids.append(str(item["asset_id"]))
-            for row in result.get("files") or ():
+            for row in files:
                 if row.get("asset_id"):
                     asset_ids.append(str(row["asset_id"]))
+            dispositions: dict[str, str] = {}
+            for asset_id in dict.fromkeys(asset_ids):
+                dispositions[asset_id] = self._purge_asset(asset_id, stats)
+            for row in files:
                 failed, freed = self._unlink_trash_file(
                     str(item.get("library_id") or row.get("library_id") or ""),
                     row.get("trash_path"),
@@ -957,21 +1156,48 @@ class TrashService:
                 elif freed is not None:
                     stats["files_removed"] += 1
                     stats["bytes_freed"] += int(freed)
-            if self._asset_store is None:
-                continue
-            for asset_id in dict.fromkeys(asset_ids):
-                try:
-                    if self._store.asset_referenced_excluding(asset_id, ()):
-                        continue
-                    purge = getattr(self._asset_store, "purge", None)
-                    if callable(purge):
-                        if purge(asset_id):
-                            stats["assets_purged"] += 1
-                    elif self._asset_store.delete(asset_id):
-                        stats["assets_purged"] += 1
-                except Exception as exc:  # noqa: BLE001 — 原件清理失败留日志
-                    logger.warning(
-                        "最近删除原件物理清理失败（{}）：{!r}", asset_id, exc)
+            result_item = result.get("item") if isinstance(result.get("item"), dict) else {}
+            if item_type == "library":
+                doc_ids = [str(value) for value in (result.get("doc_ids") or ()) if value]
+                if not doc_ids:
+                    metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+                    statuses = metadata.get("doc_statuses")
+                    if isinstance(statuses, dict):
+                        doc_ids = [str(value) for value in statuses.keys()]
+                file_assets: dict[str, str] = {}
+                for row in files:
+                    doc_id = row.get("doc_id")
+                    if doc_id and row.get("asset_id"):
+                        file_assets.setdefault(str(doc_id), str(row["asset_id"]))
+                for doc_id in sorted(dict.fromkeys(doc_ids)):
+                    asset_id = file_assets.get(doc_id)
+                    disposition = dispositions.get(asset_id, "none") if asset_id else "none"
+                    batch.append((EVENT_DOCUMENT_REMOVED, {
+                        "library_id": library_id,
+                        "doc_id": doc_id,
+                        "reason": "trash_purged",
+                        "asset_disposition": disposition,
+                    }))
+                batch.append((EVENT_LIBRARY_DELETED, {
+                    "library_id": library_id,
+                    "mode": "hard",
+                    "documents_removed": docs_removed if docs_removed else len(doc_ids),
+                }))
+            else:
+                doc_id = item.get("doc_id") or result_item.get("doc_id")
+                if doc_id:
+                    asset_id = (
+                        item.get("asset_id") or result_item.get("asset_id")
+                        or next((row.get("asset_id") for row in files if row.get("asset_id")), None)
+                    )
+                    disposition = dispositions.get(str(asset_id), "none") if asset_id else "none"
+                    batch.append((EVENT_DOCUMENT_REMOVED, {
+                        "library_id": library_id,
+                        "doc_id": str(doc_id),
+                        "reason": "trash_purged",
+                        "asset_disposition": disposition,
+                    }))
+        self._emit_batch(batch)
         return stats
 
     def purge_expired(self, *, now: datetime | None = None,

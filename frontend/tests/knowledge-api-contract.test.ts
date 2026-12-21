@@ -144,6 +144,31 @@ describe('知识资料 API helper（唯一入口契约）', () => {
   })
 })
 
+
+describe('逐库 embedding API helper', () => {
+  it('listEmbeddingSpaces 读取 GET knowledge/embeddings/spaces', async () => {
+    request.mockResolvedValue({ default_space_id: 'sp_1', spaces: [] })
+
+    await knowledge.listEmbeddingSpaces()
+
+    expect(request).toHaveBeenLastCalledWith('GET', 'knowledge/embeddings/spaces')
+  })
+
+  it('updateLibrary 支持 embedding_space_id（null = 回继承）与乐观锁', async () => {
+    request.mockResolvedValue({ library_id: 'default' })
+
+    await knowledge.updateLibrary('default', {
+      embedding_space_id: null,
+      expected_revision: 3,
+    })
+
+    expect(request).toHaveBeenLastCalledWith(
+      'PATCH', 'knowledge/libraries/default',
+      { embedding_space_id: null, expected_revision: 3 },
+    )
+  })
+})
+
 describe('图库 API helper（未整理 / 搜索分页）', () => {
   it('listGalleryItems 的 unfiled 序列化为 unfiled=1，不传 album_id', async () => {
     request.mockResolvedValue({ items: [], next_cursor: null, count: 0 })
@@ -188,6 +213,5 @@ describe('图库 API helper（未整理 / 搜索分页）', () => {
 
     const { search } = lastCall()
     expect(search.get('unfiled')).toBe('1')
-    expect(search.get('album_id')).toBeNull()
-  })
+    expect(search.get('album_id')).toBeNull()  })
 })

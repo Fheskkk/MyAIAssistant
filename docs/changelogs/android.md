@@ -20,6 +20,10 @@
 * 影响范围：`mobile/src/api/gallery.ts`、`mobile/src/api/assets.ts`、`mobile/src/stores/gallery.ts`、`mobile/src/views/GalleryView.vue`、`mobile/src/gallery/format.ts`、`mobile/src/style.css`（命中总数小字样式）；对话、账本、形象、通话、设置、应用锁与小部件不变。
 * 测试：`mobile/tests/gallery-api.test.ts`（未整理/搜索参数与缩略图取流）、`mobile/tests/gallery-store.test.ts`（未整理筛选、搜索分页与失败状态）、`mobile/tests/gallery-view.test.ts`（未整理入口、fake timers 验证搜索防抖与加载更多、命中总数位于网格上方、缩略图失败「预览失败」占位与详情）。
 
+* 变更内容（兼容服务端逐库 embedding 与生命周期事件）：本轮服务端新增逐库 embedding 模型选择、多空间跨库检索与知识库/图库生命周期事件落账；安卓端本轮无界面改动（逐库模型选择仅在桌面端设置页提供），现有对话、通话、记账、图库、记忆与知识、设置、只读知识库列表保持兼容，不改接口调用。
+* 是否不兼容：否。服务端新增字段均为加法（库列表/详情 `embedding` 块新增 `requires_rebuild`/`override`，`GET /knowledge/embeddings/spaces` 新增 `default_space_id`、每空间 `is_default`/`libraries`/`library_count`），`knowledge_search` 工具签名与输出不变；新增错误码只在桌面端配置模型时出现，安卓端现有请求不受影响。
+* 用户操作：无需操作。若要给某个知识库单独配置 embedding 模型或重建该库索引，请在电脑端「记忆 → 知识库」操作。
+* 影响范围：无安卓源码改动；确认现有 API 类型与错误分类兼容新增字段/错误码。
 * 变更内容（AI 的笔记页）：「我的 → 内容」首行新增「<助手名> 的笔记」只读入口，打开全屏覆盖层，按目录分组列出 Markdown 文件并在点开后只读预览；数据只来自 `GET /notes/tree` 与 `GET /notes/file?path=`，没有新建、编辑、删除、恢复或上传入口，也不新增底部页签。笔记接口错误分类保留服务端错误码与说明（401 与 `token_not_configured` 不再丢失），笔记更新时间按服务端返回的北京时间文本格式化，不做设备时区换算。
 * 是否不兼容：否。只新增只读覆盖层与两个只读接口的读取；对话、图库、记账、形象、通话、设置、应用锁、小部件零改动。
 * 用户操作：无需操作。想看 AI 记了什么，进「我的 → <助手名> 的笔记」。

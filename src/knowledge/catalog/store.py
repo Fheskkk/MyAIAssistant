@@ -144,16 +144,19 @@ class LibraryStore:
     # ------------------------------------------------------------- 写
 
     def insert(self, library_id: str, name: str, description: str, type_: str,
-               *, source_kind: str = "upload") -> dict:
+               *, source_kind: str = "upload",
+               embedding_space_id: str | None = None) -> dict:
         with self._connect() as conn:
             row = conn.execute(
                 f"""
                 INSERT INTO knowledge_libraries(
-                    library_id, name, description, type, source_kind
-                ) VALUES (%s, %s, %s, %s, %s)
+                    library_id, name, description, type, source_kind,
+                    embedding_space_id
+                ) VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING {_COLUMNS}
                 """,
-                (library_id, name, description, type_, source_kind),
+                (library_id, name, description, type_, source_kind,
+                 embedding_space_id),
             ).fetchone()
         return _row(row)
 

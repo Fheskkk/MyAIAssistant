@@ -243,6 +243,7 @@
               "document_indexing",
               "document_not_found",
               "embedding_paused",
+              "embedding_space_incompatible",
               "embedding_spaces_unavailable",
               "embedding_unavailable",
               "empty_file",
@@ -293,6 +294,7 @@
               "library_archived",
               "library_builtin_protected",
               "library_directory_managed",
+              "library_embedding_binding_locked",
               "library_exists",
               "library_mismatch",
               "library_name_conflict",
@@ -328,6 +330,8 @@
               "retry_failed",
               "sensitive_unavailable",
               "soul_operations_unavailable",
+              "space_busy",
+              "space_in_use",
               "space_not_ready",
               "speech_admin_disabled",
               "state_unreadable",
@@ -5882,7 +5886,7 @@
     },
     "/knowledge/embeddings/spaces": {
       "get": {
-        "description": "GET /knowledge/embeddings/spaces：向量空间清单。",
+        "description": "GET /knowledge/embeddings/spaces：向量空间清单（含默认空间与每个空间的绑定知识库）。",
         "operationId": "knowledge_embedding_spaces_knowledge_embeddings_spaces_get",
         "responses": {
           "200": {
@@ -5968,6 +5972,82 @@
         ]
       }
     },
+    "/knowledge/embeddings/spaces/{space_id}/archive": {
+      "post": {
+        "description": "POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use，构建中或有排队/运行中作业返回 409 space_busy。",
+        "operationId": "knowledge_embedding_archive_knowledge_embeddings_spaces__space_id__archive_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "title": "Space Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "资源不存在"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Knowledge Embedding Archive",
+        "tags": [
+          "知识库"
+        ]
+      }
+    },
     "/knowledge/embeddings/spaces/{space_id}/probe": {
       "post": {
         "description": "POST /knowledge/embeddings/spaces/{space_id}/probe：手动检测模型可用性。\n\n成功 = 解除该空间的「已暂停」；失败 = 保持暂停并更新原因（超时/鉴权/限流等）。",
@@ -6046,7 +6126,7 @@
     },
     "/knowledge/embeddings/spaces/{space_id}/switch": {
       "post": {
-        "description": "POST /knowledge/embeddings/spaces/{space_id}/switch：切换活动空间。",
+        "description": "POST /knowledge/embeddings/spaces/{space_id}/switch：切换默认空间（被库绑定的旧默认保持 active）。",
         "operationId": "knowledge_embedding_switch_knowledge_embeddings_spaces__space_id__switch_post",
         "parameters": [
           {
@@ -6620,7 +6700,7 @@
         ]
       },
       "post": {
-        "description": "POST /knowledge/libraries：建自建库（文本/图片/混合）。",
+        "description": "POST /knowledge/libraries：建自建库（文本/图片/混合；可选 embedding_space_id 绑定向量空间）。",
         "operationId": "library_create_knowledge_libraries_post",
         "requestBody": {
           "content": {
@@ -6783,7 +6863,7 @@
         ]
       },
       "get": {
-        "description": "GET /knowledge/libraries/{id}：库详情（含 embedding 与 index）。",
+        "description": "GET /knowledge/libraries/{id}：库详情（含有效向量空间 embedding 块与逐库索引状态）。",
         "operationId": "library_detail_knowledge_libraries__library_id__get",
         "parameters": [
           {
@@ -6857,7 +6937,7 @@
         ]
       },
       "patch": {
-        "description": "PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）。",
+        "description": "PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）/向量模型绑定（embedding_space_id，null=回继承默认空间）。",
         "operationId": "library_update_knowledge_libraries__library_id__patch",
         "parameters": [
           {
@@ -7546,7 +7626,7 @@
     },
     "/knowledge/libraries/{library_id}/index/rebuild": {
       "post": {
-        "description": "POST rebuild：只重建该库（202 + 作业；后台线程执行，轮询作业端点）。",
+        "description": "POST rebuild：只重建该库到它的有效向量空间（202 + 作业）。\n\n可选 ``space_id`` 只用于校验（与有效空间不一致 → 409\nembedding_space_incompatible）；作业由后台线程执行，轮询作业端点取进度。",
         "operationId": "library_index_rebuild_knowledge_libraries__library_id__index_rebuild_post",
         "parameters": [
           {

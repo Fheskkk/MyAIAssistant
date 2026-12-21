@@ -72,7 +72,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.post("/knowledge/libraries")
     async def library_create(payload: dict | None = None) -> JSONResponse:
-        """POST /knowledge/libraries：建自建库（文本/图片/混合）。"""
+        """POST /knowledge/libraries：建自建库（文本/图片/混合；可选 embedding_space_id 绑定向量空间）。"""
         service = _libraries(web)
         if service is None:
             return _absent("知识库实体面")
@@ -87,7 +87,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.get("/knowledge/libraries/{library_id}")
     async def library_detail(library_id: str) -> JSONResponse:
-        """GET /knowledge/libraries/{id}：库详情（含 embedding 与 index）。"""
+        """GET /knowledge/libraries/{id}：库详情（含有效向量空间 embedding 块与逐库索引状态）。"""
         service = _libraries(web)
         if service is None:
             return _absent("知识库实体面")
@@ -101,7 +101,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.patch("/knowledge/libraries/{library_id}")
     async def library_update(library_id: str, payload: dict | None = None) -> JSONResponse:
-        """PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）。"""
+        """PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）/向量模型绑定（embedding_space_id，null=回继承默认空间）。"""
         service = _libraries(web)
         if service is None:
             return _absent("知识库实体面")
@@ -168,14 +168,20 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.post("/knowledge/libraries/{library_id}/index/rebuild")
     async def library_index_rebuild(library_id: str, background: BackgroundTasks,
                                     payload: dict | None = None) -> JSONResponse:
-        """POST rebuild：只重建该库（202 + 作业；后台线程执行，轮询作业端点）。"""
+        """POST rebuild：只重建该库到它的有效向量空间（202 + 作业）。
+
+        可选 ``space_id`` 只用于校验（与有效空间不一致 → 409
+        embedding_space_incompatible）；作业由后台线程执行，轮询作业端点取进度。
+        """
         service = _libraries(web)
         if service is None:
             return _absent("知识库实体面")
+        body = payload or {}
         job = None
         try:
             job = await _call(
-                service.rebuild, library_id, str((payload or {}).get("mode") or "missing"))
+                service.rebuild, library_id,
+                str(body.get("mode") or "missing"), space_id=body.get("space_id"))
         except LibraryError as exc:
             return _error(exc)
         except Exception as exc:  # noqa: BLE001

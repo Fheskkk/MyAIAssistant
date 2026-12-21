@@ -251,3 +251,30 @@ def test_knowledge_libraries_ai_access_false_when_access_not_wired(tmp_path, mon
 
     assert response.status_code == 200
     assert all(row["ai_access"] is False for row in response.json()["libraries"])
+
+
+def test_put_access_emits_library_updated_event(tmp_path):
+    from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
+
+    catalog = _catalog(plans={"default": _plan("default", "默认知识库"),
+                              "work": _plan("work", "工作")})
+    access = LibraryAccess(tmp_path, catalog)
+    access.ensure()
+    sink = EventSink()
+    adapter = WebAdapter(
+        SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
+        library_access=access, knowledge_events=LifecycleEvents(sink=sink),
+    )
+    adapter.api_token = "secret"
+    client = TestClient(adapter.app)
+
+    response = client.put(
+        "/knowledge/access/work", headers=AUTH, json={"ai_access": False})
+
+    assert response.status_code == 200
+    events = sink.of_type("knowledge_library_updated")
+    assert len(events) == 1
+    assert events[0].payload == {
+        "library_id": "work", "changed_keys": ["ai_access"],
+        "before": {"ai_access": True}, "after": {"ai_access": False},
+    }

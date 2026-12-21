@@ -206,6 +206,10 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
             calls.append(("probe", space_id))
             return {"space_id": space_id, "ok": True, "resumed": True}
 
+        def archive_space(self, space_id):
+            calls.append(("archive", space_id))
+            return {"space_id": space_id, "status": "archived"}
+
         def get_rerank(self):
             calls.append("get_rerank")
             return {"enabled": True, "status": self.rerank_status_fn()}
@@ -247,6 +251,9 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     probe = client.post("/knowledge/embeddings/spaces/sp_wired/probe")
     assert probe.status_code == 200, probe.text
     assert probe.json() == {"space_id": "sp_wired", "ok": True, "resumed": True}
+    archived = client.post("/knowledge/embeddings/spaces/sp_wired/archive")
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["archived"] is True
 
     rerank = client.get("/config/rerank")
     assert rerank.status_code == 200, rerank.text
@@ -255,7 +262,7 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     update = client.put("/config/rerank", json={"enabled": False})
     assert update.status_code == 200, update.text
     assert calls == ["list_spaces", ("start_build", {"model": "m"}),
-                     ("probe", "sp_wired"), "get_rerank",
+                     ("probe", "sp_wired"), ("archive", "sp_wired"), "get_rerank",
                      ("set_rerank", {"enabled": False})]
 
     # 能力声明也由装配根接成「未绑定 embedding + 知识检索器自己的 retrieval_status」
@@ -272,6 +279,73 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     assert "roles" in roles.json()
     assert roles.json()["availability"]["rerank"]["state"] == "unconfigured"
 
+
+def test_knowledge_retriever_assembly_wires_per_library_spaces_and_events(
+        main_module, monkeypatch):
+    """装配根把逐库空间解析器/按空间暂停闸与生命周期事件写入口接进检索器。"""
+    from src.knowledge import documents as knowledge_documents
+    from src.storage import config as storage_config
+    from src.storage import pg_embedding_spaces
+
+    recorded: dict = {}
+
+    class Store:
+        def __init__(self, dsn, schema=None, **kwargs):
+            recorded["store_kwargs"] = kwargs
+
+        def iter_chunks(self):
+            return []
+
+    class Spaces:
+        def __init__(self, dsn, schema=None, **kwargs):
+            self.rerank_status_fn = None
+
+        def active_space(self):
+            return None
+
+        def active_pause(self):
+            recorded["active_pause"] = True
+            return None
+
+        def recall_store(self):
+            return None
+
+        def effective_space(self, library_id):
+            recorded.setdefault("resolved", []).append(library_id)
+            return None
+
+        def store_for_space(self, space_id):
+            recorded.setdefault("stores", []).append(space_id)
+            return None
+
+        def pause(self, space_id):
+            recorded.setdefault("pauses", []).append(space_id)
+            return None
+
+    monkeypatch.setattr(
+        storage_config, "resolve_storage_config",
+        lambda: SimpleNamespace(dsn="postgresql://u:p@127.0.0.1:1/db", schema="wiring"))
+    monkeypatch.setattr(knowledge_documents, "PGKnowledgeStore", Store)
+    monkeypatch.setattr(pg_embedding_spaces, "EmbeddingSpaceService", Spaces)
+    sink = []
+
+    class Emitter:
+        def emit(self, event_type, **payload):
+            sink.append((event_type, payload))
+            return True
+
+    emitter = Emitter()
+    retriever = main_module._build_knowledge_retriever(
+        embedder_factory=lambda *args, **kwargs: None, events=emitter)
+
+    assert recorded["store_kwargs"]["events"] is emitter
+    assert retriever._multi_space is True
+    assert retriever._space_resolver("lib_a") is None
+    assert retriever._vector_store_for_space("vsp_1") is None
+    assert retriever._pause_for_space("vsp_1") is None
+    assert recorded["resolved"] == ["lib_a"]
+    assert recorded["stores"] == ["vsp_1"]
+    assert recorded["pauses"] == ["vsp_1"]
 
 def test_knowledge_embedding_probe_route_maps_success_failure_and_errors(
         tmp_path, monkeypatch):

@@ -130,7 +130,7 @@ class TrashStore:
             row = conn.execute(
                 """
                 SELECT library_id, name, description, type, builtin, source_kind,
-                       status, revision
+                       embedding_space_id, status, revision
                 FROM knowledge_libraries WHERE library_id = %s
                 """,
                 (str(library_id),),
@@ -144,8 +144,9 @@ class TrashStore:
             "type": str(row[3] or "text"),
             "builtin": row[4],
             "source_kind": str(row[5] or "upload"),
-            "status": str(row[6] or "active"),
-            "revision": int(row[7] or 0),
+            "embedding_space_id": row[6],
+            "status": str(row[7] or "active"),
+            "revision": int(row[8] or 0),
         }
 
     def library_docs(self, library_id: str) -> list[dict]:
@@ -786,7 +787,8 @@ class TrashStore:
                 )
                 docs = conn.execute(
                     "SELECT doc_id, library_id, sha256, scope "
-                    "FROM knowledge_documents WHERE library_id = %s",
+                    "FROM knowledge_documents WHERE library_id = %s "
+                    "ORDER BY doc_id",
                     (key,),
                 ).fetchall()
                 doc_ids = [str(row[0]) for row in docs]
@@ -813,6 +815,7 @@ class TrashStore:
                 )
         return {
             "item": item, "files": files,
+            "doc_ids": doc_ids,
             "documents_removed": len(doc_ids),
             "libraries_removed": 1 if deleted is not None else 0,
         }

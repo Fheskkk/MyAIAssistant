@@ -946,7 +946,7 @@ class WebAdapter:
                  library_service=None, gallery_service=None,
                  trash_service=None,
                  setup_status_source=None, notes_service=None,
-                 intention_view=None) -> None:
+                 intention_view=None, knowledge_events=None) -> None:
         self._storage = storage
         self._queue = queue
         self._kernel_ref = kernel_ref if kernel_ref is not None else kernel
@@ -1067,6 +1067,11 @@ class WebAdapter:
             # 不得以“不注册路由”伪装降级成功。
             from src.knowledge.documents import knowledge_store_from_env
             self._knowledge_store = knowledge_store_from_env(self._asset_store)
+        # 生命周期事件发射器（装配根注入；资料上传/删除提交成功后落账）
+        self._knowledge_events = knowledge_events
+        attach = getattr(self._knowledge_store, "set_events", None)
+        if knowledge_events is not None and callable(attach):
+            attach(knowledge_events)
         # 内置日记知识库（用户原文层）：显式注入优先，否则按数据根自装配。
         # 原文 = data/diary/YYYY-MM-DD.md；索引钩子由装配根后续 set_indexer 接线。
         self._diary_service = diary_service

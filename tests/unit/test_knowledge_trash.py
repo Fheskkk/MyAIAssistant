@@ -50,6 +50,7 @@ class _FakeTrashStore:
             "type": kw.get("type", "text"),
             "builtin": kw.get("builtin"),
             "source_kind": kw.get("source_kind", "upload"),
+            "embedding_space_id": kw.get("embedding_space_id"),
             "status": kw.get("status", "active"),
             "revision": 1,
         }
@@ -404,7 +405,7 @@ def _digest(*parts) -> str:
     return hashlib.sha256("|".join(str(part) for part in parts).encode()).hexdigest()
 
 
-def _setup(tmp_path, *, retention_days=30):
+def _setup(tmp_path, *, retention_days=30, sink=None):
     asset_store = AssetStore(tmp_path)
     store = _FakeTrashStore()
     store.add_library("default", name="默认知识库", builtin="default")
@@ -414,10 +415,16 @@ def _setup(tmp_path, *, retention_days=30):
     access = _Access({"default"})
     reindexed: list[str] = []
     clock = [datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)]
+    events = None
+    if sink is not None:
+        from src.knowledge.lifecycle_events import LifecycleEvents
+
+        events = LifecycleEvents(sink=sink)
     service = TrashService(
         store, asset_store=asset_store, data_root=tmp_path,
         retention_days=retention_days, library_access=access,
         reindex=reindexed.append, now_provider=lambda: clock[0],
+        events=events,
     )
     return service, store, asset_store, access, reindexed, clock
 
@@ -1192,6 +1199,219 @@ def test_item_types_filter_limits_list_and_purge_to_gallery(tmp_path):
     assert text_doc["doc_id"] in store.docs
     remaining = service.list_items(library_id="mixed_lib")
     assert [row["doc_id"] for row in remaining["items"]] == [text_doc["doc_id"]]
+
+
+# ---------------------------------------------------------------- 生命周期事件
+
+
+def test_document_trash_restore_and_purge_emit_lifecycle_events_in_order(tmp_path):
+    from src.knowledge.lifecycle_events import EventSink
+
+    sink = EventSink()
+    service, store, assets, *_ = _setup(tmp_path, sink=sink)
+    content = b"# title\n\nbody text"
+    doc = _doc(store, assets, filename="dir/notes.md", content=content)
+
+    service.trash_document(doc["doc_id"])
+    assert sink.types() == ["knowledge_document_removed"]
+    removed = sink.events[-1].payload
+    assert removed == {
+        "library_id": "default", "doc_id": doc["doc_id"],
+        "reason": "document_trashed", "asset_disposition": "trashed",
+    }
+
+    sink.events.clear()
+    service.restore_document(doc["doc_id"])
+    assert sink.types() == ["knowledge_document_added"]
+    added = sink.events[-1].payload
+    assert added["library_id"] == "default"
+    assert added["doc_id"] == doc["doc_id"]
+    assert added["sha256"] == doc["sha256"]
+    assert added["modality"] == "text" and added["source"] == "upload"
+    assert added["filename"] == "notes.md"  # 只记录 basename
+    assert added["asset_id"] == doc["asset_id"]
+    assert added["restored"] is True
+
+    service.trash_document(doc["doc_id"])
+    sink.events.clear()
+    service.purge_trash(confirm="1")
+    assert sink.types() == ["knowledge_document_removed"]
+    removed = sink.events[-1].payload
+    assert removed["doc_id"] == doc["doc_id"]
+    assert removed["reason"] == "trash_purged"
+    assert removed["asset_disposition"] in ("purged", "none")
+
+
+def test_gallery_trash_and_restore_emit_lifecycle_events_with_gallery_source(tmp_path):
+    from src.knowledge.lifecycle_events import EventSink
+
+    sink = EventSink()
+    service, store, assets, *_ = _setup(tmp_path, sink=sink)
+    item = _doc(
+        store, assets, library_id="gallery", filename="pics/cat.png",
+        content=b"\x89PNG\r\n\x1a\nimg", ext="png", gallery=True)
+
+    service.trash_document(item["doc_id"])
+    removed = sink.of_type("knowledge_document_removed")
+    assert len(removed) == 1
+    assert removed[0].payload == {
+        "library_id": "gallery", "doc_id": item["doc_id"],
+        "reason": "gallery_trashed", "asset_disposition": "trashed",
+    }
+
+    service.restore_document(item["doc_id"])
+    added = sink.of_type("knowledge_document_added")
+    assert len(added) == 1
+    assert added[0].payload["library_id"] == "gallery"
+    assert added[0].payload["doc_id"] == item["doc_id"]
+    assert added[0].payload["modality"] == "image"
+    assert added[0].payload["source"] == "gallery"
+    assert added[0].payload["filename"] == "cat.png"
+    assert added[0].payload["restored"] is True
+
+
+def test_library_trash_restore_and_purge_emit_events_in_order(tmp_path):
+    from src.knowledge.lifecycle_events import EventSink
+
+    sink = EventSink()
+    service, store, assets, access, _reindexed, _clock = _setup(tmp_path, sink=sink)
+    store.add_library(
+        "lib_abc", name="周报", description="每周记录", type="text",
+        source_kind="upload", embedding_space_id="vsp_x")
+    _doc(store, assets, library_id="lib_abc", doc_id="kdoc_b",
+         filename="b.md", content=b"b content")
+    _doc(store, assets, library_id="lib_abc", doc_id="kdoc_a",
+         filename="a.md", content=b"a content")
+
+    service.trash_library("lib_abc", ai_access=True)
+    assert sink.types() == [
+        "knowledge_document_removed", "knowledge_document_removed",
+        "knowledge_library_deleted",
+    ]
+    removed = sink.of_type("knowledge_document_removed")
+    assert [event.payload["doc_id"] for event in removed] == ["kdoc_a", "kdoc_b"]
+    assert [event.payload["reason"] for event in removed] == [
+        "library_trashed", "library_trashed"]
+    assert sink.events[-1].payload == {
+        "library_id": "lib_abc", "mode": "trash", "documents_removed": 2,
+    }
+
+    sink.events.clear()
+    service.restore_library("lib_abc")
+    assert sink.types() == [
+        "knowledge_document_added", "knowledge_document_added",
+        "knowledge_library_created",
+    ]
+    added = sink.of_type("knowledge_document_added")
+    assert [event.payload["doc_id"] for event in added] == ["kdoc_a", "kdoc_b"]
+    assert [event.payload["filename"] for event in added] == ["a.md", "b.md"]
+    assert all(event.payload["restored"] is True for event in added)
+    assert all(event.payload["source"] == "upload" for event in added)
+    created = sink.events[-1].payload
+    assert created["library_id"] == "lib_abc"
+    assert created["name"] == "周报"
+    assert created["type"] == "text"
+    assert created["builtin"] is None
+    assert created["description"] == "每周记录"
+    assert created["embedding_space_id"] == "vsp_x"
+    assert created["restored"] is True
+
+    service.trash_library("lib_abc")
+    sink.events.clear()
+    stats = service.purge_trash(confirm="1", library_id="lib_abc")
+    assert stats["purged"] == 1
+    assert sink.types() == [
+        "knowledge_document_removed", "knowledge_document_removed",
+        "knowledge_library_deleted",
+    ]
+    removed = sink.of_type("knowledge_document_removed")
+    assert [event.payload["doc_id"] for event in removed] == ["kdoc_a", "kdoc_b"]
+    assert [event.payload["reason"] for event in removed] == [
+        "trash_purged", "trash_purged"]
+    assert sink.events[-1].payload == {
+        "library_id": "lib_abc", "mode": "hard", "documents_removed": 2,
+    }
+
+
+def test_expired_trash_purge_emits_permanent_removal_event(tmp_path):
+    from src.knowledge.lifecycle_events import EventSink
+
+    sink = EventSink()
+    service, store, assets, *_rest = _setup(tmp_path, sink=sink)
+    clock = _rest[-1]
+    doc = _doc(store, assets, filename="old.md", content=b"expired")
+    service.trash_document(doc["doc_id"])
+    sink.events.clear()
+    clock[0] = clock[0] + timedelta(days=31)
+
+    page = service.list_items()
+
+    assert page["purged_expired"] == 1
+    assert sink.types() == ["knowledge_document_removed"]
+    payload = sink.events[-1].payload
+    assert payload["doc_id"] == doc["doc_id"]
+    assert payload["reason"] == "trash_purged"
+
+
+def test_library_event_batches_use_append_many_single_transaction(tmp_path):
+    from src.knowledge.lifecycle_events import LifecycleEvents
+
+    class _BatchWriter:
+        def __init__(self):
+            self.batches = []
+            self.single = 0
+
+        async def append(self, event):
+            self.single += 1
+
+        async def append_many(self, events):
+            self.batches.append([event.type for event in events])
+
+    writer = _BatchWriter()
+    asset_store = AssetStore(tmp_path)
+    store = _FakeTrashStore()
+    store.add_library("lib_abc", name="周报")
+    store.add_library("default", name="默认知识库", builtin="default")
+    service = TrashService(
+        store, asset_store=asset_store, data_root=tmp_path,
+        events=LifecycleEvents(writer=writer))
+    _doc(store, asset_store, library_id="lib_abc", doc_id="kdoc_a",
+         filename="a.md", content=b"a")
+    _doc(store, asset_store, library_id="lib_abc", doc_id="kdoc_b",
+         filename="b.md", content=b"b")
+
+    service.trash_library("lib_abc")
+
+    # 事件写入走异步 writer 的 append_many（单次批量），而不是逐条 append
+    assert writer.single == 0
+    assert writer.batches == [[
+        "knowledge_document_removed", "knowledge_document_removed",
+        "knowledge_library_deleted",
+    ]]
+
+
+def test_trash_event_write_failure_does_not_break_business_operations(tmp_path):
+    from src.knowledge.lifecycle_events import LifecycleEvents
+
+    def boom(_event):
+        raise RuntimeError("event sink down")
+
+    asset_store = AssetStore(tmp_path)
+    store = _FakeTrashStore()
+    store.add_library("lib_abc", name="周报")
+    store.add_library("default", name="默认知识库", builtin="default")
+    service = TrashService(
+        store, asset_store=asset_store, data_root=tmp_path,
+        events=LifecycleEvents(sink=boom))
+    doc = _doc(store, asset_store, library_id="lib_abc", filename="a.md",
+               content=b"a")
+
+    assert service.trash_document(doc["doc_id"])["deleted"] is True
+    assert service.restore_document(doc["doc_id"])["restored"] is True
+    assert service.trash_library("lib_abc")["deleted"] is True
+    assert service.restore_library("lib_abc")["restored"] is True
+    assert service.trash_library("lib_abc")["deleted"] is True
+    assert service.purge_trash(confirm="1", library_id="lib_abc")["purged"] == 1
 
 
 def test_trash_maintenance_sync_runs_first_tick_throttled_and_keeps_recall():

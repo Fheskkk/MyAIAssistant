@@ -23,6 +23,7 @@ import pytest
 from src.knowledge.catalog import LibraryError, LibraryService, LibraryStore
 from src.knowledge.documents import PGKnowledgeStore
 from src.knowledge.gallery import GalleryError, GalleryService, GalleryStore
+from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
 from src.knowledge.retrieve_pg import PgKnowledgeRetriever
 from src.knowledge.trash import TrashService, TrashStore
 from src.storage.assets import AssetStore
@@ -119,11 +120,14 @@ def env(postgres_dsn, schema, tmp_path):
     retriever = PgKnowledgeRetriever(
         store, vector_store=vector_store, embedder=embedder)
     access = _Access()
+    event_sink = EventSink()
+    event_emitter = LifecycleEvents(sink=event_sink)
     trash = TrashService(
         TrashStore(postgres_dsn, schema=schema),
         asset_store=assets, data_root=data_root, retention_days=30,
         library_access=access,
         reindex=lambda library_id: retriever.reindex(library_ids=[library_id]),
+        events=event_emitter,
     )
     libraries = LibraryService(
         library_store,
@@ -137,6 +141,7 @@ def env(postgres_dsn, schema, tmp_path):
         },
         reindex=lambda **kwargs: retriever.reindex(**kwargs),
         trash_service=trash,
+        events=event_emitter,
     )
     libraries.ensure_ready()
     gallery = GalleryService(
@@ -145,6 +150,7 @@ def env(postgres_dsn, schema, tmp_path):
         asset_store=assets,
         reindex=lambda library_id: retriever.reindex(library_ids=[library_id]),
         trash_service=trash,
+        events=event_emitter,
     )
     return {
         "store": store, "libraries": libraries, "gallery": gallery,
@@ -152,6 +158,7 @@ def env(postgres_dsn, schema, tmp_path):
         "library_store": library_store, "schema": schema,
         "trash": trash, "assets": assets, "access": access,
         "data_root": data_root, "tmp_path": tmp_path,
+        "event_sink": event_sink,
     }
 
 
@@ -999,3 +1006,139 @@ def test_trash_library_transaction_merges_existing_items_without_service_snapsho
     assert item_meta["document_count"] == 2
     assert store.get(first["doc_id"]) is None
     assert store.get(second["doc_id"]) is None
+
+
+def test_library_trash_restore_purge_emit_lifecycle_events_once_in_order(env):
+    """真实 PG + TrashService：整库回收/恢复/清空的生命周期事件与顺序（无重复）。"""
+    service = env["libraries"]
+    store = env["store"]
+    trash = env["trash"]
+    sink = env["event_sink"]
+
+    created = service.create_library({"name": "事件库", "description": "事件说明"})
+    lib_id = created["library_id"]
+    doc = store.ingest("a.md", "事件库正文内容。".encode(), library_id=lib_id)
+    assert doc["status"] == "ready"
+
+    sink.events.clear()
+    service.delete_library(lib_id, confirm=lib_id)
+    assert sink.types() == [
+        "knowledge_document_removed", "knowledge_library_deleted"]
+    removed, deleted = sink.events[-2], sink.events[-1]
+    assert removed.payload["library_id"] == lib_id
+    assert removed.payload["doc_id"] == doc["doc_id"]
+    assert removed.payload["reason"] == "library_trashed"
+    assert deleted.payload == {
+        "library_id": lib_id, "mode": "trash", "documents_removed": 1}
+
+    sink.events.clear()
+    service.restore_library(lib_id)
+    assert sink.types() == [
+        "knowledge_document_added", "knowledge_library_created"]
+    added, restored = sink.events[-2], sink.events[-1]
+    assert added.payload["library_id"] == lib_id
+    assert added.payload["doc_id"] == doc["doc_id"]
+    assert added.payload["sha256"] == doc["sha256"]
+    assert added.payload["modality"] == "text"
+    assert added.payload["source"] == "upload"
+    assert added.payload["filename"] == "a.md"
+    assert added.payload["asset_id"] == doc["asset_id"]
+    assert added.payload["restored"] is True
+    assert restored.payload["library_id"] == lib_id
+    assert restored.payload["name"] == "事件库"
+    assert restored.payload["type"] == "text"
+    assert restored.payload["description"] == "事件说明"
+    assert restored.payload["builtin"] is None
+    assert restored.payload["restored"] is True
+
+    service.delete_library(lib_id, confirm=lib_id)
+    sink.events.clear()
+    stats = trash.purge_trash(confirm="1", library_id=lib_id)
+    assert stats["purged"] == 1
+    assert sink.types() == [
+        "knowledge_document_removed", "knowledge_library_deleted"]
+    removed, terminal = sink.events[-2], sink.events[-1]
+    assert removed.payload["library_id"] == lib_id
+    assert removed.payload["doc_id"] == doc["doc_id"]
+    assert removed.payload["reason"] == "trash_purged"
+    assert removed.payload["asset_disposition"] in ("purged", "none")
+    assert terminal.payload == {
+        "library_id": lib_id, "mode": "hard", "documents_removed": 1}
+
+
+def test_unified_document_trash_restore_purge_events_with_real_pg(env):
+    """真实 PG + 统一回收站：资料移入/恢复/永久清空事件交给 TrashService 落账。"""
+    store = env["store"]
+    trash = env["trash"]
+    sink = env["event_sink"]
+    doc = store.ingest("note.md", "统一回收站事件正文。".encode(),
+                       library_id="default")
+    assert doc["status"] == "ready"
+
+    sink.events.clear()
+    trash.trash_document(doc["doc_id"])
+    assert sink.types() == ["knowledge_document_removed"]
+    removed = sink.events[-1].payload
+    assert removed == {
+        "library_id": "default", "doc_id": doc["doc_id"],
+        "reason": "document_trashed", "asset_disposition": "trashed",
+    }
+
+    sink.events.clear()
+    trash.restore_document(doc["doc_id"])
+    assert sink.types() == ["knowledge_document_added"]
+    added = sink.events[-1].payload
+    assert added["library_id"] == "default"
+    assert added["doc_id"] == doc["doc_id"]
+    assert added["filename"] == "note.md"
+    assert added["source"] == "upload"
+    assert added["modality"] == "text"
+    assert added["restored"] is True
+
+    trash.trash_document(doc["doc_id"])
+    sink.events.clear()
+    trash.purge_trash(confirm="1", library_id="default")
+    assert sink.types() == ["knowledge_document_removed"]
+    purged = sink.events[-1].payload
+    assert purged["doc_id"] == doc["doc_id"]
+    assert purged["reason"] == "trash_purged"
+    assert purged["asset_disposition"] in ("purged", "none")
+
+
+def test_gallery_trash_restore_purge_emit_lifecycle_events_once(env):
+    """真实 PG + 图库包装器：统一回收站事件只由 TrashService 落账一次。"""
+    gallery = env["gallery"]
+    sink = env["event_sink"]
+    item = gallery.ingest_image(
+        "gallery", "pics/cat.png", PNG, "png", "一只猫", title="猫")
+
+    sink.events.clear()
+    gallery.delete_item("gallery", item["doc_id"])
+    assert sink.types() == ["knowledge_document_removed"]
+    removed = sink.events[-1].payload
+    assert removed == {
+        "library_id": "gallery", "doc_id": item["doc_id"],
+        "reason": "gallery_trashed", "asset_disposition": "trashed",
+    }
+
+    sink.events.clear()
+    gallery.restore("gallery", item["doc_id"])
+    assert sink.types() == ["knowledge_document_added"]
+    added = sink.events[-1].payload
+    assert added["library_id"] == "gallery"
+    assert added["doc_id"] == item["doc_id"]
+    assert added["modality"] == "image"
+    assert added["source"] == "gallery"
+    assert added["filename"] == "cat.png"
+    assert added["asset_id"] == item["asset_id"]
+    assert added["restored"] is True
+
+    gallery.delete_item("gallery", item["doc_id"])
+    sink.events.clear()
+    gallery.purge_trash("gallery", confirm="1")
+    assert sink.types() == ["knowledge_document_removed"]
+    purged = sink.events[-1].payload
+    assert purged["library_id"] == "gallery"
+    assert purged["doc_id"] == item["doc_id"]
+    assert purged["reason"] == "trash_purged"
+    assert purged["asset_disposition"] in ("purged", "none")
