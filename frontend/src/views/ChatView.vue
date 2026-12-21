@@ -75,9 +75,14 @@ import { connectionEpoch } from '../stores/connection'
 import {
   chatModelMissing,
   refreshSetupStatus,
+  setupStatus,
   startSetupStatusWatch,
 } from '../stores/setupStatus'
-import { MODEL_NOT_CONFIGURED_TEXT, isModelNotConfiguredError } from '../api/setupStatus'
+import {
+  MODEL_NOT_CONFIGURED_TEXT,
+  isModelNotConfiguredError,
+  modelNotConfiguredReason,
+} from '../api/setupStatus'
 import { setTimelineTotal } from '../stores/messageSearch'
 import { readScopedState, writeScopedState } from '../stores/scopedState'
 // 形象状态联动：connectStream 包裹 + 发送/失败回调（不改动既有回调体与分支结构）
@@ -242,6 +247,19 @@ const {
 } = useRunControl((payload) => apiRequest('POST', 'chat/stop', payload))
 const composing = ref(false)
 const error = ref('')
+/** 缺对话模型时的就地说明：绑定停用给具体原因，其余保持通用文案。 */
+const chatBlockedText = computed(() => {
+  const status = setupStatus.value
+  if (!status || status.ready !== false) return '先在设置中配置对话模型，再发送消息。'
+  const item = status.missing.find((entry) => entry.role === 'chat')
+    ?? status.items.chat
+    ?? null
+  if (item && (item.code === 'provider_disabled' || item.code === 'model_disabled')) {
+    const reason = item.reason || '绑定的渠道或模型已停用'
+    return `${reason}，先在设置中启用或改绑其他模型，再发送消息。`
+  }
+  return '先在设置中配置对话模型，再发送消息。'
+})
 const historyError = ref('')
 const sessionId = ref('')
 const streamStatus = ref<StreamStatus>('closed')
@@ -1516,10 +1534,13 @@ async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
     awaitingReply.value = false
     resetRun()
     if (isModelNotConfiguredError(e)) {
-      // 服务端明确「模型未配置」：不是网络错误，不自动重试、不重复插用户消息；
-      // 重拉状态让顶部同一条提示条显形，原消息就地标未发出。
+      // 服务端明确「模型未配置/已停用」：不是网络错误，不自动重试、不重复插用户消息；
+      // 重拉状态让顶部同一条提示条显形，原消息就地标未发出（带具体原因）。
       void refreshSetupStatus(true)
-      optimistic.sendFailed = MODEL_NOT_CONFIGURED_TEXT
+      const reason = modelNotConfiguredReason(e)
+      optimistic.sendFailed = reason
+        ? `对话模型不可用：${reason}。这条消息没有发出。`
+        : MODEL_NOT_CONFIGURED_TEXT
       notifyCompanionFailed()
       return
     }
@@ -2339,7 +2360,7 @@ onUnmounted(() => {
           data-testid="chat-send-blocked"
           role="status"
         >
-          先在设置中配置对话模型，再发送消息。
+          {{ chatBlockedText }}
         </p>
         <div class="chat-input-box">
           <!-- 斜杠命令弹出层（过滤 + 选中回填） -->

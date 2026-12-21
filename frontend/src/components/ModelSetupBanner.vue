@@ -28,6 +28,8 @@ interface SetupRow {
   optional: boolean
   /** 缺对话模型 = 唯一阻断项。 */
   blocking: boolean
+  /** 绑定渠道/模型被用户显式停用（code=provider_disabled / model_disabled）。 */
+  disabled: boolean
 }
 
 const ROW_TEXT: Record<string, { text: string; action: string }> = {
@@ -35,6 +37,17 @@ const ROW_TEXT: Record<string, { text: string; action: string }> = {
   embedding: { text: '记忆和知识库暂不可用，聊天不受影响。', action: '去配置向量模型' },
   rerank: { text: '检索按普通排序，不影响对话。', action: '去配置重排模型' },
   vision: { text: '暂时不能发送图片。', action: '去配置识图模型' },
+}
+
+const DISABLED_ROW_TEXT: Record<string, string> = {
+  chat: '暂时不能发送消息',
+  embedding: '记忆和知识库暂不可用，聊天不受影响',
+  rerank: '检索按普通排序，不影响对话',
+  vision: '暂时不能发送图片',
+}
+
+function isDisabledItem(item: SetupStatusItem | undefined): boolean {
+  return item?.code === 'provider_disabled' || item?.code === 'model_disabled'
 }
 
 const rows = computed<SetupRow[]>(() => {
@@ -46,14 +59,19 @@ const rows = computed<SetupRow[]>(() => {
     const item = byRole.get(role)
     const label = SETUP_ROLE_LABELS[role] || item?.label || role
     const copy = ROW_TEXT[role]
+    const disabled = isDisabledItem(item)
+    const reason = (item?.reason || '').trim() || '绑定的渠道或模型已停用'
     return {
       role,
       label,
-      text: copy?.text ?? '这项能力暂不可用。',
-      action: copy?.action ?? `去配置${label}`,
+      text: disabled
+        ? `${reason}，${DISABLED_ROW_TEXT[role] ?? '这项能力暂不可用'}。`
+        : (copy?.text ?? '这项能力暂不可用。'),
+      action: disabled ? '去启用或改绑' : (copy?.action ?? `去配置${label}`),
       // optional 且不在 required_missing 里 = 纯可选项，只做次级提示
       optional: item?.optional === true && !status.requiredMissing.includes(role),
       blocking: role === 'chat',
+      disabled,
     }
   })
 })
@@ -75,10 +93,18 @@ watch(
 const headline = computed(() => {
   // 标题只列必需项（required_missing 口径）；可选项只在摘要里提示
   if (requiredRows.value.length) {
+    if (requiredRows.value.every((row) => row.disabled)) return '必需模型已停用'
+    if (requiredRows.value.some((row) => row.disabled)) return '必需模型尚未就绪'
     return `还没有配置${requiredRows.value.map((row) => row.label).join('、')}`
   }
-  return rows.value.length ? '部分可选能力还没有配置' : ''
+  if (!rows.value.length) return ''
+  return optionalRows.value.some((row) => row.disabled)
+    ? '部分可选能力未配置或已停用'
+    : '部分可选能力还没有配置'
 })
+const optionalSummarySuffix = computed(() => (
+  optionalRows.value.some((row) => row.disabled) ? '项可选能力未配置或已停用' : '项可选能力未配置'
+))
 
 /** 未知/接口失败：仅在已配置连接档案时给一行非阻塞说明（避免首次启动的噪声）。 */
 const showUnavailable = computed(
@@ -131,7 +157,7 @@ function openRoleSettings(role: string): void {
         @click="optionalExpanded = !optionalExpanded"
       >
         <span class="setup-optional-text">
-          另有 {{ optionalRows.length }} 项可选能力未配置（{{ optionalNames }}）
+          另有 {{ optionalRows.length }} {{ optionalSummarySuffix }}（{{ optionalNames }}）
         </span>
         <span class="setup-optional-toggle">{{ optionalExpanded ? '收起' : '展开' }}</span>
       </button>

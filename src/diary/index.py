@@ -76,6 +76,10 @@ class DiaryIndexer:
         )
         return conn
 
+    def set_embedder(self, client) -> None:
+        """embedding 热载换入/停用：None = 暂停索引（不向上游发请求，保留旧向量等待恢复）。"""
+        self.embedder = client
+
     def indexed_sha(self, day: str) -> str | None:
         """当前正文已具备完整 chunk 与当前空间向量时返回 sha，否则 None。"""
         with self._connect() as conn:
@@ -95,6 +99,9 @@ class DiaryIndexer:
         if not chunks:
             self._remove(doc_id)
             return {"status": "empty", "error": None}
+        if self.embedder is None:
+            # embedding 停用/缺席：不向上游发请求、不动已落库的旧索引；待恢复后重试。
+            return {"status": "pending", "error": "embedding_unavailable"}
         embeddings = self.embedder.embed(chunks)
         if len(embeddings) != len(chunks):
             raise ValueError("embedding 数与 chunk 数不一致")

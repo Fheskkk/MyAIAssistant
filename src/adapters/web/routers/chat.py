@@ -110,6 +110,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         if blocked is not None:
             return error_response(
                 "model_not_configured",
+                detail=f"对话模型不可用：{blocked}",
                 extra={
                     "reason": blocked,
                     "setup_status": "/config/setup-status",

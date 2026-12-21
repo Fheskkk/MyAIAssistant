@@ -218,6 +218,7 @@ describe('重排用途与状态卡', () => {
     ['unbound', '还没有绑定重排模型'],
     ['protocol_unconfigured', '协议还没有配置'],
     ['wrong_category', '分类不是「重排」'],
+    ['model_disabled', '绑定的渠道或模型已停用'],
     ['client_invalid', '客户端配置无效'],
   ])('未配置原因 %s 给出对应中文说明', async (reason, expected) => {
     rerankPayload = baseStatus({ model: '', state: 'unconfigured', reason })

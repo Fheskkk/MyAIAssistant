@@ -125,5 +125,17 @@ export function isModelNotConfiguredError(error: unknown): boolean {
   return typeof candidate.message === 'string' && candidate.message.includes('model_not_configured')
 }
 
+/** 503 model_not_configured 的具体原因（错误体 reason 优先，其次 detail；缺席 = 空串）。 */
+export function modelNotConfiguredReason(error: unknown): string {
+  if (!isRecord(error)) return ''
+  const body = isRecord(error.body) ? error.body : null
+  if (!body) return ''
+  for (const key of ['reason', 'detail']) {
+    const value = body[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
 /** 缺对话模型时的统一文案（发送被拦与 503 回落共用）。 */
 export const MODEL_NOT_CONFIGURED_TEXT = '还没有配置对话模型，这条消息没有发出。请先在设置中配置对话模型。'

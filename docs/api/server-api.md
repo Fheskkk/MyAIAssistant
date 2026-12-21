@@ -153,7 +153,7 @@
 | GET | `/config/brand` | GET /config/brand：当前 AI/用户显示名（独立名称记录）与聊天头像 | 200, 401, 500 |
 | POST | `/config/brand/avatar/{role}` | POST /config/brand/avatar/{ai\|user}：PNG 头像原子写盘（≤8MB）。 | 200, 401, 404, 422, 500 |
 | DELETE | `/config/brand/avatar/{role}` | DELETE /config/brand/avatar/{ai\|user}：移除自定义头像（幂等）。 | 200, 401, 404, 422, 500 |
-| GET | `/config/providers` | GET /config/providers（端点族）：合并视图台账（local > | 200, 401, 500 |
+| GET | `/config/providers` | GET /config/providers（端点族）：合并视图台账（local > tracked，影删吞同名）——每行含 enabled 启停（缺省 true）与健康，零密钥值。 | 200, 401, 500 |
 | POST | `/config/providers` | POST /config/providers（端点族）：添加 OpenAI 协议渠道 | 200, 401, 422, 500 |
 | PUT | `/config/providers/{name}` | PUT /config/providers/{name}（端点族）：改配 | 200, 401, 404, 422, 500 |
 | DELETE | `/config/providers/{name}` | DELETE /config/providers/{name}（端点族）：删除——被守卫 | 200, 401, 404, 422, 500 |

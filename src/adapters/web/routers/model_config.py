@@ -25,9 +25,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.get("/config/providers")
     async def providers_list() -> JSONResponse:
-        """GET /config/providers（端点族）：合并视图台账（local >
-        tracked，影删吞同名）——行形态 {name, id, display_name, base_url,
-        api_key_set, env_var, source}，零密钥值（api_key_set 是布尔不是值）。
+        """GET /config/providers（端点族）：合并视图台账（local > tracked，影删吞同名）——每行含 enabled 启停（缺省 true）与健康，零密钥值。
+        行形态 {name, id, display_name, base_url, api_key_set, env_var, api_key_ref,
+        source, enabled, health}（api_key_set 是布尔不是值；enabled=false 仅表示
+        已停用，渠道仍在台账，运行期拒绝调用并在状态/顶栏给出停用原因）。
         `name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、
         健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。
         顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,
@@ -45,11 +46,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.post("/config/providers")
     async def providers_add(payload: dict | None = None) -> JSONResponse:
         """POST /config/providers（端点族）：添加 OpenAI 协议渠道
-        {name, base_url, api_key, display_name?}——校验/落盘（secrets.local.yaml +
+        {name, base_url, api_key, display_name?, enabled?}——校验/落盘（secrets.local.yaml +
         overlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、
-        400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）。
-        响应体零密钥值。载荷可选形参：桥缺席的 503 声明式缺席先于报体校验可达
-        （FastAPI 缺报体 422 会遮蔽 503）。"""
+        400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）；
+        `enabled` 只接受布尔，缺省 true。响应体零密钥值。载荷可选形参：桥缺席的
+        503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -59,10 +60,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.put("/config/providers/{name}")
     async def providers_update(name: str, payload: dict | None = None) -> JSONResponse:
         """PUT /config/providers/{name}（端点族）：改配
-        {base_url?, api_key?, display_name?}（缺席 = 保留旧值）——tracked 声明以
-        local 同名覆盖条目表达（tracked 逐字不动）。`display_name` 只改展示名：
-        不触发热载、不清健康状态、不动模型绑定与向量空间；报体若带 `name`/`id`
-        且与路径不一致 → 400（渠道 ID 不可修改）。状态码/报文桥直译。"""
+        {base_url?, api_key?, display_name?, enabled?}（缺席 = 保留旧值）——tracked 声明以
+        local 同名覆盖条目表达（tracked 逐字不动）。`enabled` 只接受布尔（非布尔
+        400，不静默转换）；允许停用被角色绑定的渠道（运行期失败关闭、不回退其他
+        渠道，状态接口与顶栏给出原因），启停变化触发热载并清渠道健康状态。
+        `display_name` 只改展示名：不触发热载、不清健康状态、不动模型绑定与向量
+        空间；报体若带 `name`/`id` 且与路径不一致 → 400（渠道 ID 不可修改）。
+        状态码/报文桥直译。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -84,7 +88,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def providers_models(name: str) -> JSONResponse:
         """GET /config/providers/{name}/models（端点族）：模型清单
         活拉取——GET {base_url}/models 经桥 http_get 注入缝（装配根真实
-        transport；测试 fake 零网络）。200 {models:[...]}（空清单 = 正常面）；
+        transport；测试 fake 零网络）。200 {models:[...], enabled:<渠道是否启用>}
+        （模型名仍是字符串数组，外层加法字段带渠道启停；空清单 = 正常面）；
         上游失败/超时 502；未知 provider 404。"""
         pa = web._provider_admin
         if pa is None:
@@ -125,8 +130,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.get("/config/models")
     async def models_list() -> JSONResponse:
         """GET /config/models（端点族）：模型库视图 [{ref, provider, model,
-        category, input_modalities, output_modalities, price}]——用户主动
-        入库的模型与标签/价格（模型名即调用参数名）。桥缺席 503。"""
+        category, input_modalities, output_modalities, price, enabled, health}]——
+        用户主动入库的模型与标签/价格（模型名即调用参数名），每行含 enabled
+        （缺省 true，false = 已停用）与运行期健康。桥缺席 503。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -136,9 +142,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def models_upsert(payload: dict | None = None) -> JSONResponse:
         """PUT /config/models（端点族）：模型库新增/更新
         {provider, model, category, input_modalities, output_modalities,
-        price:{input, output, cache_write, cache_hit_5m, cache_hit_1h}}——
-        落覆盖层 model_library 段（不触发模型重载）。201 新增 / 200 更新；
-        400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体校验可达。"""
+        price:{input, output, cache_write, cache_hit_5m, cache_hit_1h}, enabled?}——
+        落覆盖层 model_library 段。`enabled` 只接受布尔（非布尔 400，不静默转换）；
+        缺省时更新保留旧启停值、新建默认 true；启停变化触发热载并清该模型健康状态。
+        201 新增 / 200 更新；400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体
+        校验可达。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -159,9 +167,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def roles_view() -> JSONResponse:
         """GET /config/roles（端点族）：全角色绑定合并视图
         {role: "provider/model"}（local > tracked）。顶层另附只读 `availability`
-        （加法字段：当前重排用途的可用性 {state, model, protocol, reason, error,
-        retry_at}——state ∈ enabled / cooldown / failed_last / unconfigured / off；
-        装配根未注入该数据源时不出此键）。桥缺席 = 503。"""
+        （加法字段：`rerank` = 当前重排用途的可用性 {state, model, protocol,
+        reason, error, retry_at}——state ∈ enabled / cooldown / failed_last /
+        unconfigured / off，绑定渠道或模型停用时 reason=model_disabled；
+        `roles` = 各绑定角色 {state: enabled|disabled, provider, model, reason?}）；
+        装配根未注入该数据源时不出此键。桥缺席 = 503。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")

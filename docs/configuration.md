@@ -33,17 +33,20 @@ python -m src.common.config_lifecycle check
 
 - `providers`：厂商与 OpenAI 兼容接口地址，默认预置 `openai`、`dashscope`，密钥分别引用 `.env` 中的 `OPENAI_API_KEY`、`DASHSCOPE_API_KEY`。
 - `providers.<name>.display_name`（可选）：设置页展示名，支持中文、可随时修改，缺省等于 `<name>`。`<name>` 是内部 ID，创建后不可改——配置键、密钥键（`runtime:providers/<name>`）、模型 ref（`<name>/模型名`）、健康状态键与向量空间身份都用它；改显示名不会换向量空间，也不触发重载。
+- `providers.<name>.enabled` 与 `model_library.<ref>.enabled`（可选布尔，缺省 `true`）：渠道与模型启停。只接受 `true`/`false`——`"false"`、`0`、`1` 等非布尔值不会被静默转换，模型装载、`config_lifecycle check` 与 `GET /config/setup-status` 会按同一口径拒绝并报告（未绑定条目的非法值也会让 `setup-status` 报 `config_invalid`），写面（`POST /config/providers`、`PUT /config/providers/{name}`、`PUT /config/models`）返回 400。停用判定先于密钥展开，缺环境变量不会盖住停用原因。停用后保留配置、标签/价格与角色绑定，不会自动改绑或回退到其他渠道/模型：运行时解析到停用渠道或模型直接失败（`ModelDisabledError`），`GET /config/setup-status` 对应项为 `state: "disabled"`（`code` 为 `provider_disabled` 或 `model_disabled`，`reason` 点名停用对象），`POST /chat` 返回 503 `model_not_configured` 并在 `reason` 里给出原因；`GET /config/providers`、`GET /config/models` 每行带 `enabled`，`GET /config/providers/{name}/models` 顶层附 `enabled`；`GET /config/roles` 的 `availability.roles` 标出 `disabled` 与原因，重排绑定被停用时 `GET /config/rerank` 状态为 `unconfigured` 且 `reason=model_disabled`。`PUT /config/roles/{role}` 拒绝绑定已停用的渠道或模型（400）。编辑模型标签/价格时省略 `enabled` 会保留原启停状态，新建缺省启用；启停变化触发热载并清除对应健康状态。个人启停偏好只持久化在覆盖层 `configs/models.local.yaml`，不改 tracked 出厂配置；重新启用后恢复。
 - 预设渠道：`configs/channel_presets.yaml`（tracked 数据层，零密钥）平铺列出来源地址与候选模型：Kimi API、Kimi Code、DeepSeek API、Qwen API、Qwen Coding、GLM API、GLM Coding（按量 API 与 Coding Plan 套餐同数组，只靠 `label` 的「API / Code」区分，前端只显示 `label` 与 `base_url`；不设说明或推荐字段，套餐也不默认选中），经 `GET /config/channel-presets` 只读消费；自定义卡由前端固定排第一。
 - `roles`：全局角色到模型的绑定，例如 `chat`（对话）、`soul_refine`（灵魂提炼）、`soul_review`（灵魂修改复核）、`compress`（上下文压缩）、`injection_guard`（注入检测）、`task_runner`（定时任务）、`vision`（图片理解，出厂缺席）、`embedding`（检索向量，需显式绑定）、`rerank`（检索重排，出厂缺席；**必须是渠道模型清单里分类为「重排」的专用重排模型**，走标准 Rerank 协议，不回退聊天模型）。
 - `budgets`：各角色的最大输出 token 与超时，缺省使用程序内置值（重排不走 chat/completions，超时归 `memory.yaml retrieval.rerank_timeout`）。
 
-**重排（Rerank）配置**：默认开启但需要显式绑定才生效。绑定后还要能解析出协议——`configs/memory.yaml` 的 `retrieval.rerank_protocol`（`cohere` → `{base}/v1/rerank`，`tei` → `{base}/rerank`），或注册表按模型名登记的重排协议（`rerank-*`、`jina-reranker-*`、`bge-reranker-*`、`gte-rerank*` 走 `results` 回包）。协议/路径/鉴权可用 `retrieval.rerank_path`、`rerank_auth`、`rerank_auth_header` 覆盖。未绑定、协议未配置、模型分类不符都**不做重排**（`GET /config/rerank` 的 `state=unconfigured` 并给出原因），不会偷偷改用聊天模型打分，也不会发 `/chat/completions`。
+**重排（Rerank）配置**：默认开启但需要显式绑定才生效。绑定后还要能解析出协议——`configs/memory.yaml` 的 `retrieval.rerank_protocol`（`cohere` → `{base}/v1/rerank`，`tei` → `{base}/rerank`），或注册表按模型名登记的重排协议（`rerank-*`、`jina-reranker-*`、`bge-reranker-*`、`gte-rerank*` 走 `results` 回包）。协议/路径/鉴权可用 `retrieval.rerank_path`、`rerank_auth`、`rerank_auth_header` 覆盖。未绑定、协议未配置、模型分类不符、绑定的渠道或模型已停用都**不做重排**（`GET /config/rerank` 的 `state=unconfigured` 并给出原因，停用对应 `reason=model_disabled`），不会偷偷改用聊天模型打分，也不会发 `/chat/completions`。
 
 **首次安装允许空配置启动**。对话模型（`roles.chat`）与向量模型
 （`roles.embedding`）缺失时后端照常启动并完成数据库迁移，不会拒绝启动：
 `GET /config/setup-status` 会逐项说明缺什么，`POST /chat` 返回 503
 `model_not_configured`；缺向量模型时对话可用、知识库与记忆检索降级为关键词检索
-并在状态里标注。补齐配置后无需重启（设置页写入覆盖层后热载），提示即消失。
+并在状态里标注。若绑定指向已停用的渠道或模型，对应项为 `state=disabled`
+（`code` 为 `provider_disabled` / `model_disabled`），同样会阻断对话或对应能力，
+提示里带停用原因。补齐配置或重新启用后无需重启（设置页写入覆盖层后热载），提示即消失。
 完整字段与客户端对接说明见[服务端接口说明](api/server-api.md)。
 
 后端只使用 PostgreSQL/pgvector 检索，没有内置 embedding 模型，所以**要获得完整
@@ -65,7 +68,7 @@ roles:
 复制 tracked 默认）；`python -m src.common.config_lifecycle init --all` 会在覆盖层
 缺席时创建它（只补缺、永不覆盖）。
 
-后端启动后，桌面端「设置 → 模型设置」提供可视化配置：分区为「渠道管理」（渠道与渠道内的模型）和「用途配置」（先选渠道、再选模型的用途绑定），另有向量空间管理、重排开关与语音服务配置。更换 embedding 模型后，在新向量空间构建完成进度可查看，并可切换；旧空间归档只读保留。
+后端启动后，桌面端「设置 → 模型设置」提供可视化配置：分区为「渠道管理」（渠道与渠道内的模型）和「用途配置」（先选渠道、再选模型的用途绑定），另有向量空间管理、重排开关与语音服务配置。渠道管理里每个渠道与模型都有启用/停用开关（写入持久化的 `enabled`）：停用的渠道在顶栏整组置灰、停用的模型不可选，仍被用途绑定的停用项会在用途配置与对话页给出原因与启用/改绑入口，但不会自动改绑或回退到其他模型。更换 embedding 模型后，在新向量空间构建完成进度可查看，并可切换；旧空间归档只读保留。
 
 ## 知识库与检索
 

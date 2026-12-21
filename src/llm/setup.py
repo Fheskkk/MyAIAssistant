@@ -16,10 +16,14 @@
 
 状态语义：
   - `ready`：所有 required 项（对话模型、向量模型）都已就绪；
-  - `missing`：未就绪项清单（含 optional 项，逐项带 `optional: true`）；
+  - `missing`：未就绪项清单（含 optional 项，逐项带 `optional: true`；停用项也
+    计入未就绪，`state: "disabled"`）；
   - `items`：固定用途全集（chat / embedding / rerank / vision），顺序稳定；
   - 每项字段：role / label / required / optional / state / code / reason /
     provider / model / fix。只出现渠道名、模型名与环境变量名，绝不出现密钥值。
+  - 绑定渠道或模型显式停用（enabled: false）时 `state: "disabled"`，`code` 为
+    `provider_disabled` / `model_disabled`，`reason` 点名停用对象；`enabled` 非
+    布尔值按 `config_invalid` 报告（不静默转换）。
 
 完全空配置（providers 为空、roles 为空、文件损坏）也必须能调用：此时每一项
 都是 `missing`，`ready=false`，不抛异常。
@@ -80,7 +84,10 @@ _CODE_ROLE_INVALID = "role_invalid"
 _CODE_PROVIDER_AMBIGUOUS = "provider_ambiguous"
 _CODE_CONFIG_UNAVAILABLE = "config_unavailable"
 _CODE_CONFIG_INVALID = "config_invalid"
+_CODE_PROVIDER_DISABLED = "provider_disabled"
+_CODE_MODEL_DISABLED = "model_disabled"
 _CODE_OK = "ok"
+_DISABLED_FIX = "在设置页重新启用该渠道或模型，或在用途配置改绑其他可用模型"
 
 
 def _source_label(sources) -> str:
@@ -112,19 +119,28 @@ def _roles(doc: Mapping) -> dict:
 
 
 def _missing_item(spec: RoleSpec, code: str, reason: str, *,
-                  provider: str | None = None, model: str | None = None) -> dict:
+                  provider: str | None = None, model: str | None = None,
+                  state: str = "missing", fix: str | None = None) -> dict:
     return {
         "role": spec.role,
         "label": spec.label,
         "required": spec.required,
         "optional": not spec.required,
-        "state": "missing",
+        "state": state,
         "code": code,
         "reason": reason,
         "provider": provider,
         "model": model,
-        "fix": spec.fix,
+        "fix": spec.fix if fix is None else fix,
     }
+
+
+def _disabled_item(spec: RoleSpec, code: str, reason: str, *,
+                   provider: str, model: str) -> dict:
+    return _missing_item(
+        spec, code, reason, provider=provider, model=model,
+        state="disabled", fix=_DISABLED_FIX,
+    )
 
 
 def _ready_item(spec: RoleSpec, provider: str, model: str, reason: str = "已就绪") -> dict:
@@ -216,8 +232,8 @@ def _provider_key_issue(body: object, provider: str, environ: Mapping[str, str],
 
 
 def _role_item(spec: RoleSpec, *, roles: Mapping, providers: Mapping,
-               default_provider: object, environ: Mapping[str, str],
-               secret_store) -> dict:
+               model_library: Mapping, default_provider: object,
+               environ: Mapping[str, str], secret_store) -> dict:
     if spec.role not in roles or roles.get(spec.role) in (None, ""):
         return _missing_item(
             spec, _CODE_ROLE_NOT_CONFIGURED,
@@ -229,6 +245,16 @@ def _role_item(spec: RoleSpec, *, roles: Mapping, providers: Mapping,
     if provider is None or model is None:
         return _missing_item(
             spec, _CODE_ROLE_INVALID, "模型绑定无法解析（请写成 provider/模型名）")
+    body = providers.get(provider)
+    if isinstance(body, Mapping) and body.get("enabled") is False:
+        return _disabled_item(
+            spec, _CODE_PROVIDER_DISABLED, f"绑定的渠道 {provider} 已停用",
+            provider=provider, model=model)
+    lib_entry = model_library.get(f"{provider}/{model}")
+    if isinstance(lib_entry, Mapping) and lib_entry.get("enabled") is False:
+        return _disabled_item(
+            spec, _CODE_MODEL_DISABLED, f"绑定的模型 {provider}/{model} 已停用",
+            provider=provider, model=model)
     key_issue = _provider_key_issue(providers.get(provider), provider, environ, secret_store)
     if key_issue is not None:
         return _missing_item(spec, key_issue[0], key_issue[1], provider=provider, model=model)
@@ -257,6 +283,16 @@ def build_setup_status(*, doc: Mapping | None = None, environ: Mapping[str, str]
 
     providers = _providers(doc if isinstance(doc, Mapping) else {})
     roles = _roles(doc if isinstance(doc, Mapping) else {})
+    raw_library = doc.get("model_library") if isinstance(doc, Mapping) else None
+    model_library: Mapping = raw_library if isinstance(raw_library, Mapping) else {}
+    enabled_problem: str | None = None
+    if load_error is None and isinstance(doc, Mapping):
+        try:
+            from src.llm import providers as _llm_providers
+
+            _llm_providers.validate_enabled_document(doc)
+        except Exception as exc:  # noqa: BLE001 — 非法 enabled / 段形状 = config_invalid
+            enabled_problem = str(exc) or exc.__class__.__name__
     default_provider = (doc or {}).get("default_provider") if isinstance(doc, Mapping) else None
     secret_store = _runtime_secrets.RuntimeSecretStore(
         _paths.local_config_dir(env) / "secrets.local.yaml")
@@ -268,6 +304,11 @@ def build_setup_status(*, doc: Mapping | None = None, environ: Mapping[str, str]
                 spec, _CODE_CONFIG_INVALID,
                 f"模型配置文件不可用或格式错误（{load_error}）",
             ))
+        elif enabled_problem is not None:
+            items.append(_missing_item(
+                spec, _CODE_CONFIG_INVALID,
+                f"模型配置格式错误（{enabled_problem}）",
+            ))
         elif not providers:
             items.append(_missing_item(
                 spec, _CODE_CONFIG_UNAVAILABLE,
@@ -276,6 +317,7 @@ def build_setup_status(*, doc: Mapping | None = None, environ: Mapping[str, str]
         else:
             items.append(_role_item(
                 spec, roles=roles, providers=providers,
+                model_library=model_library,
                 default_provider=default_provider, environ=env,
                 secret_store=secret_store,
             ))

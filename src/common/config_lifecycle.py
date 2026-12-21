@@ -326,7 +326,8 @@ def _models_problems(doc: dict, env_names, *, check_env: bool = True,
     providers 非空且每条（墓碑外）为含 base_url 的映射；roles.chat 必备；显式
     "provider/model" 的渠道不在（墓碑剔除后）表中 = 悬空（**不**回退
     default_provider）；裸名经 default_provider > 唯一 provider 解析；routing.enabled
-    为真 = 启动守卫拒绝。"""
+    为真 = 启动守卫拒绝。enabled（渠道/模型库）只接受布尔（缺省 true）；角色绑定
+    到已停用的渠道或模型时报告停用（启用后恢复，不再重复报缺环境变量）。"""
     raw_providers = doc.get("providers")
     out: list[str] = []
     providers: dict = {}
@@ -345,8 +346,21 @@ def _models_problems(doc: dict, env_names, *, check_env: bool = True,
         # 不 import llm，值域在此复刻；缺键 = auto）
         if "vision" in b and b.get("vision") not in _VISION_OVERRIDES:
             out.append(f"providers.{n}.vision 值非法（合法 auto/always/never，缺键 = auto）")
+        if "enabled" in b and not isinstance(b.get("enabled"), bool):
+            out.append(f"providers.{n}.enabled 必须是布尔（true/false）")
         providers[str(n)] = b
         out.extend(_provider_reference_problems(b, "models", str(n)))
+    library = doc.get("model_library")
+    if library is not None:
+        if not isinstance(library, dict):
+            out.append("model_library 段必须是映射")
+            library = {}
+        else:
+            for ref, entry in library.items():
+                if isinstance(entry, dict) and "enabled" in entry and not isinstance(
+                        entry.get("enabled"), bool):
+                    out.append(f"model_library[{ref}].enabled 必须是布尔（true/false）")
+    library = library if isinstance(library, dict) else {}
     roles = doc.get("roles") if isinstance(doc.get("roles"), dict) else {}
     if "chat" not in roles:
         out.append("缺 roles.chat")
@@ -362,12 +376,12 @@ def _models_problems(doc: dict, env_names, *, check_env: bool = True,
             continue
         head, _, rest = ref.partition("/")
         if rest and head in providers:
-            name = head
+            name, model_name = head, rest
         elif rest and providers:
             out.append(f"roles.{role} 绑定的渠道不存在（或已影删；显式绑定不回退 default_provider）")
             continue
         elif default is None and len(providers) == 1:
-            name = next(iter(providers))
+            name, model_name = next(iter(providers)), ref
         elif default is None:
             out.append(f"roles.{role} 绑定的渠道不存在或无法推断（补 default_provider 或写 provider/model）")
             continue
@@ -375,7 +389,14 @@ def _models_problems(doc: dict, env_names, *, check_env: bool = True,
             out.append(f"roles.{role} 绑定的渠道不存在（default_provider 指向的渠道缺席或已影删）")
             continue
         else:
-            name = default
+            name, model_name = default, ref
+        if isinstance(providers[name], dict) and providers[name].get("enabled") is False:
+            out.append(f"roles.{role} 绑定的渠道 {name} 已停用（重新启用或改绑后恢复）")
+            continue
+        lib_entry = library.get(f"{name}/{model_name}")
+        if isinstance(lib_entry, dict) and lib_entry.get("enabled") is False:
+            out.append(f"roles.{role} 绑定的模型 {name}/{model_name} 已停用（重新启用或改绑后恢复）")
+            continue
         if check_env:
             out.extend(_provider_key_problems(
                 providers[name], env_names, "models", name, f"roles.{role}", secret_store))

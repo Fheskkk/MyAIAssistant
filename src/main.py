@@ -182,7 +182,7 @@ _PA_ASSEMBLED_ROLES = frozenset(
      "embedding", "rerank"})
 # 热载重扫角色序（chat 首位——PUT /config 内存覆盖重放的主绑定）
 _PA_RELOAD_ROLES = (
-    "chat", "soul_refine", "task_runner", "injection_guard",
+    "chat", "soul_refine", "soul_review", "task_runner", "injection_guard",
     "compress", "vision")
 # 缺席即换入 None 的角色（声明语义：缺席 = 降级缺席，热载不保留旧端——live≠restart 防线）
 _PA_NONE_SWAP_ROLES = ("injection_guard", "vision")
@@ -408,12 +408,13 @@ def _seed_speech_local(configs_dir: str | Path | None = None) -> None:
 
 
 def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
-                               embedder_factory=None):
+                               embedder_factory=None, embedder_enabled=None):
     """PG 知识域检索器装配：启动期唯一的检索器，工具与管理面共用同一实例。
 
     `knowledge_chunks` + `knowledge_chunk_vectors`（单逻辑 collection，`library_id`
     过滤，逐库检索方案）；向量空间管理（`embedding_admin`）与精排开关随它挂载。
-    装配失败 = 启动失败关闭。
+    `embedder_enabled`（可选 (provider, model) → bool）是热载启停闸：停用时向量
+    store / embedder 解析与缓存命中前都拒绝（不发请求）。装配失败 = 启动失败关闭。
     """
     try:
         from src.knowledge.config import load_library_plans
@@ -432,6 +433,7 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
         service = EmbeddingSpaceService(
             dsn, schema=schema, knowledge_store=store,
             embedder=embedding_client, embedder_factory=embedder_factory,
+            embedder_enabled=embedder_enabled,
         )
         vector_store = None
         can_embed = embedding_client is not None or embedder_factory is not None
@@ -466,6 +468,8 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
             vector_store_provider=service.recall_store if can_embed else None,
             # 向量空间暂停闸：已暂停时启动补嵌 / 上传钩子 / 逐库重建都不发请求
             embedding_pause_gate=service.active_pause,
+            # 启停闸：补嵌批次间复查，在途停用即停手不再发请求
+            embedder_enabled=embedder_enabled,
             rerank_enabled=(
                 (lambda: read_rerank_enabled(dsn, schema)) if can_embed or reranker else None
             ),
@@ -899,11 +903,14 @@ def _render_knowledge_window(window: dict) -> str:
     return "\n\n".join(lines)
 
 
-def _capability_status_source(embedding_client, retriever):
+def _capability_status_source(embedding_client, retriever, embedding_source=None):
     """声明面：embedding 当前绑定的模型与检索链（声明与探测结果分离；
-    本面不触发网络探测）。向量空间与重嵌状态走 /knowledge/embeddings/* 管理面。"""
+    本面不触发网络探测）。embedding_source（可选零参可调用）在场时每次读活
+    客户端槽位（热载停用后立即报 unconfigured，不读启动期旧对象）。向量空间
+    与重嵌状态走 /knowledge/embeddings/* 管理面。"""
     def _status() -> dict:
-        label = embedding_status_unit.embedding_model_label(embedding_client)
+        client = embedding_source() if callable(embedding_source) else embedding_client
+        label = embedding_status_unit.embedding_model_label(client)
         out = {"embedding": {"model": label}}
         status = getattr(retriever, "retrieval_status", None)
         out["retrieval"] = status() if callable(status) else None
@@ -927,6 +934,69 @@ def _rerank_availability(retriever) -> dict:
         "reason": status.get("rerank_reason"),
         "error": status.get("rerank_error"),
         "retry_at": status.get("rerank_retry_at"),
+    }
+
+
+def _roles_availability(pa) -> dict:
+    """各绑定角色的启停可用性摘要（GET /config/roles availability.roles 数据源）。
+
+    只报绑定解析结果与停用原因（state ∈ enabled / disabled，reason 点名停用的
+    渠道或模型）；不探测网络、不展开密钥（只看合并视图的 provider/model 与
+    enabled 字段）。桥缺席/读取失败 = 空表（不炸查询面）。"""
+    if pa is None:
+        return {}
+    try:
+        doc = pa.merged_document()
+        roles = pa.view_roles()
+    except Exception as exc:  # noqa: BLE001 — 状态读失败不炸查询面
+        logger.debug("角色可用性读取失败（降级空表）：{!r}", exc)
+        return {}
+    providers = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
+    default_provider = doc.get("default_provider")
+    try:
+        llm_providers.validate_enabled_document(doc)
+        config_error = None
+    except Exception as exc:  # noqa: BLE001 — 与 setup-status 同口径：非法 enabled 标不可用
+        config_error = str(exc) or exc.__class__.__name__
+    out: dict = {}
+    for role, ref in roles.items():
+        text = str(ref or "").strip()
+        if not text:
+            continue
+        head, sep, rest = text.partition("/")
+        if sep:
+            if not rest:
+                continue
+            provider, model = head, rest
+        elif default_provider is not None:
+            provider, model = str(default_provider), text
+        elif len(providers) == 1:
+            provider, model = next(iter(providers)), text
+        else:
+            continue
+        reason = llm_providers.disabled_binding_reason(doc, provider, model)
+        if provider not in providers:
+            reason = f"绑定的渠道 {provider} 不存在（或已影删）"
+        elif not isinstance(providers.get(provider), dict):
+            reason = f"渠道 {provider} 配置非法（必须是映射）"
+        elif config_error is not None:
+            reason = f"模型配置非法：{config_error}"
+        entry = {
+            "state": "disabled" if reason else "enabled",
+            "provider": provider,
+            "model": model,
+        }
+        if reason:
+            entry["reason"] = reason
+        out[str(role)] = entry
+    return out
+
+
+def _role_availability(retriever, pa=None) -> dict:
+    """GET /config/roles 的 availability 加法字段：rerank 实时状态 + 各角色启停摘要。"""
+    return {
+        "rerank": _rerank_availability(retriever),
+        "roles": _roles_availability(pa),
     }
 
 
@@ -963,13 +1033,16 @@ def _setup_status_source(pa=None):
     return _source
 
 
-def _quality_sources(retriever, embedding_client):
+def _quality_sources(retriever, embedding_client, pa=None, embedding_source=None):
     """管理面数据源集合（能力声明、向量空间与重排），装配根一次构造；
-    retriever 即知识检索器，向量空间与重排端点取它挂载的 embedding_admin。"""
+    retriever 即知识检索器，向量空间与重排端点取它挂载的 embedding_admin；
+    pa（provider 管理桥，可选）用于角色启停可用性摘要；embedding_source（可选）
+    读活 embedding 客户端槽位。"""
     sources = {
-        "capability_status_source": _capability_status_source(embedding_client, retriever),
-        # 用途配置的可用性（当前只对 rerank 有独立状态：off/unconfigured/cooldown…）
-        "role_availability_source": lambda: {"rerank": _rerank_availability(retriever)},
+        "capability_status_source": _capability_status_source(
+            embedding_client, retriever, embedding_source),
+        # 用途配置的可用性（rerank 实时状态：off/unconfigured/cooldown…；roles 启停摘要）
+        "role_availability_source": lambda: _role_availability(retriever, pa),
     }
     # 知识检索器挂载的向量空间生命周期/构建作业/精排设置数据源；
     # 检索器缺 embedding_admin → 端点 503 声明式缺席。
@@ -1096,6 +1169,28 @@ def _build_role_client_or_placeholder(role: str, *, pa=None):
         return llm_providers.unconfigured_client(role, reason)
 
 
+def _build_library_generation_client(role: str, *, pa=None, cache: dict | None = None):
+    """知识库逐库生成角色客户端：role 为空/chat、角色缺席或装配失败 → None（回落
+    chat）；绑定渠道/模型被停用 → 未配置占位（调用报错），不回落 chat。cache 在场按
+    role 缓存（热载统一清空，启用/停用/改绑即时生效）。"""
+    role = str(role or "").strip()
+    if role in ("", "chat"):
+        return None
+    if cache is not None and cache.get(role) is not None:
+        return cache[role]
+    try:
+        built = _pa_build_role_client(role, pa=pa)
+    except llm_providers.ModelDisabledError as exc:
+        logger.warning("知识库生成角色 {} 绑定已停用（不回退 chat）：{}", role, exc)
+        built = llm_providers.unconfigured_client(role, str(exc))
+    except Exception as exc:  # noqa: BLE001 — 角色缺席/装配失败 = 回落 chat
+        logger.warning("知识库生成角色 {} 装配失败，回落 chat：{!r}", role, exc)
+        built = None
+    if cache is not None:
+        cache[role] = built
+    return built
+
+
 def _build_soul_client_for_service(pa=None):
     """服务常驻路径的灵魂提炼客户端：缺对话模型时用占位客户端降级。
 
@@ -1117,13 +1212,33 @@ def _build_embedder_factory(pa=None):
     def _factory(provider: str, model: str, dimensions=None):
         del dimensions  # 维度随模型固定：客户端自身观测，不接受外部剪裁
         try:
-            config = _pa_config_from_ref(pa.merged_document(), f"{provider}/{model}")
+            config = _pa_config_from_ref(
+                pa.merged_document(), f"{provider}/{model}", role="embedding")
             return llm_providers.make_client(config, "embedding")
         except Exception as exc:  # noqa: BLE001 — 构建面按模型不可用降级
             logger.warning("向量空间 embedder 解析失败（{}/{}）：{!r}", provider, model, exc)
             return None
 
     return _factory
+
+
+def _embedding_allowed_probe(pa=None):
+    """向量空间/知识检索调用 embedding 的启停闸：按当前合并视图判断 provider/model
+    是否允许调用（enabled 非法或绑定停用 → False，失败关闭；不展开密钥、不发请求）。
+    pa 缺席 = None（不设闸，沿用构造注入，测试/无管理桥场景）。"""
+    if pa is None:
+        return None
+
+    def _allowed(provider: str, model: str) -> bool:
+        try:
+            doc = pa.merged_document()
+            llm_providers.validate_enabled_document(doc)
+        except Exception as exc:  # noqa: BLE001 — 配置读失败/非法值 = 拒绝调用
+            logger.debug("embedding 启停闸判定失败（按不可用）：{!r}", exc)
+            return False
+        return llm_providers.disabled_binding_reason(doc, provider, model) is None
+
+    return _allowed
 
 
 def _rerank_model_category(pa, ref: str) -> str | None:
@@ -1163,6 +1278,9 @@ def _rerank_binding(pa=None, doc: dict | None = None):
             config = _pa_config_from_doc(doc, "rerank", None)
         else:
             config = _pa_role_config("rerank", fallback_role=None, pa=pa)
+    except llm_providers.ModelDisabledError as exc:
+        logger.info("重排绑定已停用（不做重排，不回退其他模型）：{}", exc)
+        return None, "model_disabled", exc.model, None
     except config_version.ConfigVersionError:
         raise
     except Exception as exc:  # noqa: BLE001 — 角色缺席/配置坏 = 重排未配置（不回退）
@@ -1207,12 +1325,16 @@ def _build_reranker(pa=None):
 def _sync_retrieval_enhancers(cells: dict) -> None:
     """provider 热载的检索增强换入换出（speech 热载先例同构）：
     重排客户端按合并视图重建换入（None = 换出 → 状态报未配置原因）；embedding 客户端
-    重建后换入对话原文索引器（知识库的向量空间由 /knowledge/embeddings/* 按空间管理，
-    不在这里换）。任何故障 = 保留旧端 + warning（重启自愈）。"""
+    重建后换入对话原文索引器、知识向量空间管理面、知识检索器与日记索引器（停用 = None：
+    不再向上游发请求，状态面读活状态报告不可用）。每次热载清空逐库生成角色客户端缓存。
+    任何故障 = 保留旧端 + warning（重启自愈）。"""
     pa = cells.get("bridge")
     if pa is None:
         return
     doc = pa.merged_document()
+    generation_cache = cells.get("library_generation_cache")
+    if isinstance(generation_cache, dict):
+        generation_cache.clear()  # 逐库 generation.role 停用/启用/改绑即时生效
     reranker = cells.get("reranker")
     if reranker is not None:
         try:
@@ -1229,8 +1351,33 @@ def _sync_retrieval_enhancers(cells: dict) -> None:
         if getattr(client, "model", None) != getattr(old, "model", None) or (client is None) != (old is None):
             cells["embedding"] = client
             _swap_recall_embedder(cells, client) # 对话原文索引随同换入（自带降级，换入失败只告警）
+            _sync_knowledge_embedding(cells, client)
     except Exception as exc:  # noqa: BLE001 — 热载失败保留旧端
         logger.warning("embedding 热载失败，保留旧客户端：{!r}", exc)
+
+
+def _sync_knowledge_embedding(cells: dict, client) -> None:
+    """embedding 热载同步（停用/启用/换模型）：清向量空间管理面的按空间 store 缓存
+    （停用后旧 embedder 不复用）、更新知识检索器与日记索引器引用；None = 停用。
+    任一失败只告警（保留旧端，重启自愈）。"""
+    retriever = cells.get("knowledge_retriever")
+    admin = getattr(retriever, "embedding_admin", None)
+    if admin is not None and callable(getattr(admin, "set_embedder", None)):
+        try:
+            admin.set_embedder(client)
+        except Exception as exc:  # noqa: BLE001 — 热载失败保留旧端
+            logger.warning("向量空间管理面 embedding 热载同步失败：{!r}", exc)
+    if retriever is not None and callable(getattr(retriever, "set_embedder", None)):
+        try:
+            retriever.set_embedder(client)
+        except Exception as exc:  # noqa: BLE001 — 热载失败保留旧端
+            logger.warning("知识检索器 embedding 热载同步失败：{!r}", exc)
+    diary_indexer = cells.get("diary_indexer")
+    if diary_indexer is not None and callable(getattr(diary_indexer, "set_embedder", None)):
+        try:
+            diary_indexer.set_embedder(client)
+        except Exception as exc:  # noqa: BLE001 — 热载失败保留旧端
+            logger.warning("日记索引器 embedding 热载同步失败：{!r}", exc)
 
 
 def _swap_recall_embedder(cells: dict, client) -> None:
@@ -1341,6 +1488,10 @@ def _build_soul_review_client(pa=None):
 def _soul_review_client_or_none(pa=None):
     try:
         return _build_soul_review_client(pa)
+    except llm_providers.ModelDisabledError as exc:
+        # 绑定停用 = 显式配置：换入占位（复核调用失败），不回退 soul_refine 模型。
+        logger.warning("灵魂复核角色绑定已停用（不回退 soul_refine 模型）：{}", exc)
+        return llm_providers.unconfigured_client("soul_review", str(exc))
     except Exception as exc:  # noqa: BLE001 — 复核角色缺失降级 None（回退 soul_refine 客户端）
         logger.warning("灵魂复核角色装配失败（复核回退 soul_refine 客户端）：{!r}", exc)
         return None
@@ -1355,12 +1506,19 @@ def _build_task_runner_client(pa=None):
         config = llm_providers.resolve_role("task_runner")
     except config_version.ConfigVersionError:
         raise  # 版本拒绝不是可降级的配置故障
+    except llm_providers.ModelDisabledError as exc:
+        # 绑定被停用 = 显式配置：换入未配置占位（调用报错），不回退 chat 客户端。
+        logger.warning("task_runner 绑定已停用（不回退对话模型）：{}", exc)
+        return llm_providers.unconfigured_client("task_runner", str(exc))
     except Exception as first_error:  # noqa: BLE001 — 配置故障面不拦启动（降级回落 chat）
         config = None
         if pa is not None and not _explicit_models_selected():
             try:
                 config = _pa_config_from_doc(
                     pa.merged_document(), "task_runner", "chat")
+            except llm_providers.ModelDisabledError as exc:
+                logger.warning("task_runner 绑定已停用（不回退对话模型）：{}", exc)
+                return llm_providers.unconfigured_client("task_runner", str(exc))
             except Exception:  # noqa: BLE001 — 兜底亦败 = 真配置错误，降级
                 config = None
         if config is None:
@@ -1593,7 +1751,9 @@ def _pa_config_from_doc(doc: dict, role: str, fallback_role: str | None = None):
     """合并装载视图 → 角色配置（兜底装载面）：绑定/展开/能力声明语义复用
     llm.providers 的原语（防漂移——不另造第二套绑定规则）。角色缺席按
     fallback_role 递归（None = 无回退）；绑定悬空/密钥缺失照 RuntimeError 上抛
-    （调用方定降级方向）。"""
+    （调用方定降级方向）。enabled 字段先按共享口径校验（非法值拒绝），渠道/模型
+    停用先于密钥展开判定（缺环境变量不遮蔽 ModelDisabledError）。"""
+    llm_providers.validate_enabled_document(doc)
     roles = doc.get("roles")
     ref = roles.get(role) if isinstance(roles, dict) else None
     if ref is None and fallback_role is not None and fallback_role != role:
@@ -1605,32 +1765,49 @@ def _pa_config_from_doc(doc: dict, role: str, fallback_role: str | None = None):
     if ref is None:
         raise RuntimeError(f"合并配置缺角色 {role!r} 绑定（无法兜底装载）")
     providers_map, default_provider = _pa_binding_domain(doc)
-    bound = llm_providers._bind_role(ref, role, providers_map, default_provider)
-    caps = llm_providers._lookup_caps(doc, bound.provider, bound.model)
+    provider_key, model_name, base_url, raw_key = llm_providers._resolve_role_binding(
+        ref, role, providers_map, default_provider)
+    disabled_reason = llm_providers.disabled_binding_reason(
+        doc, provider_key, model_name)
+    if disabled_reason is not None:
+        raise llm_providers.ModelDisabledError(
+            role, provider_key, model_name, disabled_reason)
+    api_key = llm_providers._expand_api_key(raw_key, provider_key)
+    caps = llm_providers._lookup_caps(doc, provider_key, model_name)
     max_tokens, timeout = llm_providers._lookup_budget(doc, role) #  （装载器同源）
     return llm_providers.ChatModelConfig(
-        provider=bound.provider,
-        base_url=bound.base_url,
-        api_key=bound.api_key,
-        model=bound.model,
+        provider=provider_key,
+        base_url=base_url,
+        api_key=api_key,
+        model=model_name,
         caps=caps,
         max_tokens=max_tokens,
         timeout=timeout,
     )
 
 
-def _pa_config_from_ref(doc: dict, ref: str):
-    """显式 ref（PUT /config 内存覆盖）→ chat 配置：装载器绑定语义（裸名经
-    default_provider/唯一 provider 兜底——与 PUT /config 接受形态同源）。"""
+def _pa_config_from_ref(doc: dict, ref: str, role: str = "chat"):
+    """显式 ref（PUT /config 内存覆盖 / 向量空间 embedder）→ 配置：装载器绑定语义
+    （裸名经 default_provider/唯一 provider 兜底——与 PUT /config 接受形态同源）。
+    enabled 非法值按共享口径拒绝；解析到已停用的渠道或模型 → ModelDisabledError
+    （失败关闭，不回退其他模型；停用先于密钥展开判定）。"""
+    llm_providers.validate_enabled_document(doc)
     providers_map, default_provider = _pa_binding_domain(doc)
-    bound = llm_providers._bind_role(str(ref), "chat", providers_map, default_provider)
-    caps = llm_providers._lookup_caps(doc, bound.provider, bound.model)
-    max_tokens, timeout = llm_providers._lookup_budget(doc, "chat")
+    provider_key, model_name, base_url, raw_key = llm_providers._resolve_role_binding(
+        str(ref), role, providers_map, default_provider)
+    disabled_reason = llm_providers.disabled_binding_reason(
+        doc, provider_key, model_name)
+    if disabled_reason is not None:
+        raise llm_providers.ModelDisabledError(
+            role, provider_key, model_name, disabled_reason)
+    api_key = llm_providers._expand_api_key(raw_key, provider_key)
+    caps = llm_providers._lookup_caps(doc, provider_key, model_name)
+    max_tokens, timeout = llm_providers._lookup_budget(doc, role)
     return llm_providers.ChatModelConfig(
-        provider=bound.provider,
-        base_url=bound.base_url,
-        api_key=bound.api_key,
-        model=bound.model,
+        provider=provider_key,
+        base_url=base_url,
+        api_key=api_key,
+        model=model_name,
         caps=caps,
         max_tokens=max_tokens,
         timeout=timeout,
@@ -1668,13 +1845,26 @@ def _pa_build_role_client(role: str, *, pa=None):
         _pa_role_config(role, fallback_role=_PA_ROLE_FALLBACKS.get(role), pa=pa), role)
 
 
+def _pa_disabled_client(role: str, exc):
+    """绑定的渠道/模型被停用时换入的客户端（失败关闭，不回退其他渠道或模型）：
+    可选感官角色（guard/vision）以 None 表示声明式缺席；其余角色换入未配置占位
+    （调用抛 ModelNotConfiguredError，reason 带停用原因；热载直接换入，不等重启）。"""
+    if role in _PA_NONE_SWAP_ROLES:
+        return None
+    return llm_providers.unconfigured_client(role, str(exc))
+
+
 def _pa_build_client(role: str, doc: dict):
     """合并装载视图 → 角色客户端（热载重建面）：injection_guard 角色缺席 =
-    None（降级放行——缺席是声明语义不是故障语义）；其余角色缺席/悬空照
-    RuntimeError 上抛（调用方定降级方向）。"""
+    None（降级放行——缺席是声明语义不是故障语义）；绑定渠道/模型已停用 =
+    _pa_disabled_client（guard/vision 缺席置 None，其余换入未配置占位，绝不回退
+    其他渠道/模型）；其余角色缺席/悬空照 RuntimeError 上抛（调用方定降级方向）。"""
     if role == "injection_guard":
         try:
             config = _pa_config_from_doc(doc, role, None)
+        except llm_providers.ModelDisabledError as exc:
+            logger.info("injection_guard 热载重建：绑定已停用，护栏降级放行：{}", exc)
+            return None
         except Exception as exc:  # noqa: BLE001 — 角色缺席 = 护栏降级放行
             logger.info("injection_guard 热载重建：角色缺席/配置坏，护栏降级放行：{!r}", exc)
             return None
@@ -1683,12 +1873,19 @@ def _pa_build_client(role: str, doc: dict):
         # vision 缺席/悬空 = None（降级缺席，热载换入 None——与重启同语义）
         try:
             config = _pa_config_from_doc(doc, role, None)
+        except llm_providers.ModelDisabledError as exc:
+            logger.info("vision 热载重建：绑定已停用，降级缺席：{}", exc)
+            return None
         except Exception as exc:  # noqa: BLE001 — 角色缺席 = /images 半面或 503
             logger.info("vision 热载重建：角色缺席/配置坏，降级缺席：{!r}", exc)
             return None
         return llm_providers.make_client(config, role) #  单一工厂（→ VisionClient）
-    return llm_providers.make_client(
-        _pa_config_from_doc(doc, role, _PA_ROLE_FALLBACKS.get(role)), role)
+    try:
+        config = _pa_config_from_doc(doc, role, _PA_ROLE_FALLBACKS.get(role))
+    except llm_providers.ModelDisabledError as exc:
+        logger.warning("角色 {} 热载重建：绑定渠道或模型已停用，换入未配置占位：{}", role, exc)
+        return _pa_disabled_client(role, exc)
+    return llm_providers.make_client(config, role)
 
 
 def _pa_swap_client(cells: dict, role: str, client) -> bool:
@@ -1725,6 +1922,8 @@ def _pa_current_client(cells: dict, role: str):
             return getattr(getattr(kernel, "compressor", None), "llm", None)
         if role == "soul_refine" and soul_refiner is not None:
             return getattr(soul_refiner, "_llm", None)
+        if role == "soul_review" and soul_refiner is not None:
+            return getattr(soul_refiner, "_llm_review", None)
         if role == "vision":
             return cells.get("vision")
     except Exception:  # noqa: BLE001 — 读旧位失败 = 不关闭（退回 GC 回收）
@@ -1771,11 +1970,18 @@ def _pa_swap_client_inner(cells: dict, role: str, client) -> bool:
         _sync_look_at_screen(cells) # 截屏链视觉面随绑定变化
         return True
     if role == "task_runner":
+        # 槽位同步：kernel 重建/主动性编排按槽位读活客户端，不复活启动期旧端
+        cells["task_llm"] = client
         if kernel is None:
             return False
         kernel.task_llm = client  # 公开 setter（None = 回落对话客户端）
         return True
     if role == "injection_guard":
+        # 槽位 + web 图片 caption 护栏同步（停用 = None 清掉旧护栏，不再调用旧客户端）
+        cells["guard"] = client
+        web = cells.get("web")
+        if web is not None:
+            web.guard = client
         if kernel is None:
             return False
         kernel.guard = client  # 公开 setter（None = 降级放行）
@@ -1787,11 +1993,21 @@ def _pa_swap_client_inner(cells: dict, role: str, client) -> bool:
         if compressor is None:
             return False
         compressor.llm = client
+        # 中档资料摘要精炼器持有同一 compress 客户端：随热载一起换入，避免停用后
+        # 后台摘要仍调用旧客户端。
+        summary_refiner = cells.get("summary_refiner")
+        if summary_refiner is not None and hasattr(summary_refiner, "_llm"):
+            summary_refiner._llm = client  # noqa: SLF001 — 与 compressor 同一个 compress 客户端
         return True
     if role == "soul_refine":
         if soul_refiner is None:
             return False
         soul_refiner._llm = client  # noqa: SLF001 — 装配根换入缝（灵魂管道私有位）
+        return True
+    if role == "soul_review":
+        if soul_refiner is None:
+            return False
+        soul_refiner._llm_review = client  # noqa: SLF001 — 灵魂复核私有位（停用占位/新绑定）
         return True
     if role == "vision":
         # 换入目标 = 活 web 适配器（None = 降级缺席；web 未装配 = False）
@@ -1816,7 +2032,12 @@ def _pa_client_factory(cells: dict):
         pa = cells.get("bridge")
         if pa is None or not role:
             return None
-        client = _pa_build_client(str(role), pa.merged_document())
+        role_name = str(role)
+        if role_name not in _PA_RELOAD_ROLES:
+            # embedding/rerank 及用途绑定角色不在此直接构造：reload_hook 的
+            # _sync_retrieval_enhancers 按合并视图统一换入换出（ver 不再抛错中断写面）。
+            return None
+        client = _pa_build_client(role_name, pa.merged_document())
         if client is None:
             return None
         _pa_swap_client(cells, str(role), client)
@@ -1846,8 +2067,13 @@ def _pa_reload_hook(cells: dict):
         for role in _PA_RELOAD_ROLES:
             try:
                 if role == "chat" and override:
-                    client = llm_providers.make_client(
-                        _pa_config_from_ref(doc, str(override)), "chat")
+                    try:
+                        client = llm_providers.make_client(
+                            _pa_config_from_ref(doc, str(override)), "chat")
+                    except llm_providers.ModelDisabledError as exc:
+                        logger.warning(
+                            "provider 管理热载：chat 内存覆盖绑定已停用，换入未配置占位：{}", exc)
+                        client = llm_providers.unconfigured_client("chat", str(exc))
                 else:
                     client = _pa_build_client(role, doc)
             except Exception as exc:  # noqa: BLE001 — 单角色失败降级（保留旧端）
@@ -2120,12 +2346,14 @@ def _build_speech_tts():
         return None
 
 
-def _build_proactive_factory(writer, intention_view, llm, deliver, policy=None):
+def _build_proactive_factory(writer, intention_view, llm, deliver, policy=None, *,
+                             llm_provider=None):
     """主动性编排位工厂：proactive.enabled=false（出厂）
     → None = 任务不调度（零判定零落账零 LLM 调用）；true → 核心位工厂（死亡原地
     重建，ThrottleView 从 T0 重建续节流）。policy 装载一次（装配期冻结——改
     proactive.yaml 需重启生效，热载不在本实现范围）。llm = task_runner 角色客户端
-    （装配根经 make_client 构造，budget/timeout 随配置）；deliver =
+    （装配根经 make_client 构造，budget/timeout 随配置）；llm_provider 入场时每次
+    造句现取活客户端（热载停用/改绑即时生效，不用启动期旧端）；deliver =
     kernel 投递面（活实例经调用期解引用）。"""
     policy = policy if policy is not None else proactive_config_unit.load_proactive_policy()
     if not policy.enabled:
@@ -2134,7 +2362,8 @@ def _build_proactive_factory(writer, intention_view, llm, deliver, policy=None):
 
     def proactive_factory(*_mailbox) -> asyncio.Task:
         orchestrator = proactive_orchestrator_unit.ProactiveOrchestrator(
-            writer, intention_view, llm, deliver, policy=policy)
+            writer, intention_view, llm, deliver, policy=policy,
+            llm_provider=llm_provider)
         return asyncio.create_task(orchestrator.run(), name="proactive")
 
     logger.info("主动性编排开启：巡检间隔 {} 分钟", policy.interval_minutes)
@@ -2778,7 +3007,9 @@ async def _amain() -> None:
     # 缺席，启动绿）。cells 槽位闭包：kernel/soul_refiner/web 装配完成后回填解引用。
     pa_cells: dict = {"bridge": None, "kernel": None, "soul_refiner": None, "web": None,
                       "vision": None, "embedding": None, "reranker": None,
-                      "recall_indexer": None}
+                      "recall_indexer": None, "knowledge_retriever": None,
+                      "task_llm": None, "guard": None,
+                      "library_generation_cache": None}
     provider_admin = _build_provider_admin_bridge(pa_cells)
     pa_cells["bridge"] = provider_admin
     # 语音管理桥装配（姊妹卡）：构造零网络零外呼，异常降级 None
@@ -2812,7 +3043,9 @@ async def _amain() -> None:
     # 主对话回忆对话原文走 conversation_search/conversation_read（上方对话原文库）。
     knowledge_retriever = _build_knowledge_retriever(
         reranker=reranker, embedding_client=embedding_client,
-        embedder_factory=embedder_factory)
+        embedder_factory=embedder_factory,
+        embedder_enabled=_embedding_allowed_probe(provider_admin))
+    pa_cells["knowledge_retriever"] = knowledge_retriever
     # 上传等写入后增量补嵌（ingest 投影除外，由夜间/手动索引链统一处理）。
     knowledge_collections.set_reindex_hook(knowledge_retriever.reindex)
     # 库级 AI 访问授权：目录 = 配置方案 ∪ 摄取登记表 ∪ diary ∪
@@ -2896,23 +3129,15 @@ async def _amain() -> None:
         return plans.get(str(library_id or "").strip() or "default") or plans.get("default")
 
     def _library_generation_client(library_id: str | None):
-        """逐库生成角色客户端（role=chat/缺席/装配失败 → None=回落 chat）。"""
+        """逐库生成角色客户端（role=chat/缺席/装配失败 → None=回落 chat；绑定停用
+        → 未配置占位，不回落 chat）。"""
         plan = _library_plan(library_id)
         role = str(getattr(getattr(plan, "generation", None), "role", "") or "chat").strip()
-        if role in ("", "chat"):
-            return None
-        cached = _library_client_cache.get(role)
-        if cached is not None:
-            return cached
-        try:
-            built = _pa_build_role_client(role, pa=provider_admin)
-        except Exception as exc:  # noqa: BLE001 — 角色缺席 = 回落 chat
-            logger.warning("知识库生成角色 {} 装配失败，回落 chat：{!r}", role, exc)
-            built = None
-        _library_client_cache[role] = built
-        return built
+        return _build_library_generation_client(
+            role, pa=provider_admin, cache=_library_client_cache)
 
     _library_client_cache: dict[str, object] = {}
+    pa_cells["library_generation_cache"] = _library_client_cache
     # 灵魂演化回看：对话原文库在场时才给灵魂演化开放只读回看
     # 工具；原文库缺席（recall_service is None）时不装配，refine.py 据此退回无
     # 回看单发并在材料里注明。
@@ -2964,8 +3189,10 @@ async def _amain() -> None:
     # 配置坏 = 降级缺席 + 日志）+ 确认流模板（promote_to_permanent 经知识面
     # 闭包接通 promote 语义；config_change/dangerous_op 注册占位）。
     guard = _build_guard(provider_admin) # 轮内注入检测（合并兜底；None = 降级放行）
+    pa_cells["guard"] = guard # 热载/重建活槽位（停用换入 None 后 kernel_factory 读它）
     confirm_flow = kernel_guardrails_unit.ConfirmFlow(kb=kb)
     task_client = _build_task_runner_client(provider_admin) # 任务执行环客户端（缺席回落 chat）
+    pa_cells["task_llm"] = task_client # 热载/重建/主动性编排活槽位（停用 = 占位）
     # 上下文压缩器：compress 角色客户端（未绑定经
     # _PA_ROLE_FALLBACKS 回退 chat）→ ContextCompressor 装配根构造一次（共享
     # 实例约定）——初始实例与 kernel_factory 重建实例共用同一压缩器。
@@ -2980,6 +3207,7 @@ async def _amain() -> None:
         from src.knowledge.summary import ModelSummaryRefiner
 
         summary_refiner = ModelSummaryRefiner(compress_client)
+    pa_cells["summary_refiner"] = summary_refiner # 热载换入槽位（与 compressor 同一 compress 客户端）
     # MCP 通用桥装配：配置驱动声明（tracked + 覆盖层合并）+
     # executor/confirm_flow 注入（confirm 闸在桥分发层挂接；自主环白名单零触碰
     # ——构造性隔离）。启动发现见 _amain 尾部（失败降级绿，不阻塞常驻任务）。
@@ -3089,7 +3317,9 @@ async def _amain() -> None:
         speech_admin=speech_admin, # /config/speech 管理端点族鸭子面注入（None = 503 缺席）
         vision_client=vision_client, #  第七角色（缺席 = None）
         chat_vision_probe=_chat_vision_probe(pa_cells, provider_admin), #  503 双缺面探针
-        quality_sources=_quality_sources(knowledge_retriever, embedding_client), # 管理面
+        quality_sources=_quality_sources(
+            knowledge_retriever, embedding_client, provider_admin,
+            embedding_source=lambda: pa_cells.get("embedding")), # 管理面（读活 embedding 状态）
         guard=guard, #  图片资料 caption 注入护栏（None = 核验降级放行）
         ingest_scheduler=ingest_scheduler, # 指令面（只读状态 + 提案面）
         confirm_flow=confirm_flow, # 配对确认（同一 ConfirmFlow）
@@ -3233,8 +3463,9 @@ async def _amain() -> None:
             tools=executor, dialogue_tools=dialogue_executor,
             intention_view=intention_view, # 统一意图视图同素材（注入缝）
             kb_drop=kb.drop_session, # 重建实例同素材（注入缝）
-            guard=guard, confirm_flow=confirm_flow, # 轮内护栏同素材（注入缝）
-            task_llm=task_client, # 任务执行环客户端同素材（注入缝）
+            # 护栏/任务执行客户端从活槽位读（热载换入/停用占位后重建不得复活启动期旧端）
+            guard=pa_cells.get("guard"), confirm_flow=confirm_flow, # 轮内护栏同素材（注入缝）
+            task_llm=pa_cells.get("task_llm"), # 任务执行环客户端同素材（注入缝）
             compressor=compressor, # 压缩器同素材（共享实例）
             vision_reject_hook=vision_reject_hook, # 自降级标记同素材（标记集进程内共享）
             generation_router=_library_generation_client, # 逐库生成角色同素材
@@ -3311,13 +3542,23 @@ async def _amain() -> None:
     if image_watcher is not None:
         core_factories.append(image_watch_factory) #  热更位（装配失败则不起）
 
+    def _live_task_runner_client():
+        """主动性编排造句用的活客户端：task_runner 槽位（热载换入/停用占位）优先；
+        槽位为 None（角色缺席回退 chat）= 现取活内核 chat 客户端，不用启动期旧端。"""
+        task_llm = pa_cells.get("task_llm")
+        if task_llm is not None:
+            return task_llm
+        live_kernel = pa_cells.get("kernel")
+        live_chat = getattr(live_kernel, "_llm", None) if live_kernel is not None else None
+        return live_chat if live_chat is not None else client
+
     async def _deliver_proactive(content, *, model, decision_ref):
         live = pa_cells.get("kernel") or brain  # 活 kernel 实例（重建后槽位回填）
         return await live.deliver_proactive(content, model=model, decision_ref=decision_ref)
 
     proactive_factory = _build_proactive_factory(
         writer, intention_view, task_client if task_client is not None else client,
-        _deliver_proactive)
+        _deliver_proactive, llm_provider=_live_task_runner_client)
     if proactive_factory is not None:
         core_factories.append(proactive_factory) #  巡检位（enabled=false 不调度）
     try:
