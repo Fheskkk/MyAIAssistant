@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /**
- * 「我的」页：设置、知识库/图库、关于三块。
+ * 「我的」页：内容（笔记、安排、图库、记忆与知识、知识库）与应用（设置、关于）两块。
  *
  * 知识库页只读（库列表与 AI 可读状态）；建库、改说明、选库仍在电脑端。
  * 图库仍从对话右上角进入，这里作为第二个入口。
- * 第一行是「<助手名> 的笔记」（AI 自己维护的 Markdown 文档，只读覆盖层）。
+ * 「内容」第一行是「<助手名> 的笔记」（AI 自己维护的 Markdown 文档，只读覆盖层），
+ * 第二行是「安排」（AI 排好的待办与日程，只读覆盖层）。
  */
 import { computed } from 'vue'
 
@@ -19,6 +20,7 @@ const emit = defineEmits<{
   (event: 'open-memory'): void
   (event: 'open-knowledge'): void
   (event: 'open-notes'): void
+  (event: 'open-intentions'): void
 }>()
 
 const server = computed(() => settings.serverBase.replace(/^https?:\/\//i, '') || '未连接')
@@ -53,6 +55,18 @@ const notesLabel = computed(() => notesTitle(brand.ai_name))
           <span class="mine-row-copy">
             <strong class="mine-row-title" :title="notesLabel">{{ notesLabel }}</strong>
             <small>AI 自己维护的 Markdown 文档，只读</small>
+          </span>
+          <span class="mine-row-arrow" aria-hidden="true">›</span>
+        </button>
+        <button
+          class="mine-row"
+          type="button"
+          data-testid="mine-intentions"
+          @click="emit('open-intentions')"
+        >
+          <span class="mine-row-copy">
+            <strong>安排</strong>
+            <small>AI 排好的待办与日程，只读查看</small>
           </span>
           <span class="mine-row-arrow" aria-hidden="true">›</span>
         </button>

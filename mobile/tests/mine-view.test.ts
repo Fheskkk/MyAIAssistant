@@ -20,7 +20,9 @@ import MineView from '../src/views/MineView.vue'
 function mount() {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const events = { settings: 0, about: 0, gallery: 0, memory: 0, knowledge: 0, notes: 0 }
+  const events = {
+    settings: 0, about: 0, gallery: 0, memory: 0, knowledge: 0, notes: 0, intentions: 0,
+  }
   const app = createApp({
     render: () => h(MineView as never, {
       onOpenSettings: () => { events.settings += 1 },
@@ -29,6 +31,7 @@ function mount() {
       onOpenMemory: () => { events.memory += 1 },
       onOpenKnowledge: () => { events.knowledge += 1 },
       onOpenNotes: () => { events.notes += 1 },
+      onOpenIntentions: () => { events.intentions += 1 },
     }),
   })
   app.mount(host)
@@ -44,6 +47,7 @@ describe('MineView', () => {
     const { host, unmount } = mount()
     await nextTick()
     expect(host.querySelector('[data-testid="mine-notes"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="mine-intentions"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-gallery"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-memory"]')).toBeTruthy()
     expect(host.querySelector('[data-testid="mine-knowledge"]')).toBeTruthy()
@@ -60,14 +64,26 @@ describe('MineView', () => {
     const { host, events, unmount } = mount()
     await nextTick()
     ;(host.querySelector('[data-testid="mine-notes"]') as HTMLElement).click()
+    ;(host.querySelector('[data-testid="mine-intentions"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-settings"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-about"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-gallery"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-memory"]') as HTMLElement).click()
     ;(host.querySelector('[data-testid="mine-knowledge"]') as HTMLElement).click()
     expect(events).toEqual({
-      settings: 1, about: 1, gallery: 1, memory: 1, knowledge: 1, notes: 1,
+      settings: 1, about: 1, gallery: 1, memory: 1, knowledge: 1, notes: 1, intentions: 1,
     })
+    unmount()
+  })
+
+  it('安排入口在「内容」卡片里，标题为安排并标明只读', async () => {
+    const { host, unmount } = mount()
+    await nextTick()
+    const row = host.querySelector('[data-testid="mine-intentions"]') as HTMLElement
+    expect(row.tagName).toBe('BUTTON')
+    expect(row.closest('.mine-card')).toBeTruthy()
+    expect(row.textContent).toContain('安排')
+    expect(row.textContent).toContain('只读')
     unmount()
   })
 
