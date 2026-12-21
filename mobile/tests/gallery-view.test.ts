@@ -56,6 +56,12 @@ async function flush(): Promise<void> {
   await nextTick()
 }
 
+/** fake timers 下的微任务刷新（不依赖真实 setTimeout）。 */
+async function flushMicro(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) await Promise.resolve()
+  await nextTick()
+}
+
 function mount(): HTMLElement {
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -101,6 +107,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   document.body.innerHTML = ''
   resetGallery()
+  assets.loadGalleryThumbUrl.mockResolvedValue('blob:thumb')
+  assets.loadAssetUrl.mockResolvedValue(null)
   api.listGalleryItems.mockResolvedValue({
     items: [
       {
@@ -182,7 +190,7 @@ describe('GalleryView', () => {
     expect(host.querySelector('.gallery-empty')?.textContent).toContain('没有符合条件的照片')
   })
 
-  it('搜索走 search 端点并支持加载更多，结果不重复', async () => {
+  it('搜索走 search 端点并支持加载更多，结果不重复，命中总数在网格上方', async () => {
     api.searchGalleryItems
       .mockResolvedValueOnce({
         query: '海', items: [{ doc_id: 's1', asset_id: 'a1' }],
@@ -195,25 +203,48 @@ describe('GalleryView', () => {
     const host = mount()
     await flush()
 
-    const input = host.querySelector('[data-testid="gallery-search"]') as HTMLInputElement
-    input.value = '海'
-    input.dispatchEvent(new Event('input'))
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    vi.useFakeTimers()
+    try {
+      const input = host.querySelector('[data-testid="gallery-search"]') as HTMLInputElement
+      input.value = '海'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(400)
+      await flushMicro()
+
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[0]).toBe('gallery')
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[1]).toBe('海')
+      const total = host.querySelector('[data-testid="gallery-search-total"]')
+      expect(total?.textContent).toContain('找到 2 张')
+      const grid = host.querySelector('.gallery-grid')
+      expect(grid).not.toBeNull()
+      // 命中总数在网格上方（文档顺序里 total 先于 grid）
+      expect(total!.compareDocumentPosition(grid!) & Node.DOCUMENT_POSITION_FOLLOWING)
+        .toBeTruthy()
+      expect(host.querySelectorAll('.gallery-card')).toHaveLength(1)
+
+      const more = host.querySelector('.load-more') as HTMLButtonElement
+      expect(more).toBeTruthy()
+      more.click()
+      await flushMicro()
+
+      expect(api.searchGalleryItems.mock.calls.at(-1)?.[2]).toMatchObject({ cursor: 'p2' })
+      expect(host.querySelectorAll('.gallery-card')).toHaveLength(2)
+      expect(host.querySelector('.load-more')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('缩略图加载失败时显示「预览失败」占位', async () => {
+    assets.loadGalleryThumbUrl.mockResolvedValue(null)
+    const host = mount()
+    await flush()
     await flush()
 
-    expect(api.searchGalleryItems.mock.calls.at(-1)?.[0]).toBe('gallery')
-    expect(api.searchGalleryItems.mock.calls.at(-1)?.[1]).toBe('海')
-    expect(host.querySelector('[data-testid="gallery-search-total"]')?.textContent).toContain('找到 2 张')
-    expect(host.querySelectorAll('.gallery-card')).toHaveLength(1)
-
-    const more = host.querySelector('.load-more') as HTMLButtonElement
-    expect(more).toBeTruthy()
-    more.click()
-    await flush()
-
-    expect(api.searchGalleryItems.mock.calls.at(-1)?.[2]).toMatchObject({ cursor: 'p2' })
-    expect(host.querySelectorAll('.gallery-card')).toHaveLength(2)
-    expect(host.querySelector('.load-more')).toBeNull()
+    const placeholders = host.querySelectorAll('.gallery-thumb .thumb-placeholder')
+    expect(placeholders).toHaveLength(2)
+    expect(placeholders[0]?.textContent).toContain('预览失败')
   })
 
   it('进入选择模式后批量条出现，点条目计数', async () => {

@@ -66,20 +66,35 @@ _ITEM_SELECT = f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM}"
 # 搜索相关度：命中字段优先级 标题 > 标签 > 备注 > 画面描述 > 文件名（数字越小越靠前）。
 # 与 match_rank() 保持同一顺序；改优先级时两处一起改。
 MATCH_FIELD_BY_RANK = {
-    1: "title", 2: "tag", 3: "note", 4: "caption", 5: "file", 6: "file",
+    1: "title", 2: "tag", 3: "note", 4: "caption", 5: "file",
 }
 MATCH_RANK_BY_FIELD = {
     "title": 1, "tag": 2, "note": 3, "caption": 4, "file": 5,
 }
 
+# LIKE/ILIKE 字面量转义：用字符 ``!`` 作 ESCAPE，用户输入里的 % _ \ 都按字面匹配
+# （反斜杠在 ESCAPE '!' 下不具特殊含义，无需单独处理）。
+_LIKE_ESCAPE = "!"
+_MAX_FETCH_LIMIT = 201  # service 取 size+1 作下一页哨兵；上限 200 页时也不能截掉它
+
+
+def _like_pattern(text: str) -> str:
+    escaped = (str(text or "")
+               .replace(_LIKE_ESCAPE, _LIKE_ESCAPE * 2)
+               .replace("%", f"{_LIKE_ESCAPE}%")
+               .replace("_", f"{_LIKE_ESCAPE}_"))
+    return f"%{escaped}%"
+
+
 _SEARCH_RANK_SQL = f"""CASE
-        WHEN i.title ILIKE %(like)s THEN 1
+        WHEN i.title ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 1
         WHEN EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it
                      JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id
-                     WHERE it.doc_id = i.doc_id AND t.name ILIKE %(like)s) THEN 2
-        WHEN i.note ILIKE %(like)s THEN 3
-        WHEN {_CAPTION_TEXT} ILIKE %(like)s THEN 4
-        WHEN d.filename ILIKE %(like)s THEN 5
+                     WHERE it.doc_id = i.doc_id
+                       AND t.name ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}') THEN 2
+        WHEN i.note ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 3
+        WHEN {_CAPTION_TEXT} ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 4
+        WHEN d.filename ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 5
         ELSE 6
     END"""
 
@@ -90,22 +105,34 @@ _ITEM_KEYS = (
 )
 
 
+def _match_text(value) -> str:
+    # SQL ILIKE 是逐字符大小写不敏感（不做 casefold 膨胀）；测试替身同口径用 lower()。
+    return str(value or "").lower()
+
+
 def match_rank(item: dict, needle: str) -> int | None:
-    """命中字段优先级（1..5）；无命中返回 ``None``。与 SQL ``_SEARCH_RANK_SQL`` 同序。"""
-    text = str(needle or "").casefold()
+    """命中字段优先级（1..5）；无命中返回 ``None``。与 SQL ``_SEARCH_RANK_SQL`` 同序。
+
+    供测试替身使用（生产排序在 SQL 里完成）。caption 优先取完整 ``caption`` 字段
+    （测试数据），没有时退回 API 形状的 ``caption_preview``；SQL 侧始终匹配完整 caption。
+    """
+    text = _match_text(needle)
     if not text:
         return None
-    if text in str(item.get("title") or "").casefold():
+    if text in _match_text(item.get("title")):
         return 1
     for tag in item.get("tags") or []:
         name = tag.get("name") if isinstance(tag, dict) else tag
-        if text in str(name or "").casefold():
+        if text in _match_text(name):
             return 2
-    if text in str(item.get("note") or "").casefold():
+    if text in _match_text(item.get("note")):
         return 3
-    if text in str(item.get("caption_preview") or "").casefold():
+    caption = item.get("caption")
+    if caption is None:
+        caption = item.get("caption_preview")
+    if text in _match_text(caption):
         return 4
-    if text in str(item.get("filename") or "").casefold():
+    if text in _match_text(item.get("filename")):
         return 5
     return None
 
@@ -401,14 +428,17 @@ class GalleryStore:
             params["tag"] = str(tag)
         text = str(query or "").strip()
         if text:
+            esc = _LIKE_ESCAPE
             clauses.append(
-                "(i.note ILIKE %(like)s OR i.title ILIKE %(like)s "
-                "OR d.filename ILIKE %(like)s "
+                f"(i.note ILIKE %(like)s ESCAPE '{esc}' "
+                f"OR i.title ILIKE %(like)s ESCAPE '{esc}' "
+                f"OR d.filename ILIKE %(like)s ESCAPE '{esc}' "
                 "OR EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it "
                 "           JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id "
-                "           WHERE it.doc_id = i.doc_id AND t.name ILIKE %(like)s) "
-                f"OR {_CAPTION_TEXT} ILIKE %(like)s)")
-            params["like"] = f"%{text}%"
+                "           WHERE it.doc_id = i.doc_id "
+                f"             AND t.name ILIKE %(like)s ESCAPE '{esc}') "
+                f"OR {_CAPTION_TEXT} ILIKE %(like)s ESCAPE '{esc}')")
+            params["like"] = _like_pattern(text)
         return clauses, params
 
     def list_items(self, library_id: str, *, album_id: str | None = None,
@@ -426,7 +456,7 @@ class GalleryStore:
             "ORDER BY i.deleted_at DESC, i.doc_id DESC" if deleted
             else "ORDER BY i.created_at DESC, i.doc_id DESC"
         )
-        params["limit"] = max(1, min(int(limit), 200))
+        params["limit"] = max(1, min(int(limit), _MAX_FETCH_LIMIT))
         with self._connect() as conn:
             rows = conn.execute(
                 _ITEM_SELECT + " WHERE " + " AND ".join(clauses)
@@ -461,7 +491,7 @@ class GalleryStore:
             page_params["rank"] = int(rank)
             page_params["bts"], page_params["bid"] = ts, doc_id
         page_where = (" WHERE " + " AND ".join(page_clauses)) if page_clauses else ""
-        page_params["limit"] = max(1, min(int(limit), 200))
+        page_params["limit"] = max(1, min(int(limit), _MAX_FETCH_LIMIT))
         sql = (
             f"WITH matched AS (SELECT {_ITEM_COLUMNS}, {_SEARCH_RANK_SQL} AS match_rank "
             f"{base}) "
@@ -477,6 +507,7 @@ class GalleryStore:
         for row in rows:
             item = _item(row, tag_map.get(str(row[0]), []))
             rank = int(row[len(_ITEM_KEYS)]) if len(row) > len(_ITEM_KEYS) else 6
+            # rank 1..5 一一对应命中字段；6 仅是不可达的兜底（WHERE 至少命中一项）
             item["match"] = MATCH_FIELD_BY_RANK.get(rank, "file")
             items.append(item)
         return items, total

@@ -644,10 +644,17 @@ def _decode_search_cursor(cursor) -> tuple[int, str, str] | None:
     if decoded is None:
         return None
     ts, right = decoded
-    rank_text, sep, doc_id = right.partition(":")
-    if not sep or not rank_text.isdigit() or not doc_id.strip():
+    if _parse_iso(ts) is None:
         return None
-    return int(rank_text), ts, doc_id.strip()
+    rank_text, sep, doc_id = right.partition(":")
+    if not sep or not doc_id.strip():
+        return None
+    if not rank_text.isdigit() or len(rank_text) > 2:
+        return None
+    rank = int(rank_text)
+    if not 1 <= rank <= 6:
+        return None
+    return rank, ts, doc_id.strip()
 
 
 __all__ = ["GalleryError", "GalleryService", "TRASH_RETENTION_DAYS"]

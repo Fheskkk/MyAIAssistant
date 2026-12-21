@@ -7,9 +7,14 @@
 缓存策略：
 - 文件名 ``<原图 sha256>-<最长边>.<jpg|png>``，只含十六进制、数字与固定后缀；
 - 写入先写同目录 ``.tmp-*`` 再 ``os.replace`` 原子发布，并发写同一键不会读到半截文件；
-- 超出上限（默认 256 MiB）或超过保留期（默认 30 天）的旧条目按 mtime 惰性淘汰，
-  残留临时文件超过 1 小时一并清理；缓存目录不进备份，也不随资产删除联动；
-- 未安装 Pillow、图片损坏或格式不支持（含 SVG）时回退原图字节，不向上抛 5xx。
+  命中缓存时 best-effort 刷新 mtime，按「最近使用时间」计保留期与淘汰顺序；
+- 超出上限（默认 256 MiB）或超过保留期（默认 30 天未使用）的旧条目在**写入时**
+  惰性清理（命中不触发扫描），残留临时文件超过 1 小时一并清理；缓存目录不进备份，
+  也不随资产删除联动；
+- 单张图超过 4000 万像素、Pillow 解压炸弹警告/错误、未安装 Pillow、图片损坏、
+  格式不支持（含 SVG）时回退原图字节，不向上抛 5xx；SVG 回退与 /assets 同口径
+  （application/octet-stream，不内联为 image/svg+xml）；
+- 切图并发上限默认 2（进程级信号量），避免并发大图解码把内存打满。
 """
 
 from __future__ import annotations
@@ -17,8 +22,10 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 import time
 import uuid
+import warnings
 from pathlib import Path
 
 from loguru import logger
@@ -28,10 +35,13 @@ from src.storage.assets import image_media_type, sniff_image_ext
 THUMBNAIL_MAX_EDGE = 480
 THUMBNAIL_MAX_BYTES = 256 * 1024 * 1024
 THUMBNAIL_MAX_AGE_SECONDS = 30 * 24 * 3600
+THUMBNAIL_MAX_PIXELS = 40_000_000
+THUMBNAIL_MAX_CONCURRENCY = 2
 _STALE_TEMP_SECONDS = 3600
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _CACHE_NAME_RE = re.compile(r"^[0-9a-f]{64}-[0-9]+\.(?:jpg|png)$")
 _SUFFIX_MEDIA = {"jpg": "image/jpeg", "png": "image/png"}
+_RENDER_LIMIT = threading.BoundedSemaphore(THUMBNAIL_MAX_CONCURRENCY)
 
 
 def _looks_like_svg(data: bytes, ext: str) -> bool:
@@ -42,12 +52,10 @@ def _looks_like_svg(data: bytes, ext: str) -> bool:
 
 
 def _original_media_type(data: bytes, ext: str) -> str:
-    """回退原图时的 media type（与 /assets 读面同口径，另补 SVG）。"""
+    """回退原图时的 media type（与 /assets 读面一致；SVG 不内联为 image/svg+xml）。"""
     known = image_media_type(ext)
     if known:
         return known
-    if str(ext or "").lower() == "svg":
-        return "image/svg+xml"
     sniffed = sniff_image_ext(data)
     if sniffed:
         return image_media_type(sniffed) or "application/octet-stream"
@@ -60,40 +68,54 @@ def _has_alpha(image) -> bool:
     return image.mode in ("RGBA", "LA", "PA", "RGBa", "La")
 
 
-def _make_thumbnail(data: bytes, max_edge: int) -> tuple[bytes, str]:
-    """解码 → EXIF 方向校正 → 等比缩到最长边 ≤ max_edge → 编码（jpg 或 png）。"""
+def _make_thumbnail(data: bytes, max_edge: int, *,
+                    max_pixels: int | None = None) -> tuple[bytes, str]:
+    """解码 → EXIF 方向校正 → 等比缩到最长边 ≤ max_edge → 编码（jpg 或 png）。
+
+    解码前按文件头尺寸检查像素上限，并把 Pillow 的 DecompressionBombWarning 升级为
+    异常；EXIF 方向校正用 in_place 避免无方向信息时复制整图；JPEG 先 draft 降采样解码。
+    """
     from io import BytesIO
 
     from PIL import Image, ImageOps
 
-    with Image.open(BytesIO(data)) as raw:
-        raw.seek(0)  # 动图（GIF/WebP）只取首帧
-        raw.load()  # 提前触发截断/损坏解码错误
-        image = ImageOps.exif_transpose(raw)
-        try:
-            width, height = image.size
+    pixel_limit = THUMBNAIL_MAX_PIXELS if max_pixels is None else int(max_pixels)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        with Image.open(BytesIO(data)) as raw:
+            raw.seek(0)  # 动图（GIF/WebP）只取首帧
+            width, height = raw.size
             if width <= 0 or height <= 0:
                 raise ValueError("图片尺寸为空")
-            longest = max(width, height)
-            if longest > max_edge:
-                scale = max_edge / float(longest)
-                target = (
-                    max(1, int(round(width * scale))),
-                    max(1, int(round(height * scale))),
-                )
-                resampling = getattr(Image, "Resampling", Image)
-                image = image.resize(target, resampling.LANCZOS)
-            buffer = BytesIO()
-            if _has_alpha(image):
-                image.convert("RGBA").save(buffer, format="PNG", optimize=True)
-                return buffer.getvalue(), "png"
-            image.convert("RGB").save(buffer, format="JPEG", quality=82, optimize=True)
-            return buffer.getvalue(), "jpg"
-        finally:
-            if image is not raw:
-                close = getattr(image, "close", None)
-                if close is not None:
-                    close()
+            if width * height > pixel_limit:
+                raise ValueError("图片像素超过缩略图上限")
+            if getattr(raw, "format", "") == "JPEG":
+                raw.draft("RGB", (max_edge, max_edge))
+            raw.load()  # 提前触发截断/损坏解码错误
+            ImageOps.exif_transpose(raw, in_place=True)
+            image = raw
+            try:
+                width, height = image.size
+                longest = max(width, height)
+                if longest > max_edge:
+                    scale = max_edge / float(longest)
+                    target = (
+                        max(1, int(round(width * scale))),
+                        max(1, int(round(height * scale))),
+                    )
+                    resampling = getattr(Image, "Resampling", Image)
+                    image = image.resize(target, resampling.LANCZOS)
+                buffer = BytesIO()
+                if _has_alpha(image):
+                    image.convert("RGBA").save(buffer, format="PNG", optimize=True)
+                    return buffer.getvalue(), "png"
+                image.convert("RGB").save(buffer, format="JPEG", quality=82, optimize=True)
+                return buffer.getvalue(), "jpg"
+            finally:
+                if image is not raw:
+                    close = getattr(image, "close", None)
+                    if close is not None:
+                        close()
 
 
 def _unlink(path: Path) -> bool:
@@ -122,14 +144,22 @@ class ThumbnailCache:
         self._last_prune = 0.0
 
     def get(self, digest: str, max_edge: int) -> tuple[bytes, str] | None:
-        """命中缓存返回 ``(bytes, media_type)``；没有或读取失败返回 ``None``。"""
+        """命中缓存返回 ``(bytes, media_type)``；没有或读取失败返回 ``None``。
+
+        命中时 best-effort 刷新 mtime（按最近使用时间计算保留期与淘汰顺序）。
+        """
         if not _DIGEST_RE.fullmatch(str(digest or "")):
             return None
         for suffix, media in _SUFFIX_MEDIA.items():
             path = self.root / f"{digest}-{int(max_edge)}.{suffix}"
             try:
                 if path.is_file() and not path.is_symlink():
-                    return path.read_bytes(), media
+                    data = path.read_bytes()
+                    try:
+                        os.utime(path, None)
+                    except OSError:
+                        pass
+                    return data, media
             except OSError:
                 continue
         return None
@@ -170,7 +200,7 @@ class ThumbnailCache:
             logger.warning("缩略图缓存清理失败（{}）", exc.__class__.__name__)
 
     def prune(self, *, now: float | None = None) -> int:
-        """清理过期条目、残留临时文件，并在总量超限时按最旧 mtime 淘汰。"""
+        """清理过期条目、残留临时文件，并在总量超限时按最旧使用时间（mtime）淘汰。"""
         if not self.root.is_dir():
             return 0
         current = time.time() if now is None else float(now)
@@ -224,7 +254,7 @@ class ThumbnailRenderer:
         if not payload:
             return payload, _original_media_type(payload, original_ext)
         if _looks_like_svg(payload, original_ext):
-            return payload, "image/svg+xml"
+            return payload, _original_media_type(payload, original_ext)
         digest = hashlib.sha256(payload).hexdigest()
         edge = self.max_edge
         if self.cache is not None:
@@ -232,11 +262,12 @@ class ThumbnailRenderer:
             if hit is not None:
                 return hit
         try:
-            thumb, suffix = _make_thumbnail(payload, edge)
+            with _RENDER_LIMIT:
+                thumb, suffix = _make_thumbnail(payload, edge)
         except ImportError:
             logger.warning("缩略图跳过：Pillow 不可用，回退原图")
             return payload, _original_media_type(payload, original_ext)
-        except Exception as exc:  # noqa: BLE001 — 损坏/不支持格式/解压炸弹：回退原图
+        except Exception as exc:  # noqa: BLE001 — 损坏/不支持格式/超大像素/解压炸弹：回退原图
             logger.info("缩略图生成失败，回退原图（{}）", exc.__class__.__name__)
             return payload, _original_media_type(payload, original_ext)
         if self.cache is not None:
@@ -247,7 +278,9 @@ class ThumbnailRenderer:
 __all__ = [
     "THUMBNAIL_MAX_AGE_SECONDS",
     "THUMBNAIL_MAX_BYTES",
+    "THUMBNAIL_MAX_CONCURRENCY",
     "THUMBNAIL_MAX_EDGE",
+    "THUMBNAIL_MAX_PIXELS",
     "ThumbnailCache",
     "ThumbnailRenderer",
 ]

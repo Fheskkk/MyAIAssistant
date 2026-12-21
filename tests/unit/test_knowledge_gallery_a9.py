@@ -13,7 +13,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.knowledge.gallery import GalleryError, GalleryService
-from src.knowledge.gallery.store import new_id, normalize_names
+from src.knowledge.gallery.store import (
+    MATCH_FIELD_BY_RANK,
+    _like_pattern,
+    match_rank,
+    new_id,
+    normalize_names,
+)
 
 LIB = "gallery"
 
@@ -237,7 +243,7 @@ class _GalleryStore:
         if before:
             rows = [view for view in rows
                     if (view["created_at"], view["doc_id"]) < before]
-        return rows[:limit]
+        return rows[:max(1, min(int(limit), 201))]
 
     def search_items(self, library_id, query, *, album_id=None, unfiled=False,
                      tag=None, limit=50, before=None):
@@ -274,7 +280,7 @@ class _GalleryStore:
                     and (pair[1]["created_at"], pair[1]["doc_id"]) < (ts_before, doc_before))
             ]
         page = []
-        for rank, view in rows[:limit]:
+        for rank, view in rows[:max(1, min(int(limit), 201))]:
             view = dict(view)
             view["match"] = _rank_name(rank)
             page.append(view)
@@ -287,7 +293,10 @@ class _GalleryStore:
             for tid in self.item_tags.get(item["doc_id"], []) if tid in self.tags
         ]
         view["modality"] = "image"
-        view.setdefault("caption_preview", "")
+        if "caption" in view:
+            view["caption_preview"] = str(item.get("caption") or "")[:200]
+        else:
+            view.setdefault("caption_preview", "")
         view["url"] = f"/assets/{item['asset_id']}"
         return view
 
@@ -841,3 +850,141 @@ def test_search_supports_unfiled_filter_and_rejects_album_conflict():
     with pytest.raises(GalleryError) as excinfo:
         service.search(LIB, "海", album_id=album["album_id"], unfiled=True)
     assert excinfo.value.code == "invalid_filter"
+
+
+def test_search_and_list_degrade_decodable_cursor_with_bad_timestamp_or_rank():
+    from src.common.cursor import encode_cursor
+
+    service, store = _service()
+    for index in range(3):
+        item = service.ingest_image(
+            LIB, f"badcur{index}.png", _image(f"bc{index}".encode()), "png", "猫",
+            title="猫")
+        store.items[item["doc_id"]]["created_at"] = f"2026-12-1{index}T00:00:00Z"
+
+    first = service.search(LIB, "猫", limit=2)
+    first_ids = [item["doc_id"] for item in first["items"]]
+    bad_timestamp = encode_cursor("not-a-timestamp", "1:kdoc_x")
+    assert bad_timestamp
+    # base64 可解码，但时间戳非法：降级第一页，不抛 5xx
+    degraded = service.search(LIB, "猫", limit=2, cursor=bad_timestamp)
+    assert [item["doc_id"] for item in degraded["items"]] == first_ids
+
+    valid_ts = "2026-12-11T00:00:00Z"
+    for bad_right in ("0:kdoc_x", "7:kdoc_x", "abc:kdoc_x", "1" + "0" * 5000 + ":kdoc_x",
+                      "1:", ":kdoc_x"):
+        cursor = encode_cursor(valid_ts, bad_right)
+        assert cursor
+        page = service.search(LIB, "猫", limit=2, cursor=cursor)
+        assert [item["doc_id"] for item in page["items"]] == first_ids, bad_right
+
+    # 列表分页同样对非法时间戳游标降级第一页
+    list_first = service.list_items(LIB, limit=2)
+    list_page = service.list_items(LIB, limit=2, cursor=bad_timestamp)
+    assert [item["doc_id"] for item in list_page["items"]] == [
+        item["doc_id"] for item in list_first["items"]]
+
+
+def test_like_pattern_escapes_wildcards_and_backslash():
+    from src.knowledge.gallery.store import _like_pattern
+
+    assert _like_pattern("50%") == "%50!%%"
+    assert _like_pattern("IMG_2024") == "%IMG!_2024%"
+    assert _like_pattern("a\\b") == "%a\\b%"
+    assert _like_pattern("wow!") == "%wow!!%"
+
+
+def test_match_rank_uses_full_caption_lowercase_and_unique_rank_map():
+    assert set(MATCH_FIELD_BY_RANK) == {1, 2, 3, 4, 5}
+    assert set(MATCH_FIELD_BY_RANK.values()) == {"title", "tag", "note", "caption", "file"}
+    long_caption = "x" * 300 + "秘密"
+    item = {"title": "", "tags": [], "note": "",
+            "caption": long_caption, "caption_preview": long_caption[:200],
+            "filename": "a.png"}
+    assert match_rank(item, "秘密") == 4
+    assert match_rank(item, "不存在") is None
+    # 与 SQL ILIKE 同口径：逐字符小写比较，不做 casefold 膨胀（ß 不等于 ss）
+    assert match_rank({"title": "ABC"}, "abc") == 1
+    assert match_rank({"title": "straße"}, "STRASSE") is None
+
+
+def test_search_long_caption_beyond_preview_matches_as_caption():
+    service, store = _service()
+    item = service.ingest_image(
+        LIB, "long.png", _image(b"long"), "png", "默认", title="无题")
+    store.items[item["doc_id"]]["caption"] = "x" * 250 + "稀有词"
+    store.items[item["doc_id"]]["caption_preview"] = "x" * 200
+
+    hit = service.search(LIB, "稀有词")
+
+    assert hit["count"] == 1
+    assert hit["items"][0]["doc_id"] == item["doc_id"]
+    assert hit["items"][0]["match"] == "caption"
+    assert "稀有词" not in hit["items"][0]["caption_preview"]
+
+
+def test_list_items_limit_200_still_returns_next_cursor_and_all_items():
+    service, _store = _service()
+    for index in range(202):
+        service.ingest_image(
+            LIB, f"many{index}.png", _image(f"many-{index}".encode()), "png", "一只猫")
+
+    first = service.list_items(LIB, limit=200)
+    assert first["count"] == 200 and first["next_cursor"]
+    second = service.list_items(LIB, limit=200, cursor=first["next_cursor"])
+    assert second["count"] == 2 and second["next_cursor"] is None
+    seen = [item["doc_id"] for item in first["items"] + second["items"]]
+    assert len(seen) == len(set(seen)) == 202
+
+
+def test_search_limit_100_still_returns_next_cursor_and_all_items():
+    service, _store = _service()
+    for index in range(105):
+        service.ingest_image(
+            LIB, f"hit{index}.png", _image(f"hit-{index}".encode()), "png", "海",
+            title="海")
+
+    first = service.search(LIB, "海", limit=100)
+    assert first["count"] == 100 and first["total"] == 105 and first["next_cursor"]
+    second = service.search(LIB, "海", limit=100, cursor=first["next_cursor"])
+    assert second["count"] == 5 and second["next_cursor"] is None
+    seen = [item["doc_id"] for item in first["items"] + second["items"]]
+    assert len(seen) == len(set(seen)) == 105
+
+
+def test_store_clamps_fetch_limit_to_allow_size_plus_one_sentinel():
+    from src.knowledge.gallery.store import GalleryStore
+
+    calls: list[tuple[str, dict]] = []
+
+    class _Cursor:
+        def fetchone(self):
+            return (0,)
+
+        def fetchall(self):
+            return []
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params=()):
+            calls.append((" ".join(str(sql).split()), dict(params)))
+            return _Cursor()
+
+    store = GalleryStore("postgresql://u:p@127.0.0.1:1/db")
+    store._connect = lambda: _Conn()  # type: ignore[method-assign]
+
+    store.list_items("gallery", limit=201)
+    store.list_items("gallery", limit=999)
+    store.search_items("gallery", "海", limit=201)
+    store.search_items("gallery", "海", limit=999)
+
+    list_limits = [params["limit"] for sql, params in calls if "LIMIT %(limit)s" in sql
+                   and "match_rank" not in sql]
+    search_limits = [params["limit"] for sql, params in calls if "match_rank" in sql]
+    assert list_limits == [201, 201]
+    assert search_limits == [201, 201]

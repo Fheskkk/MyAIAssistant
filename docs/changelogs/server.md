@@ -4,14 +4,15 @@
 
 * 变更内容（图库收尾：未整理筛选、搜索分页与相关度、服务端缩略图）：
   * `GET /knowledge/libraries/{id}/items` 新增 `unfiled` 布尔筛选（`unfiled=1` / `true`）：只返回不属于任何相册的条目，`next_cursor` 分页照常；与 `album_id` 同时传返回 400 `invalid_filter`（新增错误码）。`GET .../search` 同步接受 `unfiled`。
-  * `GET /knowledge/libraries/{id}/search` 新增 `cursor` 请求与 `next_cursor`、`total` 响应（保留 `query/items/count`）；非法游标按第一页降级（与列表同一口径）；`limit` 默认 20、上限 100 不变。
+  * `GET /knowledge/libraries/{id}/search` 新增 `cursor` 请求与 `next_cursor`、`total` 响应（保留 `query/items/count`）；非法游标（含 base64 可解码但时间戳非法、相关度越界或超长数字）按第一页降级（与列表同一口径），列表、最近删除与资料分页共用的游标也校验时间戳；`limit` 默认 20、上限 100 不变。列表/最近删除上限 200、搜索上限 100 时不再因哨兵被截回而丢失 `next_cursor`（`limit=200`/`100` 可继续翻页）。
+  * 列表 `q=` 与搜索统一转义 LIKE 通配符：`%`、`_`、`\`、`!` 按字面匹配（`ESCAPE '!'`），搜索 `%` 不再命中全部、`IMG_2024` 的下划线不再通配。
   * 搜索结果按相关度排序：标题 > 标签 > 备注 > 画面描述 > 文件名，同分按 `created_at DESC, doc_id DESC`；`match` 与实际命中字段一致（仅文件名命中返回 `file`）。游标包含相关度、时间与条目 ID，翻页不重不漏。
-  * `GET .../items/{doc_id}/thumbnail` 改为直接返回服务端切图后的图片字节（200，`Cache-Control: private, max-age=3600`），不再 302 到 `/assets/{ast_id}`；鉴权沿用全局 Bearer 中间件。最长边 480px、不放大、按 EXIF 方向校正；不透明图输出 JPEG、透明图输出 PNG，GIF/WebP 取首帧；损坏、不支持格式或 SVG 回退原图字节，Pillow 不可用时同样回退，不返回 5xx。缓存位于数据根 `data/thumbnails/`（派生缓存，不进备份），默认总量上限 256 MiB、保留 30 天，按最旧 mtime 惰性淘汰。
+  * `GET .../items/{doc_id}/thumbnail` 改为直接返回服务端切图后的图片字节（200，`Cache-Control: private, max-age=3600`，`X-Content-Type-Options: nosniff`），不再 302 到 `/assets/{ast_id}`；鉴权沿用全局 Bearer 中间件。最长边 480px、不放大、按 EXIF 方向校正（in_place 不复制整图）、JPEG 可 draft 降采样解码；不透明图输出 JPEG、透明图（含 RGBA/LA/调色板透明）输出 PNG，GIF/WebP 取首帧。单张超过 4000 万像素或触发 Pillow 解压炸弹警告/错误、损坏、不支持格式、SVG 或 Pillow 不可用时回退原图字节，不返回 5xx；SVG 回退与 `/assets` 一致按 `application/octet-stream` 返回（不内联 `image/svg+xml`）。切图并发上限 2。缓存位于数据根 `data/thumbnails/`（派生缓存，不进日常镜像、联合备份与部署前快照，`scripts/delivery.py snapshot` 整棵跳过），命中缓存刷新最近使用时间，默认总量上限 256 MiB、保留 30 天，写入时惰性清理过期条目与残留临时文件，超限时按最旧使用时间淘汰。
   * 依赖：`requirements.in` 新增 `Pillow>=10,<14`，`requirements.txt` 由 pip-compile 重新生成为 `pillow==13.0.0`。
   * 文档：`docs/api/openapi.json`、`docs/api/server-api.md` 已重新生成；`docs/features.md`、`docs/deployment.md` 已同步。
-* 是否不兼容：否。均为图库端点的新增参数/响应键与行为升级；旧客户端不传新参数也不依赖 302 跳转，缩略图端点仍返回图片字节且需要同一访问令牌。
-* 用户操作：升级依赖（`pip install -r requirements.txt` 会安装 Pillow）并重启后端即可；`data/thumbnails/` 在首次请求缩略图时自动创建，可随时手动删除重建，无需迁移数据。桌面端与安卓端见对应端发布说明。
-* 测试：`tests/unit/test_knowledge_gallery_a9.py`（未整理筛选与互斥冲突、相关度排序、同分稳定、分页边界、空结果与命中字段）、`tests/unit/test_knowledge_gallery_thumbnails.py`（缩放/不放大/透明/EXIF/GIF 首帧/损坏/SVG/缺 Pillow 回退、缓存命中与淘汰、路径安全、鉴权与 404）、`tests/unit/test_knowledge_libraries_a9.py`（路由参数透传、缩略图字节直出与鉴权/404）、`tests/integration/test_knowledge_libraries_pg.py`（真实 PostgreSQL 排序分页与未整理，Docker 集成）。
+* 是否不兼容：否（行为有两点对旧客户端可见的差异）。均为图库端点的新增参数/响应键与行为升级；旧客户端不传新参数也不依赖 302 跳转，缩略图端点仍返回图片字节且需要同一访问令牌。差异：① 旧版桌面端详情预览走 thumbnail 端点，升级服务端后会拿到 480px 缩略图而非原图（新桌面端详情改取 `/assets/{ast_id}` 原图，建议同步升级桌面端）；旧版安卓端缩略图与详情都直接取 `/assets` 原图，不受影响。② 旧服务端遇到新客户端的 `unfiled` / `cursor` 等未知查询参数会按 FastAPI 默认忽略：未整理会退化为显示全部照片，搜索只返回首批且没有 `total`/`next_cursor`，不会报错，但需两端与服务端同步升级才能用到新行为。
+* 用户操作：升级依赖（`pip install -r requirements.txt` 会安装 Pillow）并重启后端即可；`data/thumbnails/` 在首次请求缩略图时自动创建，可随时手动删除重建，无需迁移数据。桌面端与安卓端见对应端发布说明，建议同批升级。
+* 测试：`tests/unit/test_knowledge_gallery_a9.py`（未整理筛选与互斥冲突、相关度排序、同分稳定、分页边界含 limit=200/搜索 100、空结果与命中字段、长 caption/无命中、非法时间戳与越界 rank 游标、LIKE 转义、匹配规格）、`tests/unit/test_knowledge_gallery_thumbnails.py`（缩放/不放大/透明 RGBA/调色板/LA/EXIF/无 EXIF 不复制/GIF 与 WebP 首帧颜色/超大像素/解压炸弹警告与错误/损坏/SVG octet-stream/缺 Pillow 回退、并发上限与同键原子写、缓存命中续期与淘汰、路径安全、asset_store_missing 503、鉴权/404/nosniff）、`tests/unit/test_knowledge_libraries_a9.py`（路由参数透传、invalid_filter 400、缩略图字节直出与鉴权/404/503）、`tests/unit/test_knowledge_files_pagination.py`（非法时间戳游标降级）、`tests/unit/test_delivery_secret_snapshot.py`（部署前快照排除 data/thumbnails）、`tests/integration/test_knowledge_libraries_pg.py`（真实 PostgreSQL 同分游标分页、LIKE 特殊字符、200/100 上限翻页、未整理与非法游标，Docker 集成）。
 
 * 变更内容（AI 文档区「AI 的笔记」，服务端）：
   * 新增 AI 私有 Markdown 文档树：落盘 `data/notes/`，**文件系统即唯一权威**（不建索引、不写 PostgreSQL、不发事件）；回收站 `data/notes_trash/`（30 天）与原子写临时区 `data/notes_tmp/` 都在文档根之外。

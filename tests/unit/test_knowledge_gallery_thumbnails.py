@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
+import time
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -76,6 +78,25 @@ def test_thumbnail_keeps_transparency_as_png(tmp_path):
         assert image.mode == "RGBA"
         assert image.getpixel((10, 10))[3] == 0
 
+    # 调色板 + transparency（GIF/PNG 常见透明形态）
+    palette = Image.new("P", (600, 300), 0)
+    palette.putpalette([0, 0, 0, 255, 0, 0] + [0] * (256 * 3 - 6))
+    palette_buffer = BytesIO()
+    palette.save(palette_buffer, format="PNG", transparency=0)
+    pal_data, pal_media = renderer.render(palette_buffer.getvalue(), "png")
+    assert pal_media == "image/png"
+    with Image.open(BytesIO(pal_data)) as image:
+        assert image.mode == "RGBA"
+        assert image.getpixel((10, 10))[3] == 0
+
+    # LA（灰度 + alpha）
+    la = _image_bytes((600, 300), mode="LA", color=(80, 0))
+    la_data, la_media = renderer.render(la, "png")
+    assert la_media == "image/png"
+    with Image.open(BytesIO(la_data)) as image:
+        assert image.mode == "RGBA"
+        assert image.getpixel((10, 10))[3] == 0
+
 
 def test_thumbnail_applies_exif_orientation(tmp_path):
     renderer = ThumbnailRenderer(ThumbnailCache(tmp_path / "thumbnails"))
@@ -85,6 +106,26 @@ def test_thumbnail_applies_exif_orientation(tmp_path):
 
     assert media == "image/jpeg"
     assert _size_of(data) == (240, 480)  # 旋转 90° 后长边仍是 480
+
+
+def test_exif_transpose_runs_in_place_without_copying_whole_image(monkeypatch, tmp_path):
+    from PIL import ImageOps
+
+    calls: list[bool] = []
+    original = ImageOps.exif_transpose
+
+    def _tracking(image, *, in_place=False):
+        calls.append(in_place)
+        return original(image, in_place=in_place)
+
+    monkeypatch.setattr(ImageOps, "exif_transpose", _tracking)
+    renderer = ThumbnailRenderer(ThumbnailCache(tmp_path / "thumbnails"))
+    plain = _image_bytes((600, 300), fmt="JPEG")
+
+    data, media = renderer.render(plain, "jpg")
+
+    assert calls == [True]  # 无 EXIF 也不复制整图
+    assert media == "image/jpeg" and _size_of(data) == (480, 240)
 
 
 def test_thumbnail_uses_first_frame_of_animated_gif(tmp_path):
@@ -97,6 +138,58 @@ def test_thumbnail_uses_first_frame_of_animated_gif(tmp_path):
 
     assert media == "image/jpeg"
     assert _size_of(data) == (480, 240)
+    with Image.open(BytesIO(data)) as image:
+        red, green, blue = image.convert("RGB").getpixel((10, 10))
+    assert red > 200 and green < 80 and blue < 80  # 首帧是红色，不是第二帧绿色
+
+
+def test_thumbnail_uses_first_frame_of_animated_webp(tmp_path):
+    try:
+        from PIL import features
+
+        if not features.check("webp"):
+            pytest.skip("当前 Pillow 未编译 WebP 支持")
+    except Exception:  # noqa: BLE001
+        pytest.skip("无法检测 WebP 支持")
+    renderer = ThumbnailRenderer(ThumbnailCache(tmp_path / "thumbnails"))
+    frames = [Image.new("RGB", (600, 300), color) for color in ((0, 0, 255), (0, 255, 0))]
+    buffer = BytesIO()
+    frames[0].save(buffer, format="WEBP", save_all=True, append_images=frames[1:])
+
+    data, media = renderer.render(buffer.getvalue(), "webp")
+
+    assert media == "image/jpeg"
+    assert _size_of(data) == (480, 240)
+    with Image.open(BytesIO(data)) as image:
+        red, green, blue = image.convert("RGB").getpixel((10, 10))
+    assert blue > 180 and green < 80 and red < 80  # 首帧是蓝色
+
+
+def test_thumbnail_rejects_oversized_pixels(monkeypatch, tmp_path):
+    renderer = ThumbnailRenderer(ThumbnailCache(tmp_path / "thumbnails"))
+    original = _image_bytes((40, 30))  # 1200 px
+    monkeypatch.setattr(thumb_mod, "THUMBNAIL_MAX_PIXELS", 1000)
+
+    data, media = renderer.render(original, "png")
+
+    assert data == original and media == "image/png"
+    cache_dir = tmp_path / "thumbnails"
+    assert not cache_dir.exists() or not any(cache_dir.iterdir())
+
+
+def test_pillow_decompression_bomb_warning_and_error_fall_back(monkeypatch, tmp_path):
+    renderer = ThumbnailRenderer(ThumbnailCache(tmp_path / "thumbnails"))
+    original = _image_bytes((40, 30))  # 1200 px
+
+    # 1000 < 1200 <= 2000：Pillow 只发 DecompressionBombWarning，这里升级为回退
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    warned_data, warned_media = renderer.render(original, "png")
+    assert warned_data == original and warned_media == "image/png"
+
+    # 1200 > 2 * 100：Pillow 直接抛 DecompressionBombError，同样只回退原图
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    bomb_data, bomb_media = renderer.render(original, "png")
+    assert bomb_data == original and bomb_media == "image/png"
 
 
 def test_corrupt_and_unknown_bytes_fall_back_to_original(tmp_path):
@@ -109,14 +202,15 @@ def test_corrupt_and_unknown_bytes_fall_back_to_original(tmp_path):
     assert media == "image/png"
 
 
-def test_svg_is_served_as_original(tmp_path):
+def test_svg_is_served_as_original_octet_stream(tmp_path):
     renderer = ThumbnailRenderer(ThumbnailCache(tmp_path / "thumbnails"))
     svg = b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
 
     data, media = renderer.render(svg, "svg")
 
     assert data == svg
-    assert media == "image/svg+xml"
+    # 与 /assets 一致：不内联为 image/svg+xml（避免同源脚本执行面）
+    assert media == "application/octet-stream"
 
 
 def test_missing_pillow_falls_back_to_original(monkeypatch, tmp_path):
@@ -131,6 +225,40 @@ def test_missing_pillow_falls_back_to_original(monkeypatch, tmp_path):
     data, media = renderer.render(original, "png")
 
     assert data == original and media == "image/png"
+
+
+def test_thumbnail_generation_concurrency_is_bounded(monkeypatch):
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+
+    def _slow_thumbnail(_data, _edge):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.15)
+        with lock:
+            active -= 1
+        return b"thumb", "jpg"
+
+    monkeypatch.setattr(thumb_mod, "_make_thumbnail", _slow_thumbnail)
+    renderer = ThumbnailRenderer(None)
+    barrier = threading.Barrier(6)
+    results: list = []
+
+    def _worker(index: int) -> None:
+        barrier.wait()
+        results.append(renderer.render(f"img-{index}".encode(), "png"))
+
+    threads = [threading.Thread(target=_worker, args=(index,)) for index in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(results) == 6
+    assert 1 <= max_active <= thumb_mod.THUMBNAIL_MAX_CONCURRENCY
 
 
 # ---------------------------------------------------------------- 缓存
@@ -217,6 +345,52 @@ def test_cache_write_triggers_size_eviction(tmp_path):
     assert remaining[0] == f"{digest_b}-480.jpg"
 
 
+def test_cache_hit_refreshes_last_used_and_protects_from_age_prune(tmp_path):
+    root = tmp_path / "thumbnails"
+    root.mkdir()
+    cache = ThumbnailCache(root, max_bytes=0, max_age_seconds=30 * 86400)
+    digest_a, digest_b = "a" * 64, "b" * 64
+    path_a = root / f"{digest_a}-480.jpg"
+    path_b = root / f"{digest_b}-480.jpg"
+    path_a.write_bytes(b"aaaa")
+    path_b.write_bytes(b"bbbb")
+    old = time.time() - 40 * 86400
+    os.utime(path_a, (old, old))
+    os.utime(path_b, (old, old))
+
+    hit = cache.get(digest_a, 480)
+
+    assert hit == (b"aaaa", "image/jpeg")
+    assert path_a.stat().st_mtime > time.time() - 60  # 命中也续期
+    removed = cache.prune(now=time.time())
+    assert removed == 1
+    assert path_a.exists() and not path_b.exists()
+
+
+def test_concurrent_same_key_renders_are_atomic_and_consistent(tmp_path):
+    cache = ThumbnailCache(tmp_path / "thumbnails")
+    renderer = ThumbnailRenderer(cache)
+    original = _image_bytes((600, 300))
+    barrier = threading.Barrier(6)
+    results: list = []
+
+    def _worker() -> None:
+        barrier.wait()
+        results.append(renderer.render(original, "png"))
+
+    threads = [threading.Thread(target=_worker) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(results) == 6
+    assert all(result == results[0] for result in results)
+    files = list((tmp_path / "thumbnails").iterdir())
+    assert not any(path.name.startswith(".tmp-") for path in files)
+    assert [path.name.endswith("-480.jpg") for path in files].count(True) == 1
+
+
 # ---------------------------------------------------------------- 服务与路由
 
 
@@ -279,6 +453,13 @@ def test_service_generates_thumbnail_and_maps_missing(tmp_path):
         service_no_asset.thumbnail_image("gallery", "kdoc_1")
     assert missing_asset.value.code == "asset_not_found"
 
+    unconfigured = GalleryService(
+        _ItemStore(item), _Libraries(), writes=_Writes(), asset_store=None)
+    with pytest.raises(GalleryError) as no_store:
+        unconfigured.thumbnail_image("gallery", "kdoc_1")
+    assert no_store.value.code == "asset_store_missing"
+    assert no_store.value.status == 503
+
 
 def test_service_caches_thumbnail_under_asset_store_data_root(tmp_path):
     from src.storage.assets import AssetStore
@@ -308,6 +489,8 @@ class _GalleryRoutes:
     def thumbnail_image(self, library_id, doc_id):
         if doc_id == "missing":
             raise GalleryError("item_not_found", 404, "图库条目不存在")
+        if doc_id == "no-store":
+            raise GalleryError("asset_store_missing", 503, "资产存储未装配")
         return self.data, self.media
 
 
@@ -328,11 +511,16 @@ def test_thumbnail_route_serves_bytes_with_auth_and_404(tmp_path):
     denied = client.get("/knowledge/libraries/gallery/items/kdoc_1/thumbnail")
     missing = client.get(
         "/knowledge/libraries/gallery/items/missing/thumbnail", headers=AUTH)
+    no_store = client.get(
+        "/knowledge/libraries/gallery/items/no-store/thumbnail", headers=AUTH)
 
     assert ok.status_code == 200
     assert ok.content == b"thumb-bytes"
     assert ok.headers["content-type"] == "image/jpeg"
     assert ok.headers["cache-control"] == "private, max-age=3600"
+    assert ok.headers["x-content-type-options"] == "nosniff"
     assert denied.status_code == 401
     assert missing.status_code == 404
     assert missing.json()["error"] == "item_not_found"
+    assert no_store.status_code == 503
+    assert no_store.json()["error"] == "asset_store_missing"

@@ -122,7 +122,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 
 - **音频资产**：STT 原始录音、实时语音 WAV 与 TTS 单句音频走同一资产落盘步骤；资产落盘失败只丢音频，文本回答与消息主路保留，不生成伪造资产引用。
 - **知识资料**：原件保存在本地资产目录，PostgreSQL 保存文档、版本、提取文本、chunk 与向量；对话上传的永久资料、会话临时件与长期文件按 `scope` 区分。
-- **图库缩略图**：`GET /knowledge/libraries/{id}/items/{doc_id}/thumbnail` 用 Pillow 在服务端切图并直接返回图片字节（最长边 480px、不放大；不透明图 JPEG、透明图 PNG；按 EXIF 校正方向；损坏/不支持格式/SVG 回退原图字节），缓存写入数据根 `data/thumbnails/`。它是派生缓存，删除后按需重建，不进 `assets/` 备份源、也不随资产删除联动清理；默认总量上限 256 MiB、保留 30 天，写入时惰性清理过期条目与残留临时文件，超限时按最旧使用时间淘汰。依赖已锁定在 `requirements.txt`（`pillow`）。
+- **图库缩略图**：`GET /knowledge/libraries/{id}/items/{doc_id}/thumbnail` 用 Pillow 在服务端切图并直接返回图片字节（最长边 480px、不放大；不透明图 JPEG、透明图 PNG；按 EXIF 校正方向；单张超过 4000 万像素、损坏/不支持格式/SVG 回退原图字节，SVG 按 `application/octet-stream` 返回，响应带 `X-Content-Type-Options: nosniff`），切图并发上限 2。缓存写入数据根 `data/thumbnails/`；它是派生缓存，删除后按需重建，不进日常镜像（`scripts/backup.py`）、联合备份与部署前快照（`scripts/delivery.py snapshot` 整棵跳过该目录），也不随资产删除联动清理；默认总量上限 256 MiB、保留 30 天（命中缓存刷新最近使用时间），写入时惰性清理过期条目与残留临时文件，超限时按最旧使用时间淘汰。依赖已锁定在 `requirements.txt`（`pillow`）。
 - **AI 的笔记**：正文保存在 `data/notes/`，回收站 `data/notes_trash/` 与临时区 `data/notes_tmp/` 位于文档根之外；正文随日常镜像备份与联合备份保存，回收站不进备份。
 - **监测**：设置页「监测」通过 `GET /monitor/storage` 显示 PostgreSQL、pgvector、投影状态、本地资产目录和当前权威后端；`GET /monitor/tasks` 显示任务运行摘要；语音块显示持久化成功/失败计数与 `persist_ms` p50/p90 分位；`GET /monitor/eventstream` 提供事件流聚合。
 

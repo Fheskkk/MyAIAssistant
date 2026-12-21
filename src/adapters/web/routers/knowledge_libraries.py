@@ -380,7 +380,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.get("/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail")
     async def library_item_thumbnail(library_id: str, doc_id: str) -> Response:
-        """缩略图：服务端切图并缓存（最长边 480px，不放大）；损坏/不支持格式回退原图。"""
+        """缩略图：服务端切图并缓存（最长边 480px，不放大）；超大像素/损坏/不支持格式回退原图。"""
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
@@ -395,7 +395,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         return Response(
             content=data,
             media_type=media_type,
-            headers={"Cache-Control": "private, max-age=3600"},
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @app.get("/knowledge/libraries/{library_id}/search")

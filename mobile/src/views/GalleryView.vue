@@ -464,6 +464,12 @@ onUnmounted(() => {
 
     <main class="gallery-body">
       <template v-if="mode === 'gallery'">
+        <p
+          v-if="gallery.keyword && gallery.searchTotal !== null"
+          class="gallery-result-count"
+          data-testid="gallery-search-total"
+        >找到 {{ gallery.searchTotal }} 张</p>
+
         <p v-if="gallery.loading && !items.length" class="gallery-placeholder">正在加载…</p>
         <div v-else-if="!items.length" class="gallery-empty">
           <div class="empty-icon">🖼</div>
@@ -512,12 +518,6 @@ onUnmounted(() => {
             </span>
           </button>
         </div>
-
-        <p
-          v-if="gallery.keyword && gallery.searchTotal !== null"
-          class="gallery-result-count"
-          data-testid="gallery-search-total"
-        >找到 {{ gallery.searchTotal }} 张</p>
 
         <button v-if="gallery.cursor" type="button" class="load-more" @click="loadMore">
           {{ gallery.loadingMore ? '加载中…' : '加载更多' }}

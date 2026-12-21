@@ -136,6 +136,21 @@ def test_next_page_continues_after_last_item_and_count_ignores_cursor():
     assert "kdoc_last" not in count_params  # 总数覆盖全库，不随翻页缩小
 
 
+def test_decodable_cursor_with_invalid_timestamp_degrades_to_first_page():
+    from src.common.cursor import encode_cursor
+
+    bad = encode_cursor("not-a-timestamp", "kdoc_x")
+    assert bad and decode_cursor(bad) is None
+    edge = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
+    conn = _RecordingConn([_row("kdoc_page2", edge)], total=2)
+
+    _store(conn).page_documents("notes", limit=1, cursor=bad)
+
+    sql, params = _page_call(conn)
+    assert "(d.created_at, d.doc_id) <" not in sql
+    assert params[-1] == 2
+
+
 def _cursor_for(created_at: datetime, doc_id: str) -> str:
     from src.common.cursor import encode_cursor
 

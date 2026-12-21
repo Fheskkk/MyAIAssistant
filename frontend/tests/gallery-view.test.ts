@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as knowledgeApi from '../src/api/knowledge'
 import type { GalleryItem } from '../src/api/knowledge'
+import { clearAssetCache } from '../src/composables/useAuthenticatedAssets'
 import GalleryView from '../src/views/GalleryView.vue'
 
 vi.mock('../src/api/client', async () => {
@@ -44,6 +45,8 @@ vi.mock('../src/api/knowledge', async () => {
 })
 
 const api = vi.mocked(knowledgeApi)
+const fetchMock = vi.fn()
+let objectUrlSeq = 0
 
 const ITEM: GalleryItem = {
   doc_id: 'kdoc_a',
@@ -160,6 +163,23 @@ function seed(overrides: Partial<{
 
 beforeEach(() => {
   vi.clearAllMocks()
+  clearAssetCache()
+  objectUrlSeq = 0
+  fetchMock.mockReset()
+  fetchMock.mockResolvedValue({
+    ok: true,
+    status: 200,
+    blob: async () => new Blob(['image'], { type: 'image/jpeg' }),
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: vi.fn(() => `blob:gallery-${++objectUrlSeq}`),
+  })
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    value: vi.fn(),
+  })
   seed()
 })
 
@@ -213,16 +233,61 @@ describe('图库主界面', () => {
     expect(tags.value).toBe('风景、夏天')
   })
 
-  it('缩略图走 thumbnail 端点（由 AuthedImage 带认证头取图片字节）', async () => {
+  it('缩略图走 thumbnail 端点（网格/列表），详情大图取 /assets/<asset_id>', async () => {
     const { host } = mount()
     await flush()
+    await flush()
 
-    const thumbs = host.querySelectorAll('.gallery-thumb')
-    expect(thumbs.length).toBe(2)
-    // 组件把所有图片交给 AuthedImage 取 Blob，DOM 里不直接出现后端地址；
-    // 这里用数据面确认列表来自图库，且不再依赖 302 跳转。
-    expect(String(api.listGalleryItems.mock.calls[0]?.[0])).toBe('gallery')
-    expect(api.listGalleryItems.mock.calls[0]?.[1]).toMatchObject({ unfiled: undefined })
+    const gridThumbs = host.querySelectorAll('.gallery-thumb')
+    expect(gridThumbs.length).toBe(2)
+    expect(host.querySelectorAll('.gallery-thumb img')).toHaveLength(2)
+    const gridUrls = fetchMock.mock.calls.map((call) => String(call[0]))
+    expect(gridUrls).toContain(
+      'http://assistant.test/knowledge/libraries/gallery/items/kdoc_a/thumbnail')
+    expect(gridUrls).toContain(
+      'http://assistant.test/knowledge/libraries/gallery/items/kdoc_b/thumbnail')
+    expect(gridUrls.some((url) => url.includes('/assets/ast_one'))).toBe(false)
+
+    // 切到列表视图：清掉缓存后列表同样按条目 doc_id 请求 thumbnail 端点
+    clearAssetCache()
+    fetchMock.mockClear()
+    ;(host.querySelector('.gallery-layout-switch button[title="列表视图"]') as HTMLButtonElement).click()
+    await flush()
+    await flush()
+    expect(host.querySelectorAll('.gallery-table .gallery-thumb-small img')).toHaveLength(2)
+    const listUrls = fetchMock.mock.calls.map((call) => String(call[0]))
+    expect(listUrls).toContain(
+      'http://assistant.test/knowledge/libraries/gallery/items/kdoc_a/thumbnail')
+    expect(listUrls).toContain(
+      'http://assistant.test/knowledge/libraries/gallery/items/kdoc_b/thumbnail')
+
+    // 详情大图仍取原件 /assets/<asset_id>
+    clearAssetCache()
+    fetchMock.mockClear()
+    ;(host.querySelector('.gallery-thumb-small') as HTMLElement).click()
+    await flush()
+    await flush()
+    expect(host.querySelector('.gallery-detail-preview img')).not.toBeNull()
+    const detailUrls = fetchMock.mock.calls.map((call) => String(call[0]))
+    expect(detailUrls).toContain('http://assistant.test/assets/ast_one')
+    expect(detailUrls.some((url) => url.includes('/thumbnail'))).toBe(false)
+  })
+
+  it('缩略图加载失败时显示占位，不影响其他图片', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 404, blob: async () => new Blob([]) })
+    const { host } = mount()
+    await flush()
+    await flush()
+
+    const img = host.querySelector('.gallery-thumb img') as HTMLImageElement
+    expect(img).not.toBeNull()
+    img.dispatchEvent(new Event('error'))
+    await flush()
+
+    const placeholder = host.querySelector('.gallery-thumb .authed-image-failed')
+    expect(placeholder).not.toBeNull()
+    expect(placeholder?.getAttribute('title')).toContain('无法显示')
+    expect(host.querySelectorAll('.gallery-thumb').length).toBe(2)
   })
 
   it('「未整理」把 unfiled 交给服务端（不带 album_id），并回到第一页', async () => {

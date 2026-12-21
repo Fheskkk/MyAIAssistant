@@ -6,10 +6,10 @@
   * 相册面板新增「未整理」（显示占用张数），选择后走服务端 `?unfiled=1` 并回到第一页；相册条同步显示「相册：未整理」，空态提示没有符合条件的照片。
   * 搜索改走 `GET .../search`：结果按相关度排序，「加载更多」按游标追加且不重复，页面显示命中总数。
   * 图库缩略图改从服务端 thumbnail 端点带 Bearer 取图（直接返回切好的图片字节）；条目详情大图仍加载原图 `/assets/{asset_id}`。
-* 是否不兼容：否。依赖服务端同批图库收尾改动；旧服务端不支持时界面显示服务端返回的错误。
-* 用户操作：无需操作，升级安卓端即可。
-* 影响范围：`mobile/src/api/gallery.ts`、`mobile/src/api/assets.ts`、`mobile/src/stores/gallery.ts`、`mobile/src/views/GalleryView.vue`、`mobile/src/gallery/format.ts`；对话、账本、形象、通话、设置、应用锁与小部件不变。
-* 测试：`mobile/tests/gallery-api.test.ts`（未整理/搜索参数与缩略图取流）、`mobile/tests/gallery-store.test.ts`（未整理筛选、搜索分页与失败状态）、`mobile/tests/gallery-view.test.ts`（未整理入口、搜索加载更多、缩略图与详情）。
+* 是否不兼容：否。依赖服务端同批图库收尾改动，建议安卓端与服务端同批升级。连旧服务端时，FastAPI 会忽略未知查询参数：`unfiled` 被忽略导致「未整理」退化为显示全部照片，搜索只返回首批且没有 `total`/`next_cursor`（不报错，界面不显示命中总数、没有「加载更多」）。旧版安卓端连新服务端时缩略图与详情都直接取 `/assets/{asset_id}` 原图，功能不受影响（只是没有更小的缩略图）；新版安卓端网格/列表取缩略图端点、详情取原图。
+* 用户操作：无需操作，升级安卓端即可。点击「未整理」后若仍显示全部照片，说明服务端尚未升级到同批版本。
+* 影响范围：`mobile/src/api/gallery.ts`、`mobile/src/api/assets.ts`、`mobile/src/stores/gallery.ts`、`mobile/src/views/GalleryView.vue`、`mobile/src/gallery/format.ts`、`mobile/src/style.css`（命中总数小字样式）；对话、账本、形象、通话、设置、应用锁与小部件不变。
+* 测试：`mobile/tests/gallery-api.test.ts`（未整理/搜索参数与缩略图取流）、`mobile/tests/gallery-store.test.ts`（未整理筛选、搜索分页与失败状态）、`mobile/tests/gallery-view.test.ts`（未整理入口、fake timers 验证搜索防抖与加载更多、命中总数位于网格上方、缩略图失败「预览失败」占位与详情）。
 
 * 变更内容（AI 的笔记页）：「我的 → 内容」首行新增「<助手名> 的笔记」只读入口，打开全屏覆盖层，按目录分组列出 Markdown 文件并在点开后只读预览；数据只来自 `GET /notes/tree` 与 `GET /notes/file?path=`，没有新建、编辑、删除、恢复或上传入口，也不新增底部页签。笔记接口错误分类保留服务端错误码与说明（401 与 `token_not_configured` 不再丢失），笔记更新时间按服务端返回的北京时间文本格式化，不做设备时区换算。
 * 是否不兼容：否。只新增只读覆盖层与两个只读接口的读取；对话、图库、记账、形象、通话、设置、应用锁、小部件零改动。

@@ -316,6 +316,167 @@ def test_gallery_unfiled_and_ranked_paginated_search(env):
         item["doc_id"] for item in first["items"]]
 
 
+def test_gallery_same_rank_cursor_order_and_match_field(env):
+    """同分（rank=1 标题命中）跨页：created_at DESC, doc_id DESC 且不重不漏。"""
+    gallery = env["gallery"]
+    base = PNG + b"same-rank-"
+    items = []
+    for index in range(5):
+        item = gallery.ingest_image(
+            "gallery", f"same{index}.png", base + str(index).encode(), "png",
+            "默认画面", title=f"共同{index}")
+        items.append(item)
+    stamps = {
+        0: "2026-12-12T00:00:00+00:00",
+        1: "2026-12-12T00:00:00+00:00",
+        2: "2026-12-13T00:00:00+00:00",
+        3: "2026-12-12T00:00:00+00:00",
+        4: "2026-12-11T00:00:00+00:00",
+    }
+    import psycopg
+
+    with psycopg.connect(gallery._store.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env["schema"]}"')
+        for index, item in enumerate(items):
+            conn.execute(
+                "UPDATE knowledge_gallery_items SET created_at = %s WHERE doc_id = %s",
+                (stamps[index], item["doc_id"]),
+            )
+    expected = sorted(
+        ((stamps[index], item["doc_id"]) for index, item in enumerate(items)),
+        reverse=True,
+    )
+    expected_ids = [doc_id for _stamp, doc_id in expected]
+
+    seen: list[str] = []
+    cursor = None
+    pages = 0
+    while True:
+        page = gallery.search("gallery", "共同", limit=1, cursor=cursor)
+        assert page["total"] == 5
+        assert page["count"] == 1
+        assert page["items"][0]["match"] == "title"
+        seen.extend(item["doc_id"] for item in page["items"])
+        cursor = page["next_cursor"]
+        pages += 1
+        if cursor is None:
+            break
+        assert pages <= 6
+
+    assert pages == 5
+    assert seen == expected_ids
+    assert len(set(seen)) == 5
+
+    # base64 可解码但时间/rank 非法的游标都降级第一页
+    from src.common.cursor import encode_cursor
+
+    bad_time = encode_cursor("not-a-timestamp", "1:kdoc_x")
+    bad_rank = encode_cursor("2026-12-12T00:00:00+00:00", "7:kdoc_x")
+    first_page = gallery.search("gallery", "共同", limit=1)
+    for cursor_value in (bad_time, bad_rank, "bad-cursor"):
+        degraded = gallery.search("gallery", "共同", limit=1, cursor=cursor_value)
+        assert [item["doc_id"] for item in degraded["items"]] == [
+            item["doc_id"] for item in first_page["items"]]
+
+
+def test_gallery_search_escapes_like_wildcards(env):
+    gallery = env["gallery"]
+    base = PNG + b"escape-"
+
+    def add(name, marker, title, note=""):
+        return gallery.ingest_image(
+            "gallery", name, base + marker, "png", "默认画面", title=title, note=note)
+
+    pct = add("pct.png", b"pct", "折扣50%", "含百分号")
+    under = add("under.png", b"under", "IMG_2024")
+    add("underx.png", b"underx", "IMGx2024")
+    slash = add("slash.png", b"slash", "a\\b")
+    bang = add("bang.png", b"bang", "wow!")
+    add("plain.png", b"plain", "普通图片")
+
+    pct_hits = gallery.search("gallery", "%")
+    assert pct_hits["total"] == 1
+    assert [i["doc_id"] for i in pct_hits["items"]] == [pct["doc_id"]]
+    assert pct_hits["items"][0]["match"] == "title"
+
+    under_hits = gallery.search("gallery", "_")
+    assert under_hits["total"] == 1
+    assert [i["doc_id"] for i in under_hits["items"]] == [under["doc_id"]]
+    exact = gallery.search("gallery", "IMG_2024")
+    assert [i["doc_id"] for i in exact["items"]] == [under["doc_id"]]
+
+    slash_hits = gallery.search("gallery", "\\")
+    assert [i["doc_id"] for i in slash_hits["items"]] == [slash["doc_id"]]
+    bang_hits = gallery.search("gallery", "!")
+    assert [i["doc_id"] for i in bang_hits["items"]] == [bang["doc_id"]]
+
+    # 列表 q 与搜索共用同一转义
+    list_pct = gallery.list_items("gallery", query="%")
+    assert [i["doc_id"] for i in list_pct["items"]] == [pct["doc_id"]]
+
+
+def test_gallery_max_limit_pagination_and_bad_timestamp_cursor(env):
+    gallery = env["gallery"]
+    import psycopg
+
+    with psycopg.connect(gallery._store.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env["schema"]}"')
+        conn.execute(
+            """
+            INSERT INTO knowledge_documents(
+                doc_id, filename, ext, size, sha256, asset_id, status,
+                library_id, modality
+            )
+            SELECT 'kdoc_many_' || lpad(i::text, 3, '0'),
+                   'f' || i || '.png', 'png', 1, md5('sha' || i),
+                   'ast_' || md5('ast' || i), 'ready', 'gallery', 'image'
+            FROM generate_series(1, 205) AS i
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO knowledge_gallery_items(
+                doc_id, library_id, asset_id, title, note
+            )
+            SELECT doc_id, 'gallery', asset_id,
+                   '海' || substring(doc_id from 11), ''
+            FROM knowledge_documents WHERE doc_id LIKE 'kdoc_many_%'
+            """
+        )
+
+    first = gallery.list_items("gallery", limit=200)
+    assert first["count"] == 200 and first["next_cursor"]
+    second = gallery.list_items("gallery", limit=200, cursor=first["next_cursor"])
+    assert second["count"] == 5 and second["next_cursor"] is None
+    seen_list = [item["doc_id"] for item in first["items"] + second["items"]]
+    assert len(seen_list) == len(set(seen_list)) == 205
+
+    s1 = gallery.search("gallery", "海", limit=100)
+    assert s1["count"] == 100 and s1["total"] == 205 and s1["next_cursor"]
+    s2 = gallery.search("gallery", "海", limit=100, cursor=s1["next_cursor"])
+    assert s2["count"] == 100 and s2["next_cursor"]
+    s3 = gallery.search("gallery", "海", limit=100, cursor=s2["next_cursor"])
+    assert s3["count"] == 5 and s3["next_cursor"] is None
+    seen_search = [
+        item["doc_id"] for page in (s1, s2, s3) for item in page["items"]]
+    assert len(seen_search) == len(set(seen_search)) == 205
+    assert all(item["match"] == "title" for page in (s1, s2, s3)
+               for item in page["items"])
+
+    from src.common.cursor import encode_cursor
+
+    bad_time = encode_cursor("not-a-timestamp", "1:kdoc_x")
+    assert bad_time
+    first_list = gallery.list_items("gallery", limit=2)
+    degraded_list = gallery.list_items("gallery", limit=2, cursor=bad_time)
+    assert [i["doc_id"] for i in degraded_list["items"]] == [
+        i["doc_id"] for i in first_list["items"]]
+    first_search = gallery.search("gallery", "海", limit=2)
+    degraded_search = gallery.search("gallery", "海", limit=2, cursor=bad_time)
+    assert [i["doc_id"] for i in degraded_search["items"]] == [
+        i["doc_id"] for i in first_search["items"]]
+
+
 def test_rebuild_only_touches_its_own_library(env):
     service = env["libraries"]
     store = env["store"]

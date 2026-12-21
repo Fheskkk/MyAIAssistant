@@ -532,9 +532,10 @@ def _ident(st: os.stat_result) -> tuple[int, int, int]:
     return (st.st_dev, st.st_ino, st.st_ctime_ns)
 
 
-def _walk_files(root: Path, *, skip=()) -> list[tuple[str, tuple[int, int, int]]]:
+def _walk_files(root: Path, *, skip=(), skip_dirs=()) -> list[tuple[str, tuple[int, int, int]]]:
     """源树 → [(相对路径, (st_dev, st_ino))]。经目录 fd 逐层 nofollow 枚举：
-    符号链接/特殊文件 → 拒绝；任何子树不可读（含 scandir/打开失败）→ 拒绝。"""
+    符号链接/特殊文件 → 拒绝；任何子树不可读（含 scandir/打开失败）→ 拒绝。
+    ``skip_dirs`` 是按相对路径整棵跳过的目录（如派生缓存 data/thumbnails）。"""
     out: list[tuple[str, tuple[int, int, int]]] = []
 
     def scan(dfd: int, prefix: str) -> None:
@@ -547,6 +548,8 @@ def _walk_files(root: Path, *, skip=()) -> list[tuple[str, tuple[int, int, int]]
             if stat.S_ISLNK(st.st_mode):
                 raise DeliveryError(f"源内含符号链接：{rel}——拒绝（避免越界拷贝）")
             if stat.S_ISDIR(st.st_mode):
+                if rel in skip_dirs:
+                    continue
                 try:
                     sub = os.open(name, _DIR_FLAGS, dir_fd=dfd)
                 except OSError as exc:
@@ -623,9 +626,10 @@ def _component_files(name: str, root: Path, is_dir: bool, rp) -> list[tuple[str,
         files = [(root.name, _ident(st))]
     else:
         skip = {runtime_lock.LOCK_NAME} if name == "data" else set()
+        skip_dirs = {"thumbnails"} if name == "data" else set()
         if name == "local-config":
             skip.add(".secrets.local.yaml.lock")
-        files = _walk_files(root, skip=skip)
+        files = _walk_files(root, skip=skip, skip_dirs=skip_dirs)
         if name == "local-config" and _within(root, _real(paths.TRACKED_CONFIG_DIR)):
             # dev 缺省：覆盖层根 = 代码目录 configs——只取本机层，不拷 tracked 默认
             files = [(r, i) for r, i in files

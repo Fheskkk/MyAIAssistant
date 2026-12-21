@@ -858,6 +858,20 @@ def test_search_route_passes_cursor_and_unfiled(tmp_path):
     })
 
 
+def test_items_route_maps_album_unfiled_conflict_to_400_invalid_filter(tmp_path):
+    class _Conflict(_GalleryRoutes):
+        def list_items(self, library_id, **kwargs):
+            raise GalleryError("invalid_filter", 400, "album_id 与 unfiled 不能同时使用")
+
+    client = _client(tmp_path, library_service=_service(), gallery_service=_Conflict())
+
+    response = client.get(
+        "/knowledge/libraries/gallery/items?unfiled=1&album_id=alb_1", headers=AUTH)
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_filter"
+
+
 def test_libraries_list_route_keeps_legacy_shape_with_service(tmp_path):
     client = _client(tmp_path, library_service=_service())
 

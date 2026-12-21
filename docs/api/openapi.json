@@ -8250,7 +8250,7 @@
     },
     "/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail": {
       "get": {
-        "description": "缩略图：服务端切图并缓存（最长边 480px，不放大）；损坏/不支持格式回退原图。",
+        "description": "缩略图：服务端切图并缓存（最长边 480px，不放大）；超大像素/损坏/不支持格式回退原图。",
         "operationId": "library_item_thumbnail_knowledge_libraries__library_id__items__doc_id__thumbnail_get",
         "parameters": [
           {
