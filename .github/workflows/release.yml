@@ -237,6 +237,7 @@ jobs:
           from pathlib import Path
 
           tag = os.environ['TAG_NAME']
+          repo = os.environ['GITHUB_REPOSITORY']
           pc_version = os.environ['PC_VERSION']
           android_version = os.environ['ANDROID_VERSION']
           android_code = int(os.environ['ANDROID_VERSION_CODE'])
@@ -272,7 +273,7 @@ jobs:
               'platforms': {
                   'windows-x86_64': {
                       'signature': pc_sig.read_text(encoding='utf-8').strip(),
-                      'url': pc_asset['browser_download_url'],
+                      'url': f'https://github.com/{repo}/releases/download/{tag}/{pc_name}',
                   }
               },
           }
@@ -283,7 +284,7 @@ jobs:
               'notes': notes,
               'pub_date': now_iso,
               'apk_name': apk_name,
-              'apk_url': apk_asset['browser_download_url'],
+              'apk_url': f'https://github.com/{repo}/releases/download/{tag}/{apk_name}',
               'apk_size': int(apk_asset.get('size') or 0),
           }
 
