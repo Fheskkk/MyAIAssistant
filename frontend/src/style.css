@@ -399,11 +399,11 @@ body {
   height: 100vh;
   letter-spacing: 0.008em;
 }
-/* 顶栏 / 侧栏 / 输入区 / 上下文栏 / 标签栏 ——深海玻璃 */
+/* 顶栏 / 侧栏 / 输入区 / 上下文栏 / 标签栏 ——半透明底色 + 阴影，不做背景模糊
+ * （外壳常驻重绘，磨砂模糊会周期性闪烁） */
 .topbar, .sidebar, .chat-input-area, .context-panel, .tab-bar {
   background-color: var(--glass-bg);
   border-color: var(--border);
-  backdrop-filter: blur(28px) saturate(1.18);
   box-shadow: var(--glass-shadow);
 }
 .topbar {
