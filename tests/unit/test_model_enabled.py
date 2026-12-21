@@ -1015,3 +1015,233 @@ def test_proactive_orchestrator_reads_live_llm_provider():
     with pytest.raises(RuntimeError):
         asyncio.run(orchestrator._compose(decision, event, "问候"))
     assert disabled.calls == 1
+
+
+def test_in_flight_build_stops_when_embedder_disabled_midway():
+    import threading
+
+    import src.storage.pg_embedding_spaces as spaces
+
+    allowed = {"ok": True}
+    calls = []
+
+    class _Embedder:
+        model = "m"
+        dim = 2
+        provider = "alpha"
+        batch_size = 2
+
+        def embed(self, texts):
+            calls.append(list(texts))
+            allowed["ok"] = False  # 第一批返回后停用
+            return [[0.1, 0.2] for _ in texts]
+
+    class _Store:
+        def iter_chunks(self):
+            return [
+                {"doc_id": f"d{i}", "version": 1, "seq": 0, "text": f"text-{i}",
+                 "library_id": "default", "filename": "f", "metadata": {}}
+                for i in range(5)
+            ]
+
+    class _VectorStore:
+        def upsert(self, chunks, vectors):
+            return len(chunks)
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, *args, **kwargs):
+            return self
+
+        def fetchone(self):
+            return ("running", None)
+
+    service = object.__new__(spaces.EmbeddingSpaceService)
+    service.dsn = "dsn"
+    service.schema = "public"
+    service.knowledge_store = _Store()
+    service.embedder = None
+    service.embedder_factory = lambda provider, model, dims=None: _Embedder()
+    service.embedder_enabled = lambda provider, model: allowed["ok"]
+    service.batch_size = 2
+    service._stores = {}
+    service._stores_guard = threading.Lock()
+    service._pause_row = lambda space_id: None
+    service._vector_map = lambda space_id: {}
+    service._update_job = lambda *args, **kwargs: None
+    service._load_job = lambda job_id: {"batch_size": 2}
+    service.vector_store = lambda space_id, embedder=None: _VectorStore()
+    service._connect = lambda: _Conn()
+    space = {"space_id": "sp", "provider": "alpha", "model": "m",
+             "dimensions": 2, "status": "building"}
+
+    with pytest.raises(spaces._SpacePaused) as info:
+        service._run_build("job_1", space)
+
+    assert info.value.pause["code"] == "embedder_unavailable"
+    assert len(calls) == 1, "停用后下一批不得再调用 embedding"
+    assert len(calls[0]) == 2
+
+
+def test_in_flight_switch_stops_when_embedder_disabled_midway(monkeypatch):
+    import threading
+
+    import src.storage.pg_embedding_spaces as spaces
+
+    allowed = {"ok": True}
+    calls = []
+    statuses = []
+
+    class _Embedder:
+        model = "m"
+        dim = 2
+        provider = "alpha"
+        batch_size = 2
+
+        def embed(self, texts):
+            calls.append(list(texts))
+            allowed["ok"] = False
+            return [[0.1, 0.2] for _ in texts]
+
+    class _Store:
+        def iter_chunks(self):
+            return [
+                {"doc_id": f"d{i}", "version": 1, "seq": 0, "text": f"text-{i}",
+                 "library_id": "default", "filename": "f", "metadata": {}}
+                for i in range(5)
+            ]
+
+    class _VectorStore:
+        space_id = "sp"
+
+        def upsert(self, chunks, vectors):
+            return len(chunks)
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, *args, **kwargs):
+            return self
+
+        def fetchone(self):
+            return ("knowledge",)
+
+    service = object.__new__(spaces.EmbeddingSpaceService)
+    service.dsn = "dsn"
+    service.schema = "public"
+    service.knowledge_store = _Store()
+    service.embedder = None
+    service.embedder_factory = lambda provider, model, dims=None: _Embedder()
+    service.embedder_enabled = lambda provider, model: allowed["ok"]
+    service.batch_size = 2
+    service._stores = {}
+    service._stores_guard = threading.Lock()
+    service._pause_row = lambda space_id: None
+    service._vector_map = lambda space_id: {}
+    service._set_status = lambda space_id, status: statuses.append(status)
+    service.vector_store = lambda space_id, embedder=None: _VectorStore()
+    service._connect = lambda: _Conn()
+    monkeypatch.setattr(spaces, "load_space", lambda dsn, *, schema, space_id: {
+        "space_id": space_id, "provider": "alpha", "model": "m", "dimensions": 2,
+        "status": "ready", "metric": "cosine", "normalization": "none",
+        "preprocess_version": "v1",
+    })
+
+    with pytest.raises(ValueError) as info:
+        service.switch("sp")
+
+    assert "embedding_paused" in str(info.value)
+    assert len(calls) == 1, "停用后补齐循环不得再发请求"
+    assert statuses == ["building", "ready"], "停手后还原空间原状态、不激活"
+
+
+def test_reindex_stops_when_embedder_disabled_between_batches():
+    from src.knowledge.config import GenerationPlan, LibraryPlan, RetrievalPlan
+    from src.knowledge.retrieve_pg import PgKnowledgeRetriever
+
+    allowed = {"ok": True}
+    calls = []
+
+    class _Embedder:
+        model = "m"
+        dim = 2
+        batch_size = 1
+
+        def embed(self, texts):
+            calls.append(list(texts))
+            allowed["ok"] = False  # 第一批后停用
+            return [[0.1, 0.2] for _ in texts]
+
+    class _Store:
+        def iter_chunks(self):
+            return [
+                {"doc_id": f"d{i}", "version": 1, "seq": 0, "text": f"text-{i}",
+                 "library_id": "default", "filename": "f", "metadata": {}}
+                for i in range(3)
+            ]
+
+    embedder = _Embedder()
+
+    class _VectorStore:
+        space_id = "sp"
+        space = SimpleNamespace(provider="alpha", model="m")
+
+        def __init__(self):
+            self.embedder = embedder
+
+        def existing_keys(self):
+            return set()
+
+        def upsert(self, chunks, vectors):
+            return len(chunks)
+
+        def search(self, *args, **kwargs):
+            return []
+
+    store = _VectorStore()
+    plans = {"default": LibraryPlan(
+        library_id="default", name="默认知识库",
+        retrieval=RetrievalPlan(), generation=GenerationPlan())}
+    retriever = PgKnowledgeRetriever(
+        _Store(), None, embedder, plans=plans,
+        vector_store_provider=lambda: store,
+        embedder_enabled=lambda provider, model: allowed["ok"])
+
+    report = retriever.reindex()
+
+    assert len(calls) == 1, "停用后补嵌批次不得再调用 embedding"
+    assert report["embedded"] == 1
+    assert report.get("stopped") == "embedder_unavailable"
+
+
+def test_roles_availability_marks_invalid_enabled_disabled():
+    import src.main as main
+
+    doc = _main_doc()
+    doc["providers"]["beta"]["enabled"] = "false"
+    pa = SimpleNamespace(
+        merged_document=lambda: doc,
+        view_roles=lambda: {"chat": "alpha/chat-model"},
+    )
+    roles = main._roles_availability(pa)
+    assert roles["chat"]["state"] == "disabled"
+    assert "enabled" in roles["chat"]["reason"]
+
+    doc2 = _main_doc()
+    doc2["model_library"]["alpha/chat-model"]["enabled"] = "no"
+    pa2 = SimpleNamespace(
+        merged_document=lambda: doc2,
+        view_roles=lambda: {"chat": "alpha/chat-model"},
+    )
+    roles2 = main._roles_availability(pa2)
+    assert roles2["chat"]["state"] == "disabled"
+    assert "enabled" in roles2["chat"]["reason"]

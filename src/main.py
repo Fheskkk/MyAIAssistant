@@ -490,6 +490,8 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
             vector_store_provider=service.recall_store if can_embed else None,
             # 向量空间暂停闸：已暂停时启动补嵌 / 上传钩子 / 逐库重建都不发请求
             embedding_pause_gate=service.active_pause,
+            # 启停闸：补嵌批次间复查，在途停用即停手不再发请求
+            embedder_enabled=embedder_enabled,
             rerank_enabled=(
                 (lambda: read_rerank_enabled(dsn, schema)) if can_embed or reranker else None
             ),
@@ -972,6 +974,11 @@ def _roles_availability(pa) -> dict:
         return {}
     providers = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
     default_provider = doc.get("default_provider")
+    try:
+        llm_providers.validate_enabled_document(doc)
+        config_error = None
+    except Exception as exc:  # noqa: BLE001 — 与 setup-status 同口径：非法 enabled 标不可用
+        config_error = str(exc) or exc.__class__.__name__
     out: dict = {}
     for role, ref in roles.items():
         text = str(ref or "").strip()
@@ -993,6 +1000,8 @@ def _roles_availability(pa) -> dict:
             reason = f"绑定的渠道 {provider} 不存在（或已影删）"
         elif not isinstance(providers.get(provider), dict):
             reason = f"渠道 {provider} 配置非法（必须是映射）"
+        elif config_error is not None:
+            reason = f"模型配置非法：{config_error}"
         entry = {
             "state": "disabled" if reason else "enabled",
             "provider": provider,

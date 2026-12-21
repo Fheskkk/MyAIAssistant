@@ -165,7 +165,8 @@ class PgKnowledgeRetriever:
     def __init__(self, knowledge_store, vector_store=None, embedder=None, *,
                  plans: dict[str, LibraryPlan] | None = None,
                  plan_provider=None, reranker=None, vector_store_provider=None,
-                 rerank_enabled=None, embedding_pause_gate=None) -> None:
+                 rerank_enabled=None, embedding_pause_gate=None,
+                 embedder_enabled=None) -> None:
         self._store = knowledge_store
         self._vector_store = vector_store
         self._embedder = embedder
@@ -177,6 +178,9 @@ class PgKnowledgeRetriever:
         # 向量空间暂停闸（() -> 暂停描述 | None；装配根注入）：暂停期间上传钩子、
         # 启动补嵌与逐库重建一律不向上游发请求，返回 paused 报告由调用方落作业状态。
         self._embedding_pause_gate = embedding_pause_gate
+        # 启停闸（(provider, model) -> bool；装配根注入）：补嵌批次间复查，
+        # 模型在途被停用即停手，不再向上游发请求。
+        self._embedder_enabled = embedder_enabled
         self._last_pipeline: RetrievalPipeline | None = None
         self._last_plan: LibraryPlan | None = None
         self._default_pipeline = self._build_pipeline(
@@ -329,7 +333,18 @@ class PgKnowledgeRetriever:
         batch_size = max(1, int(getattr(embedder, "batch_size", 1) or 1))
         space_id = vector_store.space_id
         embedded = 0
+        gate = self._embedder_enabled
+        gate_provider = str(getattr(getattr(vector_store, "space", None), "provider", "") or "unknown")
+        gate_model = str(getattr(getattr(vector_store, "space", None), "model", "") or "")
         for start in range(0, len(missing), batch_size):
+            if callable(gate):
+                try:
+                    allowed = bool(gate(gate_provider, gate_model))
+                except Exception:  # noqa: BLE001 — 判定失败按不可用（失败关闭）
+                    allowed = False
+                if not allowed:
+                    report["stopped"] = "embedder_unavailable"
+                    break
             batch = missing[start:start + batch_size]
             vectors = embedder.embed([row["text"] for row in batch])
             chunks = [

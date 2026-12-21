@@ -757,9 +757,12 @@ class EmbeddingSpaceService:
             store = self.vector_store(space_id, embedder=embedder)
             batch_size = max(1, int(self._load_job(job_id)["batch_size"]))
             for start in range(0, len(missing), batch_size):
-                # 每批开始前的一次复查：被新构建取代（canceled）或已暂停都在这里停手，
-                # 不会再有第二批请求发往上游。
-                self._check_before_batch(job_id, space_id)
+                # 每批开始前的一次复查：被新构建取代（canceled）、已暂停或绑定模型
+                # 被停用都在这里停手，不会再有第二批请求发往上游。
+                self._check_before_batch(
+                    job_id, space_id,
+                    provider=str(space.get("provider") or "unknown"),
+                    model=str(space.get("model") or ""))
                 batch = missing[start:start + batch_size]
                 try:
                     vectors = embedder.embed([str(row["text"]) for _key, row in batch])
@@ -778,8 +781,11 @@ class EmbeddingSpaceService:
                 self._update_job(job_id, processed=processed)
 
         # 最后一批之后、把空间标 ready 之前再确认一次：被取代的旧作业不得把空间
-        # 状态改成 ready（新作业还在跑）。
-        self._check_before_batch(job_id, space_id)
+        # 状态改成 ready（新作业还在跑）；停用/暂停同样不得落 ready。
+        self._check_before_batch(
+            job_id, space_id,
+            provider=str(space.get("provider") or "unknown"),
+            model=str(space.get("model") or ""))
         if not self._validate_space(space_id, dims, expected):
             return self._fail_job(job_id, space_id, "validation_failed")
 
@@ -846,11 +852,14 @@ class EmbeddingSpaceService:
                 params,
             )
 
-    def _check_before_batch(self, job_id: str, space_id: str) -> None:
-        """批间复查（一次查询）：作业仍须是 running 且空间未暂停，否则立刻停手。
+    def _check_before_batch(self, job_id: str, space_id: str, *,
+                            provider: str | None = None,
+                            model: str | None = None) -> None:
+        """批间复查（一次查询 + 启停闸）：作业仍须是 running、空间未暂停且空间
+        绑定的模型仍允许调用，否则立刻停手（暂停口径）。
 
-        取消（被新构建取代）与暂停都必须在「下一批请求之前」生效——这是
-        「暂停后不发请求 / 不出现两个构建抢上游」的落点。
+        取消（被新构建取代）、暂停与模型停用都必须在「下一批请求之前」生效——
+        这是「暂停/停用后不发请求 / 不出现两个构建抢上游」的落点。
         """
         with self._connect() as conn:
             row = conn.execute(
@@ -866,6 +875,14 @@ class EmbeddingSpaceService:
             raise _JobCanceled(str(job_id))
         if row[1] is not None:
             raise _SpacePaused(self._pause_row(space_id) or {"code": "embedding_paused"})
+        if provider is None or model is None:
+            info = load_space(self.dsn, schema=self.schema, space_id=space_id) or {}
+            if provider is None:
+                provider = str(info.get("provider") or "unknown")
+            if model is None:
+                model = str(info.get("model") or "")
+        if not self._embedder_allowed(provider, model):
+            raise _SpacePaused({"code": "embedder_unavailable", "label": "模型不可用"})
 
     def _fail_job(self, job_id: str, space_id: str, error: str, *,
                   keep_active: bool = False, error_code: str | None = None) -> dict:
@@ -931,6 +948,8 @@ class EmbeddingSpaceService:
         # 读取顺序同 _run_build：先已有向量、后 chunk 快照，快照之后写入目标空间的
         # 向量（仍绑定它的日记索引器等）不会进入下面的残留集合。
         dims = int(target["dimensions"])
+        provider_name = str(target.get("provider") or "unknown")
+        model_name = str(target.get("model") or "")
         existing = self._vector_map(space_id)
         rows = list(self.knowledge_store.iter_chunks())
         expected = {
@@ -955,10 +974,13 @@ class EmbeddingSpaceService:
             try:
                 store = self.vector_store(space_id, embedder=embedder)
                 for start in range(0, len(missing), self.batch_size):
-                    # 补齐途中被标暂停（例如另一条构建失败）：立即停手
+                    # 补齐途中被标暂停（例如另一条构建失败）或模型被停用：立即停手
                     pause = self._pause_row(space_id)
                     if pause is not None:
                         raise _SpacePaused(pause)
+                    if not self._embedder_allowed(provider_name, model_name):
+                        raise _SpacePaused({
+                            "code": "embedder_unavailable", "label": "模型不可用"})
                     batch = missing[start:start + self.batch_size]
                     vectors = embedder.embed(
                         [str(row["text"]) for _key, row in batch]
@@ -970,6 +992,9 @@ class EmbeddingSpaceService:
                         vectors,
                     )
                     embedded += len(batch)
+                if not self._embedder_allowed(provider_name, model_name):
+                    raise _SpacePaused({
+                        "code": "embedder_unavailable", "label": "模型不可用"})
                 if not self._validate_space(space_id, dims, expected):
                     raise RuntimeError("validation_failed")
             except _SpacePaused as exc:  # 暂停期间不补嵌：还原状态，绝不激活
