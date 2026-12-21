@@ -3229,7 +3229,7 @@
         ]
       },
       "get": {
-        "description": "GET /config/models（端点族）：模型库视图 [{ref, provider, model,\ncategory, input_modalities, output_modalities, price}]——用户主动\n入库的模型与标签/价格（模型名即调用参数名）。桥缺席 503。",
+        "description": "GET /config/models（端点族）：模型库视图 [{ref, provider, model,\ncategory, input_modalities, output_modalities, price, enabled, health}]——\n用户主动入库的模型与标签/价格（模型名即调用参数名），每行含 enabled\n（缺省 true，false = 已停用）与运行期健康。桥缺席 503。",
         "operationId": "models_list_config_models_get",
         "responses": {
           "200": {
@@ -3272,7 +3272,7 @@
         ]
       },
       "put": {
-        "description": "PUT /config/models（端点族）：模型库新增/更新\n{provider, model, category, input_modalities, output_modalities,\nprice:{input, output, cache_write, cache_hit_5m, cache_hit_1h}}——\n落覆盖层 model_library 段（不触发模型重载）。201 新增 / 200 更新；\n400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体校验可达。",
+        "description": "PUT /config/models（端点族）：模型库新增/更新\n{provider, model, category, input_modalities, output_modalities,\nprice:{input, output, cache_write, cache_hit_5m, cache_hit_1h}, enabled?}——\n落覆盖层 model_library 段。`enabled` 只接受布尔（非布尔 400，不静默转换）；\n缺省时更新保留旧启停值、新建默认 true；启停变化触发热载并清该模型健康状态。\n201 新增 / 200 更新；400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体\n校验可达。",
         "operationId": "models_upsert_config_models_put",
         "requestBody": {
           "content": {
@@ -3345,7 +3345,7 @@
     },
     "/config/providers": {
       "get": {
-        "description": "GET /config/providers（端点族）：合并视图台账（local >\ntracked，影删吞同名）——行形态 {name, id, display_name, base_url,\napi_key_set, env_var, source}，零密钥值（api_key_set 是布尔不是值）。\n`name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、\n健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。\n顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,\nprotocol, base_url_shape, dialect, notes_measured}，加法字段）。桥缺席 =\n503 声明式缺席（与 /mcp 同型）。",
+        "description": "GET /config/providers（端点族）：合并视图台账（local > tracked，影删吞同名）——每行含 enabled 启停（缺省 true）与健康，零密钥值。\n行形态 {name, id, display_name, base_url, api_key_set, env_var, api_key_ref,\nsource, enabled, health}（api_key_set 是布尔不是值；enabled=false 仅表示\n已停用，渠道仍在台账，运行期拒绝调用并在状态/顶栏给出停用原因）。\n`name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、\n健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。\n顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,\nprotocol, base_url_shape, dialect, notes_measured}，加法字段）。桥缺席 =\n503 声明式缺席（与 /mcp 同型）。",
         "operationId": "providers_list_config_providers_get",
         "responses": {
           "200": {
@@ -3388,7 +3388,7 @@
         ]
       },
       "post": {
-        "description": "POST /config/providers（端点族）：添加 OpenAI 协议渠道\n{name, base_url, api_key, display_name?}——校验/落盘（secrets.local.yaml +\noverlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、\n400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）。\n响应体零密钥值。载荷可选形参：桥缺席的 503 声明式缺席先于报体校验可达\n（FastAPI 缺报体 422 会遮蔽 503）。",
+        "description": "POST /config/providers（端点族）：添加 OpenAI 协议渠道\n{name, base_url, api_key, display_name?, enabled?}——校验/落盘（secrets.local.yaml +\noverlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、\n400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）；\n`enabled` 只接受布尔，缺省 true。响应体零密钥值。载荷可选形参：桥缺席的\n503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。",
         "operationId": "providers_add_config_providers_post",
         "requestBody": {
           "content": {
@@ -3535,7 +3535,7 @@
         ]
       },
       "put": {
-        "description": "PUT /config/providers/{name}（端点族）：改配\n{base_url?, api_key?, display_name?}（缺席 = 保留旧值）——tracked 声明以\nlocal 同名覆盖条目表达（tracked 逐字不动）。`display_name` 只改展示名：\n不触发热载、不清健康状态、不动模型绑定与向量空间；报体若带 `name`/`id`\n且与路径不一致 → 400（渠道 ID 不可修改）。状态码/报文桥直译。",
+        "description": "PUT /config/providers/{name}（端点族）：改配\n{base_url?, api_key?, display_name?, enabled?}（缺席 = 保留旧值）——tracked 声明以\nlocal 同名覆盖条目表达（tracked 逐字不动）。`enabled` 只接受布尔（非布尔\n400，不静默转换）；允许停用被角色绑定的渠道（运行期失败关闭、不回退其他\n渠道，状态接口与顶栏给出原因），启停变化触发热载并清渠道健康状态。\n`display_name` 只改展示名：不触发热载、不清健康状态、不动模型绑定与向量\n空间；报体若带 `name`/`id` 且与路径不一致 → 400（渠道 ID 不可修改）。\n状态码/报文桥直译。",
         "operationId": "providers_update_config_providers__name__put",
         "parameters": [
           {
@@ -3705,7 +3705,7 @@
     },
     "/config/providers/{name}/models": {
       "get": {
-        "description": "GET /config/providers/{name}/models（端点族）：模型清单\n活拉取——GET {base_url}/models 经桥 http_get 注入缝（装配根真实\ntransport；测试 fake 零网络）。200 {models:[...]}（空清单 = 正常面）；\n上游失败/超时 502；未知 provider 404。",
+        "description": "GET /config/providers/{name}/models（端点族）：模型清单\n活拉取——GET {base_url}/models 经桥 http_get 注入缝（装配根真实\ntransport；测试 fake 零网络）。200 {models:[...], enabled:<渠道是否启用>}\n（模型名仍是字符串数组，外层加法字段带渠道启停；空清单 = 正常面）；\n上游失败/超时 502；未知 provider 404。",
         "operationId": "providers_models_config_providers__name__models_get",
         "parameters": [
           {
@@ -3867,7 +3867,7 @@
     },
     "/config/roles": {
       "get": {
-        "description": "GET /config/roles（端点族）：全角色绑定合并视图\n{role: \"provider/model\"}（local > tracked）。顶层另附只读 `availability`\n（加法字段：当前重排用途的可用性 {state, model, protocol, reason, error,\nretry_at}——state ∈ enabled / cooldown / failed_last / unconfigured / off；\n装配根未注入该数据源时不出此键）。桥缺席 = 503。",
+        "description": "GET /config/roles（端点族）：全角色绑定合并视图\n{role: \"provider/model\"}（local > tracked）。顶层另附只读 `availability`\n（加法字段：`rerank` = 当前重排用途的可用性 {state, model, protocol,\nreason, error, retry_at}——state ∈ enabled / cooldown / failed_last /\nunconfigured / off，绑定渠道或模型停用时 reason=model_disabled；\n`roles` = 各绑定角色 {state: enabled|disabled, provider, model, reason?}）；\n装配根未注入该数据源时不出此键。桥缺席 = 503。",
         "operationId": "roles_view_config_roles_get",
         "responses": {
           "200": {
@@ -4006,7 +4006,7 @@
     },
     "/config/setup-status": {
       "get": {
-        "description": "GET /config/setup-status：首次安装的配置就绪状态（只读、需鉴权）。\n\n返回 `ready`、`missing`（未就绪项，含 optional）、`items`（固定用途全集）、\n`required_missing` 与 `config`（来源/渠道名/角色引用）。每项含 role /\nlabel / required / optional / state / code / reason / provider / model /\nfix；只出现渠道名、模型名与环境变量名，绝不返回值。完全空配置也照常\n200（无渠道即逐项报「未配置」）。数据源缺席时 `ready=null` 表示未知。",
+        "description": "GET /config/setup-status：首次安装的配置就绪状态（只读、需鉴权）。\n\n返回 `ready`、`missing`（未就绪项，含 optional）、`items`（固定用途全集）、\n`required_missing` 与 `config`（来源/渠道名/角色引用）。每项含 role /\nlabel / required / optional / state / code / reason / provider / model /\nfix；只出现渠道名、模型名与环境变量名，绝不返回值。`state` ∈ ready /\nmissing / disabled：绑定渠道或模型已停用（enabled=false）时为 disabled\n（计入 missing 与 required_missing），code 为 provider_disabled /\nmodel_disabled 并在 reason 点名停用对象。完全空配置也照常 200（无渠道即\n逐项报「未配置」）。数据源缺席时 `ready=null` 表示未知。",
         "operationId": "setup_status_config_setup_status_get",
         "responses": {
           "200": {

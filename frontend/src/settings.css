@@ -300,6 +300,15 @@
   background: var(--tag-bg); color: var(--text-dim); font-size: 9px; text-align: center;
 }
 .dd-grp-count { margin-left: auto; color: var(--text-dim); font-size: 9px; }
+/* 停用渠道/模型：展示但不可选 */
+.dd-opt.is-off, .dd-channel.is-off { opacity: .5; }
+.dd-opt:disabled, .dd-channel:disabled { cursor: not-allowed; }
+.dd-opt:disabled:hover, .dd-channel:disabled:hover { background: transparent; }
+.dd-off-tag {
+  flex: none; margin-left: 4px; padding: 0 6px; border-radius: 999px;
+  background: var(--chip-warn-bg); color: var(--warn); font-size: 9px; line-height: 1.6;
+}
+.dd-opt .dd-off-tag + .ck { margin-left: 0; }
 /* 渠道详情里的模型清单（独立模型库页并入渠道） */
 .mm-ch-models-list {
   grid-column: 1 / -1; margin-top: 2px; padding: 11px 12px 12px;
@@ -716,6 +725,29 @@
   color: var(--accent-dim); font-family: var(--font-mono); font-size: 10.5px;
 }
 .mm-ch-actions { display: flex; align-items: center; gap: 1px; }
+/* 渠道/模型启停开关（真实 enabled 写面） */
+.mm-switch {
+  display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+  padding: 2px 9px; border: 1px solid var(--border-dim); border-radius: 999px;
+  background: var(--input-bg); color: var(--text-dim); font-size: 10.5px;
+  line-height: 1.6; white-space: nowrap; cursor: pointer;
+}
+.mm-switch:hover { border-color: var(--accent-dim); color: var(--text); }
+.mm-switch.is-on { border-color: var(--accent-dim); color: var(--success); }
+.mm-switch:disabled { opacity: .5; cursor: not-allowed; }
+.mm-switch-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-dim); }
+.mm-switch.is-on .mm-switch-dot { background: var(--success); }
+.mm-switch--sm { padding: 1px 8px; font-size: 10px; }
+.mm-ch-model-error {
+  grid-column: 1 / -1; padding: 6px 9px; border: 1px solid var(--danger);
+  border-radius: var(--radius-sm); background: var(--cc-wash); color: var(--danger); font-size: 11px;
+}
+.mm-ch-row.is-disabled .mm-ch-avatar,
+.mm-ch-row.is-disabled .mm-ch-title,
+.mm-ch-row.is-disabled .mm-ch-url { opacity: .6; }
+.mm-ch-model.is-disabled .mm-model-name,
+.mm-ch-model.is-disabled .mm-modality,
+.mm-ch-model.is-disabled .mm-ch-model-price { opacity: .55; }
 .mm-ch-health { grid-column: 1 / -1; min-width: 0; }
 .mm-ch-health .mm-banner { margin-bottom: 0; }
 .mm-vendor-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 7px; }

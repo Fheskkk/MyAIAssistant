@@ -17,6 +17,8 @@ import {
   libraryGroups,
   loadRoles,
   priceSummary,
+  providerId,
+  providers,
   rerankLibraryGroups,
   roleAvailability,
   roles,
@@ -80,6 +82,32 @@ const purposeRows = computed<PurposeRow[]>(() =>
 )
 
 const rerankRow = computed(() => purposeRows.value.find((row) => row.token === 'rerank') ?? null)
+
+/** 当前绑定指向已停用的渠道/模型时的明确原因（空串 = 未停用/未知）。 */
+function bindingDisabledReason(row: PurposeRow): string {
+  const binding = row.binding
+  if (!binding) return ''
+  const slash = binding.indexOf('/')
+  const provider = slash > 0 ? binding.slice(0, slash) : (row.model?.provider ?? '')
+  const providerRow = providers.value.find((item) => providerId(item) === provider)
+  if (providerRow && providerRow.enabled === false) {
+    return `当前绑定的渠道 ${provider} 已停用，这项用途暂时不可用；请到「渠道管理」重新启用该渠道，或改选其他模型。`
+  }
+  const model = row.model ?? findLibraryModel(binding)
+  if (model && model.enabled === false) {
+    return `当前绑定的模型 ${binding} 已停用，这项用途暂时不可用；请到「渠道管理」重新启用该模型，或改选其他模型。`
+  }
+  return ''
+}
+
+const disabledBindingReasons = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {}
+  for (const row of purposeRows.value) {
+    const reason = bindingDisabledReason(row)
+    if (reason) out[row.token] = reason
+  }
+  return out
+})
 /** 当前重排绑定不在「重排」分类（典型：旧配置里绑了聊天模型）。 */
 const rerankWrongCategory = computed(() => {
   const row = rerankRow.value
@@ -295,6 +323,20 @@ onUnmounted(() => {
           >
             重排下拉只接受分类为「重排」的模型，现在模型库里还没有这一类。请到渠道管理添加重排模型，并把它在模型编辑里的类型标为「重排」。
             <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理 →</button>
+          </div>
+
+          <div
+            v-if="disabledBindingReasons[row.token]"
+            class="mm-banner mm-banner--warn"
+            role="alert"
+            :data-testid="`purpose-disabled-alert-${row.token}`"
+          >
+            {{ disabledBindingReasons[row.token] }}
+            <div class="mm-banner-actions">
+              <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="emit('open-channels')">
+                去渠道管理
+              </button>
+            </div>
           </div>
 
           <div

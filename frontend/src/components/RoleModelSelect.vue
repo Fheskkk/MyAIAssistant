@@ -11,6 +11,10 @@ import { computed, nextTick, onUnmounted, ref } from 'vue'
 export interface RoleCandidateGroup {
   provider: string
   models: string[]
+  /** 渠道已停用：整组置灰、不可选（仍展示，便于看清当前绑定归属）。 */
+  disabled?: boolean
+  /** 该渠道下已停用的模型名：置灰、不可选。 */
+  disabledModels?: string[]
 }
 
 const props = defineProps<{
@@ -77,6 +81,26 @@ function rightLabel(provider: string, model: string): string {
   return `${provider}/${model}`
 }
 
+/** 渠道整组停用，或该模型自身停用 → 不可选（不是可选候选项）。 */
+function groupOff(group: RoleCandidateGroup | null | undefined): boolean {
+  return group?.disabled === true
+}
+
+function modelOff(group: RoleCandidateGroup | null | undefined, model: string): boolean {
+  return groupOff(group) || Boolean(group?.disabledModels?.includes(model))
+}
+
+function offReason(group: RoleCandidateGroup | null | undefined, model?: string): string {
+  if (groupOff(group)) return `渠道 ${group?.provider ?? ''} 已停用`
+  if (group && model && modelOff(group, model)) return `模型 ${group.provider}/${model} 已停用`
+  return ''
+}
+
+function firstSelectableIndex(group: RoleCandidateGroup | null | undefined, models: string[]): number {
+  const index = models.findIndex((model) => !modelOff(group, model))
+  return index < 0 ? 0 : index
+}
+
 async function openDropdown(): Promise<void> {
   if (props.disabled) return
   open.value = true
@@ -90,6 +114,9 @@ async function openDropdown(): Promise<void> {
   activeIndex.value = Math.max(0, rightModels.value.findIndex(
     (model) => rightLabel(currentGroup.value?.provider ?? '', model) === props.modelValue,
   ))
+  if (modelOff(currentGroup.value, rightModels.value[activeIndex.value] ?? '')) {
+    activeIndex.value = firstSelectableIndex(currentGroup.value, rightModels.value)
+  }
   await nextTick()
   searchEl.value?.focus()
 }
@@ -113,8 +140,22 @@ function pickProvider(provider: string): void {
 
 function choose(model: string): void {
   if (props.disabled || !currentGroup.value) return
+  if (modelOff(currentGroup.value, model)) return
   emit('choose', rightLabel(currentGroup.value.provider, model))
   closeDropdown(true)
+}
+
+function moveActive(delta: number): void {
+  const count = rightModels.value.length
+  if (!count) return
+  let next = activeIndex.value
+  for (let step = 0; step < count; step += 1) {
+    next = (next + delta + count) % count
+    if (!modelOff(currentGroup.value, rightModels.value[next])) {
+      activeIndex.value = next
+      return
+    }
+  }
 }
 
 function onSearchKeydown(event: KeyboardEvent): void {
@@ -125,10 +166,7 @@ function onSearchKeydown(event: KeyboardEvent): void {
   }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
-    const count = rightModels.value.length
-    if (!count) return
-    const delta = event.key === 'ArrowDown' ? 1 : -1
-    activeIndex.value = (activeIndex.value + delta + count) % count
+    moveActive(event.key === 'ArrowDown' ? 1 : -1)
     return
   }
   if (event.key === 'Enter') {
@@ -192,11 +230,14 @@ defineExpose({ open: openDropdown })
             :key="group.provider"
             type="button"
             class="dd-channel"
-            :class="{ cur: group.provider === (currentGroup?.provider ?? '') }"
+            :class="{ cur: group.provider === (currentGroup?.provider ?? ''), 'is-off': groupOff(group) }"
             :data-provider="group.provider"
+            :disabled="groupOff(group)"
+            :title="groupOff(group) ? offReason(group) : group.provider"
             @click="pickProvider(group.provider)"
           >
             <span class="dd-channel-name">{{ group.provider }}</span>
+            <span v-if="groupOff(group)" class="dd-off-tag">已停用</span>
             <span class="dd-channel-count">{{ groupCount(group.provider) }}</span>
           </button>
           <div v-if="!filteredGroups.length" class="dd-zero">
@@ -222,12 +263,17 @@ defineExpose({ open: openDropdown })
             :class="{
               cur: rightLabel(currentGroup?.provider ?? '', model) === modelValue,
               active: index === activeIndex,
+              'is-off': modelOff(currentGroup, model),
             }"
             role="option"
             :aria-selected="rightLabel(currentGroup?.provider ?? '', model) === modelValue ? 'true' : 'false'"
+            :aria-disabled="modelOff(currentGroup, model) ? 'true' : undefined"
+            :disabled="modelOff(currentGroup, model)"
+            :title="modelOff(currentGroup, model) ? `${offReason(currentGroup, model)}，先到渠道管理启用` : model"
             @click="choose(model)"
           >
             <span class="dd-model-name">{{ model }}</span>
+            <span v-if="modelOff(currentGroup, model)" class="dd-off-tag">已停用</span>
             <span v-if="rightLabel(currentGroup?.provider ?? '', model) === modelValue" class="ck">✓</span>
           </button>
           <div v-if="!rightModels.length" class="dd-zero">

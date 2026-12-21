@@ -42,9 +42,16 @@ api_key_set 判定：字面量非空、环境引用可取或 runtime 密钥存�
 
 模型库（加法面，元数据）：覆盖层 `model_library` 段持久化用户主动入库的
 模型（ref = "provider/模型名"，模型名即调用参数名）与标签/价格（分类、输入/
-输出模态、输入/输出/缓存写入/缓存命中 5m/1h 五档价格）。本段不参与装载
-（顶层未知段由装载器忽略），写面不触发热重载，但角色持久化改绑要求完整 ref
-已在本段内；渠道删除时连带清理该渠道条目。
+输出模态、输入/输出/缓存写入/缓存命中 5m/1h 五档价格）。本段不参与角色绑定
+（装载器只读取其 `enabled` 启停字段；顶层未知段其余内容忽略），写面仅在启停
+变化时触发热重载，但角色持久化改绑要求完整 ref 已在本段内；渠道删除时连带
+清理该渠道条目。
+
+启停（enabled，缺省 true 旧配置零迁移）：provider 条目与 model_library 条目
+各支持布尔 `enabled`；写面只接受布尔（非布尔 400，不静默转换），缺省保留旧值；
+允许停用仍被角色绑定的渠道/模型（运行期失败关闭、不回退其他渠道/模型，状态
+接口/顶栏给出停用原因），启用后恢复。`set_role` 拒绝绑定已停用的渠道或模型。
+
 余额探测（fetch_balance）为尽力而为的通用面：按常见端点序尝试并归一
 OpenAI / DeepSeek / SiliconFlow / One-API 系响应，全部未命中 = 200
 available=false（能力缺席不是错误）。
@@ -128,6 +135,12 @@ _BALANCE_ENDPOINTS = (
     ("/api/user/self", "One-API 账户"),
     ("/api/user/dashboard", "One-API 面板"),
 )
+
+
+def _enabled_flag(value: object) -> bool:
+    """启停标志读取面：缺省/非布尔按 true（旧配置零迁移；非法值由装载器与
+    config_lifecycle 拒绝，写面拒绝非布尔载荷，这里不静默改写落盘内容）。"""
+    return value if isinstance(value, bool) else True
 
 
 def _as_number(value: object) -> float | None:
@@ -503,9 +516,11 @@ class ProviderAdminBridge:
 
     def view_providers(self) -> list[dict]:
         """合并视图（零密钥值）：[{name, id, display_name, base_url,
-        api_key_set, env_var, source}]。`name` 保留为兼容别名、`id` 是同一值
-        （内部标识创建后不可改）；`display_name` 缺席/空 = 回落 id（旧配置零迁移）。
-        overlay 坏档 → 降级空表 + warning（查询面不炸——错误与边界）。"""
+        api_key_set, env_var, api_key_ref, source, enabled, health}]。`name` 保留为
+        兼容别名、`id` 是同一值（内部标识创建后不可改）；`display_name` 缺席/空 =
+        回落 id（旧配置零迁移）；`enabled` 缺省 true（仅显式 false = 停用，运行期
+        不可用但不从台账隐藏）。overlay 坏档 → 降级空表 + warning（查询面不炸——
+        错误与边界）。"""
         overlay, overlay_ok = self._overlay_doc()
         if not overlay_ok:
             logger.warning("provider 管理覆盖层坏档，视图降级空表（查询面不炸）：{}",
@@ -527,6 +542,8 @@ class ProviderAdminBridge:
                 "env_var": match.group(1) if match else None,
                 "api_key_ref": _runtime_secrets.display_api_key_ref(entry),
                 "source": source,
+                # 启停：缺省 true（旧配置零迁移）；显式 false = 停用（运行期拒绝调用）。
+                "enabled": _enabled_flag(entry.get("enabled")),
                 # 运行期渠道/模型健康（错误码/冷却/下次探测）；无错误 = ok。
                 "health": _health.provider_health(name),
             }
@@ -635,6 +652,8 @@ class ProviderAdminBridge:
             "input_modalities": input_modalities,
             "output_modalities": output_modalities,
             "price": {key: _as_number(price_raw.get(key)) for key in _PRICE_KEYS},
+            # 启停：缺省 true（旧配置零迁移）；显式 false = 停用（运行期拒绝调用）。
+            "enabled": _enabled_flag(entry.get("enabled")),
             # 模型级运行期健康（缺失 = ok；冷却/错误由调用侧写入）。
             "health": _health.model_state(provider, model),
         }
@@ -724,7 +743,8 @@ class ProviderAdminBridge:
     def add_provider(self, payload: dict) -> tuple[int, dict]:
         """POST：校验（400 指名）→ 重名 409（合并视图内已存在且非影删）→
         落盘序 secrets.local.yaml（运行时密钥）→ overlay 条目（api_key_ref 恒为
-        runtime 引用，非明文）→ 尾随 reload_hook。拒绝路径零落盘。"""
+        runtime 引用，非明文）→ 尾随 reload_hook。拒绝路径零落盘。可选 `enabled`
+        （布尔，缺省 true；非布尔 400，不静默转换）。"""
         payload = payload or {}
         name = str(payload.get("name") or "").strip()
         if not name:
@@ -745,6 +765,8 @@ class ProviderAdminBridge:
                 return self._reject(
                     "api_key 含换行符（运行时密钥按单行字符串保存）")
             return self._reject("缺必填字段：api_key（非空字符串）")
+        if "enabled" in payload and not isinstance(payload.get("enabled"), bool):
+            return self._reject("enabled 必须是布尔（true/false）")
         display_name, error = self._clean_display_name(payload.get("display_name"))
         if error is not None:
             return error
@@ -770,6 +792,8 @@ class ProviderAdminBridge:
         if display_name:
             # 显示名是纯附加键（装载器只读 base_url/api_key*），不影响任何键。
             entry["display_name"] = display_name
+        if "enabled" in payload:
+            entry["enabled"] = payload["enabled"]
         self._write_overlay_providers(name, entry, overlay)
         logger.bind(provider=name).info(
             "provider 已添加（写覆盖层 models.local.yaml，密钥落运行时文件）")
@@ -783,9 +807,12 @@ class ProviderAdminBridge:
 
     @_guard_writes
     def update_provider(self, name: str, payload: dict) -> tuple[int, dict]:
-        """PUT：base_url/api_key/display_name 皆可缺省（缺席 = 保留旧值）。改 key =
-        写运行时密钥文件并把条目改为 runtime 引用（摘除 api_key 字段）。对 tracked
-        声明的改配以 local 同名覆盖条目表达（tracked 逐字不动）。
+        """PUT：base_url/api_key/display_name/enabled 皆可缺省（缺席 = 保留旧值）。
+        改 key = 写运行时密钥文件并把条目改为 runtime 引用（摘除 api_key 字段）。
+        对 tracked 声明的改配以 local 同名覆盖条目表达（tracked 逐字不动）。
+        `enabled` 只接受布尔（非布尔 400，不静默转换）；允许停用仍被角色绑定的
+        渠道（运行期失败关闭、不回退其他渠道，状态/顶栏给出停用原因），启停变化
+        触发热载并清健康状态。
 
         改名纪律：`name`/`id` 创建后不可修改（它们同时是配置键、密钥键、模型 ref
         前缀、健康键与向量空间身份），带变更意图 → 400 指路 display_name。只改
@@ -807,6 +834,8 @@ class ProviderAdminBridge:
                     return self._reject(
                         "渠道 ID 不可修改（它决定配置键、密钥键、模型引用、健康键与"
                         "向量空间身份）；要改用户看到的名字请改 display_name")
+        if "enabled" in payload and not isinstance(payload.get("enabled"), bool):
+            return self._reject("enabled 必须是布尔（true/false）")
 
         entry, source = merged[name]
         # URL-only 更新不得保留双引用（api_key 与 api_key_ref 并存）；
@@ -816,6 +845,7 @@ class ProviderAdminBridge:
         new_entry = dict(entry)
         affected_roles = self._referencing_roles(name)
         key_changed = False
+        enabled_changed = False
         if "base_url" in payload and payload.get("base_url") is not None:
             base_url = str(payload["base_url"]).strip()
             if not base_url:
@@ -833,6 +863,10 @@ class ProviderAdminBridge:
             else:
                 # 空 = 回落 id（摘键，视图层默认取 id）
                 new_entry.pop("display_name", None)
+        if "enabled" in payload:
+            new_enabled = payload["enabled"]
+            enabled_changed = new_enabled is not _enabled_flag(entry.get("enabled"))
+            new_entry["enabled"] = new_enabled
         if payload.get("api_key") is not None:
             api_key = self._validate_api_key(payload["api_key"])
             if api_key is None:
@@ -853,8 +887,10 @@ class ProviderAdminBridge:
         _WRITE_PARTIAL.set(key_changed)
         self._write_overlay_providers(name, new_entry, overlay)
         logger.bind(provider=name).info(
-            "provider 已改配（写覆盖层 models.local.yaml；key_changed={}）", key_changed)
-        if "display_name" in payload and payload.get("base_url") is None and not key_changed:
+            "provider 已改配（写覆盖层 models.local.yaml；key_changed={}，enabled_changed={}）",
+            key_changed, enabled_changed)
+        if ("display_name" in payload and payload.get("base_url") is None
+                and not key_changed and not enabled_changed):
             # 只改显示名：id 未变 ⇒ 密钥键/模型 ref/健康键/向量空间身份全不变，
             # 因此不触发热载、不清健康状态（装饰性字段不制造运行期抖动）。
             logger.bind(provider=name).info("provider 显示名已更新（不触发热载）")
@@ -865,7 +901,7 @@ class ProviderAdminBridge:
         ])
         if failure is not None:
             return failure
-        # 配置已变（地址/密钥）：清掉旧渠道的冷却/错误状态，下一轮立即探测。
+        # 配置已变（地址/密钥/启停）：清掉旧渠道的冷却/错误状态，下一轮立即探测。
         _health.clear(name)
         return 200, {"name": name, "status": "ok"}
 
@@ -1004,6 +1040,15 @@ class ProviderAdminBridge:
             return self._reject(
                 f"模型 {ref} 不在模型库；用途配置只能选择已入库模型，"
                 "请先在「模型库」添加，或在渠道拉取时勾选该模型")
+        provider_entry = merged[provider_key][0]
+        if isinstance(provider_entry, dict) and provider_entry.get("enabled") is False:
+            return self._reject(
+                f"渠道 {provider_key} 已停用，不能绑定用途 {role}："
+                "请先在渠道管理启用该渠道，或改选其他渠道的模型")
+        if _enabled_flag(library_entry.get("enabled")) is False:
+            return self._reject(
+                f"模型 {ref} 已停用，不能绑定用途 {role}："
+                "请先启用该模型，或改选其他可用模型")
         if role == "rerank":
             # 重排是标准 Rerank 协议 + 专用重排模型：聊天/向量等生成模型永远不是
             # 重排模型（不做 LLM 打分精排，也不回退），写面直接拒绝并说明怎么改。
@@ -1068,8 +1113,10 @@ class ProviderAdminBridge:
     @_guard_writes
     def upsert_model(self, payload: dict) -> tuple[int, dict]:
         """PUT /config/models：模型库新增/更新（模型名 = 调用参数名，无展示
-        名映射）。校验 provider 在合并视图内、分类/模态/价格值域；落覆盖层
-        `model_library` 段（tracked 永不触碰；元数据不触发模型重载）。"""
+        名映射）。校验 provider 在合并视图内、分类/模态/价格值域；可选 `enabled`
+        只接受布尔（非布尔 400）；缺省时更新保留旧启停值、新建默认 true（不因
+        编辑标签/价格悄悄重新启用停用模型）。落覆盖层 `model_library` 段
+        （tracked 永不触碰）；启停变化触发热载并清该模型健康状态。"""
         payload = payload or {}
         provider = str(payload.get("provider") or "").strip()
         model = str(payload.get("model") or "").strip()
@@ -1083,6 +1130,8 @@ class ProviderAdminBridge:
             return self._reject("缺必填字段：provider（模型所属渠道）")
         if not model:
             return self._reject("缺必填字段：model（调用参数名）")
+        if "enabled" in payload and not isinstance(payload.get("enabled"), bool):
+            return self._reject("enabled 必须是布尔（true/false）")
         category = str(payload.get("category") or "其他")
         if category not in _MODEL_CATEGORIES:
             return self._reject(
@@ -1112,17 +1161,36 @@ class ProviderAdminBridge:
         ref = f"{provider}/{model}"
         library = self._attached_section(overlay, _LIBRARY_KEY)
         existed = ref in library
+        old_entry = library.get(ref) if isinstance(library.get(ref), dict) else None
+        old_raw_enabled = old_entry.get("enabled") if old_entry is not None else None
+        old_enabled = _enabled_flag(old_raw_enabled) if old_entry is not None else True
+        if "enabled" in payload:
+            stored_enabled = payload["enabled"]  # 显式写入（含 true，覆盖停用值）
+        elif isinstance(old_raw_enabled, bool):
+            stored_enabled = old_raw_enabled  # 编辑标签/价格保留旧启停状态
+        else:
+            stored_enabled = None  # 旧条目/新建缺省 = true（不写键，旧配置同形）
         entry = {
             "category": category,
             "input_modalities": input_modalities,
             "output_modalities": output_modalities,
             "price": price,
         }
+        if stored_enabled is not None:
+            entry["enabled"] = stored_enabled
+        new_enabled = _enabled_flag(stored_enabled)
+        enabled_changed = new_enabled is not old_enabled
         library[ref] = entry
         self._persist_overlay(overlay)
         logger.bind(provider=provider).info(
-            "模型库条目已写入（覆盖层 model_library）：{}（{}）", ref,
-            "更新" if existed else "新增")
+            "模型库条目已写入（覆盖层 model_library）：{}（{}，enabled={}）", ref,
+            "更新" if existed else "新增", _enabled_flag(entry.get("enabled")))
+        if enabled_changed:
+            # 启停影响运行期可用性：全角色重扫（含 embedding/rerank 增强换入换出）。
+            failure = self._fire_callbacks([])
+            if failure is not None:
+                return failure
+            _health.clear(provider, model)
         return (200 if existed else 201), {
             "model": self._library_row(ref, entry),
             "status": "ok",
@@ -1201,7 +1269,8 @@ class ProviderAdminBridge:
         if isinstance(data, list):
             models = [str(item["id"]) for item in data
                       if isinstance(item, dict) and item.get("id")]
-        return 200, {"models": models}
+        # 模型名仍是字符串清单（旧客户端兼容）；顶层另附渠道启停状态（加法字段）。
+        return 200, {"models": models, "enabled": _enabled_flag(entry.get("enabled"))}
 
     async def fetch_balance(self, name: str) -> tuple[int, dict]:
         """通用余额探测（非官方中转站尽力而为）：按 _BALANCE_ENDPOINTS 顺序
