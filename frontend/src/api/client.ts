@@ -111,6 +111,10 @@ const ERROR_CODE_TEXT: Record<string, string> = {
     '敏感内容服务暂不可用——请稍后重试；若持续出现，请联系服务器管理员检查服务配置',
   identity_unavailable: '服务器身份服务暂不可用——请稍后重试',
   mcp_disabled: 'MCP 服务暂不可用——请联系服务器管理员检查配置',
+  backup_unavailable: '服务端未启用备份管理功能——请确认服务端已升级并完成装配',
+  backup_in_progress: '已有备份任务正在运行，请稍候再试',
+  backup_restore_in_progress: '恢复任务正在进行，请等待服务端完成恢复',
+  backup_settings_readonly: '备份配置由服务端环境变量指定，无法在客户端修改',
 }
 
 /** 错误码/错误文本 → 中文说明；未收录的文本原样返回（多为后端已写好的中文）。 */

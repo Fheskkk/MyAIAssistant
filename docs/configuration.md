@@ -19,6 +19,27 @@ python -m src.common.config_lifecycle check
 
 确认各配置版本与格式有效。
 
+## 服务端备份设置
+
+内置 Git 备份的设置由桌面端「设置 → 备份」写入本机覆盖层 `configs/backup.local.yaml`（`ASSISTANT_LOCAL_CONFIG_DIR` 下；只保留差异键，不改写 tracked `configs/backup.yaml`，并保留旧的 `local_dir` / `remote_dir` 与未知键）：
+
+```yaml
+config_version: 1
+backup:
+  repository_dir: /srv/backups/assistant   # Linux 绝对路径；空 = 未配置；保存时初始化为裸 Git 仓库
+  schedule_enabled: false                  # 自动备份开关；默认关闭
+  schedule_frequency: daily                # daily | weekly
+  schedule_time: "03:17"                   # 北京时间 HH:MM（默认避开 03:33 夜间整理）
+  schedule_weekday: 1                      # weekly 时使用，1=周一 … 7=周日
+  retention_keep: 30                       # 普通备份保留最近 N 份；0 = 不自动清理
+  categories: [account, avatar, conversation, knowledge, notes, soul, accounting]
+```
+
+- 类别含义：`account` 账号与资料（名称、聊天头像）；`avatar` 虚拟形象（Live2D 模型、默认/当前形象）；`conversation` 对话与记忆（聊天、任务/安排、对话附件与对话检索）；`knowledge` 用户知识库（日记、图库、上传资料/自建库与最近删除）；`notes` AI 的笔记（不进向量库/RAG）；`soul` 灵魂；`accounting` 账本。至少选一项，缺省全部；未选类别不进备份且恢复时保持当前数据不变。
+- 备份只读正式数据；不包含 `.env`、`secrets.local.yaml`、其他 `*.local.yaml`、模型/语音/MCP 设置与密钥；恢复后需重新配置。虚拟形象只提取 `enabled`、`active_skin` 与本机 `default_avatar` 白名单键。
+- `ASSISTANT_BACKUP_YAML` 显式指定配置文件时，设置由该文件管理，客户端界面只读；`config_lifecycle check` 会校验新键并探测 `backup.local.yaml` 的原子写盘能力。
+- 旧 `local_dir` / `remote_dir` 仍供 `scripts/backup.py` 使用；内置备份使用独立 `repository_dir`，两者不要指向同一目录。
+
 ## 密钥管理
 
 - 密钥只写在 gitignored 的 `.env`（编辑器直接编辑，权限 `0600`），或由管理员通过进程环境变量注入；YAML 配置里只写 `${ENV_VAR}` 引用。

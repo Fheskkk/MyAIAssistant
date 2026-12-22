@@ -216,6 +216,24 @@
               "avatar_not_found",
               "avatar_switch_failed",
               "avatar_unavailable",
+              "backup_config_invalid",
+              "backup_confirm_required",
+              "backup_failed",
+              "backup_git_failed",
+              "backup_git_unavailable",
+              "backup_in_progress",
+              "backup_incomplete",
+              "backup_not_configured",
+              "backup_package_invalid",
+              "backup_path_conflict",
+              "backup_path_invalid",
+              "backup_repository_invalid",
+              "backup_repository_missing",
+              "backup_restore_failed",
+              "backup_restore_in_progress",
+              "backup_settings_readonly",
+              "backup_snapshot_not_found",
+              "backup_unavailable",
               "bad_gateway",
               "barrier_busy",
               "build_failed",
@@ -1720,6 +1738,505 @@
         "summary": "Audio Ingest",
         "tags": [
           "媒体"
+        ]
+      }
+    },
+    "/backup": {
+      "get": {
+        "description": "GET /backup：备份设置、类别、能力、仓库/调度/运行/恢复状态。",
+        "operationId": "backup_view_backup_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup View",
+        "tags": [
+          "备份"
+        ]
+      }
+    },
+    "/backup/check": {
+      "post": {
+        "description": "POST /backup/check：只读检查备份目录（不写盘）。",
+        "operationId": "backup_check_backup_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup Check",
+        "tags": [
+          "备份"
+        ]
+      }
+    },
+    "/backup/history": {
+      "get": {
+        "description": "GET /backup/history?limit=N：运行记录与快照列表（缺省 30，上限 100）。",
+        "operationId": "backup_history_backup_history_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup History",
+        "tags": [
+          "备份"
+        ]
+      }
+    },
+    "/backup/restore": {
+      "post": {
+        "description": "POST /backup/restore：请求恢复到指定快照（需 confirm=true；202）。",
+        "operationId": "backup_restore_backup_restore_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup Restore",
+        "tags": [
+          "备份"
+        ]
+      }
+    },
+    "/backup/restore/status": {
+      "get": {
+        "description": "GET /backup/restore/status：当前或最近一次恢复状态（重启后仍可查）。",
+        "operationId": "backup_restore_status_backup_restore_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup Restore Status",
+        "tags": [
+          "备份"
+        ]
+      }
+    },
+    "/backup/run": {
+      "post": {
+        "description": "POST /backup/run：手动立即备份（202；结果轮询 /backup/status）。",
+        "operationId": "backup_run_backup_run_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup Run",
+        "tags": [
+          "备份"
+        ]
+      }
+    },
+    "/backup/settings": {
+      "put": {
+        "description": "PUT /backup/settings：保存设置并按需初始化备份仓库。",
+        "operationId": "backup_settings_backup_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup Settings",
+        "tags": [
+          "备份"
+        ]
+      }
+    },
+    "/backup/status": {
+      "get": {
+        "description": "GET /backup/status：轻量状态（运行阶段、上次结果、下次运行、恢复状态）。",
+        "operationId": "backup_status_backup_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup Status",
+        "tags": [
+          "备份"
+        ]
+      }
+    },
+    "/backup/verify": {
+      "post": {
+        "description": "POST /backup/verify：校验仓库完整性与最新备份包。",
+        "operationId": "backup_verify_backup_verify_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Backup Verify",
+        "tags": [
+          "备份"
         ]
       }
     },
@@ -11600,6 +12117,10 @@
     {
       "description": "待办、日程与目标的只读视图",
       "name": "安排"
+    },
+    {
+      "description": "服务端数据备份设置、立即备份、历史、校验与确认恢复",
+      "name": "备份"
     }
   ]
 }

@@ -22,6 +22,9 @@ defineProps<{ name: string }>()
     <template v-else-if="name === 'monitor'">
       <path d="m22 12-4 0-3 9-6-18-3 9H2" />
     </template>
+    <template v-else-if="name === 'backup'">
+      <ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5" /><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" />
+    </template>
     <template v-else>
       <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
     </template>

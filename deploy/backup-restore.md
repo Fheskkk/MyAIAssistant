@@ -2,7 +2,31 @@
 
 联合备份把一个实例的用户数据整体存成一个目录（备份包）：PostgreSQL（事件、知识库、向量、任务等）、本地资产文件、日记、形象、聊天头像与品牌名、记账库、服务端身份、非密钥配置、AI 笔记正文与回收站，以及灵魂与各类状态目录。恢复程序在干净环境里还原这些内容并逐项对账，全部通过才写 `restore-complete.json`。
 
-备份包格式版本是 4（`manifest.json` 的 `format_version`）。其他版本的包在校验时直接被拒绝（`备份包格式版本不兼容`），不能恢复。
+下方 1–10 节说明旧的联合备份包（v4，`manifest.json` 的 `format_version` 为 4）；旧 `scripts/restore.py` 只接受 v4 包。内置 Git 备份使用 v5 包，由第 0 节与 `src/backup/restore.py` 处理，v4 完整包仍兼容。
+
+## 0. 服务端内置 Git 备份（v5，推荐）
+
+后端自带受管理的 Git 备份，在桌面端「设置 → 备份」配置，不再需要外部 cron/systemd。
+
+- 备份目录（Linux 绝对路径）初始化为**裸 Git 仓库**：每次成功备份是一个独立根提交 + 标签 `backup-YYYYMMDD-HHMMSS`，`latest` 指向最新成功快照；恢复前自动保存用 `before-restore-YYYYMMDD-HHMMSS`，不参与自动清理。默认保留最近 30 份普通备份（可改，0=不自动清理）。
+- 类别：`account`（名称、聊天头像）、`avatar`（虚拟形象模型/当前选择）、`conversation`（事件流、任务/安排、对话附件与对话检索记忆）、`knowledge`（用户知识库：日记、图库、上传资料/自建库/最近删除及知识域向量）、`notes`（AI 的笔记，不进向量/RAG）、`soul`（灵魂）、`accounting`（账本）。默认全选；未选类别不进入备份，恢复时保持当前数据不变。系统基础（服务端身份、删除控制记录、包元数据）始终包含。
+- 备份包格式 v5：`manifest.json`（类别、表清单/行数/列、文件计数）、`checksums.json`、`tree.json`（空目录/权限/mtime）、`data/`（按数据根相对路径）、`postgres/tables/`（按类别/向量域导出）、`accounting/`、`identity/`、`protected/deletion_control.json`、`configs/`（tracked 非密钥配置参考）、`meta/avatar_config.json`。备份只读正式数据（身份只读、SQLite 只读在线快照、PostgreSQL 单只读事务）；到点快照允许半篇正在写的文档，不记警告；缺资产、事件链坏、表未登记、SQLite 完整性失败或读取/磁盘错误则本次失败、不推进最新。
+- 客户端历史列表可对任意版本发起恢复，确认框列出替换/保留类别；服务端先创建 `before-restore-*` 安全备份，写持久待恢复状态并优雅重启（`python -m src.main` 进程内重新执行自身）；新进程启动业务前导出快照、`restore_package` 恢复所选类别（整目录/状态文件替换、资产按引用合并、知识域表整域恢复、删除派生缓存、清理账本 sidecar）、硬校验文件/表行数/账本；保留当前 `deletion_control.json`（不随旧备份回退）；失败自动尝试退回安全备份，仍失败则写 blocked 标记拒绝启动。
+- 命令行校验/恢复（容器内可用）：
+
+  ```bash
+  python -m src.backup restore --repo /srv/backups/assistant --list
+  python -m src.backup restore --repo /srv/backups/assistant --snapshot backup-YYYYMMDD-HHMMSS \
+    --dsn "$ASSISTANT_POSTGRES_DSN" --schema public --data-root /path/to/data-restored \
+    --configs /path/to/configs --apply                 # 干净环境（默认）
+  # 原位恢复需加 --in-place；目标缺失删除控制记录且备份有历史时再加 --allow-restore-deletion-control
+  ```
+
+  `--package DIR` 可直接恢复已导出的包；旧 v4 完整包仍可用原 `scripts/restore.py` 或本工具干净环境恢复。
+- Docker 部署：镜像含 `git`，以 UID 10001 运行；备份路径是容器内路径，必须把宿主机目录挂载进容器并授权 UID 10001（如 `chown 10001:10001`、权限 700）；容器 overlay 可写层会被拒绝。建议独立磁盘/挂载卷，并另做异地副本。
+- 备份不含 `.env`、`*.local.yaml`、模型/语音/MCP 设置与密钥；恢复后需重新配置。旧脚本 `scripts/backup.py` / `scheduled_joint_backup.py` 保留，启用内置定时后不要同时运行外部联合备份定时。
+
+以下 1–10 节说明旧的联合备份包（v4）与脚本工具：
 
 | 脚本 | 用途 |
 |---|---|

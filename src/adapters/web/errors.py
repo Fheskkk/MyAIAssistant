@@ -197,6 +197,25 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "notes_invalid_path": ErrorSpec(400, "笔记路径不合法"),
     "notes_unsupported_type": ErrorSpec(415, "只支持 Markdown 文件"),
     "notes_too_large": ErrorSpec(413, "笔记超过大小上限"),
+    # ---- 服务端数据备份 / 恢复
+    "backup_unavailable": ErrorSpec(503, "备份功能未启用"),
+    "backup_in_progress": ErrorSpec(409, "已有备份任务正在运行"),
+    "backup_restore_in_progress": ErrorSpec(409, "恢复任务正在进行"),
+    "backup_settings_readonly": ErrorSpec(409, "备份配置由服务端环境变量指定，无法在客户端修改"),
+    "backup_not_configured": ErrorSpec(409, "尚未设置备份目录"),
+    "backup_path_invalid": ErrorSpec(400, "备份目录不合法"),
+    "backup_path_conflict": ErrorSpec(409, "备份目录不可用或与受保护目录冲突"),
+    "backup_confirm_required": ErrorSpec(400, "该操作需要显式确认"),
+    "backup_git_unavailable": ErrorSpec(503, "服务器未安装可用的 git"),
+    "backup_git_failed": ErrorSpec(503, "Git 仓库操作失败"),
+    "backup_snapshot_not_found": ErrorSpec(404, "找不到指定的备份版本"),
+    "backup_config_invalid": ErrorSpec(409, "备份配置不可读或格式非法"),
+    "backup_repository_invalid": ErrorSpec(409, "备份仓库状态异常"),
+    "backup_repository_missing": ErrorSpec(409, "备份目录不存在或未挂载"),
+    "backup_incomplete": ErrorSpec(409, "数据不完整或读取失败，未生成备份"),
+    "backup_package_invalid": ErrorSpec(409, "备份包校验失败"),
+    "backup_restore_failed": ErrorSpec(409, "恢复失败"),
+    "backup_failed": ErrorSpec(409, "备份失败"),
 }
 
 # 稳定码清单（升序；供静态说明书/测试枚举，顺序无语义）。

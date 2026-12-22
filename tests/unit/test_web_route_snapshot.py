@@ -200,6 +200,16 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/notes/file', 'notes_file'),
     # 待办/日程只读总览：末尾追加（投影缺席 = 503，端点恒注册）
     ('APIRoute', 'GET', '/intentions/overview', 'intentions_overview'),
+    # 服务端备份：末尾追加（服务缺席 = 503 backup_unavailable）
+    ('APIRoute', 'GET', '/backup', 'backup_view'),
+    ('APIRoute', 'GET', '/backup/status', 'backup_status'),
+    ('APIRoute', 'POST', '/backup/check', 'backup_check'),
+    ('APIRoute', 'PUT', '/backup/settings', 'backup_settings'),
+    ('APIRoute', 'POST', '/backup/run', 'backup_run'),
+    ('APIRoute', 'POST', '/backup/verify', 'backup_verify'),
+    ('APIRoute', 'GET', '/backup/history', 'backup_history'),
+    ('APIRoute', 'POST', '/backup/restore', 'backup_restore'),
+    ('APIRoute', 'GET', '/backup/restore/status', 'backup_restore_status'),
 ]
 
 

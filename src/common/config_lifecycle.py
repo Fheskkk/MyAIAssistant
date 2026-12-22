@@ -136,6 +136,7 @@ def check_writable_paths(rp: paths.RuntimePaths) -> list[tuple[str, str]]:
          Path(rp.local_config_dir) / "secrets.local.yaml"),
         ("models.local.yaml（渠道与用途配置）", Path(rp.local_config_dir) / "models.local.yaml"),
         ("speech.local.yaml（语音渠道与参数配置）", Path(rp.local_config_dir) / "speech.local.yaml"),
+        ("backup.local.yaml（服务端备份设置）", Path(rp.local_config_dir) / "backup.local.yaml"),
     ):
         reason = config_io.probe_writable(path)
         if reason:
@@ -479,9 +480,42 @@ def semantic_problems(family: str, doc: dict, env_names: set[str],
         return _image_problems(doc, env_names)
     if family == "backup":
         section = doc.get("backup")
-        if not isinstance(section, dict) or not str(section.get("local_dir") or "").strip():
-            return ["缺 backup.local_dir"]
-        return []
+        if not isinstance(section, dict):
+            return ["缺 backup 段"]
+        out: list[str] = []
+        if not str(section.get("local_dir") or "").strip():
+            out.append("缺 backup.local_dir")
+        if "repository_dir" in section and not isinstance(section.get("repository_dir"), str):
+            out.append("backup.repository_dir 必须是字符串")
+        enabled = section.get("schedule_enabled", False)
+        if not isinstance(enabled, bool):
+            out.append("backup.schedule_enabled 必须是布尔值")
+        if "schedule_frequency" in section and section.get("schedule_frequency") not in ("daily", "weekly"):
+            out.append("backup.schedule_frequency 仅支持 daily/weekly")
+        if "schedule_time" in section:
+            value = section.get("schedule_time")
+            if not isinstance(value, str) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
+                out.append("backup.schedule_time 必须是 HH:MM")
+        if "schedule_weekday" in section:
+            value = section.get("schedule_weekday")
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 7:
+                out.append("backup.schedule_weekday 必须是 1..7")
+        if "retention_keep" in section:
+            value = section.get("retention_keep")
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3650:
+                out.append("backup.retention_keep 必须是 0..3650 的整数")
+        if "categories" in section:
+            value = section.get("categories")
+            valid = {
+                "account", "avatar", "conversation", "knowledge", "notes", "soul", "accounting",
+            }
+            if not isinstance(value, list) or not value or any(
+                    not isinstance(item, str) or item not in valid for item in value) \
+                    or len(set(value)) != len(value):
+                out.append("backup.categories 必须是非空且不重复的合法类别列表")
+        if enabled and not str(section.get("repository_dir") or "").strip():
+            out.append("启用自动备份需要先设置 backup.repository_dir")
+        return out
     if family == "companion":
         out = []
         if doc.get("enabled") and not str(doc.get("active_skin") or "").strip():

@@ -268,6 +268,22 @@ AI 自有文档区（只读）。
 | --- | --- | --- | --- |
 | GET | `/intentions/overview` | GET /intentions/overview?limit=N：待办与日程的只读总览（今天/接下来/已完成三区）。 | 200, 401, 422, 500 |
 
+### 备份
+
+服务端数据备份设置、立即备份、历史、校验与确认恢复。
+
+| 方法 | 路径 | 说明 | 声明状态码 |
+| --- | --- | --- | --- |
+| GET | `/backup` | GET /backup：备份设置、类别、能力、仓库/调度/运行/恢复状态。 | 200, 401, 500 |
+| GET | `/backup/status` | GET /backup/status：轻量状态（运行阶段、上次结果、下次运行、恢复状态）。 | 200, 401, 500 |
+| POST | `/backup/check` | POST /backup/check：只读检查备份目录（不写盘）。 | 200, 401, 422, 500 |
+| PUT | `/backup/settings` | PUT /backup/settings：保存设置并按需初始化备份仓库。 | 200, 401, 422, 500 |
+| POST | `/backup/run` | POST /backup/run：手动立即备份（202；结果轮询 /backup/status）。 | 200, 401, 500 |
+| POST | `/backup/verify` | POST /backup/verify：校验仓库完整性与最新备份包。 | 200, 401, 500 |
+| GET | `/backup/history` | GET /backup/history?limit=N：运行记录与快照列表（缺省 30，上限 100）。 | 200, 401, 422, 500 |
+| POST | `/backup/restore` | POST /backup/restore：请求恢复到指定快照（需 confirm=true；202）。 | 200, 401, 422, 500 |
+| GET | `/backup/restore/status` | GET /backup/restore/status：当前或最近一次恢复状态（重启后仍可查）。 | 200, 401, 500 |
+
 ## 错误码表
 
 | 错误码 | HTTP 状态 | 中文提示 |
@@ -282,6 +298,24 @@ AI 自有文档区（只读）。
 | `avatar_not_found` | 404 | 形象不存在 |
 | `avatar_switch_failed` | 409 | 形象切换失败 |
 | `avatar_unavailable` | 503 | 形象服务暂不可用 |
+| `backup_config_invalid` | 409 | 备份配置不可读或格式非法 |
+| `backup_confirm_required` | 400 | 该操作需要显式确认 |
+| `backup_failed` | 409 | 备份失败 |
+| `backup_git_failed` | 503 | Git 仓库操作失败 |
+| `backup_git_unavailable` | 503 | 服务器未安装可用的 git |
+| `backup_in_progress` | 409 | 已有备份任务正在运行 |
+| `backup_incomplete` | 409 | 数据不完整或读取失败，未生成备份 |
+| `backup_not_configured` | 409 | 尚未设置备份目录 |
+| `backup_package_invalid` | 409 | 备份包校验失败 |
+| `backup_path_conflict` | 409 | 备份目录不可用或与受保护目录冲突 |
+| `backup_path_invalid` | 400 | 备份目录不合法 |
+| `backup_repository_invalid` | 409 | 备份仓库状态异常 |
+| `backup_repository_missing` | 409 | 备份目录不存在或未挂载 |
+| `backup_restore_failed` | 409 | 恢复失败 |
+| `backup_restore_in_progress` | 409 | 恢复任务正在进行 |
+| `backup_settings_readonly` | 409 | 备份配置由服务端环境变量指定，无法在客户端修改 |
+| `backup_snapshot_not_found` | 404 | 找不到指定的备份版本 |
+| `backup_unavailable` | 503 | 备份功能未启用 |
 | `bad_gateway` | 502 | 上游服务不可达 |
 | `barrier_busy` | 503 | 治理屏障正忙，请稍后重试 |
 | `build_failed` | 503 | 向量空间构建失败 |

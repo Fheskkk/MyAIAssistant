@@ -2761,7 +2761,8 @@ def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
                                library_service=None, gallery_service=None,
                                trash_service=None,
                                notes_service=None, intention_view=None,
-                               knowledge_events=None):
+                               knowledge_events=None,
+                               backup_service=None):
     """web 感官装配（生命周期为工厂形态）。
 
     tts_client/asr_client：语音客户端直通参——装配根（_amain）已把
@@ -2859,6 +2860,7 @@ def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
         if sensitive_assets is not None:
             web_sensory.sensitive_assets_source = sensitive_assets # 受管理资产盘点
         web_sensory.proactive_status_source = _proactive_status_source() #  /monitor/proactive
+        web_sensory.backup_admin = backup_service  # 服务端备份管理面（None = /backup* 503）
         #  认证面装配：ASSISTANT_API_TOKEN 透传——缺席/空串 = 未配置
         # （loopback 豁免 + 非本机声明式拒绝，功能降级哲学）；远程接入必填
         web_sensory.api_token = _str_env("ASSISTANT_API_TOKEN", "") or None
@@ -3008,9 +3010,32 @@ async def _amain() -> None:
     setup_logging()
     _load_dotenv()  # .env 自举：先于一切环境变量消费（provider 密钥/感官开关）
     # 存储配置：校验显式开关（只接受 PostgreSQL）并写回缺省值。
+    from src.storage import config as storage_config
     from src.storage.config import apply_storage_defaults
 
     apply_storage_defaults()
+    storage_settings = storage_config.resolve_storage_config()
+    # 服务端内置备份：在启动任何业务/DB 服务之前先执行待恢复任务（若存在）。
+    from src.storage.server_identity import get_or_create_server_id
+
+    get_or_create_server_id(_DATA_ROOT)
+    from src.backup.service import BackupService
+
+    restart_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    backup_service = BackupService(
+        data_root=_DATA_ROOT,
+        dsn=storage_settings.dsn,
+        schema=storage_settings.schema,
+        local_configs_dir=_LOCAL_CONFIG_DIR,
+        tracked_configs_dir=paths.TRACKED_CONFIG_DIR,
+        log_dir=paths.log_dir(),
+        now_fn=clock_unit._default_now,
+        restart_callback=lambda: loop.call_soon_threadsafe(restart_event.set),
+    )
+    startup_restore_result = backup_service.startup_restore()
+    if startup_restore_result.get("performed"):
+        logger.info("启动前备份恢复已执行：{}", startup_restore_result)
     _warn_config_not_writable()  # 只告警：提前暴露只读 .env / 配置目录，不等保存时 500
     _seed_soul_defaults()  # soul 首启播种：soul.example → data/soul（只补缺不覆盖）
     # 提炼运行状态镜像：上次进程遗留的 running 视为中断（重启不会继续上一轮）。
@@ -3077,10 +3102,7 @@ async def _amain() -> None:
     llm_providers.load_routing_config()
     _load_provider_registry() # 服务商注册表装配期读表冻结（缺失/损坏 = 拒绝启动 + 日志）
     # 对话原文、知识文档/chunk 与向量都走 PostgreSQL；装配失败向上抛，由启动失败关闭。
-    from src.storage import config as storage_config
-
     embedding_client = _build_embedding_client(provider_admin)
-    storage_settings = storage_config.resolve_storage_config()
     # 对话原文库：与知识库同一 PG 与 embedding 客户端；装配失败只降级
     # （回忆工具返回未接入文案、/recall/status 不出 conversation_index），不阻断启动。
     recall_service, recall_indexer = _build_recall_runtime(storage_settings, embedding_client)
@@ -3416,6 +3438,7 @@ async def _amain() -> None:
         notes_service=notes_store, # AI 文档区只读面（None = 两个 GET 不注册）
         intention_view=intention_view, # 待办/日程只读总览（复用唯一活投影）
         knowledge_events=lifecycle_events, # 资料上传/删除生命周期事件
+        backup_service=backup_service, # 服务端备份设置/运行/恢复
     )
     diary_index_worker = None
     for channel, consumer in renderer_pairs:
@@ -3625,6 +3648,12 @@ async def _amain() -> None:
     if image_watcher is not None:
         core_factories.append(image_watch_factory) #  热更位（装配失败则不起）
 
+    def backup_factory(*_mailbox):
+        """服务端备份调度循环（每 ≤30s 检查到期；单轮异常自消化）。"""
+        return asyncio.create_task(backup_service.scheduler_loop(), name="backup-scheduler")
+
+    core_factories.append(backup_factory)
+
     def _live_task_runner_client():
         """主动性编排造句用的活客户端：task_runner 槽位（热载换入/停用占位）优先；
         槽位为 None（角色缺席回退 chat）= 现取活内核 chat 客户端，不用启动期旧端。"""
@@ -3648,11 +3677,26 @@ async def _amain() -> None:
         # 启动期授权初始化暂时失败（库目录来源/域锁）时，重试任务与监督循环同生命周期：
         # 停机退出这个 scope 时取消并收尾，不留遗留任务。
         async with _library_access_retry(library_access, init_status):
-            await _supervise(
+            supervise_task = asyncio.create_task(_supervise(
                 core_factories,                              # 核心组（死亡 → 原地重建）
                 sensory_factories,                           # 感官组（死亡 → 全员收尾）
                 queue,                                       # 同一信箱（重建重传）
+            ))
+            restart_wait = asyncio.create_task(restart_event.wait())
+            done, _pending = await asyncio.wait(
+                {supervise_task, restart_wait},
+                return_when=asyncio.FIRST_COMPLETED,
             )
+            if restart_event.is_set():
+                if not supervise_task.done():
+                    supervise_task.cancel()
+                await asyncio.gather(supervise_task, return_exceptions=True)
+                restart_wait.cancel()
+                await asyncio.gather(restart_wait, return_exceptions=True)
+                raise _RestartRequested()
+            restart_wait.cancel()
+            await asyncio.gather(restart_wait, return_exceptions=True)
+            await supervise_task
     finally:
         if diary_index_worker is not None:
             await diary_index_worker.stop()
@@ -3819,6 +3863,10 @@ def _reindex_conversations_once() -> None:
         print("部分段被 embedding 服务确定性拒收（如内容审核），只参与关键词检索；换用 embedding 模型或重建索引后会再尝试")
 
 
+class _RestartRequested(Exception):
+    """桌面端确认恢复后请求优雅重启并重新执行自身（新进程启动前执行恢复）。"""
+
+
 def main(argv: list[str] | None = None) -> None:
     """装配 10 个顶级单元并启动 kernel 事件循环（服务入口）。"""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -3835,6 +3883,20 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(_amain())
     except KeyboardInterrupt:
         return  # 停机哨兵已全员收尾；档案已有的事实重启捞回
+    except _RestartRequested:
+        if os.name == "posix":
+            logger.info("备份恢复准备完成，重新执行服务进程")
+            os.execv(sys.executable, [sys.executable, "-m", "src.main", *sys.argv[1:]])
+        raise SystemExit(0)
+    except Exception as exc:  # noqa: BLE001 — 启动恢复阻塞等需明确退出
+        try:
+            from src.backup.errors import BackupStartupBlocked
+            if isinstance(exc, BackupStartupBlocked):
+                logger.error("启动被阻止：{}", exc.detail)
+                raise SystemExit(1)
+        except ImportError:
+            pass
+        raise
 
 
 if __name__ == "__main__":

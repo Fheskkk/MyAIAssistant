@@ -30,6 +30,7 @@ import SettingsGeneralPage from '../views/settings/SettingsGeneralPage.vue'
 import SettingsMcpPage from '../views/settings/SettingsMcpPage.vue'
 import SettingsModelPage from '../views/settings/SettingsModelPage.vue'
 import SettingsMonitorPage from '../views/settings/SettingsMonitorPage.vue'
+import SettingsBackupPage from '../views/settings/SettingsBackupPage.vue'
 
 export function createAppRouter() {
   const router = createRouter({
@@ -64,6 +65,8 @@ export function createAppRouter() {
           { path: 'mcp', name: 'settings-mcp', component: SettingsMcpPage },
           // 第六页：后台监测（monitor/* 只读族消费面——子路由加法）
           { path: 'monitor', name: 'settings-monitor', component: SettingsMonitorPage },
+          // 备份：服务端 Git 备份设置、历史与确认恢复（子路由加法）
+          { path: 'backup', name: 'settings-backup', component: SettingsBackupPage },
           // 第七页：连接（运行时服务器地址 + 访问令牌设置面，子路由加法）
           { path: 'connection', name: 'settings-connection', component: SettingsConnectionPage },
           // settings 族 catch 面：未知子路径（/settings/zzz）→ 重定向 /settings/general

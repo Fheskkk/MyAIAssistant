@@ -19,7 +19,7 @@ RUN groupadd --system --gid 10001 assistant \
 
 COPY requirements.txt ./
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 \
+    && apt-get install -y --no-install-recommends libgomp1 git \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install -r requirements.txt
 

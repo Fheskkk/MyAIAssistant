@@ -1012,6 +1012,8 @@ class WebAdapter:
         self.monitor_clock = None
         self.monitor_log_dir = None
         self.proactive_status_source = None
+        # 服务端备份管理面（server backup service；None = /backup* 503 声明式缺席）
+        self.backup_admin = None
         self._chat_vision_probe = chat_vision_probe
         # brand/、avatars/ 目录所在的数据根（缺省取 storage.root）；资产字节不经它读写。
         self._assets_root = Path(assets_root) if assets_root is not None \
@@ -1606,6 +1608,7 @@ class WebAdapter:
         app = self._app
         from src.adapters.web.routers import (
             accounting,
+            backup as backup_routes,
             chat,
             companion,
             config,
@@ -1642,6 +1645,8 @@ class WebAdapter:
         notes.register(app, self)
         # 待办/日程只读总览：末尾追加（投影缺席 = 503，不隐藏端点）
         intentions.register(app, self)
+        # 服务端备份设置/运行/历史/恢复：末尾追加（服务缺席 = 503 backup_unavailable）
+        backup_routes.register(app, self)
         middleware.register_brand_assets(app, self)
 
     # ------------------------------------------------- 监测读面缝
