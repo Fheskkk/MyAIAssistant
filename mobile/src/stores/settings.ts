@@ -16,7 +16,7 @@ import { serverPartitionId } from '../core/outbox'
 export interface AppSettings {
   serverBase: string
   apiToken: string
-  /** 冷启动首页；只在 App 冷启动且没有账本 Alias/小部件意图时生效。 */
+  /** 冷启动首页；只在 App 冷启动且没有小部件意图时生效。 */
   launchTab: LaunchTab
 }
 

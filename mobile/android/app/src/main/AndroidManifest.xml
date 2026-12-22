@@ -61,20 +61,6 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- 独立账本入口：始终启用，不参与主对话 default/ai 图标互斥切换。 -->
-        <activity-alias
-            android:name=".Accounting"
-            android:targetActivity=".MainActivity"
-            android:enabled="true"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_accounting"
-            android:label="@string/accounting_app_name">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-
         <receiver
             android:name=".QuickWidgetProvider"
             android:exported="false"

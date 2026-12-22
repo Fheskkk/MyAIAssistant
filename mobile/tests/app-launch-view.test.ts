@@ -184,8 +184,8 @@ describe('App tabs and overlays', () => {
     expect(tabButton(host, 'chat').getAttribute('aria-current')).toBe('page')
   })
 
-  it('opens accounting directly from the accounting alias', async () => {
-    launch.initial = { route: 'accounting', openRecord: false }
+  it('opens accounting directly from the home widget', async () => {
+    launch.initial = { route: 'accounting', openRecord: true }
     const host = mount()
     await flush()
     expect(host.querySelector('[data-testid="accounting-view"]')).toBeTruthy()
@@ -194,7 +194,7 @@ describe('App tabs and overlays', () => {
   })
 
   it('keeps the first-setup return target until configuration is saved', async () => {
-    launch.initial = { route: 'accounting', openRecord: false }
+    launch.initial = { route: 'accounting', openRecord: true }
     state.serverBase = ''
     const host = mount()
     await flush()
@@ -372,7 +372,7 @@ describe('App tabs and overlays', () => {
 })
 
 describe('App 冷启动首页与左右滑', () => {
-  it('冷启动按设置的首页进入；没有显式 Alias 时不再固定进对话', async () => {
+  it('冷启动按设置的首页进入；没有小部件意图时不再固定进对话', async () => {
     state.launchTab = 'accounting'
     const host = mount()
     await flush()
@@ -380,7 +380,7 @@ describe('App 冷启动首页与左右滑', () => {
     expect(tabButton(host, 'accounting').getAttribute('aria-current')).toBe('page')
   })
 
-  it('账本 Alias/小部件意图优先于冷启动首页', async () => {
+  it('小部件意图优先于冷启动首页', async () => {
     state.launchTab = 'mine'
     launch.initial = { route: 'accounting', openRecord: true }
     const host = mount()

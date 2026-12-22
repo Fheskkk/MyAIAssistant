@@ -77,7 +77,7 @@ const intentionsOpen = ref(false)
 const keyboardOpen = ref(false)
 /** 首次配置完成前分享进来的图片：先存着，配置好再入队（不能凭空丢图）。 */
 const pendingShared = ref<File[]>([])
-/** 首次配置期间记住启动来源（账本 Alias / 小部件 / 冷启动首页）。 */
+/** 首次配置期间记住启动来源（小部件 / 冷启动首页）。 */
 const pendingLaunch = ref<Tab>(settings.launchTab || 'chat')
 
 const needsSetup = computed(() => !settings.serverBase)
@@ -248,7 +248,7 @@ function onVisibilityChange(): void {
 onMounted(() => {
   // 冷启动才读「冷启动首页」：App 挂载后再从后台切回不会重跑这里，
   // 当前页、滚动位置与未发送草稿都保持原样。
-  // 账本 Alias / 小部件是显式意图，优先于首页设置（openRecord 还要直接记一笔）。
+  // 小部件是显式意图，优先于首页设置（openRecord 还要直接记一笔）。
   void getInitialLaunchRoute().then((intent) => {
     if (intent.route === 'chat' && !intent.openRecord) {
       applyLaunchRoute(settings.launchTab || 'chat')

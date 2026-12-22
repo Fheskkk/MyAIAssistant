@@ -1,4 +1,4 @@
-/** 安卓启动来源：账本 Alias / 桌面小部件与主对话共用同一 WebView 和连接设置。 */
+/** 安卓启动来源：桌面小部件与主对话共用同一 WebView 和连接设置。 */
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
 export type LaunchRoute = 'chat' | 'accounting'
@@ -9,30 +9,20 @@ export interface LaunchIntent {
 }
 
 interface LaunchRoutePlugin {
-  getInitial(): Promise<{ route?: string; component?: string; openRecord?: boolean }>
+  getInitial(): Promise<{ route?: string; openRecord?: boolean }>
   addListener(
     eventName: 'routeChange',
-    listener: (event: { route?: string; component?: string; openRecord?: boolean }) => void,
+    listener: (event: { route?: string; openRecord?: boolean }) => void,
   ): Promise<{ remove: () => Promise<void> | void }>
 }
 
 const LaunchRoute = registerPlugin<LaunchRoutePlugin>('LaunchRoute')
 
-export function routeFromLaunchComponent(component: string | null | undefined): LaunchRoute {
-  const value = String(component || '')
-  return value === '.Accounting' || value.endsWith('.Accounting') ? 'accounting' : 'chat'
-}
-
-function normalizeRoute(route: unknown, component: unknown): LaunchRoute {
-  if (route === 'accounting') return 'accounting'
-  return routeFromLaunchComponent(typeof component === 'string' ? component : '')
-}
-
 function normalizeIntent(event: {
-  route?: string; component?: string; openRecord?: boolean;
+  route?: string; openRecord?: boolean;
 }): LaunchIntent {
   return {
-    route: normalizeRoute(event?.route, event?.component),
+    route: event?.route === 'accounting' ? 'accounting' : 'chat',
     openRecord: event?.openRecord === true,
   }
 }
@@ -51,7 +41,7 @@ export async function getInitialLaunchRoute(): Promise<LaunchIntent> {
   }
 }
 
-/** 热启动/已在后台时，Alias 或小部件的 onNewIntent 会触发 routeChange。 */
+/** 热启动/已在后台时，小部件的 onNewIntent 会触发 routeChange。 */
 export async function listenLaunchRoute(
   onChange: (intent: LaunchIntent) => void,
 ): Promise<() => Promise<void>> {

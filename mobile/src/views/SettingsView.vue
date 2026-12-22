@@ -350,7 +350,7 @@ onMounted(async () => {
         </label>
         <p class="hint">
           只影响冷启动（彻底退出后重新打开）；从后台切回会保持当前页、滚动位置和未发送草稿。
-          从账本图标或桌面小部件启动时仍直接进入记账。
+          从桌面小部件启动时仍直接进入记账。
         </p>
         <p v-if="launchMessage" class="probe" role="status">{{ launchMessage }}</p>
       </section>

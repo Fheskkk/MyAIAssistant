@@ -22,7 +22,6 @@ vi.mock('@capacitor/core', () => ({
 import {
   getInitialLaunchRoute,
   listenLaunchRoute,
-  routeFromLaunchComponent,
 } from '../src/launchRoute'
 
 beforeEach(() => {
@@ -34,15 +33,6 @@ beforeEach(() => {
 })
 
 describe('launch route', () => {
-  it('maps only the accounting alias to accounting; other entries stay chat', () => {
-    expect(routeFromLaunchComponent('com.assistant.mobile.Accounting')).toBe('accounting')
-    expect(routeFromLaunchComponent('.Accounting')).toBe('accounting')
-    expect(routeFromLaunchComponent('com.assistant.mobile.IconDefault')).toBe('chat')
-    expect(routeFromLaunchComponent('com.assistant.mobile.IconAi')).toBe('chat')
-    expect(routeFromLaunchComponent('com.assistant.mobile.MainActivity')).toBe('chat')
-    expect(routeFromLaunchComponent('')).toBe('chat')
-  })
-
   it('reads the initial native route and falls back to chat', async () => {
     mocks.getInitial.mockResolvedValueOnce({ route: 'accounting', openRecord: true })
     await expect(getInitialLaunchRoute()).resolves.toEqual({
