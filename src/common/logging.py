@@ -32,11 +32,20 @@ logs/ 即拒绝（paths 哨兵）。
 """
 
 import json
+import contextvars
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 
 from loguru import logger
 
 from src.common import paths
+
+# LLM 调用遥测的调用锚点（session_id/event_id/attempt/purpose/role）：
+# 调用方用 call_scope(...) 在异步上下文里补充，LLM 客户端写遥测时合并读取。
+_LLM_CALL_SCOPE: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "llm_call_scope", default=None)
+_LLM_SCOPE_KEYS = ("session_id", "event_id", "attempt", "purpose", "role")
 
 _APP_SINK = "logs/app.jsonl"  # 缺省形态（日志根缺省 = CWD 相对 logs/）
 _LLM_SINK = "logs/llm_calls.jsonl"
@@ -99,6 +108,25 @@ def log_llm_call(**fields) -> None:
     logger.bind(stream="llm", llm_line=json.dumps(record, ensure_ascii=False, default=str)).info(
         "llm_call"
     )
+
+
+@contextmanager
+def call_scope(**fields: object) -> Iterator[None]:
+    """为当前异步上下文中的 LLM 调用补充遥测锚点（嵌套合并，退出恢复）。"""
+    merged = dict(_LLM_CALL_SCOPE.get() or {})
+    for key in _LLM_SCOPE_KEYS:
+        if key in fields:
+            merged[key] = fields[key]
+    token = _LLM_CALL_SCOPE.set(merged)
+    try:
+        yield
+    finally:
+        _LLM_CALL_SCOPE.reset(token)
+
+
+def current_call_scope() -> dict:
+    """当前异步上下文的 LLM 调用锚点（无则空 dict）。"""
+    return dict(_LLM_CALL_SCOPE.get() or {})
 
 
 def log_speech_call(**fields) -> None:

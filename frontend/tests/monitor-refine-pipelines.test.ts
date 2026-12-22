@@ -274,3 +274,47 @@ describe('设置 → 监测：定时任务最近运行', () => {
     expect(host.querySelector('[data-testid="task-run-row"]')).toBeNull()
   })
 })
+
+describe('模型调用花费展示', () => {
+  it('分别显示人民币与美元估算、套餐调用与未定价提示', async () => {
+    const stat = {
+      calls: 2, errors: 0, error_rate: 0, avg_latency_ms: 120, out_chars: 40,
+      tokens: 1700,
+      usage: { input_tokens: 1000, output_tokens: 500, cache_read_tokens: 200, cache_write_tokens: 0 },
+      costs: [{ currency: 'CNY', amount: 0.03384 }],
+      plan_calls: 0, unpriced_calls: 0, no_usage_calls: 0,
+    }
+    const host = await mountPage({
+      'monitor/llm?window=24h': {
+        window: '24h', source_present: true,
+        calls: 5, errors: 0, error_rate: 0, avg_latency_ms: 120, out_chars: 100, tokens: 3580,
+        usage: { input_tokens: 2120, output_tokens: 1060, cache_read_tokens: 400, cache_write_tokens: 0 },
+        costs: [{ currency: 'CNY', amount: 0.03384 }, { currency: 'USD', amount: 0.0002 }],
+        plan_calls: 1, unpriced_calls: 1, no_usage_calls: 1,
+        by_role: { chat: stat },
+        by_model: { 'deepseek-v4-pro': stat },
+        by_ref: {
+          'deepseek/deepseek-v4-pro': stat,
+          'kimi_code/glm-x': {
+            ...stat, tokens: 15,
+            costs: [], plan_calls: 1, unpriced_calls: 0, no_usage_calls: 0,
+          },
+        },
+        latency_buckets: [],
+        scan: { files: 1, lines: 5, malformed_lines: 0, truncated: false },
+      },
+    })
+
+    const cost = textOf(host, 'monitor-llm-cost')
+    expect(cost).toContain('¥0.0338')
+    expect(cost).toContain('$0.000200')
+    expect(cost).toContain('套餐调用 1 次')
+    expect(cost).toContain('未定价 1 次')
+    expect(cost).toContain('不是真实账单')
+
+    const models = textOf(host, 'monitor-llm-models')
+    expect(models).toContain('deepseek/deepseek-v4-pro')
+    expect(models).toContain('¥0.0338')
+    expect(models).toContain('套餐 1 次')
+  })
+})

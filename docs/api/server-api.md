@@ -164,6 +164,7 @@
 | GET | `/config/models` | GET /config/models（端点族）：模型库视图 [{ref, provider, model, | 200, 401, 500 |
 | PUT | `/config/models` | PUT /config/models（端点族）：模型库新增/更新 | 200, 401, 422, 500 |
 | DELETE | `/config/models` | DELETE /config/models?ref=provider/model（端点族）：仅摘模型库 | 200, 401, 422, 500 |
+| POST | `/config/models/lookup-prices` | POST /config/models/lookup-prices（端点族）：按渠道地址查询 models.dev | 200, 401, 422, 500 |
 | GET | `/config/roles` | GET /config/roles（端点族）：全角色绑定合并视图 | 200, 401, 500 |
 | PUT | `/config/roles/{role}` | PUT /config/roles/{role}（端点族）：角色持久化改绑 | 200, 401, 404, 422, 500 |
 | GET | `/config/speech/providers` | GET /config/speech/providers（端点族）：语音 provider | 200, 401, 500 |

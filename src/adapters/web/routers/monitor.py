@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from loguru import logger
 
 from src.adapters.web import (
     _LIMIT_DIGITS_RE,
@@ -83,11 +84,29 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.get("/monitor/llm")
     async def monitor_llm(window: str = "24h") -> JSONResponse:
         """GET /monitor/llm：llm_calls.jsonl 遥测窗口聚合
-        （window ∈ 24h|7d，其余 400）。"""
+        （window ∈ 24h|7d，其余 400）。附带当前价目快照估算花费（人民币/美元分开）。"""
         if window not in _monitor.LLM_WINDOWS:
             return error_response("invalid_parameter", "window 仅支持 24h / 7d")
+        price_book = None
+        pa = getattr(web, "_provider_admin", None)
+        if pa is not None:
+            snapshot = getattr(pa, "pricing_snapshot", None)
+            if callable(snapshot):
+                try:
+                    price_book = snapshot()
+                except Exception as exc:  # noqa: BLE001 — 价目缺席不拖垮监测
+                    logger.warning("/monitor/llm 价目快照失败（按无价目处理）：{!r}", exc)
+                    price_book = None
+        holidays: frozenset = frozenset()
+        try:
+            from src.common import holidays as holidays_unit
+
+            holidays = holidays_unit.load_holiday_tables(web._events_root())[0]
+        except Exception:  # noqa: BLE001 — 节假日缺席降级为只按周末/时段
+            holidays = frozenset()
         return await web._monitor_response(
-            _monitor.llm, web._monitor_log_root(), window, web._monitor_now())
+            _monitor.llm, web._monitor_log_root(), window, web._monitor_now(),
+            price_book, holidays)
 
     @app.get("/monitor/proactive")
     async def monitor_proactive() -> JSONResponse:

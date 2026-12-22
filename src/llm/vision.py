@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import base64
 import threading
+import time
 
 import httpx
 
 from src.llm import dialects as _dialects
 from src.llm import health as _health
+from src.llm import telemetry as _telemetry
 from src.llm.providers import _UNSET, ChatModelConfig, _extract_message_content, _resolve_budget
 
 # 出厂预算（models.yaml budgets 段缺席时的兜底——新增配置键必带出厂默认红线）：
@@ -64,6 +66,7 @@ class VisionClient:
         self.model = config.model
         self._transport = transport
         self.dialect = dialect #  方言（registry.Dialect；None = 基线形态）
+        self.role = "vision"
         self._http: httpx.Client | None = None
         self._http_lock = threading.Lock()
 
@@ -83,29 +86,49 @@ class VisionClient:
 
     def transcribe(self, image: bytes, *, mime: str, prompt: str) -> str:
         """图片字节 → 转写文本（单轮 user：文本模板 + data URI 图片段）。"""
-        _health.ensure_available(self._config.provider, self.model)
-        data_uri = f"data:{mime};base64," + base64.b64encode(bytes(image)).decode("ascii")
-        body = {
-            "model": self.model,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": data_uri}},
-                ],
-            }],
-            "stream": False,
-            "max_tokens": self.max_tokens, #  R2：请求体恒带预算
-        }
-        body = _dialects.apply_body(body, self.dialect)
-        headers = _dialects.auth_headers(self._config.api_key, self.dialect)
+        started = time.monotonic()
+        failure: BaseException | None = None
+        ok = False
+        usage: dict | None = None
+        content = ""
         try:
-            response = self._client().post(
-                "/chat/completions", json=body, headers=headers)
-        except httpx.TransportError as exc:
-            raise _health.transport_error(
-                exc, provider=self._config.provider, model=self.model) from exc
-        _health.check_response(
-            response, provider=self._config.provider, model=self.model)
-        payload = response.json()
-        return _content_text(payload)
+            _health.ensure_available(self._config.provider, self.model)
+            data_uri = f"data:{mime};base64," + base64.b64encode(bytes(image)).decode("ascii")
+            body = {
+                "model": self.model,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                    ],
+                }],
+                "stream": False,
+                "max_tokens": self.max_tokens, #  R2：请求体恒带预算
+            }
+            body = _dialects.apply_body(body, self.dialect)
+            headers = _dialects.auth_headers(self._config.api_key, self.dialect)
+            try:
+                response = self._client().post(
+                    "/chat/completions", json=body, headers=headers)
+            except httpx.TransportError as exc:
+                raise _health.transport_error(
+                    exc, provider=self._config.provider, model=self.model) from exc
+            _health.check_response(
+                response, provider=self._config.provider, model=self.model)
+            payload = response.json()
+            usage = _telemetry.normalize_usage(_telemetry.usage_from_payload(payload))
+            content = _content_text(payload)
+            ok = True
+            return content
+        except Exception as exc:  # noqa: BLE001 — 记录后原样上抛
+            failure = exc
+            raise
+        finally:
+            if ok or failure is not None:
+                _telemetry.emit_call(
+                    provider=self._config.provider, model=self.model, role=self.role,
+                    ok=ok, error=repr(failure) if failure is not None else "",
+                    latency_ms=round((time.monotonic() - started) * 1000, 1),
+                    completion_chars=len(content), usage=usage, error_exc=failure,
+                )

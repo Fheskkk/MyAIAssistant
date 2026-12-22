@@ -21,8 +21,9 @@ import {
   libraryCountOf,
   loadLibrary,
   loadProviders,
+  modelPriceSummary,
   modelsOfProvider,
-  priceSummary,
+  providerBilling,
   providerDisplayName,
   providerId,
   providers,
@@ -32,6 +33,7 @@ import {
   rolesBoundTo,
   saveModelEnabled,
   saveProviderEnabled,
+  type BillingMode,
   type LibraryModel,
   type ModelHealth,
   type ModelProviderRow,
@@ -54,6 +56,7 @@ const editName = ref('')
 const editDisplayName = ref('')
 const editBaseUrl = ref('')
 const editApiKey = ref('')
+const editBilling = ref<BillingMode>('api')
 const editShowKey = ref(false)
 const editBusy = ref(false)
 const editError = ref('')
@@ -194,6 +197,7 @@ function openEdit(row: ModelProviderRow): void {
   editDisplayName.value = providerDisplayName(row)
   editBaseUrl.value = row.base_url
   editApiKey.value = ''
+  editBilling.value = providerBilling(row)
   editShowKey.value = false
   editError.value = ''
   editOpen.value = true
@@ -235,6 +239,7 @@ async function saveEdit(): Promise<void> {
   // 只回传真正改动的字段：内部 ID 永不回传；地址/密钥没改就不发，避免多余热载。
   if (row && display.value !== providerDisplayName(row)) body.display_name = display.value ?? ''
   if (row && baseUrl !== row.base_url) body.base_url = baseUrl
+  if (row && editBilling.value !== providerBilling(row)) body.billing = editBilling.value
   const apiKey = editApiKey.value.trim()
   if (apiKey) body.api_key = apiKey
   if (!Object.keys(body).length) {
@@ -431,6 +436,7 @@ async function confirmDeleteModel(): Promise<void> {
               <span class="mm-tag" :class="row.source === 'tracked' ? 'is-text' : 'is-other'">
                 {{ row.source === 'tracked' ? '出厂预置' : '本机自建' }}
               </span>
+              <span v-if="providerBilling(row) === 'plan'" class="mm-tag is-role" data-testid="channel-plan-tag">套餐</span>
               <span v-if="row.enabled === false" class="mm-tag is-warn" data-testid="channel-disabled-tag">已停用</span>
             </div>
             <div class="mm-ch-url" :title="row.base_url">{{ row.base_url }}</div>
@@ -553,7 +559,7 @@ async function confirmDeleteModel(): Promise<void> {
                   <span class="mm-arrow" aria-hidden="true">→</span>
                   <span class="mm-mod">{{ model.output_modalities.join(' + ') || '—' }}</span>
                 </span>
-                <span class="mm-ch-model-price">{{ priceSummary(model.price) }}</span>
+                <span class="mm-ch-model-price">{{ modelPriceSummary(model.price, providerBilling(row)) }}</span>
               </div>
               <div class="mm-row-actions">
                 <button
@@ -623,6 +629,26 @@ async function confirmDeleteModel(): Promise<void> {
             placeholder="如 Kimi 主力"
             autocomplete="off"
           />
+        </div>
+        <div class="mm-field">
+          <label class="mm-label">计费方式</label>
+          <div class="mm-chips" data-testid="channel-edit-billing">
+            <button
+              type="button"
+              class="mm-chip"
+              :aria-pressed="editBilling === 'api'"
+              data-testid="channel-edit-billing-api"
+              @click="editBilling = 'api'"
+            >按量 API</button>
+            <button
+              type="button"
+              class="mm-chip"
+              :aria-pressed="editBilling === 'plan'"
+              data-testid="channel-edit-billing-plan"
+              @click="editBilling = 'plan'"
+            >套餐</button>
+          </div>
+          <div class="mm-hint">套餐渠道不按 token 计价，只统计调用次数与 token，不算花费。</div>
         </div>
         <div class="mm-field">
           <label class="mm-label">Base URL<em>*</em></label>

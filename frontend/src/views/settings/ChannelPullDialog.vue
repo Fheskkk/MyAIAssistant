@@ -15,6 +15,7 @@ import {
   type ChannelModelsCache,
 } from '../../stores/modelChannels'
 import {
+  CURRENCIES,
   INPUT_MODALITIES,
   MODEL_CATEGORIES,
   OUTPUT_MODALITIES,
@@ -24,14 +25,19 @@ import {
   defaultModalities,
   emptyPrice,
   guessCategory,
+  hasAnyPriceField,
   library,
   loadChannelPresets,
   loadProviders,
+  lookupModelPrices,
+  priceFromReference,
+  providerBilling,
   providerDisplayName,
   providerId,
   providers,
   registryVendors,
   saveLibraryModels,
+  type BillingMode,
   type ChannelPresetModelList,
   type ModelPrice,
   type ModelProviderRow,
@@ -108,9 +114,20 @@ const formName = ref('')
 const formDisplayName = ref('')
 const formBaseUrl = ref('')
 const formApiKey = ref('')
+const formBilling = ref<BillingMode>('api')
 const showKey = ref(false)
 const formBusy = ref(false)
 const formError = ref('')
+
+/** 预设 label 带 Code/Coding 视为套餐（与 channel_presets.yaml 的 label 口径一致）。 */
+function defaultBillingFor(label: string): BillingMode {
+  return /code|coding/i.test(label) ? 'plan' : 'api'
+}
+
+/** 当前向导操作渠道的计费方式（新建看表单，已有看渠道行）。 */
+const activeBilling = computed<BillingMode>(() => (
+  existing ? providerBilling(existing) : formBilling.value
+))
 
 /** 内部 ID 已被占用时自动加序号（kimi → kimi_2），不用用户自己想名字。 */
 function uniqueName(base: string): string {
@@ -129,11 +146,13 @@ function chooseCard(card: PresetCard): void {
     formName.value = ''
     formDisplayName.value = ''
     formBaseUrl.value = ''
+    formBilling.value = 'api'
     return
   }
   formName.value = uniqueName(card.key)
   formDisplayName.value = card.display
   formBaseUrl.value = card.baseUrl
+  formBilling.value = defaultBillingFor(card.display)
 }
 
 const DISPLAY_NAME_MAX = 40
@@ -187,6 +206,7 @@ async function createChannel(): Promise<boolean> {
       name,
       base_url: formBaseUrl.value.trim(),
       api_key: formApiKey.value.trim(),
+      billing: formBilling.value,
     }
     // 显示名是纯展示字段：留空就不传，服务端回落内部 ID。
     if (displayName) body.display_name = displayName
@@ -325,6 +345,8 @@ const drafts = ref<Draft[]>([])
 const batchCategory = ref('文本')
 const saving = ref(false)
 const saveError = ref('')
+const priceLookupState = ref<'idle' | 'loading' | 'done'>('idle')
+const priceLookupNote = ref('')
 
 function makeDraft(name: string): Draft {
   const category = guessCategory(name)
@@ -334,7 +356,44 @@ function makeDraft(name: string): Draft {
     category,
     inputs: [...defaults.input],
     outputs: [...defaults.output],
-    price: emptyPrice(),
+    price: emptyPrice('CNY'),
+  }
+}
+
+function draftPriceEmpty(draft: Draft): boolean {
+  return !hasAnyPriceField(draft.price) && draft.price.currency === 'CNY'
+}
+
+async function fillReferencePrices(): Promise<void> {
+  if (activeBilling.value === 'plan') return
+  const unfilled = drafts.value.filter(draftPriceEmpty)
+  if (!unfilled.length) return
+  const models = unfilled.map((draft) => draft.model)
+  if (!activeName.value || !models.length) return
+  priceLookupState.value = 'loading'
+  priceLookupNote.value = ''
+  try {
+    const result = await lookupModelPrices(activeName.value, models)
+    let filled = 0
+    for (const draft of unfilled) {
+      const entry = result.prices?.[draft.model]
+      if (!entry || !draftPriceEmpty(draft)) continue
+      draft.price = priceFromReference(entry)
+      filled += 1
+    }
+    if (result.available === false) {
+      priceLookupNote.value = result.note || '参考价暂不可用，可手动填写。'
+    } else if (filled > 0) {
+      const rest = unfilled.length - filled
+      priceLookupNote.value = `已从 ${result.source || 'models.dev'} 自动填入 ${filled} 个模型的参考价（美元标价，可修改）` +
+        (rest > 0 ? `；其余 ${rest} 个未找到，可手动补全。` : '。')
+    } else {
+      priceLookupNote.value = '未找到这些模型的公开参考价，可手动填写。'
+    }
+  } catch (error) {
+    priceLookupNote.value = `参考价获取失败：${errText(error)}（可手动填写）`
+  } finally {
+    priceLookupState.value = 'done'
   }
 }
 
@@ -375,11 +434,19 @@ function onDraftPrice(draft: Draft, key: PriceKey, event: Event): void {
   }
 }
 
+function onDraftCurrency(draft: Draft, event: Event): void {
+  const currency = (event.target as HTMLSelectElement).value === 'USD' ? 'USD' : 'CNY'
+  draft.price = { ...draft.price, currency }
+}
+
 function gotoStep3(): void {
   if (!selected.value.size) return
   const previous = new Map(drafts.value.map((draft) => [draft.model, draft]))
   drafts.value = [...selected.value].map((name) => previous.get(name) ?? makeDraft(name))
   step.value = 3
+  priceLookupNote.value = ''
+  priceLookupState.value = 'idle'
+  if (activeBilling.value !== 'plan') void fillReferencePrices()
 }
 
 async function finish(): Promise<void> {
@@ -520,6 +587,28 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             </button>
           </div>
         </div>
+        <div class="mm-field">
+          <label class="mm-label">计费方式</label>
+          <div class="mm-chips" data-testid="channel-form-billing">
+            <button
+              type="button"
+              class="mm-chip"
+              :aria-pressed="formBilling === 'api'"
+              data-testid="channel-billing-api"
+              @click="formBilling = 'api'"
+            >按量 API</button>
+            <button
+              type="button"
+              class="mm-chip"
+              :aria-pressed="formBilling === 'plan'"
+              data-testid="channel-billing-plan"
+              @click="formBilling = 'plan'"
+            >套餐</button>
+          </div>
+          <div class="mm-hint">
+            套餐渠道（如 Kimi Code、Qwen Coding、GLM Coding）不按 token 计价，只统计调用次数与 token，不算花费。
+          </div>
+        </div>
 
         <div v-if="formError" class="mm-banner mm-banner--err" role="alert">{{ formError }}</div>
         <div class="mm-modal-foot">
@@ -603,9 +692,18 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
       <!-- 步骤 3 · 确认信息 -->
       <div v-else>
-        <div class="mm-banner mm-banner--info">
-          补全类型、模态与价格（元 / 百万 tokens）。留空的字段在渠道模型里显示为「—」，不会被视为 0。
+        <div v-if="activeBilling === 'plan'" class="mm-banner mm-banner--info" data-testid="pull-plan-billing-note">
+          该渠道计费方式为套餐：不填价格、不计算花费；添加后仍会统计调用次数与 token。
         </div>
+        <template v-else>
+          <div class="mm-banner mm-banner--info">
+            补全类型、模态与价格（默认人民币，可切换美元；两币种分开统计、不换算）。留空显示「—」，不视为 0。
+          </div>
+          <div v-if="priceLookupState === 'loading'" class="mm-hint" data-testid="pull-price-lookup-loading">
+            正在从 models.dev 获取参考价…
+          </div>
+          <div v-else-if="priceLookupNote" class="mm-hint" data-testid="pull-price-lookup-note">{{ priceLookupNote }}</div>
+        </template>
         <div class="mm-batch-row">
           <span class="mm-hint">批量设置类型：</span>
           <select class="mm-input mm-input--select mm-input--small" :value="batchCategory" aria-label="批量类型" @change="onBatchCategory">
@@ -615,13 +713,16 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         </div>
 
         <div class="mm-confirm-scroll">
-          <div class="mm-confirm-table">
+          <div class="mm-confirm-table" :class="{ 'is-plan': activeBilling === 'plan' }">
             <div class="mm-confirm-head">
               <span>模型</span>
               <span>类型</span>
               <span>输入模态</span>
               <span>输出模态</span>
-              <span v-for="field in PRICE_FIELDS" :key="field.key" class="mm-price">{{ field.label }}</span>
+              <template v-if="activeBilling !== 'plan'">
+                <span>币种</span>
+                <span v-for="field in PRICE_FIELDS" :key="field.key" class="mm-price">{{ field.label }}</span>
+              </template>
             </div>
             <div v-for="draft in drafts" :key="draft.model" class="mm-confirm-row">
               <span class="mm-confirm-name" :title="draft.model">{{ draft.model }}</span>
@@ -648,17 +749,30 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                   @click="toggleDraftModality(draft, 'output', item)"
                 >{{ item }}</button>
               </div>
-              <input
-                v-for="field in PRICE_FIELDS"
-                :key="field.key"
-                class="mm-input mm-input--price"
-                type="number"
-                min="0"
-                step="0.1"
-                placeholder="—"
-                :value="draft.price[field.key] ?? ''"
-                @input="onDraftPrice(draft, field.key, $event)"
-              />
+              <template v-if="activeBilling !== 'plan'">
+                <select
+                  class="mm-input mm-input--select mm-input--small"
+                  :value="draft.price.currency"
+                  :aria-label="`${draft.model} 币种`"
+                  :data-testid="`draft-currency-${draft.model}`"
+                  @change="onDraftCurrency(draft, $event)"
+                >
+                  <option v-for="item in CURRENCIES" :key="item.key" :value="item.key">{{ item.label }}</option>
+                </select>
+                <input
+                  v-for="field in PRICE_FIELDS"
+                  :key="field.key"
+                  class="mm-input mm-input--price"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="—"
+                  :title="draft.price.off_peak ? '含谷时价（可在渠道模型里编辑）' : undefined"
+                  :value="draft.price[field.key] ?? ''"
+                  :data-testid="`draft-price-${draft.model}-${field.key}`"
+                  @input="onDraftPrice(draft, field.key, $event)"
+                />
+              </template>
             </div>
           </div>
         </div>

@@ -3227,7 +3227,7 @@
         ]
       },
       "get": {
-        "description": "GET /config/models（端点族）：模型库视图 [{ref, provider, model,\ncategory, input_modalities, output_modalities, price, enabled, health}]——\n用户主动入库的模型与标签/价格（模型名即调用参数名），每行含 enabled\n（缺省 true，false = 已停用）与运行期健康。桥缺席 503。",
+        "description": "GET /config/models（端点族）：模型库视图 [{ref, provider, model,\ncategory, input_modalities, output_modalities, price, enabled, health}]——\n用户主动入库的模型与标签/价格（模型名即调用参数名）；price 含五档价格、\ncurrency（CNY/USD，缺省 CNY）与可选 off_peak（谷时价）；每行含 enabled\n（缺省 true，false = 已停用）与运行期健康。桥缺席 503。",
         "operationId": "models_list_config_models_get",
         "responses": {
           "200": {
@@ -3270,7 +3270,7 @@
         ]
       },
       "put": {
-        "description": "PUT /config/models（端点族）：模型库新增/更新\n{provider, model, category, input_modalities, output_modalities,\nprice:{input, output, cache_write, cache_hit_5m, cache_hit_1h}, enabled?}——\n落覆盖层 model_library 段。`enabled` 只接受布尔（非布尔 400，不静默转换）；\n缺省时更新保留旧启停值、新建默认 true；启停变化触发热载并清该模型健康状态。\n201 新增 / 200 更新；400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体\n校验可达。",
+        "description": "PUT /config/models（端点族）：模型库新增/更新\n{provider, model, category, input_modalities, output_modalities,\nprice:{currency?, input, output, cache_write, cache_hit_5m, cache_hit_1h,\noff_peak?}, enabled?}——落覆盖层 model_library 段。currency 取 CNY（缺省）/\nUSD；off_peak 同五键（谷时价，可空）。更新旧条目时省略 currency/off_peak\n保留原值（旧客户端兼容）。`enabled` 只接受布尔（非布尔 400，不静默转换）；\n缺省时更新保留旧启停值、新建默认 true；启停变化触发热载并清该模型健康状态。\n201 新增 / 200 更新；400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体\n校验可达。",
         "operationId": "models_upsert_config_models_put",
         "requestBody": {
           "content": {
@@ -3341,6 +3341,79 @@
         ]
       }
     },
+    "/config/models/lookup-prices": {
+      "post": {
+        "description": "POST /config/models/lookup-prices（端点族）：按渠道地址查询 models.dev\n公开参考价（只读、零密钥）——请求 {provider, models:[模型名]}，响应\n{source, available, matched_provider, prices:{模型名:{currency, price,\noff_peak}}, missing, note?}。参考价固定 USD（不换算）；DeepSeek 同时\n给出峰时（price）与谷时（off_peak）。上游不可用/未匹配 = 200 降级\n（available=false / matched_provider=null），不阻塞手填；未知 provider\n404；缺 provider 400；桥缺席 503。",
+        "operationId": "models_lookup_prices_config_models_lookup_prices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Models Lookup Prices",
+        "tags": [
+          "配置与模型"
+        ]
+      }
+    },
     "/config/providers": {
       "get": {
         "description": "GET /config/providers（端点族）：合并视图台账（local > tracked，影删吞同名）——每行含 enabled 启停（缺省 true）与健康，零密钥值。\n行形态 {name, id, display_name, base_url, api_key_set, env_var, api_key_ref,\nsource, enabled, health}（api_key_set 是布尔不是值；enabled=false 仅表示\n已停用，渠道仍在台账，运行期拒绝调用并在状态/顶栏给出停用原因）。\n`name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、\n健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。\n顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,\nprotocol, base_url_shape, dialect, notes_measured}，加法字段）。桥缺席 =\n503 声明式缺席（与 /mcp 同型）。",
@@ -3386,7 +3459,7 @@
         ]
       },
       "post": {
-        "description": "POST /config/providers（端点族）：添加 OpenAI 协议渠道\n{name, base_url, api_key, display_name?, enabled?}——校验/落盘（secrets.local.yaml +\noverlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、\n400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）；\n`enabled` 只接受布尔，缺省 true。响应体零密钥值。载荷可选形参：桥缺席的\n503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。",
+        "description": "POST /config/providers（端点族）：添加 OpenAI 协议渠道\n{name, base_url, api_key, display_name?, enabled?, billing?}——校验/落盘\n（secrets.local.yaml + overlay runtime 引用）与尾随热载回调全在桥内（状态码/\n报文直译：201 成功、400/409 拒绝、500 重载失败）。`display_name` 只影响展示\n（缺省 = name）；`enabled` 只接受布尔，缺省 true；`billing` 为 api（按量，\n缺省）/ plan（套餐，花费统计不计金额）。响应体零密钥值。载荷可选形参：\n桥缺席的 503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。",
         "operationId": "providers_add_config_providers_post",
         "requestBody": {
           "content": {
@@ -3533,7 +3606,7 @@
         ]
       },
       "put": {
-        "description": "PUT /config/providers/{name}（端点族）：改配\n{base_url?, api_key?, display_name?, enabled?}（缺席 = 保留旧值）——tracked 声明以\nlocal 同名覆盖条目表达（tracked 逐字不动）。`enabled` 只接受布尔（非布尔\n400，不静默转换）；允许停用被角色绑定的渠道（运行期失败关闭、不回退其他\n渠道，状态接口与顶栏给出原因），启停变化触发热载并清渠道健康状态。\n`display_name` 只改展示名：不触发热载、不清健康状态、不动模型绑定与向量\n空间；报体若带 `name`/`id` 且与路径不一致 → 400（渠道 ID 不可修改）。\n状态码/报文桥直译。",
+        "description": "PUT /config/providers/{name}（端点族）：改配\n{base_url?, api_key?, display_name?, enabled?, billing?}（缺席 = 保留旧值）——\ntracked 声明以 local 同名覆盖条目表达（tracked 逐字不动）。`enabled` 只接受\n布尔（非布尔 400，不静默转换）；`billing` 为 api（按量，缺省）/ plan（套餐）；\n允许停用被角色绑定的渠道（运行期失败关闭、不回退其他渠道，状态接口与顶栏\n给出原因），启停变化触发热载并清渠道健康状态。`display_name`/`billing` 只改\n展示与计费方式：不触发热载、不清健康状态、不动模型绑定与向量空间；报体若带\n`name`/`id` 且与路径不一致 → 400（渠道 ID 不可修改）。状态码/报文桥直译。",
         "operationId": "providers_update_config_providers__name__put",
         "parameters": [
           {
@@ -10275,7 +10348,7 @@
     },
     "/monitor/llm": {
       "get": {
-        "description": "GET /monitor/llm：llm_calls.jsonl 遥测窗口聚合\n（window ∈ 24h|7d，其余 400）。",
+        "description": "GET /monitor/llm：llm_calls.jsonl 遥测窗口聚合\n（window ∈ 24h|7d，其余 400）。附带当前价目快照估算花费（人民币/美元分开）。",
         "operationId": "monitor_llm_monitor_llm_get",
         "parameters": [
           {

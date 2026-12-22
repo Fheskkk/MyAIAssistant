@@ -27,7 +27,6 @@ empty_reply / delivery_error，details.decision_ref 指回放行行）；放行�
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
@@ -36,7 +35,7 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 
-from src.common.logging import log_llm_call
+from src.common.logging import call_scope
 from src.events import Event
 from src.proactive.contracts import (
     Candidate,
@@ -217,16 +216,13 @@ class ProactiveOrchestrator:
             current=SimpleNamespace(event_id=decision_event.event_id,
                                     payload={"role": "user", "content": topic}),
         )
-        started = time.monotonic()
         parts: list[str] = []
-        async for chunk in client.chat(ctx):
-            delta = getattr(chunk, "delta", None)
-            if isinstance(delta, str):
-                parts.append(delta)
-        log_llm_call(model=str(getattr(client, "model", "") or "unknown"),
-                     session_id=None, event_id=decision_event.event_id, role="task_runner",
-                     purpose="proactive", latency_ms=round((time.monotonic() - started) * 1000, 1),
-                     completion_chars=sum(len(p) for p in parts))
+        with call_scope(session_id=None, event_id=decision_event.event_id,
+                        role="task_runner", purpose="proactive"):
+            async for chunk in client.chat(ctx):
+                delta = getattr(chunk, "delta", None)
+                if isinstance(delta, str):
+                    parts.append(delta)
         return "".join(parts).strip()
 
     async def _record_failure(self, decision: Decision, decision_event: Event, now: datetime,

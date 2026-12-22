@@ -30,6 +30,8 @@ providers:            # 第一层：厂商（base_url + api_key 引用环境变�
 # 缺省 true；显式 false = 停用（仍保留配置与角色绑定，运行期拒绝调用、不回退其他
 # 渠道/模型，状态接口与顶栏给出停用原因；重新启用后恢复）。非法非布尔值装载即拒；
 # 个人启停偏好只在覆盖层 models.local.yaml 持久化，本文件保持出厂默认。
+# 计费方式（可选）：providers.<name>.billing 为 api（按量，缺省）| plan（套餐）；
+# 套餐渠道不按 token 计价，用量统计只计调用次数/token，不算花费。
 # 视觉能力覆盖键（可选）：providers.<name>.vision: auto|always|never——
 # 缺键 = auto（按服务商注册表 configs/provider_registry.yaml 的 caps.vision 判定，；未知模型
 #   保守视为无视觉）；always/never 强制该渠道下全部模型有/无视觉。
@@ -107,10 +109,20 @@ budgets: # 调用预算（每次调用必带 budget + timeout；本段可整段�
 # model_library: # 模型库段（设置页「模型库」写面；装载器只读取 enabled 启停字段，其余仅管理/展示与用途改绑校验）
 #   # 由设置页写入覆盖层 models.local.yaml；模型名即调用参数名（不做展示名映射）。
 #   # 用途配置只能改绑到本段已有的 provider/model；手工维护的 roles 绑定不会被自动改写。
-#   # ref = "provider/模型名"；price 单位：元 / 百万 tokens；null = 未定价（显示「—」）。
+#   # ref = "provider/模型名"；price 单位：每百万 tokens，币种由 currency 决定
+#   # （CNY 缺省 / USD；两种币种分开统计，不做汇率换算）；null = 未定价（显示「—」）。
+#   # 可选 off_peak = 谷时价（同五键；DeepSeek 按北京时间周一至周五 9–12、14–18 点为
+#   # 峰时，法定节假日除外，其余为谷时；切换时只改单位不换算数字）。
 #   openai/gpt-4o:
 #     category: 视觉              # 文本 / 视觉 / 语音 / 向量 / 重排 / 其他
 #     input_modalities: [文本, 图片]
 #     output_modalities: [文本]
-#     price: {input: 2, output: 8, cache_write: 2, cache_hit_5m: 0.5, cache_hit_1h: null}
+#     price:
+#       currency: CNY
+#       input: 2
+#       output: 8
+#       cache_write: 2
+#       cache_hit_5m: 0.5
+#       cache_hit_1h: null
+#       # off_peak: {input: 1, output: 4, cache_write: 1, cache_hit_5m: 0.25, cache_hit_1h: null}
 #     # enabled: true            # 可选布尔（缺省 true；false = 停用该模型，规则同上）

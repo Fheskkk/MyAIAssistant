@@ -2,20 +2,33 @@
 /**
  * 模型编辑器（自定义添加 / 编辑标签与价格）。
  * 模型名 = 调用参数名：创建后不可改名（改名即新模型），编辑态渠道与模型名锁定。
+ * 价格带币种（缺省人民币，可改美元，不换算；人民币与美元分开统计）与可选谷时价；
+ * 添加模型时可从 models.dev 自动填入参考价（美元标价）；套餐渠道不显示价格。
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
+  CURRENCIES,
   INPUT_MODALITIES,
   MODEL_CATEGORIES,
   OUTPUT_MODALITIES,
   PRICE_FIELDS,
   defaultModalities,
   emptyPrice,
+  emptyPriceFields,
+  hasAnyPriceField,
   library,
+  lookupModelPrices,
+  normalizeModelPrice,
+  priceFromReference,
+  providerBilling,
+  providerId,
   providers,
   saveLibraryModel,
+  type BillingMode,
   type LibraryModel,
   type ModelPrice,
+  type PriceCurrency,
+  type PriceFields,
   type PriceKey,
 } from '../../stores/modelAdmin'
 
@@ -31,9 +44,20 @@ const modelName = ref(editing?.model ?? '')
 const category = ref(editing?.category ?? '文本')
 const inputs = ref<string[]>([...(editing?.input_modalities?.length ? editing.input_modalities : defaultModalities(category.value).input)])
 const outputs = ref<string[]>([...(editing?.output_modalities?.length ? editing.output_modalities : defaultModalities(category.value).output)])
-const price = ref<ModelPrice>(editing ? { ...editing.price } : emptyPrice())
+const price = ref<ModelPrice>(editing ? normalizeModelPrice(editing.price) : emptyPrice('CNY'))
+const offPeak = ref<PriceFields>(price.value.off_peak ? { ...price.value.off_peak } : emptyPriceFields())
+const showOffPeak = ref(Boolean(price.value.off_peak))
+const priceTouched = ref(false)
+const autoFilledModel = ref('')
+const lookupBusy = ref(false)
+const lookupNote = ref('')
 const saving = ref(false)
 const error = ref('')
+
+const billing = computed<BillingMode>(() => {
+  const row = providers.value.find((item) => providerId(item) === provider.value)
+  return providerBilling(row)
+})
 
 function close(): void {
   if (!saving.value) emit('close')
@@ -55,12 +79,101 @@ function toggleModality(side: 'input' | 'output', value: string): void {
   else outputs.value = next
 }
 
-function onPriceInput(key: PriceKey, event: Event): void {
-  const raw = (event.target as HTMLInputElement).value
+function parsePriceInput(raw: string): number | null {
   const parsed = raw === '' ? null : Number(raw)
+  return parsed !== null && Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
+function onPriceInput(key: PriceKey, event: Event): void {
   price.value = {
     ...price.value,
-    [key]: parsed !== null && Number.isFinite(parsed) && parsed >= 0 ? parsed : null,
+    [key]: parsePriceInput((event.target as HTMLInputElement).value),
+  }
+  priceTouched.value = true
+}
+
+function onOffPeakInput(key: PriceKey, event: Event): void {
+  offPeak.value = { ...offPeak.value, [key]: parsePriceInput((event.target as HTMLInputElement).value) }
+  priceTouched.value = true
+}
+
+function onCurrency(currency: PriceCurrency): void {
+  if (price.value.currency === currency) return
+  price.value = { ...price.value, currency }
+  priceTouched.value = true
+}
+
+function toggleOffPeak(): void {
+  showOffPeak.value = !showOffPeak.value
+  priceTouched.value = true
+  if (!showOffPeak.value) offPeak.value = emptyPriceFields()
+}
+
+async function fetchReference(auto = false): Promise<void> {
+  if (billing.value === 'plan' || lookupBusy.value) return
+  const name = modelName.value.trim()
+  if (!provider.value || !name) {
+    if (!auto) lookupNote.value = '先填写渠道与模型名再获取参考价。'
+    return
+  }
+  if (auto && (priceTouched.value || hasAnyPriceField(price.value))) return
+  if (!auto && hasAnyPriceField(price.value)) {
+    lookupNote.value = '已填写价格，未覆盖；如需参考价请先清空要改的格子。'
+    return
+  }
+  lookupBusy.value = true
+  lookupNote.value = ''
+  try {
+    const result = await lookupModelPrices(provider.value, [name])
+    const entry = result.prices?.[name]
+    if (entry) {
+      price.value = priceFromReference(entry)
+      offPeak.value = price.value.off_peak ? { ...price.value.off_peak } : emptyPriceFields()
+      showOffPeak.value = Boolean(price.value.off_peak)
+      autoFilledModel.value = auto ? name : ''
+      const currencyLabel = price.value.currency === 'USD' ? '美元' : '人民币'
+      lookupNote.value = `已从 ${result.source || 'models.dev'} 填入参考价（${currencyLabel}），可修改。`
+    } else if (result.available === false) {
+      lookupNote.value = result.note || '参考价暂不可用，可手动填写。'
+    } else if (!auto) {
+      lookupNote.value = '没找到这个模型的公开参考价，可手动填写。'
+    }
+  } catch (err) {
+    if (!auto) lookupNote.value = `获取参考价失败：${err instanceof Error ? err.message : String(err)}`
+  } finally {
+    lookupBusy.value = false
+  }
+}
+
+function onModelBlur(): void {
+  if (!editing && !hasAnyPriceField(price.value) && !priceTouched.value) {
+    void fetchReference(true)
+  }
+}
+
+/** 自动填入参考价后改了模型名：价格不再对应当前模型，自动清空（手改过的价格保留）。 */
+function onModelInput(): void {
+  if (editing || !autoFilledModel.value || priceTouched.value) return
+  if (modelName.value.trim() === autoFilledModel.value) return
+  price.value = emptyPrice('CNY')
+  offPeak.value = emptyPriceFields()
+  showOffPeak.value = false
+  autoFilledModel.value = ''
+  lookupNote.value = ''
+}
+
+function savedPrice(): ModelPrice {
+  if (billing.value === 'plan') {
+    return editing ? normalizeModelPrice(editing.price) : emptyPrice('CNY')
+  }
+  return {
+    currency: price.value.currency,
+    input: price.value.input,
+    output: price.value.output,
+    cache_write: price.value.cache_write,
+    cache_hit_5m: price.value.cache_hit_5m,
+    cache_hit_1h: price.value.cache_hit_1h,
+    off_peak: showOffPeak.value && hasAnyPriceField(offPeak.value) ? { ...offPeak.value } : null,
   }
 }
 
@@ -94,7 +207,7 @@ async function save(): Promise<void> {
         category: category.value,
         input_modalities: inputs.value,
         output_modalities: outputs.value,
-        price: { ...price.value },
+        price: savedPrice(),
       },
       editing?.ref,
     )
@@ -140,6 +253,9 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             placeholder="如 qwen3-vl-plus"
             autocomplete="off"
             spellcheck="false"
+            data-testid="model-editor-name"
+            @input="onModelInput"
+            @blur="onModelBlur"
           />
         </div>
       </div>
@@ -189,8 +305,37 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         </div>
       </div>
 
-      <div class="mm-form-sec">
-        <div class="mm-form-sec-title">价格 · 元 / 百万 tokens（留空显示 —，不视为 0）</div>
+      <div v-if="billing === 'plan'" class="mm-form-sec" data-testid="model-plan-billing-note">
+        <div class="mm-form-sec-title">价格</div>
+        <div class="mm-hint">该渠道计费方式为套餐：不按 token 计价，不计算花费；调用仍统计次数与 token。</div>
+      </div>
+
+      <div v-else class="mm-form-sec">
+        <div class="mm-form-sec-title">价格 · 每百万 tokens（留空显示 —，不视为 0）</div>
+        <div class="mm-price-toolbar">
+          <div class="mm-chips">
+            <button
+              v-for="item in CURRENCIES"
+              :key="item.key"
+              type="button"
+              class="mm-chip"
+              :aria-pressed="price.currency === item.key"
+              :data-testid="`model-price-currency-${item.key}`"
+              @click="onCurrency(item.key)"
+            >{{ item.label }}</button>
+          </div>
+          <button
+            type="button"
+            class="mm-btn mm-btn--ghost mm-btn--sm"
+            :disabled="lookupBusy"
+            data-testid="model-price-lookup"
+            @click="fetchReference(false)"
+          >{{ lookupBusy ? '获取中…' : '获取参考价' }}</button>
+        </div>
+        <div class="mm-hint">
+          币种只改单位，不换算数字；人民币与美元分开统计。参考价来自 models.dev（美元标价）。
+        </div>
+        <div v-if="lookupNote" class="mm-hint" data-testid="model-price-lookup-note">{{ lookupNote }}</div>
         <div class="mm-price-grid">
           <div v-for="field in PRICE_FIELDS" :key="field.key">
             <label class="mm-price-label">{{ field.label }}</label>
@@ -198,13 +343,42 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               class="mm-input mm-input--price"
               type="number"
               min="0"
-              step="0.1"
+              step="any"
               placeholder="—"
               :value="price[field.key] ?? ''"
+              :data-testid="`model-price-${field.key}`"
               @input="onPriceInput(field.key, $event)"
             />
           </div>
         </div>
+        <button
+          type="button"
+          class="mm-link mm-offpeak-toggle"
+          data-testid="model-offpeak-toggle"
+          :aria-pressed="showOffPeak"
+          @click="toggleOffPeak"
+        >{{ showOffPeak ? '− 收起谷时价' : '＋ 添加谷时价（可选，DeepSeek 分时计价）' }}</button>
+        <template v-if="showOffPeak">
+          <div class="mm-hint">
+            谷时价：DeepSeek 北京时间周一至周五 9:00–12:00、14:00–18:00 为峰时（中国法定节假日除外），其余为谷时；
+            谷时未填的格子沿用标准价。
+          </div>
+          <div class="mm-price-grid">
+            <div v-for="field in PRICE_FIELDS" :key="`off-${field.key}`">
+              <label class="mm-price-label">{{ field.label }}（谷时）</label>
+              <input
+                class="mm-input mm-input--price"
+                type="number"
+                min="0"
+                step="any"
+                placeholder="—"
+                :value="offPeak[field.key] ?? ''"
+                :data-testid="`model-offpeak-${field.key}`"
+                @input="onOffPeakInput(field.key, $event)"
+              />
+            </div>
+          </div>
+        </template>
       </div>
 
       <div v-if="error" class="mm-banner mm-banner--err" role="alert">{{ error }}</div>

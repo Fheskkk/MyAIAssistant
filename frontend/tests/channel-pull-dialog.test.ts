@@ -99,6 +99,7 @@ interface ApiOptions {
   failPresets?: boolean
   failModels?: boolean
   models?: string[]
+  lookupResult?: Record<string, unknown>
 }
 
 function installApi(options: ApiOptions = {}): void {
@@ -113,6 +114,9 @@ function installApi(options: ApiOptions = {}): void {
       return { models: options.models ?? ['kimi-k3.1-pro'] }
     }
     if (method === 'POST' && path === 'config/providers') return {}
+    if (method === 'POST' && path === 'config/models/lookup-prices') {
+      return options.lookupResult ?? { source: 'models.dev', available: true, prices: {}, missing: [] }
+    }
     if (method === 'GET' && path === 'config/models') return { models: [] }
     if (method === 'PUT' && path === 'config/models') return {}
     throw new Error(`unexpected ${method} ${path}`)
@@ -150,6 +154,13 @@ function card(host: HTMLElement, key: string): HTMLButtonElement {
 
 function cardKeys(host: HTMLElement): (string | null)[] {
   return [...host.querySelectorAll('.mm-preset-card')].map((item) => item.getAttribute('data-testid'))
+}
+
+function anyButton(host: HTMLElement, text: string): HTMLButtonElement {
+  const found = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find((button) => button.textContent?.includes(text))
+  if (!found) throw new Error(`找不到按钮「${text}」`)
+  return found
 }
 
 function footButton(host: HTMLElement, text: string): HTMLButtonElement {
@@ -205,6 +216,7 @@ describe('添加渠道的厂商预设', () => {
       base_url: 'https://api.moonshot.cn/v1',
       api_key: 'sk-kimi-secret',
       display_name: 'Kimi API',
+      billing: 'api',
     })
     expect(mockedRequest, 'strategy=api 才自动拉取模型').toHaveBeenCalledWith(
       'GET',
@@ -268,6 +280,7 @@ describe('添加渠道的厂商预设', () => {
       name: 'siliconflow',
       base_url: 'https://api.siliconflow.cn/v1',
       api_key: 'sk-test',
+      billing: 'api',
     })
 
     app.unmount()
@@ -354,12 +367,94 @@ describe('套餐预设与 API 平铺', () => {
       base_url: 'https://open.bigmodel.cn/api/coding/paas/v4',
       api_key: 'sk-glm-plan',
       display_name: 'GLM Coding',
+      billing: 'plan',
     })
     const modelCalls = mockedRequest.mock.calls.filter(
       ([method, path]) => method === 'GET' && String(path).endsWith('/models'),
     )
     expect(modelCalls, 'strategy=manual 的套餐不应拉取模型').toHaveLength(0)
     expect(host.querySelector('.mm-custom-add input'), '仍保留手填模型名入口').not.toBeNull()
+
+    app.unmount()
+  })
+})
+
+describe('参考价自动填入与套餐渠道', () => {
+  const deepseekRow = {
+    name: 'deepseek', id: 'deepseek', display_name: 'DeepSeek API',
+    base_url: 'https://api.deepseek.com', api_key_set: true,
+    billing: 'api' as const, health: { status: 'ok' as const, errors: [] },
+  }
+
+  it('拉取模型进入确认页时自动填入参考价（美元+谷时价），保存时随模型写入', async () => {
+    providers.value = [deepseekRow]
+    installApi({
+      models: ['deepseek-v4-pro'],
+      lookupResult: {
+        source: 'models.dev', available: true, matched_provider: 'deepseek',
+        prices: {
+          'deepseek-v4-pro': {
+            currency: 'USD',
+            price: { input: 1.32, output: 3.96, cache_hit_5m: 0.044 },
+            off_peak: { input: 0.66, output: 1.98, cache_hit_5m: 0.022 },
+          },
+        },
+        missing: [],
+      },
+    })
+    const saved: Record<string, unknown>[] = []
+    const base = mockedRequest.getMockImplementation()!
+    mockedRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
+      if (method === 'PUT' && path === 'config/models') {
+        saved.push(body as Record<string, unknown>)
+        return {}
+      }
+      return base(method, path, body)
+    })
+
+    const { host, app } = mountDialog({ provider: deepseekRow })
+    await flush()
+
+    anyButton(host, '全选可用').click()
+    await nextTick()
+    footButton(host, '下一步').click()
+    await flush()
+
+    expect(host.querySelector('[data-testid="pull-price-lookup-note"]')?.textContent)
+      .toContain('自动填入 1 个模型')
+    const priceInput = input(host, 'draft-price-deepseek-v4-pro-input')
+    expect(priceInput.value).toBe('1.32')
+    expect(input(host, 'draft-price-deepseek-v4-pro-output').value).toBe('3.96')
+    const currency = host.querySelector<HTMLSelectElement>('[data-testid="draft-currency-deepseek-v4-pro"]')
+    expect(currency?.value).toBe('USD')
+
+    footButton(host, '添加 1 个模型').click()
+    await flush()
+
+    expect(saved).toHaveLength(1)
+    const price = saved[0].price as Record<string, unknown>
+    expect(price.currency).toBe('USD')
+    expect(price.input).toBe(1.32)
+    expect((price.off_peak as Record<string, unknown>).input).toBe(0.66)
+  })
+
+  it('套餐渠道的确认页不显示价格输入，也不请求参考价', async () => {
+    providers.value = [{ ...deepseekRow, name: 'kimi_code', id: 'kimi_code', billing: 'plan' as const }]
+    installApi({ models: ['kimi-for-coding'] })
+    const { host, app } = mountDialog({ provider: providers.value[0] })
+    await flush()
+
+    anyButton(host, '全选可用').click()
+    await nextTick()
+    footButton(host, '下一步').click()
+    await flush()
+
+    expect(host.querySelector('[data-testid="pull-plan-billing-note"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid^="draft-price-"]')).toBeNull()
+    const lookupCalls = mockedRequest.mock.calls.filter(
+      ([method, path]) => method === 'POST' && path === 'config/models/lookup-prices',
+    )
+    expect(lookupCalls).toHaveLength(0)
 
     app.unmount()
   })

@@ -728,3 +728,256 @@ def test_list_models_reports_provider_enabled_flag(tmp_path):
     assert status == 200, body
     assert body["models"] == ["m1", "m2"]
     assert body["enabled"] is False
+
+
+# ------------------------------------------- 价格币种 / 谷时价 / 渠道计费方式
+
+
+def test_model_price_currency_and_off_peak_persist_and_round_trip(tmp_path):
+    bridge, _callbacks = _bridge(tmp_path)
+
+    status, body = bridge.upsert_model({
+        "provider": "custom", "model": "m1", "category": "文本",
+        "price": {
+            "currency": "USD", "input": 0.66, "output": 1.98,
+            "cache_hit_5m": 0.022,
+            "off_peak": {"input": 0.33, "output": 0.99, "cache_hit_5m": 0.011},
+        },
+    })
+
+    assert status == 201, body
+    price = body["model"]["price"]
+    assert price["currency"] == "USD"
+    assert price["off_peak"]["input"] == 0.33
+    stored = _overlay_doc(tmp_path)["model_library"]["custom/m1"]["price"]
+    assert stored["currency"] == "USD"
+    assert stored["off_peak"]["output"] == 0.99
+    assert bridge.view_models()[0]["price"]["currency"] == "USD"
+
+    # 旧配置/旧客户端缺 currency → 默认人民币；缺 off_peak → 无谷时价
+    status, body = bridge.upsert_model({
+        "provider": "custom", "model": "m2", "price": {"input": 2}})
+    assert status == 201, body
+    assert body["model"]["price"]["currency"] == "CNY"
+    assert body["model"]["price"]["off_peak"] is None
+
+
+def test_old_client_editing_price_keeps_currency_and_off_peak(tmp_path):
+    bridge, _callbacks = _bridge(tmp_path)
+    assert bridge.upsert_model({
+        "provider": "custom", "model": "m1",
+        "price": {"currency": "USD", "input": 1, "output": 2,
+                  "off_peak": {"input": 0.5, "output": 1}},
+    })[0] == 201
+
+    # 旧客户端（0.11.0）只提交五档数字：保留币种与谷时价
+    status, body = bridge.upsert_model({
+        "provider": "custom", "model": "m1",
+        "price": {"input": 3, "output": 4,
+                  "cache_write": None, "cache_hit_5m": None, "cache_hit_1h": None},
+    })
+    assert status == 200, body
+    assert body["model"]["price"]["currency"] == "USD"
+    assert body["model"]["price"]["off_peak"]["input"] == 0.5
+    assert body["model"]["price"]["input"] == 3
+
+    # 新客户端显式给 off_peak: null 才清空；显式 currency 才切换
+    status, body = bridge.upsert_model({
+        "provider": "custom", "model": "m1",
+        "price": {"currency": "CNY", "input": 2, "output": 8, "off_peak": None},
+    })
+    assert status == 200, body
+    assert body["model"]["price"]["currency"] == "CNY"
+    assert body["model"]["price"]["off_peak"] is None
+    assert "off_peak" not in _overlay_doc(tmp_path)["model_library"]["custom/m1"]["price"]
+
+
+@pytest.mark.parametrize("price,needle", [
+    ({"currency": "EUR"}, "currency"),
+    ({"off_peak": "bad"}, "off_peak"),
+    ({"off_peak": {"input": -1}}, "off_peak.input"),
+])
+def test_model_price_rejects_bad_currency_or_off_peak(tmp_path, price, needle):
+    bridge, callbacks = _bridge(tmp_path)
+
+    status, body = bridge.upsert_model({
+        "provider": "custom", "model": "m1", "price": price})
+
+    assert status == 400, body
+    assert needle in body["error"]
+    assert "model_library" not in _overlay_doc(tmp_path)
+    assert callbacks == []
+
+
+def test_provider_billing_defaults_api_and_persists_without_reload(tmp_path):
+    bridge, callbacks = _bridge(tmp_path)
+    assert _row(bridge, "custom")["billing"] == "api"
+
+    status, body = bridge.update_provider("custom", {"billing": "plan"})
+    assert status == 200, body
+    assert _row(bridge, "custom")["billing"] == "plan"
+    assert _overlay_doc(tmp_path)["providers"]["custom"]["billing"] == "plan"
+    assert callbacks == []  # 计费方式只影响统计，不触发热载
+
+    status, body = bridge.update_provider("custom", {"billing": "api"})
+    assert status == 200, body
+    assert _row(bridge, "custom")["billing"] == "api"
+    assert "billing" not in _overlay_doc(tmp_path)["providers"]["custom"]
+    assert callbacks == []
+
+    status, body = bridge.update_provider("custom", {"billing": "free"})
+    assert status == 400, body
+    assert "billing" in body["error"]
+
+
+def test_add_provider_accepts_billing_and_rejects_invalid(tmp_path):
+    bridge, _callbacks = _bridge(tmp_path)
+
+    status, body = bridge.add_provider({
+        "name": "kimi_code", "base_url": "https://api.kimi.com/coding/v1",
+        "api_key": "sk-test", "billing": "plan",
+    })
+    assert status == 201, body
+    assert _row(bridge, "kimi_code")["billing"] == "plan"
+
+    status, body = bridge.add_provider({
+        "name": "bad", "base_url": "https://api.example.test/v1",
+        "api_key": "sk-test", "billing": "free",
+    })
+    assert status == 400, body
+    assert "bad" not in (_overlay_doc(tmp_path).get("providers") or {})
+
+
+# ---------------------------------------------------------- 参考价与价目快照
+
+
+_REFERENCE_DOC = {
+    "deepseek": {
+        "id": "deepseek", "api": "https://api.deepseek.com",
+        "models": {
+            "deepseek-v4-pro": {"cost": {
+                "input": 0.66, "output": 1.98, "cache_read": 0.022}},
+        },
+    },
+    "moonshotai-cn": {
+        "id": "moonshotai-cn", "api": "https://api.moonshot.cn/v1",
+        "models": {
+            "kimi-k3.1-pro": {"cost": {
+                "input": 1.94, "output": 10.1, "cache_read": 0.19,
+                "cache_write": 1.94}},
+        },
+    },
+}
+
+
+def _reference_bridge(tmp_path: Path, http_get):
+    tracked = tmp_path / "models.yaml"
+    tracked.write_text(yaml.safe_dump({
+        "config_version": 1, "providers": {}, "roles": {},
+    }, allow_unicode=True), encoding="utf-8")
+    overlay = tmp_path / "models.local.yaml"
+    overlay.write_text("config_version: 1\nproviders: {}\nroles: {}\n", encoding="utf-8")
+    bridge = ProviderAdminBridge(
+        overlay, tracked_path=tracked, environ={}, http_get=http_get)
+    assert bridge.add_provider({
+        "name": "deepseek", "base_url": "https://api.deepseek.com",
+        "api_key": "sk-test"})[0] == 201
+    assert bridge.add_provider({
+        "name": "kimi", "base_url": "https://api.moonshot.cn/v1",
+        "api_key": "sk-test"})[0] == 201
+    return bridge
+
+
+def test_lookup_prices_maps_models_dev_and_caches(tmp_path):
+    calls: list[dict] = []
+
+    def fake_get(url, **kwargs):
+        calls.append({"url": url, **kwargs})
+        return 200, _REFERENCE_DOC
+
+    bridge = _reference_bridge(tmp_path, fake_get)
+
+    status, body = asyncio.run(bridge.lookup_prices({
+        "provider": "deepseek", "models": ["deepseek-v4-pro", "missing"]}))
+    assert status == 200, body
+    assert body["source"] == "models.dev" and body["available"] is True
+    assert body["matched_provider"] == "deepseek"
+    assert body["missing"] == ["missing"]
+    entry = body["prices"]["deepseek-v4-pro"]
+    assert entry["currency"] == "USD"
+    # 峰时 = models.dev 基础价（谷时）×2
+    assert entry["price"]["input"] == 1.32
+    assert entry["price"]["output"] == 3.96
+    assert entry["price"]["cache_hit_5m"] == 0.044
+    assert entry["off_peak"]["input"] == 0.66
+    assert entry["off_peak"]["output"] == 1.98
+    assert entry["off_peak"]["cache_hit_5m"] == 0.022
+    assert len(calls) == 1 and calls[0]["url"] == "https://models.dev/api.json"
+
+    status, body = asyncio.run(bridge.lookup_prices({
+        "provider": "kimi", "models": ["kimi-k3.1-pro"]}))
+    assert status == 200, body
+    assert body["matched_provider"] == "moonshotai-cn"
+    kimi = body["prices"]["kimi-k3.1-pro"]
+    assert kimi["price"]["input"] == 1.94
+    assert kimi["price"]["cache_hit_5m"] == 0.19
+    assert kimi["price"]["cache_write"] == 1.94
+    assert kimi["off_peak"] is None
+    assert len(calls) == 1  # 进程内缓存命中，不重复拉取
+
+
+def test_lookup_prices_degrades_when_source_unavailable_or_bad_payload(tmp_path):
+    attempts: list[int] = []
+
+    def failing_get(url, **kwargs):
+        attempts.append(1)
+        raise RuntimeError("network down")
+
+    bridge = _reference_bridge(tmp_path, failing_get)
+    status, body = asyncio.run(bridge.lookup_prices({
+        "provider": "deepseek", "models": ["deepseek-v4-pro"]}))
+    assert status == 200, body
+    assert body["available"] is False and body["prices"] == {}
+    assert body["missing"] == ["deepseek-v4-pro"]
+    assert body["note"]
+    # 失败后的冷却窗口内不再重复等待上游
+    asyncio.run(bridge.lookup_prices({
+        "provider": "deepseek", "models": ["deepseek-v4-pro"]}))
+    assert len(attempts) == 1
+
+    status, body = asyncio.run(bridge.lookup_prices({
+        "provider": "ghost", "models": ["m"]}))
+    assert status == 404, body
+    status, body = asyncio.run(bridge.lookup_prices({
+        "provider": "deepseek", "models": "not-a-list"}))
+    assert status == 400, body
+
+
+def test_lookup_prices_http_endpoint(tmp_path):
+    bridge = _reference_bridge(tmp_path, lambda url, **kwargs: (200, _REFERENCE_DOC))
+    client = TestClient(WebAdapter(
+        SimpleNamespace(root=tmp_path), asyncio.Queue(), provider_admin=bridge).app)
+
+    response = client.post("/config/models/lookup-prices", json={
+        "provider": "kimi", "models": ["kimi-k3.1-pro"]})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["matched_provider"] == "moonshotai-cn"
+    assert body["prices"]["kimi-k3.1-pro"]["currency"] == "USD"
+
+
+def test_pricing_snapshot_includes_billing_and_prices(tmp_path):
+    bridge, _callbacks = _bridge(tmp_path)
+    assert bridge.update_provider("custom", {"billing": "plan"})[0] == 200
+    assert bridge.upsert_model({
+        "provider": "custom", "model": "m1",
+        "price": {"currency": "USD", "input": 1, "output": 2,
+                  "off_peak": {"input": 0.5}},
+    })[0] == 201
+
+    snapshot = bridge.pricing_snapshot()
+
+    assert snapshot["providers"]["custom"]["billing"] == "plan"
+    assert snapshot["models"]["custom/m1"]["currency"] == "USD"
+    assert snapshot["models"]["custom/m1"]["off_peak"]["input"] == 0.5

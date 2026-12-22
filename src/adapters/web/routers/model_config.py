@@ -46,11 +46,12 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.post("/config/providers")
     async def providers_add(payload: dict | None = None) -> JSONResponse:
         """POST /config/providers（端点族）：添加 OpenAI 协议渠道
-        {name, base_url, api_key, display_name?, enabled?}——校验/落盘（secrets.local.yaml +
-        overlay runtime 引用）与尾随热载回调全在桥内（状态码/报文直译：201 成功、
-        400/409 拒绝、500 重载失败）。`display_name` 只影响展示（缺省 = name）；
-        `enabled` 只接受布尔，缺省 true。响应体零密钥值。载荷可选形参：桥缺席的
-        503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。"""
+        {name, base_url, api_key, display_name?, enabled?, billing?}——校验/落盘
+        （secrets.local.yaml + overlay runtime 引用）与尾随热载回调全在桥内（状态码/
+        报文直译：201 成功、400/409 拒绝、500 重载失败）。`display_name` 只影响展示
+        （缺省 = name）；`enabled` 只接受布尔，缺省 true；`billing` 为 api（按量，
+        缺省）/ plan（套餐，花费统计不计金额）。响应体零密钥值。载荷可选形参：
+        桥缺席的 503 声明式缺席先于报体校验可达（FastAPI 缺报体 422 会遮蔽 503）。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -60,13 +61,13 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.put("/config/providers/{name}")
     async def providers_update(name: str, payload: dict | None = None) -> JSONResponse:
         """PUT /config/providers/{name}（端点族）：改配
-        {base_url?, api_key?, display_name?, enabled?}（缺席 = 保留旧值）——tracked 声明以
-        local 同名覆盖条目表达（tracked 逐字不动）。`enabled` 只接受布尔（非布尔
-        400，不静默转换）；允许停用被角色绑定的渠道（运行期失败关闭、不回退其他
-        渠道，状态接口与顶栏给出原因），启停变化触发热载并清渠道健康状态。
-        `display_name` 只改展示名：不触发热载、不清健康状态、不动模型绑定与向量
-        空间；报体若带 `name`/`id` 且与路径不一致 → 400（渠道 ID 不可修改）。
-        状态码/报文桥直译。"""
+        {base_url?, api_key?, display_name?, enabled?, billing?}（缺席 = 保留旧值）——
+        tracked 声明以 local 同名覆盖条目表达（tracked 逐字不动）。`enabled` 只接受
+        布尔（非布尔 400，不静默转换）；`billing` 为 api（按量，缺省）/ plan（套餐）；
+        允许停用被角色绑定的渠道（运行期失败关闭、不回退其他渠道，状态接口与顶栏
+        给出原因），启停变化触发热载并清渠道健康状态。`display_name`/`billing` 只改
+        展示与计费方式：不触发热载、不清健康状态、不动模型绑定与向量空间；报体若带
+        `name`/`id` 且与路径不一致 → 400（渠道 ID 不可修改）。状态码/报文桥直译。"""
         pa = web._provider_admin
         if pa is None:
             return error_response("provider_admin_disabled")
@@ -131,7 +132,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def models_list() -> JSONResponse:
         """GET /config/models（端点族）：模型库视图 [{ref, provider, model,
         category, input_modalities, output_modalities, price, enabled, health}]——
-        用户主动入库的模型与标签/价格（模型名即调用参数名），每行含 enabled
+        用户主动入库的模型与标签/价格（模型名即调用参数名）；price 含五档价格、
+        currency（CNY/USD，缺省 CNY）与可选 off_peak（谷时价）；每行含 enabled
         （缺省 true，false = 已停用）与运行期健康。桥缺席 503。"""
         pa = web._provider_admin
         if pa is None:
@@ -142,8 +144,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def models_upsert(payload: dict | None = None) -> JSONResponse:
         """PUT /config/models（端点族）：模型库新增/更新
         {provider, model, category, input_modalities, output_modalities,
-        price:{input, output, cache_write, cache_hit_5m, cache_hit_1h}, enabled?}——
-        落覆盖层 model_library 段。`enabled` 只接受布尔（非布尔 400，不静默转换）；
+        price:{currency?, input, output, cache_write, cache_hit_5m, cache_hit_1h,
+        off_peak?}, enabled?}——落覆盖层 model_library 段。currency 取 CNY（缺省）/
+        USD；off_peak 同五键（谷时价，可空）。更新旧条目时省略 currency/off_peak
+        保留原值（旧客户端兼容）。`enabled` 只接受布尔（非布尔 400，不静默转换）；
         缺省时更新保留旧启停值、新建默认 true；启停变化触发热载并清该模型健康状态。
         201 新增 / 200 更新；400 校验拒绝；桥缺席 503。载荷可选形参：503 先于报体
         校验可达。"""
@@ -161,6 +165,21 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         if pa is None:
             return error_response("provider_admin_disabled")
         status, body = pa.delete_model(ref)
+        return bridge_response(status, body)
+
+    @app.post("/config/models/lookup-prices")
+    async def models_lookup_prices(payload: dict | None = None) -> JSONResponse:
+        """POST /config/models/lookup-prices（端点族）：按渠道地址查询 models.dev
+        公开参考价（只读、零密钥）——请求 {provider, models:[模型名]}，响应
+        {source, available, matched_provider, prices:{模型名:{currency, price,
+        off_peak}}, missing, note?}。参考价固定 USD（不换算）；DeepSeek 同时
+        给出峰时（price）与谷时（off_peak）。上游不可用/未匹配 = 200 降级
+        （available=false / matched_provider=null），不阻塞手填；未知 provider
+        404；缺 provider 400；桥缺席 503。"""
+        pa = web._provider_admin
+        if pa is None:
+            return error_response("provider_admin_disabled")
+        status, body = await pa.lookup_prices(dict(payload or {}))
         return bridge_response(status, body)
 
     @app.get("/config/roles")

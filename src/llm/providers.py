@@ -109,6 +109,7 @@ import contextlib
 import json
 import os
 import re
+import time
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -128,6 +129,7 @@ from src.llm import dialects as _dialects
 from src.llm import errors as _errors
 from src.llm import health as _health
 from src.llm import registry as _registry
+from src.llm import telemetry as _telemetry
 from src.llm.chat import ReviewDecision, StreamChunk, ToolCallRequest, parse_review_decision
 from src.llm.translate import translate, translate_tools
 
@@ -809,6 +811,19 @@ def _finish_reason(payload: dict) -> str | None:
     return reason if isinstance(reason, str) and reason else None
 
 
+def _is_stream_options_rejection(exc: BaseException) -> bool:
+    """上游是否明确因 stream_options/include_usage 字段拒绝（4xx 报文点名字段）。"""
+    if not isinstance(exc, _health.LLMUpstreamError):
+        return False
+    if getattr(exc, "http_status", None) not in (400, 422):
+        return False
+    try:
+        text = (exc.response.text or "").lower()
+    except Exception:  # noqa: BLE001 — 读不到错误体就按普通失败处理
+        return False
+    return "stream_options" in text or "include_usage" in text
+
+
 class _ToolCallAccumulator:
     """delta.tool_calls 分片聚合器（实测）。
 
@@ -1010,6 +1025,10 @@ class OpenAICompatClient(_PersistentAsyncHttp):
         self._transport = transport
         #  方言（registry.Dialect；None = 基线形态，与 openai_strict 逐字一致）
         self.dialect = dialect
+        # 遥测归属角色（make_client 按实际角色覆写；直接构造缺省 chat）
+        self.role = "chat"
+        # 流式请求是否携带 stream_options.include_usage；上游明确拒绝时自动关闭重试
+        self._stream_include_usage = True
         self._init_http(http_client) #  持久连接（构造期不建连接）
 
     async def chat(self, ctx, *, temperature: float | None = None) -> AsyncIterator[StreamChunk]:
@@ -1029,29 +1048,77 @@ class OpenAICompatClient(_PersistentAsyncHttp):
         （kernel 既有工具环的唯一入口形态——execute → tool_result → 继续生成）；
         工具轮的文本增量照常产出（若有），纯工具轮零文本属正常（渲染面 noop）。
         无 tool_calls 的普通流回包逐 chunk 产出文本增量。
+
+        用量遥测：流式请求带 stream_options.include_usage（上游 4xx 明确因该
+        字段拒绝时自动去掉重试一次并记住）；回包 usage 归一后随本次调用写入
+        llm_calls.jsonl（与 latency/ok/error 同一条记录）。
         """
-        _health.ensure_available(self._config.provider, self.model)
-        body = {
-            "model": self.model,
-            "messages": translate(ctx),
-            "stream": True,
-            "max_tokens": self.max_tokens, #  R2：请求体恒带预算
-        }
-        tools = translate_tools(ctx)
-        if tools:
-            if _caps_allow_tools(self._config.caps):
-                body["tools"] = tools
-                body["tool_choice"] = _TOOL_CHOICE_AUTO
-            else:
-                logger.warning(
-                    "模型 {} 的能力声明（model_caps）不含 function calling，"
-                    "请求按 caps 裁剪：{} 项工具清单不进请求体",
-                    self.model, len(tools),
+        started = time.monotonic()
+        state: dict = {"usage": None, "chars": 0}
+        failure: BaseException | None = None
+        completed = False
+        try:
+            _health.ensure_available(self._config.provider, self.model)
+            body = {
+                "model": self.model,
+                "messages": translate(ctx),
+                "stream": True,
+                "max_tokens": self.max_tokens, #  R2：请求体恒带预算
+            }
+            if self._stream_include_usage:
+                body["stream_options"] = {"include_usage": True}
+            tools = translate_tools(ctx)
+            if tools:
+                if _caps_allow_tools(self._config.caps):
+                    body["tools"] = tools
+                    body["tool_choice"] = _TOOL_CHOICE_AUTO
+                else:
+                    logger.warning(
+                        "模型 {} 的能力声明（model_caps）不含 function calling，"
+                        "请求按 caps 裁剪：{} 项工具清单不进请求体",
+                        self.model, len(tools),
+                    )
+            if temperature is not None:
+                body["temperature"] = temperature  # llm-governance: allow-R1 客户端透传面，仅服务已豁免调用点（提炼低温）
+            body = _dialects.apply_body(body, self.dialect)
+            headers = _dialects.auth_headers(self._config.api_key, self.dialect)
+            try:
+                async for chunk in self._stream_once(body, headers, state):
+                    yield chunk
+            except _health.LLMUpstreamError as exc:
+                if (self._stream_include_usage and state["chars"] == 0
+                        and state["usage"] is None
+                        and _is_stream_options_rejection(exc)):
+                    logger.warning(
+                        "模型 {} 的上游拒绝 stream_options.include_usage，"
+                        "去掉该字段重试一次（调用仍可继续，只是不保证返回用量）",
+                        self.model,
+                    )
+                    self._stream_include_usage = False
+                    retry_body = {k: v for k, v in body.items() if k != "stream_options"}
+                    async for chunk in self._stream_once(retry_body, headers, state):
+                        yield chunk
+                else:
+                    raise
+            completed = True
+        except Exception as exc:  # noqa: BLE001 — 记录后原样上抛
+            failure = exc
+            raise
+        finally:
+            if completed or failure is not None:
+                _telemetry.emit_call(
+                    provider=self._config.provider, model=self.model, role=self.role,
+                    ok=failure is None,
+                    error=repr(failure) if failure is not None else "",
+                    latency_ms=round((time.monotonic() - started) * 1000, 1),
+                    completion_chars=state["chars"],
+                    usage=state["usage"],
+                    error_exc=failure,
                 )
-        if temperature is not None:
-            body["temperature"] = temperature  # llm-governance: allow-R1 客户端透传面，仅服务已豁免调用点（提炼低温）
-        body = _dialects.apply_body(body, self.dialect)
-        headers = _dialects.auth_headers(self._config.api_key, self.dialect)
+
+    async def _stream_once(self, body: dict, headers: dict,
+                           state: dict) -> AsyncIterator[StreamChunk]:
+        """单次流式请求：SSE → StreamChunk；用量写回 state（重试共用）。"""
         # 持久客户端（懒建；传输缝只在注入时透传，构造参数逐字不变）
         try:
             async with contextlib.AsyncExitStack() as stack:
@@ -1069,8 +1136,14 @@ class OpenAICompatClient(_PersistentAsyncHttp):
                     if data == _SSE_DONE:
                         break
                     payload = json.loads(data)
+                    raw_usage = _telemetry.usage_from_payload(payload)
+                    if raw_usage is not None:
+                        normalized = _telemetry.normalize_usage(raw_usage)
+                        if normalized is not None:
+                            state["usage"] = normalized
                     piece = _extract_delta(payload)
                     if piece:
+                        state["chars"] += len(piece)
                         yield StreamChunk(delta=piece, call=None)
                     pending_calls.feed(_extract_tool_fragments(payload))
                     if _finish_reason(payload) == _TOOL_CALLS_FINISH:
@@ -1104,20 +1177,40 @@ class OpenAICompatClient(_PersistentAsyncHttp):
 
         R1：审查面不收 temperature（provider 默认采样）；请求体恒带 max_tokens（R2）。
         """
-        _health.ensure_available(self._config.provider, self.model)
-        body: dict = {"model": self.model, "messages": translate(ctx), "stream": False,
-                      "max_tokens": self.max_tokens}
-        body = _dialects.apply_body(body, self.dialect)
-        headers = _dialects.auth_headers(self._config.api_key, self.dialect)
+        started = time.monotonic()
+        failure: BaseException | None = None
+        ok = False
+        usage: dict | None = None
+        content = ""
         try:
-            response = await self._http_post(body, headers) #  持久客户端
-        except httpx.TransportError as exc:
-            raise _health.transport_error(
-                exc, provider=self._config.provider, model=self.model) from exc
-        _health.check_response(
-            response, provider=self._config.provider, model=self.model)
-        payload = response.json()
-        return parse_review_decision(_extract_message_content(payload))
+            _health.ensure_available(self._config.provider, self.model)
+            body: dict = {"model": self.model, "messages": translate(ctx), "stream": False,
+                          "max_tokens": self.max_tokens}
+            body = _dialects.apply_body(body, self.dialect)
+            headers = _dialects.auth_headers(self._config.api_key, self.dialect)
+            try:
+                response = await self._http_post(body, headers) #  持久客户端
+            except httpx.TransportError as exc:
+                raise _health.transport_error(
+                    exc, provider=self._config.provider, model=self.model) from exc
+            _health.check_response(
+                response, provider=self._config.provider, model=self.model)
+            payload = response.json()
+            usage = _telemetry.normalize_usage(_telemetry.usage_from_payload(payload))
+            content = _extract_message_content(payload)
+            ok = True
+            return parse_review_decision(content)
+        except Exception as exc:  # noqa: BLE001 — 记录后原样上抛
+            failure = exc
+            raise
+        finally:
+            if ok or failure is not None:
+                _telemetry.emit_call(
+                    provider=self._config.provider, model=self.model, role=self.role,
+                    ok=ok, error=repr(failure) if failure is not None else "",
+                    latency_ms=round((time.monotonic() - started) * 1000, 1),
+                    completion_chars=len(content), usage=usage, error_exc=failure,
+                )
 
 
 class LLMInjectionGuard(_PersistentAsyncHttp):
@@ -1127,8 +1220,8 @@ class LLMInjectionGuard(_PersistentAsyncHttp):
     返回协程，kernel 侧 isawaitable 容忍）。非流式补全 + 二分类提示词；回包
     宽容解析（_GUARD_FLAG_PATTERN：命中 flag 语义词即 flag，其余 pass——误
     flag 只多打标不阻断，方向宁严勿漏）。HTTP/传输异常原样上抛——降级处置权
-    在 kernel（护栏不破对话主路）。调用计数留模型名（app 日
-    志由 kernel 侧锚点绑定落，本类不重复落遥测）。
+    在 kernel（护栏不破对话主路）。每次 scan 的用量/耗时/成败经 llm/telemetry
+    统一写入 llm_calls.jsonl（role=injection_guard）。
     """
 
     # 二分类提示词（输出契约 = JSON 单键 verdict；不约束模型措辞，解析宽容）
@@ -1151,32 +1244,52 @@ class LLMInjectionGuard(_PersistentAsyncHttp):
         self.model = config.model  # 自述模型名（app 日志检索面）
         self._transport = transport # httpx 传输注入缝（工厂判别力用例；生产 None）
         self.dialect = dialect #  方言（None = 基线形态）
+        self.role = "injection_guard"
         self._init_http(http_client) #  持久连接（每次 scan 不再重建）
 
     async def scan(self, text: str) -> str:
         """检测一段将进入上下文的内容（工具结果 / 注入资料）→ "pass" | "flag"。"""
-        _health.ensure_available(self._config.provider, self.model)
-        body: dict = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": self._SYSTEM_DIRECTIVE},
-                {"role": "user", "content": str(text or "")},
-            ],
-            "stream": False,
-            "max_tokens": self.max_tokens, #  R2
-        }
-        body = _dialects.apply_body(body, self.dialect)
-        headers = _dialects.auth_headers(self._config.api_key, self.dialect)
+        started = time.monotonic()
+        failure: BaseException | None = None
+        ok = False
+        usage: dict | None = None
+        verdict = ""
         try:
-            response = await self._http_post(body, headers) #  持久客户端
-        except httpx.TransportError as exc:
-            raise _health.transport_error(
-                exc, provider=self._config.provider, model=self.model) from exc
-        _health.check_response(
-            response, provider=self._config.provider, model=self.model)
-        payload = response.json()
-        verdict = _extract_message_content(payload)
-        return "flag" if _GUARD_FLAG_PATTERN.search(verdict) else "pass"
+            _health.ensure_available(self._config.provider, self.model)
+            body: dict = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": self._SYSTEM_DIRECTIVE},
+                    {"role": "user", "content": str(text or "")},
+                ],
+                "stream": False,
+                "max_tokens": self.max_tokens, #  R2
+            }
+            body = _dialects.apply_body(body, self.dialect)
+            headers = _dialects.auth_headers(self._config.api_key, self.dialect)
+            try:
+                response = await self._http_post(body, headers) #  持久客户端
+            except httpx.TransportError as exc:
+                raise _health.transport_error(
+                    exc, provider=self._config.provider, model=self.model) from exc
+            _health.check_response(
+                response, provider=self._config.provider, model=self.model)
+            payload = response.json()
+            usage = _telemetry.normalize_usage(_telemetry.usage_from_payload(payload))
+            verdict = _extract_message_content(payload)
+            ok = True
+            return "flag" if _GUARD_FLAG_PATTERN.search(verdict) else "pass"
+        except Exception as exc:  # noqa: BLE001 — 记录后原样上抛
+            failure = exc
+            raise
+        finally:
+            if ok or failure is not None:
+                _telemetry.emit_call(
+                    provider=self._config.provider, model=self.model, role=self.role,
+                    ok=ok, error=repr(failure) if failure is not None else "",
+                    latency_ms=round((time.monotonic() - started) * 1000, 1),
+                    completion_chars=len(verdict), usage=usage, error_exc=failure,
+                )
 
 
 # ---------------------------------------------------------------- 单一工厂
@@ -1257,16 +1370,19 @@ def make_client(config: ChatModelConfig, role: str = _DEFAULT_ROLE, *,
     if transport is not None:
         kwargs["transport"] = transport
     if role == _GUARD_ROLE:
-        return LLMInjectionGuard(config, **kwargs)
-    if role == _VISION_ROLE:
+        client = LLMInjectionGuard(config, **kwargs)
+    elif role == _VISION_ROLE:
         from src.llm import vision as _vision  # 惰性：vision 模块反向依赖本模块原语
 
-        return _vision.VisionClient(config, **kwargs)
-    if role == _EMBEDDING_ROLE:
+        client = _vision.VisionClient(config, **kwargs)
+    elif role == _EMBEDDING_ROLE:
         from src.llm import embedding as _embedding #  第八角色（embeddings 端点）
 
-        return _embedding.EmbeddingClient(config, **kwargs)
-    return OpenAICompatClient(config, **kwargs)
+        client = _embedding.EmbeddingClient(config, **kwargs)
+    else:
+        client = OpenAICompatClient(config, **kwargs)
+    client.role = role  # 遥测归属（各客户端缺省值为其专职角色）
+    return client
 
 
 def build_injection_guard(path: str | Path | None = None) -> LLMInjectionGuard | None:

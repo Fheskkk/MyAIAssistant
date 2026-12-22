@@ -905,12 +905,19 @@
 }
 .mm-batch-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .mm-confirm-scroll { overflow-x: auto; padding-bottom: 4px; }
-.mm-confirm-table { min-width: 980px; }
+.mm-confirm-table { min-width: 1080px; }
+.mm-confirm-table.is-plan { min-width: 600px; }
 .mm-confirm-head, .mm-confirm-row {
   display: grid;
-  grid-template-columns: 170px 84px 160px 160px repeat(5, 70px);
+  grid-template-columns: 170px 84px 160px 160px 64px repeat(5, 70px);
   gap: 7px; align-items: center;
 }
+.mm-confirm-table.is-plan .mm-confirm-head,
+.mm-confirm-table.is-plan .mm-confirm-row {
+  grid-template-columns: 170px 84px 160px 160px;
+}
+.mm-price-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mm-offpeak-toggle { display: inline-block; margin-top: 8px; padding: 0; border: 0; background: none; cursor: pointer; }
 .mm-confirm-head { padding: 0 10px 7px; color: var(--text-dim); font-size: 11px; font-weight: 600; }
 .mm-confirm-head .mm-price { text-align: right; }
 .mm-confirm-row {

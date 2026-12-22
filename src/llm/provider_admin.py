@@ -42,10 +42,14 @@ api_key_set 判定：字面量非空、环境引用可取或 runtime 密钥存�
 
 模型库（加法面，元数据）：覆盖层 `model_library` 段持久化用户主动入库的
 模型（ref = "provider/模型名"，模型名即调用参数名）与标签/价格（分类、输入/
-输出模态、输入/输出/缓存写入/缓存命中 5m/1h 五档价格）。本段不参与角色绑定
-（装载器只读取其 `enabled` 启停字段；顶层未知段其余内容忽略），写面仅在启停
-变化时触发热重载，但角色持久化改绑要求完整 ref 已在本段内；渠道删除时连带
-清理该渠道条目。
+输出模态、输入/输出/缓存写入/缓存命中 5m/1h 五档价格、币种 currency 与可选
+谷时价 off_peak）。本段不参与角色绑定（装载器只读取其 `enabled` 启停字段；
+顶层未知段其余内容忽略），写面仅在启停变化时触发热重载，但角色持久化改绑
+要求完整 ref 已在本段内；渠道删除时连带清理该渠道条目。
+
+渠道计费方式 `providers.<name>.billing`：api（按量，缺省）| plan（套餐）；
+套餐渠道只在用量统计里计 plan_calls、不算花费。参考价查询（lookup_prices）
+按渠道 base_url 从 models.dev 取公开目录（进程内缓存 6h），只读降级不阻塞。
 
 启停（enabled，缺省 true 旧配置零迁移）：provider 条目与 model_library 条目
 各支持布尔 `enabled`；写面只接受布尔（非布尔 400，不静默转换），缺省保留旧值；
@@ -68,6 +72,7 @@ import contextvars
 import functools
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -80,6 +85,8 @@ from src.common import paths as _paths
 from src.common import runtime_secrets as _runtime_secrets
 from src.llm import dialects as _dialects
 from src.llm import health as _health
+from src.llm import pricing as _pricing
+from src.llm import reference_prices as _reference_prices
 from src.llm import registry as _registry
 
 # provider 名规则（小写字母/数字/下划线）——**内部 ID**：创建后不可改，继续充当
@@ -124,7 +131,7 @@ _LIBRARY_KEY = "model_library"
 _MODEL_CATEGORIES = ("文本", "视觉", "语音", "向量", "重排", "其他")
 _INPUT_MODALITIES = ("文本", "图片", "音频", "视频")
 _OUTPUT_MODALITIES = ("文本", "图片", "音频", "视频", "向量")
-_PRICE_KEYS = ("input", "output", "cache_write", "cache_hit_5m", "cache_hit_1h")
+_PRICE_KEYS = _pricing.PRICE_KEYS
 
 # 通用余额探测端点（按序尽力尝试；命中任一可识别字段即返回。
 # 覆盖 OpenAI / DeepSeek / SiliconFlow / One-API 系中转站的常见形态）
@@ -377,6 +384,9 @@ class ProviderAdminBridge:
         self._environ = os.environ if environ is None else environ
         self._known_roles = frozenset(
             known_roles) if known_roles is not None else DEFAULT_KNOWN_ROLES
+        # models.dev 参考价进程内缓存（成功 TTL 6h / 失败 60s；不落盘）
+        self._reference_cache: tuple[float, dict] | None = None
+        self._reference_failure_until = 0.0
 
     # ------------------------------------------------------------- 写盘错误边界
 
@@ -544,6 +554,8 @@ class ProviderAdminBridge:
                 "source": source,
                 # 启停：缺省 true（旧配置零迁移）；显式 false = 停用（运行期拒绝调用）。
                 "enabled": _enabled_flag(entry.get("enabled")),
+                # 计费方式：api（按量，缺省）| plan（套餐；花费统计不计金额）。
+                "billing": _pricing.normalize_billing(entry.get("billing")),
                 # 运行期渠道/模型健康（错误码/冷却/下次探测）；无错误 = ok。
                 "health": _health.provider_health(name),
             }
@@ -644,6 +656,15 @@ class ProviderAdminBridge:
         ]
         price_raw = entry.get("price")
         price_raw = price_raw if isinstance(price_raw, dict) else {}
+        price = {key: _as_number(price_raw.get(key)) for key in _PRICE_KEYS}
+        price["currency"] = _pricing.normalize_currency(price_raw.get("currency"))
+        off_raw = price_raw.get("off_peak")
+        off_peak = None
+        if isinstance(off_raw, dict):
+            off = {key: _as_number(off_raw.get(key)) for key in _PRICE_KEYS}
+            if any(value is not None for value in off.values()):
+                off_peak = off
+        price["off_peak"] = off_peak
         return {
             "ref": ref,
             "provider": provider,
@@ -651,7 +672,7 @@ class ProviderAdminBridge:
             "category": category,
             "input_modalities": input_modalities,
             "output_modalities": output_modalities,
-            "price": {key: _as_number(price_raw.get(key)) for key in _PRICE_KEYS},
+            "price": price,
             # 启停：缺省 true（旧配置零迁移）；显式 false = 停用（运行期拒绝调用）。
             "enabled": _enabled_flag(entry.get("enabled")),
             # 模型级运行期健康（缺失 = ok；冷却/错误由调用侧写入）。
@@ -767,6 +788,11 @@ class ProviderAdminBridge:
             return self._reject("缺必填字段：api_key（非空字符串）")
         if "enabled" in payload and not isinstance(payload.get("enabled"), bool):
             return self._reject("enabled 必须是布尔（true/false）")
+        billing = None
+        if "billing" in payload:
+            if payload.get("billing") not in _pricing.BILLING_MODES:
+                return self._reject("billing 非法（合法值 api/plan）")
+            billing = str(payload["billing"])
         display_name, error = self._clean_display_name(payload.get("display_name"))
         if error is not None:
             return error
@@ -794,6 +820,8 @@ class ProviderAdminBridge:
             entry["display_name"] = display_name
         if "enabled" in payload:
             entry["enabled"] = payload["enabled"]
+        if billing is not None and billing != _pricing.DEFAULT_BILLING:
+            entry["billing"] = billing
         self._write_overlay_providers(name, entry, overlay)
         logger.bind(provider=name).info(
             "provider 已添加（写覆盖层 models.local.yaml，密钥落运行时文件）")
@@ -836,6 +864,8 @@ class ProviderAdminBridge:
                         "向量空间身份）；要改用户看到的名字请改 display_name")
         if "enabled" in payload and not isinstance(payload.get("enabled"), bool):
             return self._reject("enabled 必须是布尔（true/false）")
+        if "billing" in payload and payload.get("billing") not in _pricing.BILLING_MODES:
+            return self._reject("billing 非法（合法值 api/plan）")
 
         entry, source = merged[name]
         # URL-only 更新不得保留双引用（api_key 与 api_key_ref 并存）；
@@ -846,6 +876,7 @@ class ProviderAdminBridge:
         affected_roles = self._referencing_roles(name)
         key_changed = False
         enabled_changed = False
+        billing_changed = False
         if "base_url" in payload and payload.get("base_url") is not None:
             base_url = str(payload["base_url"]).strip()
             if not base_url:
@@ -867,6 +898,14 @@ class ProviderAdminBridge:
             new_enabled = payload["enabled"]
             enabled_changed = new_enabled is not _enabled_flag(entry.get("enabled"))
             new_entry["enabled"] = new_enabled
+        if "billing" in payload:
+            new_billing = str(payload["billing"])
+            billing_changed = (
+                new_billing != _pricing.normalize_billing(entry.get("billing")))
+            if new_billing == _pricing.DEFAULT_BILLING:
+                new_entry.pop("billing", None)  # 默认值不落键（旧配置形状）
+            else:
+                new_entry["billing"] = new_billing
         if payload.get("api_key") is not None:
             api_key = self._validate_api_key(payload["api_key"])
             if api_key is None:
@@ -887,13 +926,14 @@ class ProviderAdminBridge:
         _WRITE_PARTIAL.set(key_changed)
         self._write_overlay_providers(name, new_entry, overlay)
         logger.bind(provider=name).info(
-            "provider 已改配（写覆盖层 models.local.yaml；key_changed={}，enabled_changed={}）",
-            key_changed, enabled_changed)
-        if ("display_name" in payload and payload.get("base_url") is None
+            "provider 已改配（写覆盖层 models.local.yaml；key_changed={}，enabled_changed={}，billing_changed={}）",
+            key_changed, enabled_changed, billing_changed)
+        if (("display_name" in payload or "billing" in payload)
+                and payload.get("base_url") is None
                 and not key_changed and not enabled_changed):
-            # 只改显示名：id 未变 ⇒ 密钥键/模型 ref/健康键/向量空间身份全不变，
-            # 因此不触发热载、不清健康状态（装饰性字段不制造运行期抖动）。
-            logger.bind(provider=name).info("provider 显示名已更新（不触发热载）")
+            # 只改显示名/计费方式：id 未变、运行期调用面不变 ⇒ 不触发热载、
+            # 不清健康状态（展示/统计字段不制造运行期抖动）。
+            logger.bind(provider=name).info("provider 展示/计费信息已更新（不触发热载）")
             return 200, {"name": name, "status": "ok"}
         failure = self._fire_callbacks([
             {"role": role, "provider": name, "model": ref.partition("/")[2]}
@@ -1092,22 +1132,49 @@ class ProviderAdminBridge:
 
     @staticmethod
     def _price(value: object) -> tuple[dict | None, str | None]:
-        """价格映射校验：五键（输入/输出/缓存写入/命中 5m/命中 1h），
-        非负数值或 null（null = 未定价，界面显示「—」）。"""
+        """价格映射校验：币种（CNY/USD，缺省 CNY）+ 五键标准（峰时）价
+        （输入/输出/缓存写入/命中 5m/命中 1h，非负数值或 null）+ 可选
+        off_peak（同五键，谷时价；全空视为未填）。"""
         if value is None:
             value = {}
         if not isinstance(value, dict):
             return None, "price 必须是映射"
-        result: dict[str, float | None] = {}
+        currency_raw = value.get("currency")
+        currency = _pricing.DEFAULT_CURRENCY
+        if currency_raw is not None and currency_raw != "":
+            currency_text = str(currency_raw).strip()
+            if currency_text not in _pricing.CURRENCIES:
+                return None, (
+                    f"price.currency 非法：{currency_text}（合法值 CNY/USD）")
+            currency = currency_text
+        result: dict = {"currency": currency}
         for key in _PRICE_KEYS:
             raw = value.get(key)
             if raw is None or raw == "":
                 result[key] = None
                 continue
             number = _as_number(raw)
-            if number is None or number < 0:
+            if number is None or number < 0 or number != number:
                 return None, f"price.{key} 必须是非负数或 null"
             result[key] = number
+        off_raw = value.get("off_peak")
+        off_peak = None
+        if off_raw is not None:
+            if not isinstance(off_raw, dict):
+                return None, "price.off_peak 必须是映射"
+            off: dict[str, float | None] = {}
+            for key in _PRICE_KEYS:
+                raw = off_raw.get(key)
+                if raw is None or raw == "":
+                    off[key] = None
+                    continue
+                number = _as_number(raw)
+                if number is None or number < 0 or number != number:
+                    return None, f"price.off_peak.{key} 必须是非负数或 null"
+                off[key] = number
+            if any(item is not None for item in off.values()):
+                off_peak = off
+        result["off_peak"] = off_peak
         return result, None
 
     @_guard_writes
@@ -1146,6 +1213,7 @@ class ProviderAdminBridge:
             "output_modalities", ("文本",))
         if error is not None:
             return self._reject(error)
+        raw_price = payload.get("price") if isinstance(payload.get("price"), dict) else None
         price, error = self._price(payload.get("price"))
         if error is not None:
             return self._reject(error)
@@ -1162,6 +1230,24 @@ class ProviderAdminBridge:
         library = self._attached_section(overlay, _LIBRARY_KEY)
         existed = ref in library
         old_entry = library.get(ref) if isinstance(library.get(ref), dict) else None
+        # 旧客户端（0.11.0）编辑价格时不带 currency/off_peak：保留已有值，
+        # 新客户端要改/清空须显式提交对应键。
+        if old_entry is not None and raw_price is not None:
+            old_price = old_entry.get("price") if isinstance(old_entry.get("price"), dict) else {}
+            old_currency = str(old_price.get("currency") or "")
+            if "currency" not in raw_price and old_currency in _pricing.CURRENCIES:
+                price["currency"] = old_currency
+            if "off_peak" not in raw_price:
+                old_off = old_price.get("off_peak")
+                if isinstance(old_off, dict):
+                    parsed_off = {key: _as_number(old_off.get(key)) for key in _PRICE_KEYS}
+                    if any(value is not None for value in parsed_off.values()):
+                        price["off_peak"] = parsed_off
+        stored_price: dict = {"currency": price["currency"]}
+        for key in _PRICE_KEYS:
+            stored_price[key] = price[key]
+        if price.get("off_peak") is not None:
+            stored_price["off_peak"] = price["off_peak"]
         old_raw_enabled = old_entry.get("enabled") if old_entry is not None else None
         old_enabled = _enabled_flag(old_raw_enabled) if old_entry is not None else True
         if "enabled" in payload:
@@ -1174,7 +1260,7 @@ class ProviderAdminBridge:
             "category": category,
             "input_modalities": input_modalities,
             "output_modalities": output_modalities,
-            "price": price,
+            "price": stored_price,
         }
         if stored_enabled is not None:
             entry["enabled"] = stored_enabled
@@ -1330,6 +1416,115 @@ class ProviderAdminBridge:
             "note": "通用余额接口均未返回可识别数据（该渠道可能不提供余额查询）",
             "attempts": attempts,
         }
+
+    # ------------------------------------------------------------- 参考价与价目快照
+
+    async def _reference_document(self) -> tuple[dict | None, str | None]:
+        """获取 models.dev 目录（进程内缓存：成功 6h、失败 60s 不重试）。
+
+        返回 (doc, note)：doc=None 表示不可用（note 为给用户的短说明）；参考价
+        是辅助面，任何失败都不影响手填价格与保存模型。
+        """
+        now = time.monotonic()
+        if self._reference_cache is not None:
+            fetched_at, doc = self._reference_cache
+            if now - fetched_at < _reference_prices.REFERENCE_TTL_SECONDS:
+                return doc, None
+        if now < self._reference_failure_until:
+            return None, "参考价源暂时不可用，可手动填写价格"
+        if self._http_get is None:
+            return None, "参考价拉取 transport 未装配，可手动填写价格"
+        try:
+            result = await asyncio.to_thread(
+                self._http_get, _reference_prices.MODELS_DEV_URL,
+                headers={"Accept": "application/json"}, timeout=20.0)
+        except Exception as exc:  # noqa: BLE001 — 辅助面失败降级
+            self._reference_failure_until = (
+                now + _reference_prices.REFERENCE_FAILURE_TTL_SECONDS)
+            logger.warning("models.dev 参考价拉取失败（自动填价降级）：{!r}", exc)
+            return None, "参考价源暂不可达，可手动填写价格"
+        status, body = self._normalize_http_result(result)
+        if not 200 <= int(status) < 300 or not isinstance(body, dict) or not body:
+            self._reference_failure_until = (
+                now + _reference_prices.REFERENCE_FAILURE_TTL_SECONDS)
+            logger.warning("models.dev 参考价响应不可用（HTTP {}）", status)
+            return None, "参考价源响应异常，可手动填写价格"
+        self._reference_cache = (time.monotonic(), body)
+        return body, None
+
+    async def lookup_prices(self, payload: dict) -> tuple[int, dict]:
+        """POST /config/models/lookup-prices：按渠道 base_url 查 models.dev 参考价。
+
+        请求 {provider, models: [模型名...]}；只读、零密钥、落请求体。响应
+        {source, available, matched_provider, prices: {模型名: {currency, price,
+        off_peak}}, missing, note?}。参考价固定美元（不换算）；DeepSeek 同时
+        给出峰时（price）与谷时（off_peak）。上游不可用/未匹配 = 200 降级
+        （available=false 或 matched_provider=null），不阻塞添加模型。未知
+        provider 404；payload 缺字段 400。
+        """
+        payload = payload or {}
+        name = str(payload.get("provider") or "").strip()
+        if not name:
+            return self._reject("缺必填字段：provider")
+        raw_models = payload.get("models")
+        if raw_models is None:
+            models: list[str] = []
+        elif isinstance(raw_models, list):
+            models = []
+            for item in raw_models:
+                text = str(item).strip() if item is not None else ""
+                if text and text not in models:
+                    models.append(text)
+        else:
+            return self._reject("models 必须是数组")
+        overlay, healthy = self._overlay_doc()
+        merged = self._merged_providers(
+            overlay if healthy else {}, self._tracked_doc())
+        if name not in merged:
+            return self._reject(f"未知 provider：{name}", status=404)
+        base_body: dict = {
+            "source": _reference_prices.REFERENCE_SOURCE,
+            "available": True,
+            "matched_provider": None,
+            "prices": {},
+            "missing": list(models),
+        }
+        if not models:
+            return 200, base_body
+        doc, note = await self._reference_document()
+        if doc is None:
+            base_body["available"] = False
+            base_body["note"] = note or "参考价暂不可用，可手动填写价格"
+            return 200, base_body
+        entry, _source = merged[name]
+        lookup_result = _reference_prices.lookup_prices(
+            doc, str(entry.get("base_url") or ""), models)
+        result = {**base_body, **lookup_result}
+        result["available"] = bool(lookup_result.get("available", True))
+        result.setdefault("missing", [])
+        if not result.get("matched_provider") and "note" not in result:
+            result["note"] = "未匹配到该渠道地址对应的公开价目"
+        return 200, result
+
+    def pricing_snapshot(self) -> dict:
+        """监测花费估算用的当前价目快照（零密钥、纯读）。
+
+        返回 {providers: {name: {billing}}, models: {ref: price}}；price 即模型库
+        视图里的价格（含 currency/off_peak）。坏档降级为空表（查询面不炸）。
+        """
+        providers: dict[str, dict] = {}
+        for row in self.view_providers():
+            key = str(row.get("id") or row.get("name") or "")
+            if key:
+                providers[key] = {
+                    "billing": _pricing.normalize_billing(row.get("billing"))}
+        models: dict[str, dict] = {}
+        for row in self.view_models():
+            ref = str(row.get("ref") or "")
+            price = row.get("price")
+            if ref and isinstance(price, dict):
+                models[ref] = price
+        return {"providers": providers, "models": models}
 
     @staticmethod
     def _normalize_http_result(result: object) -> tuple[int, object]:

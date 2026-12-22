@@ -26,6 +26,7 @@ from pathlib import Path
 from loguru import logger
 
 from src.events import PROACTIVE_REASON_CODES
+from src.llm import pricing as _pricing
 from src.projections import intention_view as intention_view_unit # 模块面（类不跨单元直导）
 from src.storage import reader as storage_reader
 from src.storage import state_store
@@ -367,7 +368,10 @@ def _reverse_lines(path: Path, budget: _Budget):
 
 def _empty_bucket() -> dict:
     return {"calls": 0, "errors": 0, "latency_sum": 0.0, "latency_n": 0, "out_chars": 0,
-            "tokens": None}
+            "tokens": None,
+            "input_tokens": None, "output_tokens": None,
+            "cache_read_tokens": None, "cache_write_tokens": None,
+            "costs": {}, "plan_calls": 0, "unpriced_calls": 0, "no_usage_calls": 0}
 
 
 def _finish(bucket: dict) -> dict:
@@ -380,6 +384,17 @@ def _finish(bucket: dict) -> dict:
         if bucket["latency_n"] else None,
         "out_chars": bucket["out_chars"],
         "tokens": bucket["tokens"],
+        "usage": {
+            "input_tokens": bucket["input_tokens"],
+            "output_tokens": bucket["output_tokens"],
+            "cache_read_tokens": bucket["cache_read_tokens"],
+            "cache_write_tokens": bucket["cache_write_tokens"],
+        },
+        "costs": [{"currency": currency, "amount": round(amount, 6)}
+                  for currency, amount in sorted(bucket["costs"].items())],
+        "plan_calls": bucket["plan_calls"],
+        "unpriced_calls": bucket["unpriced_calls"],
+        "no_usage_calls": bucket["no_usage_calls"],
     }
 
 
@@ -392,23 +407,60 @@ def _record_tokens(rec: dict) -> int | None:
     return sum(nums) if nums else None
 
 
-def llm(log_root: Path | None, window: str, now: datetime) -> dict:
-    """llm_calls.jsonl（含轮转产物）窗口内聚合：按角色/模型的次数/失败/时延/产出字数。
+_USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+
+
+def _usage_parts(rec: dict) -> dict | None:
+    """归一用量明细（四个键至少有一个为合法非负整数才算有用量）。"""
+    parts: dict[str, int] = {}
+    found = False
+    for key in _USAGE_KEYS:
+        value = rec.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            parts[key] = value
+            found = True
+        else:
+            parts[key] = 0
+    return parts if found else None
+
+
+def _accumulate_usage(bucket: dict, parts: dict) -> None:
+    for key in _USAGE_KEYS:
+        bucket[key] = (bucket[key] or 0) + parts[key]
+
+
+def llm(log_root: Path | None, window: str, now: datetime,
+        price_book: dict | None = None,
+        holidays: frozenset | None = None) -> dict:
+    """llm_calls.jsonl（含轮转产物）窗口内聚合：次数/失败/时延/产出字数/token/花费。
 
     尾扫有界（字节/行预算，超出 truncated=true）；行内时间早于窗口起点即停该文件
     （遥测按时间追加）；坏行/非对象/缺 ts 计 malformed 跳过。失败判定 = ok is False
-    或 error 非空串（缺 ok 键 = 成功，proactive 编排遥测形态）。tokens 仅在遥测带
-    token 键时累计，否则 null（现行遥测无 token 字段——不伪造）。"""
+    或 error 非空串（缺 ok 键 = 成功）。tokens 仅在遥测带 token 键时累计，否则
+    null；usage 明细与花费只在带归一 token 字段的遥测行上累计，旧行不伪造。
+
+    price_book（可选，provider_admin.pricing_snapshot 的形状）：{providers: {name:
+    {billing}}, models: {ref: price}}。给了才估算花费：按记录 ts 判断峰/谷时
+    （DeepSeek 规则，holidays 为法定节假日集合），人民币/美元分别累加、不换算；
+    套餐渠道计 plan_calls、不估价；有 usage 但缺可用价格计 unpriced_calls。
+    """
     start = now - LLM_WINDOWS[window]
     files: list[Path] = []
     if log_root is not None and Path(log_root).is_dir():
         files = [p for p in Path(log_root).glob(LLM_LOG_GLOB) if p.is_file()]
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    track_costs = isinstance(price_book, dict)
+    models_snapshot = price_book.get("models") if track_costs else None
+    models_snapshot = models_snapshot if isinstance(models_snapshot, dict) else {}
+    providers_snapshot = price_book.get("providers") if track_costs else None
+    providers_snapshot = providers_snapshot if isinstance(providers_snapshot, dict) else {}
+    holiday_set = holidays if isinstance(holidays, (set, frozenset)) else frozenset()
     budget = _Budget()
     scanned = malformed = 0
     total = _empty_bucket()
     by_role: dict[str, dict] = {}
     by_model: dict[str, dict] = {}
+    by_ref: dict[str, dict] = {}
     hist = [0] * (len(LLM_LATENCY_BUCKETS_MS) + 1)
     files_read = 0
     for path in files:
@@ -440,6 +492,9 @@ def llm(log_root: Path | None, window: str, now: datetime) -> dict:
                 else UNLABELED_ROLE
             model = rec.get("model") if isinstance(rec.get("model"), str) and rec.get("model") \
                 else "unknown"
+            provider = rec.get("provider") if isinstance(rec.get("provider"), str) \
+                and rec.get("provider") else ""
+            ref = f"{provider}/{model}" if provider else model
             failed = rec.get("ok") is False or (isinstance(rec.get("error"), str)
                                                 and bool(rec.get("error")))
             latency = rec.get("latency_ms")
@@ -448,8 +503,27 @@ def llm(log_root: Path | None, window: str, now: datetime) -> dict:
             chars = rec.get("completion_chars")
             chars = int(chars) if isinstance(chars, int) and not isinstance(chars, bool) else 0
             tokens = _record_tokens(rec)
+            parts = _usage_parts(rec)
+            plan = False
+            cost_value: float | None = None
+            cost_currency: str | None = None
+            if track_costs:
+                billing = _pricing.DEFAULT_BILLING
+                if provider:
+                    provider_info = providers_snapshot.get(provider)
+                    if isinstance(provider_info, dict):
+                        billing = _pricing.normalize_billing(provider_info.get("billing"))
+                if billing == "plan":
+                    plan = True
+                elif parts is not None:
+                    price = models_snapshot.get(ref)
+                    if isinstance(price, dict):
+                        cost_value = _pricing.estimate_cost(parts, price, at, holiday_set)
+                        if cost_value is not None:
+                            cost_currency = _pricing.normalize_currency(price.get("currency"))
             for bucket in (total, by_role.setdefault(role, _empty_bucket()),
-                           by_model.setdefault(model, _empty_bucket())):
+                           by_model.setdefault(model, _empty_bucket()),
+                           by_ref.setdefault(ref, _empty_bucket())):
                 bucket["calls"] += 1
                 bucket["errors"] += int(failed)
                 bucket["out_chars"] += chars
@@ -458,6 +532,18 @@ def llm(log_root: Path | None, window: str, now: datetime) -> dict:
                     bucket["latency_n"] += 1
                 if tokens is not None:
                     bucket["tokens"] = (bucket["tokens"] or 0) + tokens
+                if plan:
+                    bucket["plan_calls"] += 1
+                if parts is None:
+                    bucket["no_usage_calls"] += 1
+                else:
+                    _accumulate_usage(bucket, parts)
+                    if track_costs and not plan:
+                        if cost_value is not None and cost_currency:
+                            bucket["costs"][cost_currency] = (
+                                bucket["costs"].get(cost_currency, 0.0) + cost_value)
+                        else:
+                            bucket["unpriced_calls"] += 1
             if latency is not None:
                 idx = next((i for i, edge in enumerate(LLM_LATENCY_BUCKETS_MS) if latency < edge),
                            len(LLM_LATENCY_BUCKETS_MS))
@@ -472,10 +558,12 @@ def llm(log_root: Path | None, window: str, now: datetime) -> dict:
         **_finish(total),
         "by_role": {k: _finish(v) for k, v in sorted(by_role.items())},
         "by_model": {k: _finish(v) for k, v in sorted(by_model.items())},
+        "by_ref": {k: _finish(v) for k, v in sorted(by_ref.items())},
         "latency_buckets": [{"label": lb, "count": n} for lb, n in zip(labels, hist)],
         "scan": {"files": files_read, "lines": scanned, "malformed_lines": malformed,
                  "truncated": budget.truncated},
     }
+
 
 
 # ------------------------------------------------------------------ proactive

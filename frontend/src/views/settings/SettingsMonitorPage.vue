@@ -77,6 +77,10 @@ interface PipelineView {
 interface RefineBody {
   pipelines: Record<string, PipelineView>
 }
+interface LlmCostEntry {
+  currency: string
+  amount: number
+}
 interface LlmStat {
   calls: number
   errors: number
@@ -84,12 +88,23 @@ interface LlmStat {
   avg_latency_ms: number | null
   out_chars: number
   tokens: number | null
+  usage?: {
+    input_tokens: number | null
+    output_tokens: number | null
+    cache_read_tokens: number | null
+    cache_write_tokens: number | null
+  }
+  costs?: LlmCostEntry[]
+  plan_calls?: number
+  unpriced_calls?: number
+  no_usage_calls?: number
 }
 interface LlmBody extends LlmStat {
   window: string
   source_present: boolean
   by_role: Record<string, LlmStat>
   by_model: Record<string, LlmStat>
+  by_ref?: Record<string, LlmStat>
   latency_buckets: { label: string; count: number }[]
   scan: { files: number; lines: number; malformed_lines: number; truncated: boolean }
 }
@@ -223,7 +238,11 @@ const dayBars = computed<BarItem[]>(() =>
 )
 const typeRows = computed(() => Object.entries(es.data?.by_type ?? {}))
 const roleRows = computed(() => Object.entries(lm.data?.by_role ?? {}))
-const modelRows = computed(() => Object.entries(lm.data?.by_model ?? {}))
+const modelRows = computed(() => {
+  const refs = lm.data?.by_ref
+  if (refs && Object.keys(refs).length) return Object.entries(refs)
+  return Object.entries(lm.data?.by_model ?? {})
+})
 const latencyBars = computed<BarItem[]>(() =>
   (lm.data?.latency_buckets ?? []).map((b) => ({ label: b.label, value: b.count })),
 )
@@ -319,6 +338,26 @@ function fmtCursor(c: CursorView | null): string {
 }
 function fmtPct(r: number): string {
   return `${(r * 100).toFixed(1)}%`
+}
+function fmtTokens(n: number | null | undefined): string {
+  return typeof n === 'number' ? n.toLocaleString('zh-CN') : '—'
+}
+function fmtCosts(costs: LlmCostEntry[] | undefined): string {
+  if (!costs?.length) return ''
+  return costs.map((item) => {
+    const symbol = item.currency === 'USD' ? '$' : '¥'
+    const digits = item.amount > 0 && item.amount < 0.01 ? 6 : 4
+    return `${symbol}${item.amount.toFixed(digits)}`
+  }).join(' · ')
+}
+function llmCostText(stat: LlmStat): string {
+  const parts: string[] = []
+  const money = fmtCosts(stat.costs)
+  if (money) parts.push(money)
+  if (stat.plan_calls) parts.push(`套餐 ${stat.plan_calls} 次`)
+  if (stat.unpriced_calls) parts.push(`未定价 ${stat.unpriced_calls} 次`)
+  if (!parts.length && stat.no_usage_calls) return '无用量'
+  return parts.join(' · ') || '—'
 }
 
 onMounted(() => {
@@ -566,12 +605,23 @@ onUnmounted(unsubscribeRefineStatus)
             <div><span class="monitor-kpi-value">{{ lm.data.avg_latency_ms ?? '—' }}</span> ms 平均时延</div>
             <div><span class="monitor-kpi-value">{{ lm.data.tokens ?? '—' }}</span> tokens</div>
           </div>
+          <div
+            v-if="fmtCosts(lm.data.costs) || lm.data.plan_calls || lm.data.unpriced_calls || lm.data.no_usage_calls"
+            class="monitor-cost-line"
+            data-testid="monitor-llm-cost"
+          >
+            <span v-if="fmtCosts(lm.data.costs)" class="monitor-cost-main">估算花费：{{ fmtCosts(lm.data.costs) }}</span>
+            <span v-if="lm.data.plan_calls">套餐调用 {{ lm.data.plan_calls }} 次（不计费）</span>
+            <span v-if="lm.data.unpriced_calls">未定价 {{ lm.data.unpriced_calls }} 次</span>
+            <span v-if="lm.data.no_usage_calls">未返回用量 {{ lm.data.no_usage_calls }} 次</span>
+            <span class="monitor-cost-note">按当前模型价格估算，不是真实账单；人民币与美元分开合计。</span>
+          </div>
           <div v-if="lm.data.scan.truncated || lm.data.scan.malformed_lines" class="text-xs monitor-warn mb-2">
             <span v-if="lm.data.scan.truncated">尾扫达到上限，统计为部分窗口；</span>
             <span v-if="lm.data.scan.malformed_lines">跳过坏行 {{ lm.data.scan.malformed_lines }} 条</span>
           </div>
           <table class="monitor-table" data-testid="monitor-llm-roles">
-            <thead><tr><th>角色</th><th>调用</th><th>失败</th><th>平均时延</th><th>产出字数</th></tr></thead>
+            <thead><tr><th>角色</th><th>调用</th><th>失败</th><th>平均时延</th><th>产出字数</th><th>Tokens</th><th>估算花费</th></tr></thead>
             <tbody>
               <tr v-for="[role, s] in roleRows" :key="role">
                 <td>{{ ROLE_LABELS[role] ?? role }}</td>
@@ -579,17 +629,21 @@ onUnmounted(unsubscribeRefineStatus)
                 <td>{{ s.errors }}</td>
                 <td>{{ s.avg_latency_ms ?? '—' }}</td>
                 <td>{{ s.out_chars }}</td>
+                <td>{{ fmtTokens(s.tokens) }}</td>
+                <td>{{ llmCostText(s) }}</td>
               </tr>
             </tbody>
           </table>
           <table class="monitor-table mt-2" data-testid="monitor-llm-models">
-            <thead><tr><th>模型</th><th>调用</th><th>失败率</th><th>平均时延</th></tr></thead>
+            <thead><tr><th>模型</th><th>调用</th><th>失败率</th><th>平均时延</th><th>Tokens</th><th>估算花费</th></tr></thead>
             <tbody>
               <tr v-for="[model, s] in modelRows" :key="model">
                 <td class="font-mono">{{ model }}</td>
                 <td>{{ s.calls }}</td>
                 <td>{{ fmtPct(s.error_rate) }}</td>
                 <td>{{ s.avg_latency_ms ?? '—' }}</td>
+                <td>{{ fmtTokens(s.tokens) }}</td>
+                <td>{{ llmCostText(s) }}</td>
               </tr>
             </tbody>
           </table>
@@ -709,6 +763,24 @@ onUnmounted(unsubscribeRefineStatus)
 }
 .monitor-warn {
   color: var(--warn);
+}
+.monitor-cost-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 8px;
+}
+.monitor-cost-main {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+.monitor-cost-note {
+  color: var(--text-dim);
+  opacity: 0.8;
 }
 .monitor-table {
   width: 100%;

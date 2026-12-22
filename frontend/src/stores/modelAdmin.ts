@@ -48,6 +48,8 @@ export interface ModelProviderRow {
   source?: string
   /** 启停（GET /config/providers 的 enabled；缺省 true，旧服务端缺席按 true）。 */
   enabled?: boolean
+  /** 计费方式：api（按量，缺省）| plan（套餐，花费统计不计金额）。 */
+  billing?: BillingMode
   health?: ProviderHealth
 }
 export interface RegistryVendor {
@@ -85,6 +87,11 @@ export function providerId(row: ModelProviderRow): string {
   return row.id || row.name
 }
 
+/** 渠道计费方式（旧服务端/旧配置缺席按按量 api）。 */
+export function providerBilling(row: ModelProviderRow | null | undefined): BillingMode {
+  return row?.billing === 'plan' ? 'plan' : 'api'
+}
+
 /** 渠道展示名（旧服务端/旧配置没有 display_name 时回落内部 ID）。 */
 export function providerDisplayName(row: ModelProviderRow): string {
   return (row.display_name || '').trim() || row.name
@@ -103,12 +110,43 @@ export const PRICE_FIELDS: Array<{ key: PriceKey; label: string }> = [
   { key: 'cache_hit_1h', label: '命中 1h' },
 ]
 
-export interface ModelPrice {
+export type PriceCurrency = 'CNY' | 'USD'
+export const CURRENCIES: Array<{ key: PriceCurrency; label: string }> = [
+  { key: 'CNY', label: '人民币' },
+  { key: 'USD', label: '美元' },
+]
+export const CURRENCY_SYMBOL: Record<PriceCurrency, string> = { CNY: '¥', USD: '$' }
+
+export type BillingMode = 'api' | 'plan'
+
+export interface PriceFields {
   input: number | null
   output: number | null
   cache_write: number | null
   cache_hit_5m: number | null
   cache_hit_1h: number | null
+}
+
+export interface ModelPrice extends PriceFields {
+  /** 币种（CNY 缺省；人民币与美元分开统计，不做换算）。 */
+  currency: PriceCurrency
+  /** 可选谷时价（DeepSeek 分时计价；缺键回退到标准价同键）。 */
+  off_peak: PriceFields | null
+}
+
+/** 参考价查询响应（POST /config/models/lookup-prices）。 */
+export interface PriceLookupEntry {
+  currency?: string
+  price?: Partial<PriceFields>
+  off_peak?: Partial<PriceFields> | null
+}
+export interface PriceLookupResult {
+  source?: string
+  available?: boolean
+  matched_provider?: string | null
+  prices?: Record<string, PriceLookupEntry>
+  missing?: string[]
+  note?: string
 }
 
 export interface LibraryModel {
@@ -200,7 +238,7 @@ function asNumber(value: unknown): number | null {
   return null
 }
 
-function normalizePrice(raw: unknown): ModelPrice {
+function normalizePriceFields(raw: unknown): PriceFields {
   const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   return {
     input: asNumber(rec.input),
@@ -209,6 +247,25 @@ function normalizePrice(raw: unknown): ModelPrice {
     cache_hit_5m: asNumber(rec.cache_hit_5m),
     cache_hit_1h: asNumber(rec.cache_hit_1h),
   }
+}
+
+function normalizePrice(raw: unknown): ModelPrice {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const currency: PriceCurrency = rec.currency === 'USD' ? 'USD' : 'CNY'
+  const rawOff = rec.off_peak
+  const offFields = rawOff && typeof rawOff === 'object'
+    ? normalizePriceFields(rawOff)
+    : null
+  return {
+    ...normalizePriceFields(rec),
+    currency,
+    off_peak: offFields && hasAnyPriceField(offFields) ? offFields : null,
+  }
+}
+
+/** 把任意形态的价格（含旧服务端/测试夹具）归一成完整 ModelPrice。 */
+export function normalizeModelPrice(raw: unknown): ModelPrice {
+  return normalizePrice(raw)
 }
 
 function normalizeModelHealth(raw: unknown): ModelHealth | null {
@@ -324,8 +381,39 @@ function normalizeLibraryModel(raw: unknown): LibraryModel | null {
   }
 }
 
-export function emptyPrice(): ModelPrice {
+export function emptyPriceFields(): PriceFields {
   return { input: null, output: null, cache_write: null, cache_hit_5m: null, cache_hit_1h: null }
+}
+
+export function emptyPrice(currency: PriceCurrency = 'CNY'): ModelPrice {
+  return { ...emptyPriceFields(), currency, off_peak: null }
+}
+
+export function hasAnyPriceField(fields: PriceFields | null | undefined): boolean {
+  if (!fields) return false
+  return PRICE_FIELDS.some(({ key }) => fields[key] !== null && fields[key] !== undefined)
+}
+
+/** 把参考价响应里的一项转成完整 ModelPrice（币种缺省人民币，谷时价缺省 null）。 */
+export function priceFromReference(entry: PriceLookupEntry): ModelPrice {
+  const fields = normalizePriceFields(entry.price)
+  const offFields = entry.off_peak ? normalizePriceFields(entry.off_peak) : null
+  return {
+    ...fields,
+    currency: entry.currency === 'USD' ? 'USD' : 'CNY',
+    off_peak: offFields && hasAnyPriceField(offFields) ? offFields : null,
+  }
+}
+
+/** 按渠道地址查询 models.dev 公开参考价（只读；失败/未匹配返回 available=false 或空表）。 */
+export async function lookupModelPrices(
+  provider: string,
+  models: string[],
+): Promise<PriceLookupResult> {
+  if (!provider || !models.length) return { prices: {}, missing: [...models] }
+  const result = await apiRequest<PriceLookupResult>(
+    'POST', 'config/models/lookup-prices', { provider, models })
+  return result ?? { prices: {}, missing: [...models] }
 }
 
 /** 按模型名猜测分类（拉取清单的预填值，用户可改）。 */
@@ -667,6 +755,16 @@ export function formatPrice(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : String(value)
 }
 
+export function priceUnit(price: ModelPrice): string {
+  return price.currency === 'USD' ? '$/百万tok' : '元/百万tok'
+}
+
 export function priceSummary(price: ModelPrice): string {
-  return `输入 ${formatPrice(price.input)} · 输出 ${formatPrice(price.output)} · 命中5m ${formatPrice(price.cache_hit_5m)} 元/百万tok`
+  const suffix = price.off_peak ? ' · 含谷时价' : ''
+  return `输入 ${formatPrice(price.input)} · 输出 ${formatPrice(price.output)} · 命中5m ${formatPrice(price.cache_hit_5m)} ${priceUnit(price)}${suffix}`
+}
+
+/** 列表里的价格摘要：套餐渠道不展示价格，明确写「套餐 · 不计费」。 */
+export function modelPriceSummary(price: ModelPrice, billing: BillingMode): string {
+  return billing === 'plan' ? '套餐 · 不计费' : priceSummary(price)
 }

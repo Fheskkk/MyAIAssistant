@@ -309,6 +309,25 @@ def test_config_check_reports_invalid_enabled_and_library_shape(tmp_path):
     assert any("model_library" in p for p in _semantic_problems(tmp_path, bad_section))
 
 
+def test_config_check_reports_invalid_billing_and_price_currency(tmp_path):
+    doc = _base_doc()
+    doc["providers"]["alpha"]["billing"] = "free"
+    doc["model_library"]["alpha/chat-model"]["price"] = {
+        "currency": "EUR", "off_peak": "bad"}
+
+    problems = _semantic_problems(tmp_path, doc)
+
+    assert any("providers.alpha.billing" in p for p in problems)
+    assert any("model_library[alpha/chat-model].price.currency" in p for p in problems)
+    assert any("model_library[alpha/chat-model].price.off_peak" in p for p in problems)
+
+    ok = _base_doc()
+    ok["providers"]["alpha"]["billing"] = "plan"
+    ok["model_library"]["alpha/chat-model"]["price"] = {
+        "currency": "USD", "input": 1, "off_peak": {"input": 0.5}}
+    assert _semantic_problems(tmp_path, ok) == []
+
+
 def test_config_check_reports_disabled_bindings_without_env_noise(tmp_path):
     doc = _base_doc()
     doc["providers"]["alpha"]["enabled"] = False

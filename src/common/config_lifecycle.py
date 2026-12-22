@@ -348,6 +348,8 @@ def _models_problems(doc: dict, env_names, *, check_env: bool = True,
             out.append(f"providers.{n}.vision 值非法（合法 auto/always/never，缺键 = auto）")
         if "enabled" in b and not isinstance(b.get("enabled"), bool):
             out.append(f"providers.{n}.enabled 必须是布尔（true/false）")
+        if "billing" in b and b.get("billing") not in ("api", "plan"):
+            out.append(f"providers.{n}.billing 值非法（合法 api/plan，缺键 = api）")
         providers[str(n)] = b
         out.extend(_provider_reference_problems(b, "models", str(n)))
     library = doc.get("model_library")
@@ -360,6 +362,15 @@ def _models_problems(doc: dict, env_names, *, check_env: bool = True,
                 if isinstance(entry, dict) and "enabled" in entry and not isinstance(
                         entry.get("enabled"), bool):
                     out.append(f"model_library[{ref}].enabled 必须是布尔（true/false）")
+                price = entry.get("price") if isinstance(entry, dict) else None
+                if isinstance(price, dict):
+                    currency = price.get("currency")
+                    if currency is not None and currency not in ("CNY", "USD"):
+                        out.append(
+                            f"model_library[{ref}].price.currency 值非法（合法 CNY/USD，缺键 = CNY）")
+                    off_peak = price.get("off_peak")
+                    if off_peak is not None and not isinstance(off_peak, dict):
+                        out.append(f"model_library[{ref}].price.off_peak 必须是映射")
     library = library if isinstance(library, dict) else {}
     roles = doc.get("roles") if isinstance(doc.get("roles"), dict) else {}
     if "chat" not in roles:

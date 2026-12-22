@@ -42,6 +42,7 @@ import httpx
 
 from src.llm import dialects as _dialects
 from src.llm import health as _health
+from src.llm import telemetry as _telemetry
 
 # 出厂预算（命名常量——R2：调用点禁裸数字覆盖）
 EMBEDDING_TIMEOUT = 30.0
@@ -99,6 +100,7 @@ class EmbeddingClient:
         self.batch_size = batch_size
         self.model = config.model  # 客户端自述模型名（向量空间标识的派生源）
         self.provider = config.provider
+        self.role = "embedding"
         self.dim: int | None = None  # 首次观测维度（之后恒定）
         self._transport = transport  # httpx 传输注入缝（测试 MockTransport；生产 None）
         self.dialect = dialect
@@ -150,20 +152,39 @@ class EmbeddingClient:
 
     def _post_batch(self, client, batch, provider, headers) -> list[list[float]]:
         """一次 HTTP 尝试：传输失败归一化上抛，非 2xx 分类上抛，回包校验后返回向量。"""
+        started = time.monotonic()
+        failure: BaseException | None = None
+        ok = False
+        usage: dict | None = None
         try:
-            response = client.post(
-                "/embeddings", json={"model": self.model, "input": batch},
-                headers=headers)
-        except httpx.TransportError as exc:
-            raise _health.transport_error(
-                exc, provider=provider, model=self.model) from exc
-        _health.check_response(response, provider=provider, model=self.model)
-        try:
-            payload = response.json()
-        except ValueError as exc:  # JSONDecodeError 与编码错误都是 ValueError
-            raise EmbeddingResponseError(
-                "embedding 回包不是合法 JSON", code="invalid_upstream_response") from exc
-        return self._parse(payload, len(batch))
+            try:
+                response = client.post(
+                    "/embeddings", json={"model": self.model, "input": batch},
+                    headers=headers)
+            except httpx.TransportError as exc:
+                raise _health.transport_error(
+                    exc, provider=provider, model=self.model) from exc
+            _health.check_response(response, provider=provider, model=self.model)
+            try:
+                payload = response.json()
+            except ValueError as exc:  # JSONDecodeError 与编码错误都是 ValueError
+                raise EmbeddingResponseError(
+                    "embedding 回包不是合法 JSON", code="invalid_upstream_response") from exc
+            usage = _telemetry.normalize_usage(_telemetry.usage_from_payload(payload))
+            vectors = self._parse(payload, len(batch))
+            ok = True
+            return vectors
+        except Exception as exc:  # noqa: BLE001 — 记录后原样上抛
+            failure = exc
+            raise
+        finally:
+            if ok or failure is not None:
+                _telemetry.emit_call(
+                    provider=provider, model=self.model, role=self.role,
+                    ok=ok, error=repr(failure) if failure is not None else "",
+                    latency_ms=round((time.monotonic() - started) * 1000, 1),
+                    completion_chars=0, usage=usage, error_exc=failure,
+                )
 
     def _parse(self, payload, expected: int) -> list[list[float]]:
         data = payload.get("data") if isinstance(payload, dict) else None

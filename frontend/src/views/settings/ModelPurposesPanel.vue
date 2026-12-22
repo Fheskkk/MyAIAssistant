@@ -16,7 +16,8 @@ import {
   library,
   libraryGroups,
   loadRoles,
-  priceSummary,
+  modelPriceSummary,
+  providerBilling,
   providerId,
   providers,
   rerankLibraryGroups,
@@ -173,7 +174,9 @@ function modelProvider(row: PurposeRow): string {
   return row.model?.provider ?? ''
 }
 function modelPrice(row: PurposeRow): string {
-  return row.model ? priceSummary(row.model.price) : ''
+  if (!row.model) return ''
+  const channel = providers.value.find((item) => providerId(item) === row.model?.provider)
+  return modelPriceSummary(row.model.price, providerBilling(channel))
 }
 function modelIn(row: PurposeRow): string {
   return row.model?.input_modalities.join(' + ') ?? ''

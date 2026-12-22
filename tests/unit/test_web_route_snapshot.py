@@ -128,6 +128,7 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/config/models', 'models_list'),
     ('APIRoute', 'PUT', '/config/models', 'models_upsert'),
     ('APIRoute', 'DELETE', '/config/models', 'models_delete'),
+    ('APIRoute', 'POST', '/config/models/lookup-prices', 'models_lookup_prices'),
     ('APIRoute', 'GET', '/config/roles', 'roles_view'),
     ('APIRoute', 'PUT', '/config/roles/{role}', 'role_set'),
     ('APIRoute', 'GET', '/config/speech/providers', 'speech_providers_list'),

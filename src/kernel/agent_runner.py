@@ -12,15 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import time
 from dataclasses import dataclass, field
 from typing import Callable
 
 from loguru import logger
 
-from src.common.logging import log_llm_call
 from src.events import Event, new_call_id, new_event
 from src.llm import health as llm_health
+from src.llm import telemetry as llm_telemetry
 
 # 对话轮同轮工具调用上限（超出后注入提示并强制收尾）：
 # 主对话要在同一轮里完成「检索 → 多次续读 → 作答」；任务环有自己的 budget 参数，不读本值。
@@ -322,7 +321,6 @@ class AgentRunner:
                 while True:
                     attempt += 1
                     produced, calls, failure = [], [], None
-                    started = time.monotonic()
                     iterator = None
                     retry_ctx = (llm_health.retry_session() if attempt > 1
                                  else contextlib.nullcontext())
@@ -338,7 +336,13 @@ class AgentRunner:
                                         _already_shown_text(shown, produced))
                                     return
                                 try:
-                                    chunk = await self._with_step_timeout(self._next(iterator))
+                                    # 遥测锚点只包住单次 __anext__（不跨 yield 悬挂
+                                    # contextvar token——异步生成器恢复上下文可能不同）
+                                    with llm_telemetry.call_scope(
+                                            session_id=event.session_id,
+                                            event_id=event.event_id, attempt=attempt):
+                                        chunk = await self._with_step_timeout(
+                                            self._next(iterator))
                                 except StopAsyncIteration:
                                     break
                                 call = getattr(chunk, "call", None)
@@ -365,28 +369,6 @@ class AgentRunner:
                     finally:
                         await self._close_iterator(iterator)
 
-                    error_fields = {}
-                    if failure is not None and llm_health.is_channel_error(failure):
-                        error_fields = {
-                            "error_code": failure.error_code,
-                            "error_source": failure.error_source,
-                            "http_status": failure.http_status,
-                            "provider_code": failure.provider_code,
-                            "request_id": failure.request_id,
-                            "retryable": failure.retryable,
-                            "error_type": type(failure).__name__,
-                        }
-                    log_llm_call(
-                        model=model,
-                        session_id=event.session_id,
-                        event_id=event.event_id,
-                        attempt=attempt,
-                        latency_ms=round((time.monotonic() - started) * 1000, 1),
-                        completion_chars=sum(len(item) for item in produced),
-                        ok=failure is None,
-                        error=repr(failure) if failure is not None else "",
-                        **error_fields,
-                    )
                     if failure is None:
                         rounds_used += 1
                         self.result.rounds_used = rounds_used
