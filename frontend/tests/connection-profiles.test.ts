@@ -22,6 +22,7 @@ import {
   profiles,
   serverId,
   switchProfile,
+  updateProfile,
 } from '../src/stores/connection'
 import { apiRequest, inflightRequestCount } from '../src/api/client'
 import {
@@ -44,6 +45,7 @@ const invokeMock = vi.fn(async (command: string, args?: Record<string, unknown>)
     secretStore.delete(profileId)
     return null
   }
+  if (command === 'resource_cache_clear') return null
   throw new Error(`unexpected command ${command}`)
 })
 
@@ -104,7 +106,7 @@ beforeEach(() => {
   fetchMock = vi.fn(defaultFetch)
   vi.stubGlobal('fetch', fetchMock)
   ;(window as unknown as { __TAURI__?: unknown }).__TAURI__ = {
-    core: { invoke: invokeMock },
+    core: { invoke: invokeMock, convertFileSrc: (path: string) => `asset://${path}` },
   }
 })
 
@@ -259,5 +261,59 @@ describe('档案 CRUD 与切换', () => {
 
     await switchProfile(second.id)
     expect(readScopedState('chatDraft')).toBe('draft-B')
+  })
+
+  it('修改服务器地址时清除该档案的旧资源缓存', async () => {
+    const profile = await addProfile({ name: 'A', baseUrl: 'http://a.test', token: 'token-a' })
+    await flush()
+    localStorage.setItem(`assistant.resourceManifest.${profile.id}`, JSON.stringify({ server_id: 'srv-a', resources: [] }))
+
+    await updateProfile(profile.id, { baseUrl: 'http://b.test' })
+    await flush()
+
+    expect(invokeMock).toHaveBeenCalledWith('resource_cache_clear', { profileId: profile.id })
+    expect(localStorage.getItem(`assistant.resourceManifest.${profile.id}`)).toBeNull()
+  })
+
+  it('删除档案一并清理该档案的草稿、缓存清单与令牌，不影响其他档案', async () => {
+    const first = await addProfile({ name: 'A', baseUrl: 'http://a.test', token: 'token-a' })
+    const second = await addProfile({ name: 'B', baseUrl: 'http://b.test', token: 'token-b' })
+    await flush()
+    await switchProfile(second.id)
+    writeScopedState('chatDraft', 'draft-B')
+    localStorage.setItem(`assistant.scoped.${second.id}:srv-b.companionZoom:hiyori`, '1.5')
+    localStorage.setItem(`assistant.scoped.${first.id}:srv-a.chatDraft`, 'draft-A')
+    localStorage.setItem(`assistant.resourceManifest.${second.id}`, JSON.stringify({ server_id: 'srv-b', resources: [] }))
+    localStorage.setItem(`assistant.resourceManifest.${first.id}`, JSON.stringify({ server_id: 'srv-a', resources: [] }))
+
+    await deleteProfile(second.id)
+    await flush()
+
+    expect(invokeMock).toHaveBeenCalledWith('resource_cache_clear', { profileId: second.id })
+    expect(secretStore.has(second.id)).toBe(false)
+    expect(secretStore.get(first.id)).toBe('token-a')
+    expect(localStorage.getItem(`assistant.scoped.${second.id}:srv-b.chatDraft`)).toBeNull()
+    expect(localStorage.getItem(`assistant.scoped.${second.id}:srv-b.companionZoom:hiyori`)).toBeNull()
+    expect(localStorage.getItem(`assistant.scoped.${first.id}:srv-a.chatDraft`)).toBe('draft-A')
+    expect(localStorage.getItem(`assistant.resourceManifest.${second.id}`)).toBeNull()
+    expect(localStorage.getItem(`assistant.resourceManifest.${first.id}`)).not.toBeNull()
+    expect(profiles.value.map((profile) => profile.id)).toEqual([first.id])
+    expect(activeProfileId.value).toBe(first.id)
+  })
+
+  it('本机数据清理失败时保留档案与令牌并报错，便于重试', async () => {
+    const first = await addProfile({ name: 'A', baseUrl: 'http://a.test', token: 'token-a' })
+    const second = await addProfile({ name: 'B', baseUrl: 'http://b.test', token: 'token-b' })
+    await flush()
+    invokeMock.mockImplementationOnce(async () => {
+      throw new Error('disk busy')
+    })
+
+    await expect(deleteProfile(second.id)).rejects.toThrow('删除连接本地数据失败')
+    await flush()
+
+    expect(profiles.value.map((profile) => profile.id)).toEqual([first.id, second.id])
+    expect(secretStore.get(second.id)).toBe('token-b')
+    expect(connectionProfileError.value).toContain('清理本机模型与头像缓存失败')
   })
 })

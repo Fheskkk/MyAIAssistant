@@ -47,7 +47,7 @@
  * 静态位）注入 script 标签并等待，失败/超时 → load 抛错（store 捕获落 unavailable）。
  */
 import { joinUrl, currentApiBase } from '../api/client';
-import { detectServerId, syncResourceCache, cachedResourceUrl } from './resourceCache';
+import { detectResourceTarget, syncResourceCache, cachedResourceUrl } from './resourceCache';
 import { createLocalModelSource } from './localModel';
 import { currentConnectionEpoch } from '../stores/connectionEpoch';
 import { ExpressionComposer, type ExpressionDefinition } from './expressionComposer';
@@ -432,16 +432,17 @@ export class CompanionRuntime {
   private static async prepareCachedResources(
     descriptor: CompanionDescriptor,
     epoch: number,
-  ): Promise<{ serverId: string; resources: Map<string, string>; coreUrl: string } | null> {
+  ): Promise<{ profileId: string; resources: Map<string, string>; coreUrl: string } | null> {
     try {
-      const serverId = await detectServerId();
-      if (!serverId || epoch !== currentConnectionEpoch()) return null;
+      const target = await detectResourceTarget();
+      if (!target || epoch !== currentConnectionEpoch()) return null;
       const resources = await syncResourceCache({
-        serverId, avatarId: descriptor.id, epoch, scope: 'model',
+        profileId: target.profileId, serverId: target.serverId,
+        avatarId: descriptor.id, epoch, scope: 'model',
       });
       if (!resources || !resources.complete || epoch !== currentConnectionEpoch()) return null;
-      const coreUrl = cachedResourceUrl(serverId, 'live2d/live2dcubismcore.min.js');
-      return { serverId, resources, coreUrl };
+      const coreUrl = cachedResourceUrl(target.profileId, 'live2d/live2dcubismcore.min.js');
+      return { profileId: target.profileId, resources, coreUrl };
     } catch {
       return null;
     }
@@ -517,7 +518,7 @@ export class CompanionRuntime {
     try {
       let source = modelUrl;
       if (resourceContext) {
-        const entryUrl = cachedResourceUrl(resourceContext.serverId, logicalEntry);
+        const entryUrl = cachedResourceUrl(resourceContext.profileId, logicalEntry);
         if (entryUrl) {
           localModel = await createLocalModelSource({
             entryUrl,

@@ -1,9 +1,12 @@
 /**
  * 通用形象/品牌资源缓存协调层。
  *
- * 缓存主键是后端持久 server_id，而不是域名、profile id、形象 id 或文件名。
- * Rust 壳负责安全落盘和 SHA-256；本模块只负责清单、连接代次、任务合并和
- * 本地 URL 转换。任何不可用都返回 null，让调用方回退到原网络加载。
+ * 缓存主键是连接档案 id（profileId）：每个连接档案拥有独立分区，不同档案
+ * 即使指向同一个后端也不共用；删除连接时连同分区与清单一并清理。服务端
+ * 清单里的持久 server_id 用于校验清单确实属于当前连接指向的后端，防止换
+ * 后端后误用旧内容。Rust 壳负责安全落盘和 SHA-256；本模块只负责清单、连接
+ * 代次、任务合并和本地 URL 转换。任何不可用都返回 null，让调用方回退到原
+ * 网络加载。
  */
 import { authHeaders, currentApiBase, joinUrl } from '../api/client'
 import { normalizeBase, readActiveProfile } from '../api/base'
@@ -54,11 +57,18 @@ export interface CacheStatus {
 export type ResourceScope = 'model' | 'brand' | 'all'
 
 export interface ResourceContext {
+  /** 连接档案 id：本地缓存分区的唯一归属。 */
+  profileId: string
+  /** 后端持久身份：用于校验服务端清单属于该连接指向的后端。 */
   serverId: string
-  profileId?: string
   avatarId?: string
   epoch?: number
   scope?: ResourceScope
+}
+
+export interface ResourceTarget {
+  profileId: string
+  serverId: string
 }
 
 export interface ResourceSyncResult extends Map<string, string> {
@@ -71,21 +81,21 @@ const EMPTY_STATUS: CacheStatus = {
   phase: 'idle', total: 0, cached: 0, downloaded: 0, failed: 0, bytes: 0, message: '',
 }
 
-const statusByServer = new Map<string, CacheStatus>()
-const readyByServer = new Map<string, Map<string, string>>()
+const statusByProfile = new Map<string, CacheStatus>()
+const readyByProfile = new Map<string, Map<string, string>>()
 const syncTasks = new Map<string, Promise<ResourceSyncResult | null>>()
 const clearGeneration = new Map<string, number>()
-const listeners = new Set<(serverId: string, status: CacheStatus) => void>()
+const listeners = new Set<(profileId: string, status: CacheStatus) => void>()
 
 export function subscribeResourceCache(
-  listener: (serverId: string, status: CacheStatus) => void,
+  listener: (profileId: string, status: CacheStatus) => void,
 ): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
 }
 
-export function resourceCacheStatus(serverId: string): CacheStatus {
-  return statusByServer.get(serverId) ?? { ...EMPTY_STATUS }
+export function resourceCacheStatus(profileId: string): CacheStatus {
+  return statusByProfile.get(profileId) ?? { ...EMPTY_STATUS }
 }
 
 export function resourceCacheAvailable(): boolean {
@@ -93,10 +103,10 @@ export function resourceCacheAvailable(): boolean {
   return !!bridge && typeof bridge.invoke === 'function' && typeof bridge.convertFileSrc === 'function'
 }
 
-function publish(serverId: string, patch: Partial<CacheStatus>): void {
-  const next = { ...(statusByServer.get(serverId) ?? EMPTY_STATUS), ...patch }
-  statusByServer.set(serverId, next)
-  for (const listener of listeners) listener(serverId, next)
+function publish(profileId: string, patch: Partial<CacheStatus>): void {
+  const next = { ...(statusByProfile.get(profileId) ?? EMPTY_STATUS), ...patch }
+  statusByProfile.set(profileId, next)
+  for (const listener of listeners) listener(profileId, next)
 }
 
 function core(): TauriCore | null {
@@ -106,8 +116,12 @@ function core(): TauriCore | null {
   return bridge
 }
 
-function safeServerId(value: unknown): string {
+function safeId(value: unknown): string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : ''
+}
+
+function manifestStorageKey(profileId: string): string {
+  return `assistant.resourceManifest.${profileId}`
 }
 
 function normalizeEntry(raw: unknown): ResourceEntry | null {
@@ -132,17 +146,17 @@ function storedServerForBase(baseUrl: string): string {
   try {
     const profile = readActiveProfile()
     if (!profile || normalizeBase(profile.base_url) !== normalizeBase(baseUrl)) return ''
-    return safeServerId(profile.server_id)
+    return safeId(profile.server_id)
   } catch {
     return ''
   }
 }
 
 /**
- * 读取后端身份。离线时可使用当前档案此前验证过的 server_id，但必须确认
- * 档案 base 未变化；身份请求迟到或连接已切换时返回空串。
+ * 解析当前连接档案的缓存归属与后端身份。离线时可使用当前档案此前验证过的
+ * server_id，但必须确认档案 base 未变化；身份请求迟到或连接已切换时返回 null。
  */
-export async function detectServerId(): Promise<string> {
+export async function detectResourceTarget(): Promise<ResourceTarget | null> {
   const epoch = currentConnectionEpoch()
   const baseUrl = currentApiBase()
   // 安全存储水合是异步的；动态导入避免 resourceCache ↔ connection 静态环。
@@ -152,17 +166,21 @@ export async function detectServerId(): Promise<string> {
   } catch {
     /* 无壳/测试环境继续使用当前运行时 token */
   }
-  if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return ''
+  if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return null
+  const profileId = safeId(readActiveProfile()?.id)
+  if (!profileId) return null
   const fallback = storedServerForBase(baseUrl)
   const headers = authHeaders()
   try {
     const response = await fetch(joinUrl(baseUrl, 'identity'), { headers })
-    if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return ''
-    if (!response.ok) return fallback
+    if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return null
+    if (!response.ok) return fallback ? { profileId, serverId: fallback } : null
     const data = await response.json() as { server_id?: unknown }
-    return safeServerId(data.server_id) || fallback
+    const serverId = safeId(data.server_id) || fallback
+    return serverId ? { profileId, serverId } : null
   } catch {
-    return epoch === currentConnectionEpoch() && baseUrl === currentApiBase() ? fallback : ''
+    if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase() || !fallback) return null
+    return { profileId, serverId: fallback }
   }
 }
 
@@ -175,12 +193,12 @@ function entryInScope(entry: ResourceEntry, avatarId: string, scope: ResourceSco
   return !entry.avatar_id || (!!avatarId && entry.avatar_id === avatarId)
 }
 
-function readOfflineManifest(serverId: string): ResourceManifest | null {
+function readOfflineManifest(profileId: string, serverId: string): ResourceManifest | null {
   try {
-    const raw = localStorage.getItem(`assistant.resourceManifest.${serverId}`)
+    const raw = localStorage.getItem(manifestStorageKey(profileId))
     if (!raw) return null
     const parsed = JSON.parse(raw) as ResourceManifest
-    return safeServerId(parsed?.server_id) === serverId && Array.isArray(parsed.resources)
+    return safeId(parsed?.server_id) === serverId && Array.isArray(parsed.resources)
       ? parsed
       : null
   } catch {
@@ -192,24 +210,26 @@ function readTokenForCache(headers?: Record<string, string>): string {
   return headers?.Authorization?.replace(/^Bearer\s+/i, '') ?? ''
 }
 
-function taskKey(context: ResourceContext, epoch: number, scope: ResourceScope): string {
-  return [epoch, context.serverId, context.avatarId ?? '', scope].join(':')
+function taskKey(context: ResourceContext, profileId: string, serverId: string,
+  epoch: number, scope: ResourceScope): string {
+  return [epoch, profileId, serverId, context.avatarId ?? '', scope].join(':')
 }
 
 /**
- * 同步当前作用域资源。相同连接代次、server、形象和作用域的并发调用共享
- * 任务；清单中的每个文件先做本地 SHA-256 校验，未变化不会发起 GET。
+ * 同步当前连接档案的资源分区。相同连接代次、档案、后端、形象和作用域的并发
+ * 调用共享任务；清单中的每个文件先做本地 SHA-256 校验，未变化不会发起 GET。
  */
 export function syncResourceCache(
   context: ResourceContext,
 ): Promise<ResourceSyncResult | null> {
-  const serverId = safeServerId(context.serverId)
+  const profileId = safeId(context.profileId)
+  const serverId = safeId(context.serverId)
   const bridge = core()
-  if (!serverId || !bridge) return Promise.resolve(null)
+  if (!profileId || !serverId || !bridge) return Promise.resolve(null)
   const epoch = context.epoch ?? currentConnectionEpoch()
   const scope = context.scope ?? 'model'
   const avatarId = context.avatarId ?? ''
-  const key = taskKey(context, epoch, scope)
+  const key = taskKey(context, profileId, serverId, epoch, scope)
   const existing = syncTasks.get(key)
   if (existing) return existing
 
@@ -218,10 +238,10 @@ export function syncResourceCache(
   // must never pair old base_url with a newly switched profile's token.
   const manifestHeaders = authHeaders()
   const cacheToken = readTokenForCache(manifestHeaders)
-  const generation = clearGeneration.get(serverId) ?? 0
+  const generation = clearGeneration.get(profileId) ?? 0
   const task = (async (): Promise<ResourceSyncResult | null> => {
     const checkingMessage = scope === 'brand' ? '正在检查品牌与头像资源…' : '正在检查模型资源…'
-    publish(serverId, {
+    publish(profileId, {
       phase: 'checking', total: 0, cached: 0, downloaded: 0, failed: 0, bytes: 0,
       message: checkingMessage,
     })
@@ -233,31 +253,33 @@ export function syncResourceCache(
       })
       if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return null
       if (response.status === 404) {
-        publish(serverId, { phase: 'unsupported', message: '后端不支持资源缓存，继续使用网络加载' })
+        publish(profileId, { phase: 'unsupported', message: '后端不支持资源缓存，继续使用网络加载' })
         return null
       }
       if (!response.ok) throw new Error(`manifest_http_${response.status}`)
       manifest = await response.json() as ResourceManifest
-      try {
-        localStorage.setItem(`assistant.resourceManifest.${serverId}`, JSON.stringify(manifest))
-      } catch {
-        /* 离线清单只是优化，存储不可用不影响在线同步 */
-      }
     } catch {
       if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return null
       offline = true
-      const cachedManifest = readOfflineManifest(serverId)
+      const cachedManifest = readOfflineManifest(profileId, serverId)
       if (!cachedManifest) {
-        publish(serverId, { phase: 'error', message: '资源清单不可用，继续使用网络加载' })
+        publish(profileId, { phase: 'error', message: '资源清单不可用，继续使用网络加载' })
         return null
       }
       manifest = cachedManifest
     }
     if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return null
-    if (generation !== (clearGeneration.get(serverId) ?? 0)) return null
-    if (safeServerId(manifest.server_id) !== serverId) {
-      publish(serverId, { phase: 'error', message: '后端身份已变化，请刷新连接身份后重试' })
+    if (generation !== (clearGeneration.get(profileId) ?? 0)) return null
+    if (safeId(manifest.server_id) !== serverId) {
+      publish(profileId, { phase: 'error', message: '后端身份已变化，请刷新连接身份后重试' })
       return null
+    }
+    if (!offline) {
+      try {
+        localStorage.setItem(manifestStorageKey(profileId), JSON.stringify(manifest))
+      } catch {
+        /* 离线清单只是优化，存储不可用不影响在线同步 */
+      }
     }
 
     const entries = (manifest.resources ?? [])
@@ -269,7 +291,7 @@ export function syncResourceCache(
     let downloaded = 0
     let failed = 0
     let bytes = 0
-    publish(serverId, {
+    publish(profileId, {
       phase: 'checking', total: entries.length, cached: 0, downloaded: 0, failed: 0, bytes: 0,
       message: `正在核对 ${entries.length} 个本地资源…`,
     })
@@ -282,21 +304,21 @@ export function syncResourceCache(
         if (!entry || epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return
         try {
           let resource = await bridge.invoke!<CachedResource | null>('resource_cache_stat', {
-            serverId, path: entry.path, sha256: entry.sha256, size: entry.size || null,
+            profileId, path: entry.path, sha256: entry.sha256, size: entry.size || null,
           })
           if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return
-          if (generation !== (clearGeneration.get(serverId) ?? 0)) return
+          if (generation !== (clearGeneration.get(profileId) ?? 0)) return
           if (!resource) {
             if (offline) {
               failed += 1
               continue
             }
-            publish(serverId, {
+            publish(profileId, {
               phase: 'downloading',
               message: `正在下载 ${entry.path.split('/').pop() ?? '资源'}…`,
             })
             resource = await bridge.invoke!<CachedResource>('resource_cache_ensure', {
-              serverId,
+              profileId,
               baseUrl,
               token: cacheToken,
               resource: {
@@ -308,7 +330,7 @@ export function syncResourceCache(
             })
             downloaded += 1
             if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return
-            if (generation !== (clearGeneration.get(serverId) ?? 0)) return
+            if (generation !== (clearGeneration.get(profileId) ?? 0)) return
           } else {
             cached += 1
           }
@@ -317,7 +339,7 @@ export function syncResourceCache(
           const url = bridge.convertFileSrc!(resource.local_path)
           local.set(entry.path, url)
           if (entry.url) local.set(entry.url.replace(/^\/+/, ''), url)
-          publish(serverId, { cached, downloaded, failed, bytes })
+          publish(profileId, { cached, downloaded, failed, bytes })
         } catch {
           failed += 1
         }
@@ -325,12 +347,12 @@ export function syncResourceCache(
     })
     await Promise.all(workers)
     if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return null
-    if (generation !== (clearGeneration.get(serverId) ?? 0)) return null
+    if (generation !== (clearGeneration.get(profileId) ?? 0)) return null
 
     const complete = failed === 0 && local.size >= entries.length
-    const previous = readyByServer.get(serverId) ?? new Map<string, string>()
+    const previous = readyByProfile.get(profileId) ?? new Map<string, string>()
     for (const [path, url] of local) previous.set(path, url)
-    if (local.size) readyByServer.set(serverId, previous)
+    if (local.size) readyByProfile.set(profileId, previous)
 
     let phase: CacheStatus['phase'] = 'ready'
     let message = '资源均为最新'
@@ -345,7 +367,7 @@ export function syncResourceCache(
     } else if (entries.length) {
       message = `${cached} 个资源均为最新，无需重复下载`
     }
-    publish(serverId, {
+    publish(profileId, {
       phase, total: entries.length, cached, downloaded, failed, bytes, message,
     })
     const result = local as ResourceSyncResult
@@ -358,41 +380,46 @@ export function syncResourceCache(
   return task
 }
 
-export function cachedResourceUrl(serverId: string, resourcePath: string): string {
+export function cachedResourceUrl(profileId: string, resourcePath: string): string {
   const normalized = resourcePath.replace(/^\/+/, '')
-  return readyByServer.get(serverId)?.get(normalized) ?? ''
+  return readyByProfile.get(profileId)?.get(normalized) ?? ''
 }
 
-export async function resourceCacheUsage(serverId: string): Promise<number | null> {
+export async function resourceCacheUsage(profileId: string): Promise<number | null> {
   const bridge = core()
-  const id = safeServerId(serverId)
+  const id = safeId(profileId)
   if (!bridge || !id) return null
   try {
-    return await bridge.invoke!<number>('resource_cache_usage', { serverId: id })
+    return await bridge.invoke!<number>('resource_cache_usage', { profileId: id })
   } catch {
     return null
   }
 }
 
-/** 只清理指定后端分区；其它 server 的文件、URL 和清单不受影响。 */
-export async function clearResourceCache(serverId: string): Promise<boolean> {
+/**
+ * 只清理指定连接档案的分区；其它档案的文件、URL 和清单不受影响。
+ * 桌面壳不可用（例如测试环境无缓存目录）时仍清掉本机清单并视为成功。
+ */
+export async function clearResourceCache(profileId: string): Promise<boolean> {
+  const id = safeId(profileId)
+  if (!id) return false
+  // Invalidate late results before deleting files; an older sync task must
+  // not repopulate the in-memory index after this clear completes.
+  const nextGeneration = (clearGeneration.get(id) ?? 0) + 1
+  clearGeneration.set(id, nextGeneration)
   const bridge = core()
-  const id = safeServerId(serverId)
-  if (!bridge || !id) return false
-  try {
-    // Invalidate late results before deleting files; an older sync task must
-    // not repopulate the in-memory index after this clear completes.
-    const nextGeneration = (clearGeneration.get(id) ?? 0) + 1
-    clearGeneration.set(id, nextGeneration)
-    await bridge.invoke!<void>('resource_cache_clear', { serverId: id })
-    readyByServer.delete(id)
-    statusByServer.delete(id)
-    try { localStorage.removeItem(`assistant.resourceManifest.${id}`) } catch { /* ignore */ }
-    publish(id, { ...EMPTY_STATUS, phase: 'idle', message: '已清理当前后端缓存' })
-    return true
-  } catch {
-    return false
+  if (bridge) {
+    try {
+      await bridge.invoke!<void>('resource_cache_clear', { profileId: id })
+    } catch {
+      return false
+    }
   }
+  readyByProfile.delete(id)
+  statusByProfile.delete(id)
+  try { localStorage.removeItem(manifestStorageKey(id)) } catch { /* ignore */ }
+  publish(id, { ...EMPTY_STATUS, phase: 'idle', message: '已清理当前连接缓存' })
+  return true
 }
 
 export function formatResourceBytes(bytes: number): string {
@@ -402,8 +429,9 @@ export function formatResourceBytes(bytes: number): string {
 }
 
 export function resetResourceCacheForTests(): void {
-  statusByServer.clear()
-  readyByServer.clear()
+  statusByProfile.clear()
+  readyByProfile.clear()
   syncTasks.clear()
+  clearGeneration.clear()
   listeners.clear()
 }

@@ -1,8 +1,9 @@
-//! 按后端身份隔离的静态资源文件库。
+//! 按连接档案隔离的静态资源文件库。
 //!
 //! 前端只提交服务端清单中的相对 URL、预期大小和 SHA-256；本模块负责安全
 //! 落盘、校验、原子替换与本地 asset URL。Token 仅用于下载请求头，不写盘、
-//! 不进入错误信息。不同 server_id 永不共享目录。
+//! 不进入错误信息。不同连接档案（profile_id）永不共享目录；删除连接时由
+//! 前端调用 resource_cache_clear 清掉对应分区。
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -14,11 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 const MAX_RESOURCE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_TOTAL_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const MAX_SERVER_ID_LEN: usize = 128;
+const MAX_PROFILE_ID_LEN: usize = 128;
 const MAX_PATH_LEN: usize = 1024;
 const QUOTA_CHECK_INTERVAL: u64 = 16;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -47,18 +48,21 @@ pub struct CachedResource {
 #[derive(Default)]
 pub struct ResourceCacheState {
     inflight: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// 清目录与下载写入的互斥闸：clear 拿写锁，ensure 拿读锁，避免清理后
+    /// 又被在途下载重新写回文件。
+    write_barrier: RwLock<()>,
 }
 
-fn validate_server_id(server_id: &str) -> Result<String, String> {
-    let id = server_id.trim();
-    if id.is_empty() || id.len() > MAX_SERVER_ID_LEN {
-        return Err("invalid_server_id".into());
+fn validate_profile_id(profile_id: &str) -> Result<String, String> {
+    let id = profile_id.trim();
+    if id.is_empty() || id.len() > MAX_PROFILE_ID_LEN {
+        return Err("invalid_profile_id".into());
     }
     if !id
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
     {
-        return Err("invalid_server_id".into());
+        return Err("invalid_profile_id".into());
     }
     Ok(id.to_string())
 }
@@ -146,15 +150,15 @@ fn cache_resources_root(app: &AppHandle) -> Result<PathBuf, String> {
         .map(|root| root.join("resources"))
 }
 
-fn server_root(app: &AppHandle, server_id: &str) -> Result<PathBuf, String> {
-    let server_id = validate_server_id(server_id)?;
+fn profile_root(app: &AppHandle, profile_id: &str) -> Result<PathBuf, String> {
+    let profile_id = validate_profile_id(profile_id)?;
     let resources = cache_resources_root(app)?;
     if let Ok(metadata) = std::fs::symlink_metadata(&resources) {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err("resource_cache_root_invalid".into());
         }
     }
-    let root = resources.join(server_id);
+    let root = resources.join(profile_id);
     if let Ok(metadata) = std::fs::symlink_metadata(&root) {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err("resource_cache_root_invalid".into());
@@ -249,13 +253,13 @@ fn validate_download_url(base_url: &str, url_path: &str) -> Result<String, Strin
 #[tauri::command]
 pub fn resource_cache_stat(
     app: AppHandle,
-    server_id: String,
+    profile_id: String,
     path: String,
     sha256: String,
     size: Option<u64>,
 ) -> Result<Option<CachedResource>, String> {
     let expected = validate_sha256(&sha256)?;
-    let root = server_root(&app, &server_id)?;
+    let root = profile_root(&app, &profile_id)?;
     let rel = normalize_relative_path(&path)?;
     let target = target_path(&root, &rel)?;
     let Some(actual_size) = valid_existing(&target, &expected, size) else {
@@ -268,7 +272,7 @@ pub fn resource_cache_stat(
 pub async fn resource_cache_ensure(
     app: AppHandle,
     state: tauri::State<'_, ResourceCacheState>,
-    server_id: String,
+    profile_id: String,
     base_url: String,
     token: String,
     resource: ResourceSpec,
@@ -279,8 +283,9 @@ pub async fn resource_cache_ensure(
             return Err("resource_too_large".into());
         }
     }
-    let server_id = validate_server_id(&server_id)?;
-    let root = server_root(&app, &server_id)?;
+    let profile_id = validate_profile_id(&profile_id)?;
+    let _barrier = state.write_barrier.read().await;
+    let root = profile_root(&app, &profile_id)?;
     let rel = normalize_relative_path(&resource.path)?;
     let target = target_path(&root, &rel)?;
 
@@ -288,7 +293,7 @@ pub async fn resource_cache_ensure(
         return Ok(cached(&rel, &expected, size, &target, true));
     }
 
-    let key = format!("{server_id}:{rel}");
+    let key = format!("{profile_id}:{rel}");
     let lock = {
         let mut inflight = state.inflight.lock().await;
         inflight
@@ -310,9 +315,9 @@ pub async fn resource_cache_ensure(
     if result.is_ok() {
         let count = SUCCESSFUL_DOWNLOADS.fetch_add(1, Ordering::Relaxed);
         if count.is_multiple_of(QUOTA_CHECK_INTERVAL) {
-            // Quota cleanup is best-effort and never touches the server that
+            // Quota cleanup is best-effort and never touches the profile that
             // just completed a possibly active snapshot.
-            let _ = enforce_cache_quota(&app, &server_id);
+            let _ = enforce_cache_quota(&app, &profile_id);
         }
     }
     result
@@ -434,8 +439,14 @@ async fn download_and_install(
 }
 
 #[tauri::command]
-pub fn resource_cache_clear(app: AppHandle, server_id: String) -> Result<(), String> {
-    let root = server_root(&app, &server_id)?;
+pub async fn resource_cache_clear(
+    app: AppHandle,
+    state: tauri::State<'_, ResourceCacheState>,
+    profile_id: String,
+) -> Result<(), String> {
+    let profile_id = validate_profile_id(&profile_id)?;
+    let _barrier = state.write_barrier.write().await;
+    let root = profile_root(&app, &profile_id)?;
     if root.exists() {
         if root.is_symlink() {
             return Err("resource_cache_root_invalid".into());
@@ -458,9 +469,9 @@ fn tree_bytes(root: &Path) -> u64 {
     total
 }
 
-/// Conservative LRU: never evict the currently protected server. Other server
-/// partitions are oldest-first until the shared total is below the cap.
-fn enforce_cache_quota(app: &AppHandle, protected_server: &str) -> Result<(), String> {
+/// Conservative LRU: never evict the currently protected profile. Other
+/// profile partitions are oldest-first until the shared total is below the cap.
+fn enforce_cache_quota(app: &AppHandle, protected_profile: &str) -> Result<(), String> {
     let resources = cache_resources_root(app)?;
     if !resources.is_dir() {
         return Ok(());
@@ -473,7 +484,7 @@ fn enforce_cache_quota(app: &AppHandle, protected_server: &str) -> Result<(), St
     for server in std::fs::read_dir(&resources).map_err(|_| "resource_cache_usage_failed")? {
         let Ok(server) = server else { continue };
         let name = server.file_name().to_string_lossy().to_string();
-        if name == protected_server {
+        if name == protected_profile {
             continue;
         }
         let root = server.path();
@@ -507,8 +518,8 @@ fn enforce_cache_quota(app: &AppHandle, protected_server: &str) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn resource_cache_usage(app: AppHandle, server_id: String) -> Result<u64, String> {
-    let root = server_root(&app, &server_id)?;
+pub fn resource_cache_usage(app: AppHandle, profile_id: String) -> Result<u64, String> {
+    let root = profile_root(&app, &profile_id)?;
     if !root.exists() {
         return Ok(0);
     }
@@ -517,7 +528,7 @@ pub fn resource_cache_usage(app: AppHandle, server_id: String) -> Result<u64, St
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_relative_path, target_path, validate_server_id, validate_sha256};
+    use super::{normalize_relative_path, target_path, validate_profile_id, validate_sha256};
     use std::path::PathBuf;
 
     #[test]
@@ -547,8 +558,9 @@ mod tests {
 
     #[test]
     fn validates_ids_and_hashes() {
-        assert_eq!(validate_server_id("server-1").unwrap(), "server-1");
-        assert!(validate_server_id("../x").is_err());
+        assert_eq!(validate_profile_id("prf_1234-abc").unwrap(), "prf_1234-abc");
+        assert!(validate_profile_id("../x").is_err());
+        assert!(validate_profile_id("prf_1234.abc").is_err());
         assert!(validate_sha256(&"a".repeat(63)).is_err());
         assert!(validate_sha256(&"A".repeat(64)).is_ok());
     }

@@ -14,7 +14,8 @@ import {
   type CompanionAvatarSummary,
 } from '../../stores/companion'
 import { refreshDefaultAvatarStatus } from '../../stores/defaultAvatar'
-import { clearResourceCache, detectServerId } from '../../companion/resourceCache'
+import { clearResourceCache } from '../../companion/resourceCache'
+import { readActiveProfile } from '../../api/base'
 import {
   applyAvatarAsAppIcon,
   readOverlayVisible,
@@ -198,8 +199,8 @@ async function performDelete(id: string): Promise<void> {
 
 async function clearAvatarResourceCache(): Promise<void> {
   try {
-    const serverId = await detectServerId()
-    if (serverId) await clearResourceCache(serverId)
+    const profileId = readActiveProfile()?.id ?? ''
+    if (profileId) await clearResourceCache(profileId)
   } catch {
     /* 无桌面壳/缓存不可用时忽略；下次资源同步会按清单收敛 */
   }

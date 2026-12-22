@@ -28,6 +28,7 @@ const invokeMock = vi.fn(async (command: string, args?: Record<string, unknown>)
     secretStore.delete(profileId)
     return null
   }
+  if (command === 'resource_cache_clear') return null
   throw new Error(`unexpected command ${command}`)
 })
 
@@ -75,7 +76,7 @@ beforeEach(async () => {
   })
   vi.stubGlobal('fetch', fetchMock)
   ;(window as unknown as { __TAURI__?: unknown }).__TAURI__ = {
-    core: { invoke: invokeMock },
+    core: { invoke: invokeMock, convertFileSrc: (path: string) => `asset://${path}` },
   }
   await ensureConnectionProfiles()
   await addProfile({ name: '客厅后端', baseUrl: 'http://a.test', token: 'token-a' })
@@ -199,7 +200,7 @@ describe('SettingsConnectionPage 连接档案', () => {
       if (command === 'resource_cache_stat') {
         return {
           path: args?.path, sha256: args?.sha256, size: 10,
-          local_path: `/cache/${args?.serverId}/${args?.path}`, cached: true,
+          local_path: `/cache/${args?.profileId}/${args?.path}`, cached: true,
         }
       }
       if (command === 'get_connection_token') return secretStore.get(String(args?.profileId ?? '')) ?? null
@@ -233,7 +234,7 @@ describe('SettingsConnectionPage 连接档案', () => {
     host.querySelector<HTMLElement>('[data-testid="resource-cache-resync"]')?.click()
     await flush()
     expect(invokeMock).toHaveBeenCalledWith('resource_cache_stat', expect.objectContaining({
-      serverId: 'srv-shared', path: 'brand.json',
+      profileId: activeProfileId.value, path: 'brand.json',
     }))
     expect(host.querySelector('[data-testid="resource-cache-status"]')?.textContent).toContain('无需重复下载')
 
@@ -244,19 +245,22 @@ describe('SettingsConnectionPage 连接档案', () => {
     expect(invokeMock).not.toHaveBeenCalledWith('resource_cache_clear', expect.anything())
     clear.click()
     await flush()
-    expect(invokeMock).toHaveBeenCalledWith('resource_cache_clear', { serverId: 'srv-shared' })
+    expect(invokeMock).toHaveBeenCalledWith('resource_cache_clear', { profileId: activeProfileId.value })
   })
 
-  it('删除当前档案需先二次确认，确认后自动切到剩余档案', async () => {
+  it('删除当前档案需先二次确认，确认后清除本地数据并自动切到剩余档案', async () => {
     const host = mountPage()
     await flush()
     const active = activeProfileId.value
+    localStorage.setItem(`assistant.scoped.${active}:srv-shared.chatDraft`, '旧草稿')
 
     profileItems(host)[0].querySelector<HTMLElement>('[data-testid="connection-profile-delete"]')?.click()
     await flush()
 
-    // 仅弹出确认框，档案与令牌保持不变
-    expect(host.querySelector('[data-testid="connection-delete-dialog"]')).not.toBeNull()
+    // 仅弹出确认框，档案与令牌保持不变；确认框明确说明会清除本机该连接数据
+    const dialog = host.querySelector('[data-testid="connection-delete-dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.textContent ?? '').toContain('模型/头像缓存')
     expect(host.querySelector('[data-testid="connection-delete-confirm"]')).not.toBeNull()
     expect(profiles.value.some((profile) => profile.id === active)).toBe(true)
     expect(invokeMock).not.toHaveBeenCalledWith('delete_connection_token', expect.anything())
@@ -264,6 +268,9 @@ describe('SettingsConnectionPage 连接档案', () => {
     host.querySelector<HTMLElement>('[data-testid="connection-delete-confirm"]')?.click()
     await flush()
 
+    expect(invokeMock).toHaveBeenCalledWith('resource_cache_clear', { profileId: active })
+    expect(invokeMock).toHaveBeenCalledWith('delete_connection_token', { profileId: active })
+    expect(localStorage.getItem(`assistant.scoped.${active}:srv-shared.chatDraft`)).toBeNull()
     expect(profiles.value.some((profile) => profile.id === active)).toBe(false)
     expect(profiles.value).toHaveLength(1)
     expect(activeProfileId.value).toBe(profiles.value[0].id)

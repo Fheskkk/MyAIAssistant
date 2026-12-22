@@ -28,7 +28,6 @@ vi.mock('../src/companion/runtime', () => ({
 }))
 
 vi.mock('../src/companion/resourceCache', () => ({
-  detectServerId: vi.fn(async () => 'server-test'),
   clearResourceCache: vi.fn(async () => true),
   syncResourceCache: vi.fn(async () => ({ ok: true })),
 }))
@@ -36,7 +35,7 @@ vi.mock('../src/companion/resourceCache', () => ({
 import { apiRequest } from '../src/api/client'
 import SettingsAppearancePage from '../src/views/settings/SettingsAppearancePage.vue'
 import { disposeCompanion } from '../src/stores/companion'
-import { clearResourceCache, detectServerId } from '../src/companion/resourceCache'
+import { clearResourceCache } from '../src/companion/resourceCache'
 
 const mockedRequest = vi.mocked(apiRequest)
 
@@ -113,7 +112,7 @@ function selectFile(host: HTMLElement, file: File): void {
 
 beforeEach(() => {
   mockedRequest.mockReset()
-  vi.mocked(detectServerId).mockClear()
+  localStorage.clear()
   vi.mocked(clearResourceCache).mockClear()
   ;(URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn(() => 'blob:mock')
   ;(URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = vi.fn()
@@ -121,6 +120,7 @@ beforeEach(() => {
 
 afterEach(() => {
   disposeCompanion()
+  localStorage.clear()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
 })
@@ -382,7 +382,16 @@ describe('SettingsAppearancePage 形象 ZIP 导入/导出/删除', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('删除内置形象成功后清资源缓存并刷新列表/状态卡', async () => {
+  it('删除内置形象成功后清当前连接的资源缓存并刷新列表/状态卡', async () => {
+    localStorage.setItem('assistant.connectionProfiles', JSON.stringify([{
+      id: 'profile-test',
+      name: '测试连接',
+      base_url: 'http://assistant.test',
+      server_id: 'server-test',
+      last_used: '',
+      credential_ref: 'keyring://my-ai-assistant.connection/profile-test',
+    }]))
+    localStorage.setItem('assistant.activeProfileId', 'profile-test')
     let listing = {
       active_avatar_id: 'alpha',
       default_avatar_id: 'hiyori',
@@ -426,8 +435,7 @@ describe('SettingsAppearancePage 形象 ZIP 导入/导出/删除', () => {
     await flush()
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(detectServerId).toHaveBeenCalled()
-    expect(clearResourceCache).toHaveBeenCalledWith('server-test')
+    expect(clearResourceCache).toHaveBeenCalledWith('profile-test')
     expect(host.querySelector('[data-avatar-id="hiyori"]')).toBeNull()
     expect(host.querySelector('[data-testid="default-avatar-restore"]')).not.toBeNull()
   })

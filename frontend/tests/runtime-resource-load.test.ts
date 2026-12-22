@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const cacheState = {
+  profileId: 'profile-1',
   serverId: 'server-a',
   result: null as null | Map<string, string>,
   complete: true,
@@ -16,11 +17,13 @@ vi.mock('../src/stores/connectionEpoch', () => ({
   currentConnectionEpoch: () => epoch.value,
 }))
 vi.mock('../src/companion/resourceCache', () => ({
-  detectServerId: vi.fn(async () => cacheState.serverId),
+  detectResourceTarget: vi.fn(async () => ({
+    profileId: cacheState.profileId, serverId: cacheState.serverId,
+  })),
   syncResourceCache: vi.fn(async () => cacheState.result ? Object.assign(cacheState.result, {
     complete: cacheState.complete, serverId: cacheState.serverId,
   }) : null),
-  cachedResourceUrl: vi.fn((_server: string, path: string) => {
+  cachedResourceUrl: vi.fn((_profileId: string, path: string) => {
     if (path === 'live2d/live2dcubismcore.min.js') return cacheState.core
     return cacheState.result?.get(path) ?? ''
   }),
@@ -64,6 +67,7 @@ function modelFace() {
 describe('CompanionRuntime resource loading', () => {
   beforeEach(() => {
     epoch.value = 0
+    cacheState.profileId = 'profile-1'
     cacheState.serverId = 'server-a'
     cacheState.complete = true
     cacheState.core = 'asset://cache/core.js'

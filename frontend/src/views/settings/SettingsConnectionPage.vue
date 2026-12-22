@@ -42,6 +42,8 @@ const ADDRESS_VALID_RE = /^https?:\/\//i
 
 const formTitle = computed(() => (editingId.value ? '编辑连接档案' : '新增连接档案'))
 const activeServerId = computed(() => activeProfile.value?.server_id || '未探测')
+const activeCacheProfileId = computed(() => activeProfile.value?.id ?? '')
+const activeCacheServerId = computed(() => activeProfile.value?.server_id ?? '')
 const cacheAvailable = ref(false)
 const cacheStatus = ref<CacheStatus>(resourceCacheStatus(''))
 const cacheUsage = ref<number | null>(null)
@@ -54,44 +56,47 @@ const deleteError = ref('')
 let stopCacheSubscription: (() => void) | null = null
 
 function refreshCacheSnapshot(): void {
-  const id = activeProfile.value?.server_id ?? ''
-  cacheStatus.value = resourceCacheStatus(id)
+  const profileId = activeCacheProfileId.value
+  cacheStatus.value = resourceCacheStatus(profileId)
   cacheConfirming.value = false
   cacheError.value = ''
-  if (!id || !cacheAvailable.value) {
+  if (!profileId || !cacheAvailable.value) {
     cacheUsage.value = null
     return
   }
-  void resourceCacheUsage(id).then((value) => {
-    if (activeProfile.value?.server_id === id) cacheUsage.value = value
+  void resourceCacheUsage(profileId).then((value) => {
+    if (activeCacheProfileId.value === profileId) cacheUsage.value = value
   })
 }
 
 async function resyncCache(): Promise<void> {
-  const id = activeProfile.value?.server_id ?? ''
-  if (!id || cacheBusy.value) return
+  const profileId = activeCacheProfileId.value
+  const serverId = activeCacheServerId.value
+  if (!profileId || !serverId || cacheBusy.value) return
   cacheBusy.value = true
   cacheError.value = ''
   try {
     // Manual refresh covers shared core + currently used avatar and brand;
     // never download every registered model just because settings opened.
-    const manifest = await syncResourceCache({ serverId: id, scope: 'brand' })
+    const manifest = await syncResourceCache({ profileId, serverId, scope: 'brand' })
+    if (activeCacheProfileId.value !== profileId) return
     if (manifest?.complete) {
       const cachedAvatars = [...manifest.keys()].filter((path) => path.endsWith('-头像.png'))
+      const status = resourceCacheStatus(profileId)
       cacheStatus.value = {
-        ...resourceCacheStatus(id),
-        message: `${resourceCacheStatus(id).message}；已检查 ${cachedAvatars.length} 个头像，切换形象时仅同步该形象`,
+        ...status,
+        message: `${status.message}；已检查 ${cachedAvatars.length} 个头像，切换形象时仅同步该形象`,
       }
     }
-    cacheUsage.value = await resourceCacheUsage(id)
+    cacheUsage.value = await resourceCacheUsage(profileId)
   } finally {
     cacheBusy.value = false
   }
 }
 
 async function clearCurrentCache(): Promise<void> {
-  const id = activeProfile.value?.server_id ?? ''
-  if (!id || cacheBusy.value) return
+  const profileId = activeCacheProfileId.value
+  if (!profileId || cacheBusy.value) return
   if (!cacheConfirming.value) {
     cacheConfirming.value = true
     return
@@ -99,7 +104,8 @@ async function clearCurrentCache(): Promise<void> {
   cacheBusy.value = true
   cacheError.value = ''
   try {
-    const cleared = await clearResourceCache(id)
+    const cleared = await clearResourceCache(profileId)
+    if (activeCacheProfileId.value !== profileId) return
     if (!cleared) cacheError.value = '清理失败：桌面缓存不可用或文件被占用'
     else cacheUsage.value = 0
   } finally {
@@ -108,7 +114,7 @@ async function clearCurrentCache(): Promise<void> {
   }
 }
 
-watch(activeServerId, refreshCacheSnapshot)
+watch([activeCacheProfileId, activeCacheServerId], refreshCacheSnapshot)
 
 const probeClass = computed(() => {
   if (probeText.value.startsWith('已连接')) return 'ok'
@@ -260,8 +266,8 @@ async function onRefreshIdentity(): Promise<void> {
 
 onMounted(async () => {
   cacheAvailable.value = resourceCacheAvailable()
-  stopCacheSubscription = subscribeResourceCache((id, status) => {
-    if (id === activeProfile.value?.server_id) cacheStatus.value = { ...status }
+  stopCacheSubscription = subscribeResourceCache((profileId, status) => {
+    if (profileId === activeCacheProfileId.value) cacheStatus.value = { ...status }
   })
   await ensureConnectionProfiles()
   initialized.value = true
@@ -358,13 +364,13 @@ onBeforeUnmount(() => {
       </p>
 
       <div
-        v-if="cacheAvailable && activeProfile?.server_id"
+        v-if="cacheAvailable && activeProfile?.id"
         class="connection-cache-card"
         data-testid="resource-cache-panel"
         :data-phase="cacheStatus.phase"
       >
         <div class="connection-cache-main">
-          <div class="connection-cache-title">模型与头像缓存</div>
+          <div class="connection-cache-title">模型与头像缓存（仅当前连接）</div>
           <div class="f-hint" data-testid="resource-cache-status" role="status" aria-live="polite">
             {{ cacheStatus.message || '尚未同步；加载形象时只下载该形象的新增和变化文件。此处“检查更新”仅核对品牌与头像。' }}
           </div>
@@ -377,7 +383,13 @@ onBeforeUnmount(() => {
           <div v-if="cacheError" class="f-hint err" data-testid="resource-cache-error">{{ cacheError }}</div>
         </div>
         <div class="connection-profile-actions">
-          <button type="button" class="btn-sm" data-testid="resource-cache-resync" :disabled="cacheBusy" @click="resyncCache">
+          <button
+            type="button"
+            class="btn-sm"
+            data-testid="resource-cache-resync"
+            :disabled="cacheBusy || !activeCacheServerId"
+            @click="resyncCache"
+          >
             {{ cacheBusy ? '检查中…' : '检查更新' }}
           </button>
           <button
@@ -386,10 +398,10 @@ onBeforeUnmount(() => {
             data-testid="resource-cache-clear"
             :disabled="cacheBusy"
             @click="clearCurrentCache"
-          >{{ cacheConfirming ? '再次点击确认清理' : '清理当前后端缓存' }}</button>
+          >{{ cacheConfirming ? '再次点击确认清理' : '清理当前连接缓存' }}</button>
         </div>
       </div>
-      <p v-else-if="cacheAvailable && initialized" class="f-hint">刷新身份后可管理当前后端的模型与头像缓存。</p>
+      <p v-else-if="cacheAvailable && initialized && activeProfile" class="f-hint">刷新身份后可管理当前连接的模型与头像缓存。</p>
     </section>
 
     <section class="settings-card settings-section">
@@ -446,9 +458,9 @@ onBeforeUnmount(() => {
           <button type="button" class="mm-icon-btn mm-modal-x" aria-label="关闭" @click="cancelDelete">✕</button>
         </div>
         <p class="mm-modal-text">
-          确定删除连接档案 <span class="mm-mono">{{ deleteTarget.name }}</span>？该档案的服务器地址与已保存令牌会从本机移除，且不可恢复。
+          确定删除连接档案 <span class="mm-mono">{{ deleteTarget.name }}</span>？该连接在本机保存的服务器地址、访问令牌、草稿和模型/头像缓存会一并删除，且不可恢复。
         </p>
-        <div class="mm-hint">后端数据与已缓存的模型、头像文件不受影响；如需释放缓存，可在列表中切换后单独清理。</div>
+        <div class="mm-hint">只清除这台设备上属于该连接的内容；后端服务器上的数据不受影响。</div>
         <div v-if="deleteError" class="mm-banner mm-banner--err" role="alert" data-testid="connection-delete-error">{{ deleteError }}</div>
         <div class="mm-modal-foot">
           <button type="button" class="mm-btn mm-btn--ghost" :disabled="deleteBusy" data-testid="connection-delete-cancel" @click="cancelDelete">取消</button>

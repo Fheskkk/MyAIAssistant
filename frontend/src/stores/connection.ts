@@ -41,7 +41,7 @@ import {
 import { closeAllStreams } from '../ws/stream'
 import { stopVoicePlayback } from './voice'
 import { runProfileResetHandlers } from './profileActivity'
-import { resetScopedTemporaryState } from './scopedState'
+import { clearScopedStateForProfile, resetScopedTemporaryState } from './scopedState'
 import { clearAuthAppError } from './app-error'
 
 export { connectionEpoch }
@@ -108,6 +108,16 @@ function nowIso(): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : '未知错误'
+}
+
+/** 动态导入资源缓存模块，避免 stores/connection ↔ companion/resourceCache 静态环。 */
+async function clearProfileResourceCache(profileId: string): Promise<boolean> {
+  try {
+    const { clearResourceCache } = await import('../companion/resourceCache')
+    return await clearResourceCache(profileId)
+  } catch {
+    return false
+  }
 }
 
 function persistProfiles(): void {
@@ -275,6 +285,13 @@ export async function updateProfile(
     connectionIdentityError.value = ''
     writeConnectionRevision()
   }
+  if (baseChanged) {
+    // 换后端后旧后端的本机资源缓存不能留给新后端（也避免旧文件残留）。
+    const cleared = await clearProfileResourceCache(profileId)
+    if (!cleared) {
+      connectionProfileError.value = '旧后端的本地缓存清理失败；可在连接页清理当前连接缓存后重试'
+    }
+  }
 
   if (patch.token !== undefined && patch.token.trim()) {
     try {
@@ -301,11 +318,24 @@ export async function deleteProfile(profileId: string): Promise<void> {
   const wasActive = profileId === activeProfileId.value
   if (wasActive) cancelProfileActivity()
 
+  // 先清本机数据；任一步失败都不移除档案，让用户可在弹窗里重试（避免留下孤儿令牌/缓存）。
+  try {
+    const cleared = await clearProfileResourceCache(profileId)
+    if (!cleared) throw new Error('清理失败')
+  } catch (error) {
+    const message = `删除连接本地数据失败：清理本机模型与头像缓存失败：${errorMessage(error)}`
+    connectionProfileError.value = message
+    throw new Error(message)
+  }
+  clearScopedStateForProfile(profileId)
   try {
     await deleteConnectionToken(profileId)
   } catch (error) {
-    connectionProfileError.value = `删除安全存储令牌失败：${errorMessage(error)}`
+    const message = `删除连接本地数据失败：删除安全存储令牌失败：${errorMessage(error)}`
+    connectionProfileError.value = message
+    throw new Error(message)
   }
+  connectionProfileError.value = ''
 
   const remaining = profiles.value.filter((profile) => profile.id !== profileId)
   profiles.value = remaining
@@ -319,6 +349,7 @@ export async function deleteProfile(profileId: string): Promise<void> {
     await switchProfile(remaining[0].id)
   } else {
     setRuntimeApiToken('')
+    resetScopedTemporaryState()
     connectionState.value = 'unconfigured'
     writeConnectionRevision()
   }

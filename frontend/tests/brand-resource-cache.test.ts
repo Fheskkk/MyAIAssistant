@@ -37,6 +37,7 @@ function manifest(serverId: string, avatarName: string) {
 describe('brand resource cache', () => {
   beforeEach(() => {
     resetResourceCacheForTests()
+    localStorage.clear()
     epoch.value = 0
     profile.base_url = 'https://backend-a.test'
     profile.server_id = 'server-a'
@@ -46,7 +47,7 @@ describe('brand resource cache', () => {
       path: args.path,
       sha256: args.sha256,
       size: args.size ?? 10,
-      local_path: `/cache/${args.serverId}/${args.path}`,
+      local_path: `/cache/${args.profileId}/${args.path}`,
       cached: true,
     }))
     ;(window as unknown as { __TAURI__: unknown }).__TAURI__ = {
@@ -76,7 +77,8 @@ describe('brand resource cache', () => {
   it('uses current backend local brand and avatar URLs', async () => {
     await loadBrand()
     expect(brand.value.ai_name).toBe('日和')
-    expect(avatars.value.ai).toBe('asset:///cache/server-a/日和-头像.png')
+    expect(avatars.value.ai).toBe('asset:///cache/profile-1/日和-头像.png')
+    expect(localStorage.getItem('assistant.resourceManifest.profile-1')).toContain('server-a')
     expect(avatars.value.user).toBeNull()
     // identity + manifest + local brand + absent user avatar network probe.
     // The cached AI avatar itself must not trigger a network request.

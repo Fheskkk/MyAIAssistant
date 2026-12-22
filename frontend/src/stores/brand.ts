@@ -1,9 +1,9 @@
 /**
- * stores/brand ——品牌外置与按后端隔离的头像资源。
+ * stores/brand ——品牌外置与按连接隔离的头像资源。
  *
- * - 优先从通用资源库读取 brand.json 和头像；缓存键是持久 server_id，而不是
- *   文件名或域名。未变化文件由资源同步层校验后直接复用；头像只使用本次同步
- *   返回的条目，避免换图后继续命中旧文件。
+ * - 优先从通用资源库读取 brand.json 和头像；缓存分区按连接档案 id 隔离，
+ *   服务端清单的 server_id 用于确认后端身份。未变化文件由资源同步层校验后
+ *   直接复用；头像只使用本次同步返回的条目，避免换图后继续命中旧文件。
  * - AI 名称与头像还读取 /companion/config：自设名（identity.md）优先于
  *   形象 display_name，再回退 brand.json；后端签发的 ai_avatar_url 是头像
  *   权威（含默认头像），只有完全缺席时才使用当前形象头像。
@@ -15,7 +15,7 @@
 import { ref } from 'vue'
 import { authHeaders, currentApiBase, joinUrl } from '../api/client'
 import { currentConnectionEpoch } from './connectionEpoch'
-import { detectServerId, syncResourceCache } from '../companion/resourceCache'
+import { detectResourceTarget, syncResourceCache } from '../companion/resourceCache'
 
 export interface BrandInfo {
   ai_name: string
@@ -197,10 +197,13 @@ export async function loadBrand(options: LoadBrandOptions = {}): Promise<BrandIn
   let serverId = ''
   let localResources: Map<string, string> | null = null
   try {
-    serverId = await detectServerId()
+    const target = await detectResourceTarget()
     if (!activeRequest(generation, epoch, baseUrl)) return brand.value
-    if (serverId) {
-      localResources = await syncResourceCache({ serverId, epoch, scope: 'brand' })
+    if (target) {
+      serverId = target.serverId
+      localResources = await syncResourceCache({
+        profileId: target.profileId, serverId: target.serverId, epoch, scope: 'brand',
+      })
       if (!activeRequest(generation, epoch, baseUrl)) return brand.value
     }
   } catch {

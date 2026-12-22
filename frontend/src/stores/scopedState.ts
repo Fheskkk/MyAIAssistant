@@ -59,6 +59,23 @@ export function resetScopedTemporaryState(): void {
   loadComposerDraft()
 }
 
+/** 删除连接档案时清掉该档案名下全部草稿/临时态（不论 server_id 段）。 */
+export function clearScopedStateForProfile(profileId: string): void {
+  if (!profileId) return
+  const prefix = `${SCOPE_PREFIX}.${profileId}:`
+  try {
+    const keys: string[] = []
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)
+      if (key?.startsWith(prefix)) keys.push(key)
+    }
+    for (const key of keys) localStorage.removeItem(key)
+  } catch {
+    /* 存储不可用：没有可清理的持久化数据 */
+  }
+  if (currentProfileScope().startsWith(`${profileId}:`)) composerDraft.value = ''
+}
+
 /** 测试专用：清除全部作用域键（不触碰真实业务数据）。 */
 export function clearAllScopedStateForTests(): void {
   try {
