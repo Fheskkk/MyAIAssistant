@@ -1050,18 +1050,11 @@
   margin-top: 10px;
   justify-content: flex-start;
 }
-.avatar-attribution {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-dim);
-  border-radius: var(--radius-md);
-  background: var(--input-bg);
+.avatar-copyright {
+  margin-top: 8px;
+  font-size: 10px;
+  line-height: 1.5;
 }
-.avatar-attribution-title { color: var(--text); font-size: 12px; font-weight: 600; }
-.avatar-attribution .form-note { margin-top: 4px; }
-.avatar-attribution a { color: var(--accent); text-decoration: underline; }
-.avatar-attribution a:hover { color: var(--text-hi); }
-.attribution-license-text { max-height: 96px; overflow: auto; white-space: pre-line; }
 @media (max-width: 720px) {
   .default-avatar-head { flex-wrap: wrap; }
 }

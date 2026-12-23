@@ -23,7 +23,6 @@ import {
   subscribeOverlayVisibilityChanged,
 } from '../../desktop/bridge'
 import type { CompanionDescriptor } from '../../companion/runtime'
-import { hasAvatarAttribution, readAvatarAttribution } from '../../companion/attribution'
 import { avatars as brandAvatars, brand, loadBrand } from '../../stores/brand'
 import DefaultAvatarStatusCard from '../../components/DefaultAvatarStatusCard.vue'
 import SettingsBrandAvatarCard from './SettingsBrandAvatarCard.vue'
@@ -99,9 +98,11 @@ const selectedImportWarnings = computed<Array<{ name?: unknown; reason?: unknown
   return Array.isArray(warnings) ? warnings as Array<{ name?: unknown; reason?: unknown }> : []
 })
 
-/** 作者 / 许可 / 来源（avatar.json 可选键或服务端从 LICENSE/SOURCE 解析）。 */
-const selectedAttribution = computed(() => readAvatarAttribution(selected.value))
-const selectedHasAttribution = computed(() => hasAvatarAttribution(selectedAttribution.value))
+/** 内置样例形象（Live2D 样例数据条款要求在界面保留版权说明）。 */
+const selectedIsDefaultAvatar = computed(() => {
+  const id = selected.value?.id ?? ''
+  return !!id && id === defaultAvatarId.value
+})
 
 async function selectAvatar(id: string): Promise<void> {
   previewLoading.value = true
@@ -493,49 +494,12 @@ onBeforeUnmount(() => {
           >
             未纳入：{{ warning.name || '未命名项' }}（{{ warning.reason || 'unsupported' }}）
           </div>
-          <div class="avatar-attribution" data-testid="avatar-attribution">
-            <div class="avatar-attribution-title">作者与许可</div>
-            <template v-if="selectedHasAttribution">
-              <div
-                v-if="selectedAttribution.author"
-                class="form-note"
-                data-testid="avatar-attribution-author"
-              >
-                作者：{{ selectedAttribution.author }}
-              </div>
-              <div
-                v-if="selectedAttribution.license"
-                class="form-note"
-                :class="{ 'attribution-license-text': selectedAttribution.license.length > 120 }"
-                data-testid="avatar-attribution-license"
-              >
-                许可：{{ selectedAttribution.license }}
-              </div>
-              <div
-                v-if="selectedAttribution.licenseUrl"
-                class="form-note"
-                data-testid="avatar-attribution-license-link"
-              >
-                许可链接：<a :href="selectedAttribution.licenseUrl" target="_blank" rel="noopener noreferrer">{{ selectedAttribution.licenseUrl }}</a>
-              </div>
-              <div
-                v-if="selectedAttribution.sourceUrl"
-                class="form-note"
-                data-testid="avatar-attribution-source"
-              >
-                来源：<a :href="selectedAttribution.sourceUrl" target="_blank" rel="noopener noreferrer">{{ selectedAttribution.sourceLabel || selectedAttribution.sourceUrl }}</a>
-              </div>
-              <div
-                v-else-if="selectedAttribution.sourceLabel"
-                class="form-note"
-                data-testid="avatar-attribution-source-text"
-              >
-                来源：{{ selectedAttribution.sourceLabel }}
-              </div>
-            </template>
-            <div v-else class="form-note" data-testid="avatar-attribution-empty">
-              该形象未提供作者与许可信息。
-            </div>
+          <div
+            v-if="selectedIsDefaultAvatar"
+            class="form-note avatar-copyright"
+            data-testid="avatar-sample-copyright"
+          >
+            This content uses sample data owned and copyrighted by Live2D Inc.
           </div>
           <button
             type="button"

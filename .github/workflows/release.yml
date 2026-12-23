@@ -72,6 +72,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch Live2D Cubism Core for desktop bundle
+        run: python scripts/fetch_live2d_assets.py
       - uses: actions/setup-node@v4
         with:
           node-version: '20.19'

@@ -26,7 +26,7 @@ Tauri 桌面客户端是唯一正式 PC 前端，安装包从 [GitHub Releases](
 - 切换档案会中止在途 HTTP、关闭旧 WebSocket、停止语音与上传，并按连接代次丢弃旧后端迟到的 HTTP/WS/音频/后台任务/形象回调；主窗口与 overlay 窗口通过本机 storage 事件同步取消。
 - 草稿按 `profile_id:server_id` 隔离；时间线、历史、知识与形象由各自后端持有，不跨档案自动同步。一个后端只有一条全局时间线：电脑端、安卓端与形象窗口看到并续写同一段对话；客户端不保存会话编号，换后端才换时间线。
 - 删除连接档案会同时清除本机属于该档案的全部数据：安全存储中的令牌、草稿与形象缩放/位置、模型与头像缓存；后端数据与其他档案不受影响。清理失败时保留档案并提示重试。
-- 模型与头像缓存按连接档案隔离，不同档案即使指向同一后端也互不共用；缓存内容是 Live2D 形象模型与运行库、`brand.json` 和头像图片，不是 LLM 模型（LLM 渠道、配置与密钥留在服务端）。
+- 模型与头像缓存按连接档案隔离，不同档案即使指向同一后端也互不共用；缓存内容是 Live2D 形象模型及引用文件、`brand.json` 和头像图片，不是 LLM 模型（LLM 渠道、配置与密钥留在服务端）。
 - 后端提供持久随机身份：`GET /identity` 返回数据根 `server_identity.json` 中的 `server_id`（首次启动生成 uuid4，重启复用；响应不含凭证或路径）。
 
 ## 设置页面
@@ -55,7 +55,7 @@ Tauri 桌面客户端是唯一正式 PC 前端，安装包从 [GitHub Releases](
 
 - 桌面端包含主窗口、透明置顶形象窗口（overlay）与形象控制面板；形象以 `<数据根>/avatars/<id>/avatar.json` 为注册权威，在设置页扫描、预览并切换。
 - 更换 AI 头像后，PC 端会自动更新主窗口、任务栏和托盘图标（无需重启）；也可在「外观 → APP 图标」手动重新应用并重启。安装包与既有快捷方式仍使用打包时的默认图标。
-- Live2D Cubism Core（形象运行库）因许可约束不入库，使用 `python scripts/fetch_live2d_assets.py` 下载；形象模型在设置页导入 ZIP。详见[配置说明](configuration.md#live2d-形象)。
+- Live2D Cubism Core（形象运行库）因许可约束不入库，构建桌面客户端前使用 `python scripts/fetch_live2d_assets.py` 下载到 `frontend/public/live2d/`，随客户端静态资源一起打进安装包并由客户端从本机加载（后端不托管该文件，GitHub 的 PC 打包流程会自动下载）；形象模型在设置页导入 ZIP。详见[配置说明](configuration.md#live2d-形象)。
 
 ## 自动更新
 
@@ -77,4 +77,4 @@ npm test -- --run
 npm run build
 ```
 
-使用 Tauri 构建 Windows 安装包需要 Tauri CLI 与对应 Rust 目标。
+使用 Tauri 构建 Windows 安装包需要 Tauri CLI 与对应 Rust 目标。需要 Live2D 形象时，先运行 `python scripts/fetch_live2d_assets.py` 下载运行库，再执行构建命令；它会随前端产物一起打进安装包。

@@ -341,8 +341,9 @@ describe('SettingsAppearancePage 形象目录', () => {
     }
   })
 
-  it('形象详情展示作者、许可与来源链接，缺失时给出明确说明', async () => {
-    const licensed = {
+  it('形象详情不再展示作者与许可块，只有内置样例形象保留固定版权说明', async () => {
+    const listWithDefault = { ...listPayload, default_avatar_id: 'alpha' }
+    const licensedAlpha = {
       ...alpha,
       author: 'Live2D Inc.',
       license: 'Live2D Sample Model License',
@@ -353,8 +354,8 @@ describe('SettingsAppearancePage 形象目录', () => {
       if (method === 'GET' && path === 'companion/default-avatar/status') {
         return { state: 'ready' }
       }
-      if (method === 'GET' && path === 'companion/avatars') return listPayload
-      if (method === 'GET' && path === 'companion/avatars/alpha') return licensed
+      if (method === 'GET' && path === 'companion/avatars') return listWithDefault
+      if (method === 'GET' && path === 'companion/avatars/alpha') return licensedAlpha
       if (method === 'GET' && path === 'companion/avatars/beta') return beta
       throw new Error(`unexpected ${method} ${path}`)
     })
@@ -362,33 +363,15 @@ describe('SettingsAppearancePage 形象目录', () => {
     const host = mountPage()
     await flush()
 
-    expect(host.querySelector('[data-testid="avatar-attribution-author"]')?.textContent)
-      .toContain('Live2D Inc.')
-    expect(host.querySelector('[data-testid="avatar-attribution-license"]')?.textContent)
-      .toContain('Live2D Sample Model License')
-    const licenseLink = host.querySelector(
-      '[data-testid="avatar-attribution-license-link"] a',
-    ) as HTMLAnchorElement
-    expect(licenseLink.getAttribute('href')).toBe('https://example.com/license')
-    expect(licenseLink.getAttribute('rel')).toBe('noopener noreferrer')
-    const sourceLink = host.querySelector(
-      '[data-testid="avatar-attribution-source"] a',
-    ) as HTMLAnchorElement
-    expect(sourceLink.getAttribute('href')).toBe('https://example.com/hiyori')
+    expect(host.querySelector('[data-testid="avatar-attribution"]')).toBeNull()
+    expect(host.querySelector('[data-testid="avatar-sample-copyright"]')?.textContent)
+      .toContain('This content uses sample data owned and copyrighted by Live2D Inc.')
+    expect(host.textContent ?? '').not.toContain('作者与许可')
 
-    document.body.innerHTML = ''
-    mockedRequest.mockImplementation(async (method: string, path: string) => {
-      if (method === 'GET' && path === 'companion/default-avatar/status') {
-        return { state: 'ready' }
-      }
-      if (method === 'GET' && path === 'companion/avatars') return listPayload
-      if (method === 'GET' && path === 'companion/avatars/alpha') return alpha
-      if (method === 'GET' && path === 'companion/avatars/beta') return beta
-      throw new Error(`unexpected ${method} ${path}`)
-    })
-    const emptyHost = mountPage()
+    const betaItem = host.querySelector('[data-avatar-id="beta"]') as HTMLElement
+    betaItem.dispatchEvent(new Event('click'))
     await flush()
-    expect(emptyHost.querySelector('[data-testid="avatar-attribution-empty"]')?.textContent)
-      .toContain('未提供作者与许可信息')
+    expect(host.querySelector('[data-testid="avatar-sample-copyright"]')).toBeNull()
+    expect(host.textContent ?? '').not.toContain('Live2D Inc.')
   })
 })

@@ -43,8 +43,9 @@
  *
  * Cubism Core 挂载：index.html 出厂形态零改动
  * ——Core 脚本按需注入：首次 load 时探 window.Live2DCubismCore，缺席则向
- * <live2d>/live2dcubismcore.min.js（fetch_live2d_assets.py 兜底下载的 gitignored
- * 静态位）注入 script 标签并等待，失败/超时 → load 抛错（store 捕获落 unavailable）。
+ * 客户端产物内置的 <live2d>/live2dcubismcore.min.js（frontend/public/live2d，
+ * 构建前由 fetch_live2d_assets.py 下载，随桌面安装包分发；后端不托管该文件）
+ * 注入 script 标签并等待，失败/超时 → load 抛错（store 捕获落 unavailable）。
  */
 import { joinUrl, currentApiBase } from '../api/client';
 import { detectResourceTarget, syncResourceCache, cachedResourceUrl } from './resourceCache';
@@ -428,11 +429,11 @@ export class CompanionRuntime {
     };
   }
 
-  /** 同步当前形象及公共运行库；失败/不支持时返回 null，走原网络加载。 */
+  /** 同步当前形象的本地资源快照；失败/不支持时返回 null，走原网络加载。 */
   private static async prepareCachedResources(
     descriptor: CompanionDescriptor,
     epoch: number,
-  ): Promise<{ profileId: string; resources: Map<string, string>; coreUrl: string } | null> {
+  ): Promise<{ profileId: string; resources: Map<string, string> } | null> {
     try {
       const target = await detectResourceTarget();
       if (!target || epoch !== currentConnectionEpoch()) return null;
@@ -441,8 +442,7 @@ export class CompanionRuntime {
         avatarId: descriptor.id, epoch, scope: 'model',
       });
       if (!resources || !resources.complete || epoch !== currentConnectionEpoch()) return null;
-      const coreUrl = cachedResourceUrl(target.profileId, 'live2d/live2dcubismcore.min.js');
-      return { profileId: target.profileId, resources, coreUrl };
+      return { profileId: target.profileId, resources };
     } catch {
       return null;
     }
@@ -466,12 +466,7 @@ export class CompanionRuntime {
     }
     const epoch = currentConnectionEpoch();
     const resourceContext = await CompanionRuntime.prepareCachedResources(descriptor, epoch);
-    try {
-      await CompanionRuntime.ensureCubismCore(resourceContext?.coreUrl ?? '');
-    } catch (error) {
-      if (!resourceContext || epoch !== currentConnectionEpoch()) throw error;
-      await CompanionRuntime.ensureCubismCore('');
-    }
+    await CompanionRuntime.ensureCubismCore();
     // 两个渲染库都在此按需动态加载（首屏零体积；类型以结构面承载）
     const pixiModule = await import('pixi.js');
     const ApplicationCtor = pixiModule.Application as unknown as new (
@@ -1682,43 +1677,68 @@ export class CompanionRuntime {
 
   /**
    * Cubism Core 就绪保证（幂等）：探 window.Live2DCubismCore，缺席则按需注入
-   * script（gitignored 静态位——合规兜底，见 fetch_live2d_assets.py）。
-   * 失败/超时 → 抛错（store 捕获落 unavailable）。出厂关闭路径不会走到这里
+   * script，加载随桌面客户端静态产物打包的运行库
+   * （frontend/public/live2d → dist/live2d；由 fetch_live2d_assets.py 在构建前
+   * 下载，后端不托管该文件）。失败/超时 → 抛错（store 捕获落 unavailable），并
+   * 清掉本次失败结果以便下次切换形象重新尝试。出厂关闭路径不会走到这里
    * （store 短路，index.html 零改动零注入）。
    */
   private static corePromise: Promise<void> | null = null;
   private static coreSource = '';
 
-  private static ensureCubismCore(localUrl = ''): Promise<void> {
+  /** 运行库 URL：按 vite base 相对当前文档解析本机包内静态文件。 */
+  private static bundledCoreUrl(): string {
+    const base = import.meta.env.BASE_URL || './';
+    const anchor = typeof location !== 'undefined' ? location.href : 'http://localhost/';
+    return new URL(
+      `${base.endsWith('/') ? base : `${base}/`}live2d/live2dcubismcore.min.js`,
+      anchor,
+    ).toString();
+  }
+
+  private static ensureCubismCore(): Promise<void> {
     const host = window as unknown as { Live2DCubismCore?: unknown };
     if (host.Live2DCubismCore) {
       return Promise.resolve();
     }
-    const source = localUrl || joinUrl(currentApiBase(), 'live2d/live2dcubismcore.min.js');
-    // 不同后端的 corePromise 不能共用：A 正在加载时切到 B，必须使用 B 的来源。
+    const source = CompanionRuntime.bundledCoreUrl();
     if (CompanionRuntime.corePromise && CompanionRuntime.coreSource === source) {
       return CompanionRuntime.corePromise;
     }
     CompanionRuntime.coreSource = source;
-    CompanionRuntime.corePromise = new Promise<void>((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = source;
-      script.async = true;
+    const script = document.createElement('script');
+    script.src = source;
+    script.async = true;
+    const pending = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         script.remove();
-        reject(new Error('companion_core_timeout: Cubism Core 装载超时（fetch_live2d_assets.py 未就位？）'));
+        reject(new Error('companion_core_timeout: Cubism Core 装载超时（运行库未随客户端打包？见 scripts/fetch_live2d_assets.py）'));
       }, CORE_SCRIPT_TIMEOUT_MS);
       script.onload = () => {
         clearTimeout(timer);
+        if (!host.Live2DCubismCore) {
+          script.remove();
+          reject(new Error('companion_core_missing: Cubism Core 脚本无效（运行库未随客户端打包？见 scripts/fetch_live2d_assets.py）'));
+          return;
+        }
         resolve();
       };
       script.onerror = () => {
         clearTimeout(timer);
         script.remove();
-        reject(new Error('companion_core_missing: Cubism Core 脚本加载失败（见 scripts/fetch_live2d_assets.py）'));
+        reject(new Error('companion_core_missing: Cubism Core 脚本加载失败（运行库未随客户端打包？见 scripts/fetch_live2d_assets.py）'));
       };
       document.head.appendChild(script);
     });
-    return CompanionRuntime.corePromise;
+    let guarded: Promise<void>;
+    guarded = pending.catch((error: unknown) => {
+      if (CompanionRuntime.corePromise === guarded) {
+        CompanionRuntime.corePromise = null;
+        CompanionRuntime.coreSource = '';
+      }
+      throw error;
+    });
+    CompanionRuntime.corePromise = guarded;
+    return guarded;
   }
 }

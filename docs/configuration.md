@@ -121,13 +121,13 @@ roles:
 ### Live2D 形象
 
 - 形象模块出厂关闭（`configs/companion.yaml` 中 `enabled: false`）。启用时在设置页切换到一个形象，也可在本机覆盖层 `configs/companion.local.yaml` 设置 `enabled: true` 与 `active_skin`（当前形象的 id，对应 `<数据根>/avatars/<id>/` 目录）。
-- 形象运行库 Live2D Cubism Core 因许可约束不入库。可用脚本下载到 gitignored 目录：
+- 形象运行库 Live2D Cubism Core 因许可约束不入库。构建桌面客户端前可用脚本下载到 gitignored 目录：
 
   ```bash
   python scripts/fetch_live2d_assets.py
   ```
 
-  下载前请自行确认 Live2D Cubism SDK 的许可条款。脚本只下载运行库，不提供形象模型。
+  构建前端时它随 `public/` 进入 `frontend/dist/`，打进桌面客户端安装包并由客户端从本机加载；后端不托管该文件，GitHub 的 PC 打包流程会自动下载。下载前请自行确认 Live2D Cubism SDK 的许可条款。脚本只下载运行库，不提供形象模型。
 - 设置页可扫描 `<数据根>/avatars/<id>/` 目录并切换形象；也可在设置页导入 ZIP（会自动校验路径、条目数、大小与压缩比）。详细行为见[功能说明](features.md#桌面形象live2d)。
 
 ### 品牌、头像与名称

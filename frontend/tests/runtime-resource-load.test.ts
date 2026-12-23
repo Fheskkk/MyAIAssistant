@@ -5,7 +5,6 @@ const cacheState = {
   serverId: 'server-a',
   result: null as null | Map<string, string>,
   complete: true,
-  core: 'asset://cache/core.js',
 }
 const epoch = { value: 0 }
 
@@ -24,7 +23,6 @@ vi.mock('../src/companion/resourceCache', () => ({
     complete: cacheState.complete, serverId: cacheState.serverId,
   }) : null),
   cachedResourceUrl: vi.fn((_profileId: string, path: string) => {
-    if (path === 'live2d/live2dcubismcore.min.js') return cacheState.core
     return cacheState.result?.get(path) ?? ''
   }),
 }))
@@ -70,7 +68,6 @@ describe('CompanionRuntime resource loading', () => {
     cacheState.profileId = 'profile-1'
     cacheState.serverId = 'server-a'
     cacheState.complete = true
-    cacheState.core = 'asset://cache/core.js'
     const prefix = 'companion/avatars/hiyori/files/runtime/'
     cacheState.result = new Map([
       [`${prefix}model.model3.json`, 'asset://cache/model.json'],
@@ -100,12 +97,12 @@ describe('CompanionRuntime resource loading', () => {
     vi.unstubAllGlobals()
   })
 
-  it('uses local core and model entry when the complete snapshot is cached', async () => {
+  it('uses cached model entry when the complete snapshot is cached', async () => {
     const runtime = new CompanionRuntime({ probeLowPerformance: () => false })
     await runtime.load(descriptor())
 
     const ensureCore = (CompanionRuntime as unknown as { ensureCubismCore: ReturnType<typeof vi.fn> }).ensureCubismCore
-    expect(ensureCore).toHaveBeenCalledWith('asset://cache/core.js')
+    expect(ensureCore).toHaveBeenCalledTimes(1)
     expect(modelFrom).toHaveBeenCalledWith('blob:local-model', expect.objectContaining({ autoUpdate: false }))
     expect(global.fetch).toHaveBeenCalledOnce()
     expect(vi.mocked(global.fetch).mock.calls[0][0]).toBe('asset://cache/model.json')
