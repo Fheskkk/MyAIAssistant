@@ -910,4 +910,6 @@ def test_main_dialogue_whitelist_is_exactly_the_pinned_literal_set():
         "notes_trash_list", "notes_trash_empty",
         # 看图回看对话图片、看屏实时截屏（能力在场时注册，模型可直接调用）
         "look_image", "look_at_screen",
+        # 形象表情/动作（当前激活形象有对应能力时注册，模型可直接调用）
+        "avatar_set_expression", "avatar_play_motion", "avatar_clear_expression",
     })

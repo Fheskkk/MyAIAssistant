@@ -270,3 +270,41 @@ def test_deactivate_removes_all_tools():
 
     for name in avatar_tools.TOOL_NAMES:
         assert name not in REGISTRY
+
+
+class _RecordingStorage:
+    """只记录落账事件的存储替身（ToolExecutor 构造与执行用）。"""
+
+    def __init__(self, root) -> None:
+        self.root = root
+        self.events: list = []
+
+    async def append(self, event) -> None:
+        self.events.append(event)
+
+
+def test_main_dialogue_exposes_and_allows_avatar_tools(monkeypatch, tmp_path):
+    """主对话模型能看到并调用形象表情/动作工具（此前不在主对话工具清单里，模型看不见）。"""
+    from src.main import _dialogue_tool_whitelist
+    from src.tools import builtin
+    from src.tools.registry import ToolExecutor
+
+    monkeypatch.setattr(builtin, "_RUNTIME", dict(builtin._RUNTIME))
+    dispatcher = _activate([_expression("微笑"), _motion("Idle 1")])
+    executor = ToolExecutor(
+        _RecordingStorage(tmp_path), whitelist=_dialogue_tool_whitelist()
+    )
+
+    names = {schema.name for schema in executor.render_schemas()}
+    assert set(avatar_tools.TOOL_NAMES) <= names
+
+    motion = asyncio.run(executor.execute(
+        "call_motion", avatar_tools.TOOL_PLAY_MOTION, {"name": "Idle 1"}, "timeline"))
+    assert motion.payload["ok"] is True, motion.payload["result"]
+    assert motion.payload["result"] == "已下发：动作「Idle 1」"
+
+    expression = asyncio.run(executor.execute(
+        "call_expression", avatar_tools.TOOL_SET_EXPRESSION, {"name": "微笑"}, "timeline"))
+    assert expression.payload["ok"] is True, expression.payload["result"]
+    assert expression.payload["result"] == "已下发：表情「微笑」"
+    assert [call["action"] for call in dispatcher.calls] == ["motion", "expression_on"]

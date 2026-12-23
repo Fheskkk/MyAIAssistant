@@ -1409,18 +1409,26 @@ def _swap_recall_embedder(cells: dict, client) -> None:
 
 def _dialogue_tool_whitelist() -> frozenset[str]:
     """主对话执行器白名单：接力控制动作 + 账本 + 回忆 + 知识 + 意图 + 只读文件 + 预算延期
-    + 看图/看屏。
+    + 看图/看屏 + 形象表情/动作。
 
     账本、conversation_search/read、knowledge_search/knowledge_read 是既有直调工具；
     A8 起意图五件（month/year create 与 cancel 在工具内部仍走确认流）、只读文件
     两件（授权闸不变）与预算延期（每轮最多一次 +4）也进主对话；看图（回看对话
     里出现过的图片）与看屏（请求桌面端截当前屏幕）在能力注册后可直接调用（条件
-    注册：视觉能力或截屏链缺席时模型看不见）。其余实际工具
+    注册：视觉能力或截屏链缺席时模型看不见）。形象表情/动作工具同理：当前激活
+    形象带对应能力时才注册。其余实际工具
     （写文件、联网搜索、MCP、claude_code、批量任务）仍由模型经 dispatch_task 派发。
     工具名取自各工具模块的常量，装配根不重复书写；抽成函数是为了让「白名单含哪些
     工具」可被测试直接断言。
     """
-    from src.tools import accounting_tools, imagelook, notes_tools, recall_tools, screencap
+    from src.tools import (
+        accounting_tools,
+        avatar_tools,
+        imagelook,
+        notes_tools,
+        recall_tools,
+        screencap,
+    )
 
     return frozenset({
         "dispatch_task", "resolve_delivery",
@@ -1434,6 +1442,8 @@ def _dialogue_tool_whitelist() -> frozenset[str]:
         *notes_tools.NOTES_TOOL_NAMES,
         # 看图/看屏：能力在场时注册进 REGISTRY，模型可直接调用
         imagelook.TOOL_NAME, screencap.TOOL_NAME,
+        # 形象表情/动作：当前激活形象带对应能力时才注册，模型可直接调用
+        *avatar_tools.TOOL_NAMES,
     })
 
 
