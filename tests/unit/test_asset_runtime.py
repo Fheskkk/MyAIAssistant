@@ -224,6 +224,47 @@ def test_look_at_screen_without_asset_store_returns_an_error_and_writes_nothing(
     assert list(AssetStore(tmp_path).iter_files()) == [], "资产存储缺席时不应绕过它直接写盘"
 
 
+def test_main_dialogue_exposes_and_allows_look_image_and_look_at_screen(
+        monkeypatch, tmp_path):
+    """主对话模型能看到并调用看图、看屏工具（此前不在主对话工具清单里，模型看不见）。"""
+    from src.main import _dialogue_tool_whitelist
+    from src.tools import builtin, imagelook, screencap
+    from src.tools.registry import REGISTRY, ToolExecutor
+
+    store = AssetStore(tmp_path)
+    image_id = store.save(_png(8), "png", source="upload")
+    monkeypatch.setattr(builtin, "_RUNTIME", {"asset_store": store, "root": tmp_path})
+    monkeypatch.setitem(REGISTRY, imagelook.TOOL_NAME, None)
+    monkeypatch.setitem(REGISTRY, screencap.TOOL_NAME, None)
+    monkeypatch.setattr(imagelook, "_SLOT", {})
+    monkeypatch.setattr(screencap, "_SLOT", {})
+    imagelook.activate_look_image(
+        SimpleNamespace(transcribe=lambda *_a, **_kw: "看到了"),
+        resolve_ref=lambda *_args: True,
+    )
+    screencap.activate_look_at_screen(
+        lambda session_id=None: SimpleNamespace(
+            ok=True, status="ok", image=_png(8), metadata={"display_id": 1}),
+        SimpleNamespace(),
+        vision_probe=lambda: True,
+    )
+    executor = ToolExecutor(FakeStorage(tmp_path), whitelist=_dialogue_tool_whitelist())
+
+    names = {schema.name for schema in executor.render_schemas()}
+    assert {imagelook.TOOL_NAME, screencap.TOOL_NAME} <= names
+
+    looked = asyncio.run(executor.execute(
+        "call_look", imagelook.TOOL_NAME, {"asset_id": image_id, "question": "是什么"},
+        "timeline"))
+    assert looked.payload["ok"] is True, looked.payload["result"]
+    assert looked.payload["result"] == "看到了"
+
+    captured = asyncio.run(executor.execute(
+        "call_screen", screencap.TOOL_NAME, {}, "timeline"))
+    assert captured.payload["ok"] is True, captured.payload["result"]
+    assert captured.payload["assets"]
+
+
 def test_uploaded_image_is_saved_and_served_back_through_the_asset_store(tmp_path):
     png = b"\x89PNG\r\n\x1a\nuploaded-image"
     storage = FakeStorage(tmp_path)

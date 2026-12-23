@@ -5,7 +5,7 @@
 漏掉一个工具，该工具一执行本轮就收尾，结果无人读取，用户得不到回答。
 
 A8 起直调集合分两层：
-- 只读直调：对话原文、知识检索/续读、意图列表、只读文件、预算延期——执行后
+- 只读直调：对话原文、知识检索/续读、意图列表、只读文件、预算延期、看图/看屏——执行后
   不刷新待办视图；
 - 写直调：账本写入与意图 create/update/complete/cancel——写事件后刷新意图视图。
   其中 month/year create 与任何 cancel 的工具内部仍走确认流，未确认零落账。
@@ -15,11 +15,20 @@ A8 起直调集合分两层：
 
 from __future__ import annotations
 
-from src.tools import accounting_tools, builtin as tools_builtin, notes_tools, recall_tools
+from src.tools import (
+    accounting_tools,
+    builtin as tools_builtin,
+    imagelook,
+    notes_tools,
+    recall_tools,
+    screencap,
+)
 
 # 主对话直调工具（不经 dispatch_task）：账本、对话原文回忆、知识库检索/续读、
-# 意图五件、只读文件两件、预算延期与 AI 文档区（笔记）十件。它们的结果必须回传给
-# 同一个模型继续生成，所以对话轮与接力交付轮的 runner 都把它们列为「继续」工具。
+# 意图五件、只读文件两件、预算延期、AI 文档区（笔记）十件，以及看图（回看对话
+# 图片）与看屏（实时截屏）。它们的结果必须回传给同一个模型继续生成，所以对话轮
+# 与接力交付轮的 runner 都把它们列为「继续」工具。看图/看屏按能力条件注册：
+# 视觉能力或截屏链缺席时不在 REGISTRY，schema 自然不出现。
 DIRECT_TOOL_NAMES = (
     accounting_tools.ACCOUNTING_TOOL_NAMES
     | recall_tools.RECALL_TOOL_NAMES
@@ -28,18 +37,20 @@ DIRECT_TOOL_NAMES = (
     | tools_builtin.FILE_READ_TOOL_NAMES
     | tools_builtin.BUDGET_TOOL_NAMES
     | notes_tools.NOTES_TOOL_NAMES
+    | frozenset({imagelook.TOOL_NAME, screencap.TOOL_NAME})
 )
 
 # 直调工具里只读、不产生任何会进待办/意图视图的事件的那部分（账本工具会写账，
 # 意图写四件会写事件，都不在此列）：工具轮后不必刷新待办视图。笔记工具写的是
-# 文件系统而不是事件流，也不改待办/意图视图。
+# 文件系统而不是事件流，也不改待办/意图视图；看图/看屏只读图或落资产与工具结果，
+# 不改待办/意图视图。
 READ_ONLY_DIRECT_TOOL_NAMES = (
     recall_tools.RECALL_TOOL_NAMES
     | tools_builtin.KNOWLEDGE_TOOL_NAMES
     | tools_builtin.FILE_READ_TOOL_NAMES
     | tools_builtin.BUDGET_TOOL_NAMES
     | notes_tools.NOTES_TOOL_NAMES
-    | frozenset({"intention_list"})
+    | frozenset({"intention_list", imagelook.TOOL_NAME, screencap.TOOL_NAME})
 )
 
 __all__ = ["DIRECT_TOOL_NAMES", "READ_ONLY_DIRECT_TOOL_NAMES"]
