@@ -399,7 +399,7 @@ onUnmounted(() => {
           </div>
           <div class="mm-field">
             <label class="mm-label">Base URL</label>
-            <input v-model="formBaseUrl" class="mm-input mm-input--mono" placeholder="https://…" autocomplete="off" />
+            <input v-model="formBaseUrl" class="mm-input mm-input--mono" placeholder="https://…（DeepSeek 填 https://api.deepseek.com）" autocomplete="off" />
           </div>
         </div>
         <div class="mm-field">
@@ -435,7 +435,7 @@ onUnmounted(() => {
             <option value="">选择渠道…</option>
             <option v-for="row in providers" :key="row.name" :value="row.name">{{ row.name }}</option>
           </select>
-          <input v-model="ttsModel" class="mm-input mm-input--mono mm-input--small" placeholder="模型名（如 cosyvoice-v1）" autocomplete="off" />
+          <input v-model="ttsModel" class="mm-input mm-input--mono mm-input--small" placeholder="模型名（百炼 cosyvoice-v1；DeepSeek stella/tide）" autocomplete="off" />
           <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" :disabled="roleBusy === 'tts'" @click="saveRole('tts')">保存</button>
           <span v-if="roleOk.tts" class="mm-ok">✓ 已保存</span>
         </div>
@@ -446,7 +446,7 @@ onUnmounted(() => {
             <option value="">选择渠道…</option>
             <option v-for="row in providers" :key="row.name" :value="row.name">{{ row.name }}</option>
           </select>
-          <input v-model="asrModel" class="mm-input mm-input--mono mm-input--small" placeholder="模型名（如 paraformer-v2）" autocomplete="off" />
+          <input v-model="asrModel" class="mm-input mm-input--mono mm-input--small" placeholder="模型名（百炼 paraformer-v2；DeepSeek asr）" autocomplete="off" />
           <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" :disabled="roleBusy === 'asr'" @click="saveRole('asr')">保存</button>
           <span v-if="roleOk.asr" class="mm-ok">✓ 已保存</span>
         </div>

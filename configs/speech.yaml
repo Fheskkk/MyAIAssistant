@@ -14,13 +14,20 @@
 # 变量缺席 = 客户端降级 None + 日志点名变量）。密钥值只存在于环境变量。
 #
 # schema（三段）：
-# providers:                                        # 第一层：厂商
+# providers:                                        # 第一层：厂商（支持 dashscope、deepseek）
 #   dashscope:
 #     base_url: https://dashscope.aliyuncs.com/api/v1
 #     api_key: ${DASHSCOPE_API_KEY}                 # 密钥只写 ${ENV_VAR} 引用
+#   deepseek:
+#     base_url: https://api.deepseek.com            # 带不带 /v1 均可
+#     api_key: ${DEEPSEEK_API_KEY}
 # roles:                                            # 第二层：角色 → "provider键/模型名"
 # tts: dashscope/cosyvoice-v1 # TTS 出站（本实现消费）
 #   asr: dashscope/paraformer-v2                    # ASR 入站（语音适配器消费；缺席合法）
+# DeepSeek 没有模型名参数：tts 可写 deepseek/stella 或 deepseek/tide（也可用
+# params.tts.voice 指定音色，默认 stella）；asr 写 deepseek/asr。DeepSeek 识别
+# 只支持整段上传（wav/ogg opus，≤120 秒、≤8 MiB），不支持边说边识别与句级时间点，
+# 知识库音频导入（需要时间点）仍请绑定百炼识别。
 # params:                                           # 第三段：合成参数（roles 同级；
 #   tts: {voice: longxiaochun, format: mp3, sample_rate: 22050}
 # voices: {<model>: <音色全名含版本后缀>} # 音色-模型绑定（可选；
@@ -54,8 +61,8 @@
 #     vad_silence_ms: 1000          # 连续静音毫秒 → 自动 end（int ≥ 1；provider 模式即上游静音阈值，夹到 200..6000）
 #     vad_min_speech_ms: 200        # 累计响段毫秒才算开口（int ≥ 0；过滤咳嗽/碰麦等短促噪声）
 #
-# 供应商可插拔：换讯飞/豆包 = 加客户端类（src/speech/providers.py）+ providers
-# 追加一行；消费面（web 渲染面鸭子注入）零改动。
+# 供应商可插拔：换讯飞/豆包 = 加客户端类（src/speech/providers.py）+ 在
+# speech_provider_registry 登记；消费面（web 渲染面鸭子注入）零改动。
 
 config_version: 1          # 配置格式版本（src/common/config_version；高于程序支持即拒绝装载）
 providers: {}

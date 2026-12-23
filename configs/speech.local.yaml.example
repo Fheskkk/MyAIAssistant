@@ -4,16 +4,19 @@
 # 改写后即本机覆盖层，git 永不触碰（configs/*.local.yaml 全 gitignored，
 # git pull 不影响本文件；删除后下次启动会重新播种）。
 # 密钥真实值只存在于环境变量（${ENV_VAR} 引用形态，零入库）——设置
-# DASHSCOPE_API_KEY 环境变量并解开下方 providers/roles 注释，语音即生效；
+# DASHSCOPE_API_KEY（或 DEEPSEEK_API_KEY）环境变量并解开下方 providers/roles 注释，语音即生效；
 # 全部保持注释 = 装载产物等价空表，与出厂默认零行为差（语音降级缺席）。
 #
-# providers:                                        # 第一层：厂商（解开注释即生效）
+# providers:                                        # 第一层：厂商（解开注释即生效；支持 dashscope、deepseek）
 #   dashscope:
 #     base_url: https://dashscope.aliyuncs.com/api/v1
 #     api_key: ${DASHSCOPE_API_KEY}                 # 密钥只写 ${ENV_VAR} 引用，真实值放环境变量
+#   deepseek:
+#     base_url: https://api.deepseek.com
+#     api_key: ${DEEPSEEK_API_KEY}
 # roles:                                            # 第二层：角色 → "provider键/模型名"
-#   tts: dashscope/cosyvoice-v1
-#   asr: dashscope/paraformer-v2
+#   tts: dashscope/cosyvoice-v1                     # DeepSeek：deepseek/stella 或 deepseek/tide
+#   asr: dashscope/paraformer-v2                    # DeepSeek：deepseek/asr（整段识别）
 # params:                                           # 第三段：合成参数（全键带出厂默认）
 #   tts: {voice: longxiaochun, format: mp3, sample_rate: 22050}
 # voices: {<model>: <音色全名含版本后缀>} # 音色-模型绑定（可选；

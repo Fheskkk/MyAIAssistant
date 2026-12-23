@@ -43,6 +43,9 @@ TtsStreamClient 与 _TTS_WS_* 协议常量块）。
 transcribe_stream 鸭子方法——AsrClient 冻结面 transcribe 不动，见 AsrStreamClient
 与 _ASR_WS_* 协议常量块）；params.asr 三键（AsrParams）由 web 上行适配器消费； VAD 四键（vad=provider 时
 run-task 追加 _ASR_WS_VAD_* 块）。
+  DeepseekTtsClient / DeepseekAsrClient 对接 DeepSeek 工具 API（语音合成
+整段 REST + WebSocket 流式 PCM 24 kHz；语音识别整段 multipart 上传，无流式、
+无句级时间点）；厂商登记见 speech_provider_registry。
 """
 
 from __future__ import annotations
@@ -57,7 +60,7 @@ import uuid
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Iterator, Literal, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import yaml
@@ -203,6 +206,31 @@ _ASR_WS_VAD_SILENCE_KEY = "max_sentence_silence"
 _ASR_WS_VAD_SILENCE_MIN_MS = 200
 _ASR_WS_VAD_SILENCE_MAX_MS = 6000
 _ASR_VAD_MODES = ("client", "provider", "off")
+
+# DeepSeek 工具 API（语音合成/语音识别，按官方文档校准；接口不带模型名，
+# 角色绑定里的 model 段对语音识别忽略、对语音合成可填音色 stella/tide）。
+# TTS：整段 POST {api_root}/tools/tts（音频字节直接流式返回，wav/pcm）；
+#     流式 WS {ws_api_root}/tools/tts?voice_id=&format=pcm（text/finish_text
+#     → 二进制 PCM → finish{code}）；一次会话结束即关闭连接，不复用。
+# ASR：POST {api_root}/tools/asr（multipart file，16 位 PCM WAV 或 Ogg Opus，
+#     ≤8 MiB、≤120 秒；整段返回 text，无流式、无句级时间点）。
+_DEEPSEEK_TOOLS_SUFFIX = "/tools/tts"
+_DEEPSEEK_ASR_SUFFIX = "/tools/asr"
+_DEEPSEEK_VOICES = ("stella", "tide")
+_DEEPSEEK_DEFAULT_VOICE = "stella"
+_DEEPSEEK_FORMATS = ("wav", "pcm")
+_DEEPSEEK_DEFAULT_FORMAT = "wav"
+_DEEPSEEK_STREAM_FORMAT = "pcm"
+_DEEPSEEK_STREAM_SAMPLE_RATE = 24000   # 文档：pcm 为 24 kHz、16 位、单声道
+_DEEPSEEK_ASR_FORMATS = ("wav", "ogg", "opus")
+_DEEPSEEK_ASR_MAX_BYTES = 8 * 1024 * 1024
+_DEEPSEEK_ASR_TIMEOUT_S = 55.0         # 小于调用方 60s 整段转写护栏
+
+
+def _deepseek_api_root(base_url: str) -> str:
+    """base_url（可带 /v1）→ https://host[/前缀]/v1。"""
+    base = str(base_url or "").rstrip("/")
+    return base if base.endswith("/v1") else f"{base}/v1"
 
 
 class SpeechConfigError(ValueError):
@@ -1041,6 +1069,129 @@ class DashscopeTtsClient:
                 _ws_close_quietly(conn)  # 失败/提前关闭：连接作废（不归池）
 
 
+class DeepseekTtsClient:
+    """DeepSeek 语音合成客户端（工具 API：REST 整段 + WebSocket 流式）。
+
+    REST：POST {base_url 的 /v1}/tools/tts，JSON {text, voice_id, format}
+    → 音频字节直接随响应返回（文档：中途断开视为失败，httpx 对提前结束
+    的响应抛错）。只支持 wav/pcm；配置为 mp3 等不支持的格式时按文档默认
+    用 wav，返回格式如实声明为实际格式。接口无 model 参数：model 段可填
+    音色 stella/tide，也忽略不认识的模型名（遥测仍如实记录 model）。
+    WebSocket：wss://{host}/v1/tools/tts?voice_id=&format=pcm，发送
+    {"event":"text"} + {"event":"finish_text"} → 二进制 PCM 帧 →
+    {"event":"finish","code":...}；单次会话结束即关闭连接（不复用）。
+    输出固定 24 kHz 16 位单声道 PCM（文档值，直通前端）。
+    """
+
+    provider = "deepseek"
+
+    def __init__(self, base_url: str, api_key: str, model: str,
+                 voice: str = TtsParams.voice, format: str = TtsParams.format,
+                 sample_rate: int = TtsParams.sample_rate,
+                 voices: dict[str, str] | None = None,
+                 stream: bool = True, stream_idle_s: float = _TTS_WS_IDLE_S,
+                 ws_factory=None,
+                 stream_sample_rate: int = TtsParams.stream_sample_rate,
+                 transport: httpx.BaseTransport | None = None) -> None:
+        self.base_url = str(base_url or "").rstrip("/")
+        self.api_root = _deepseek_api_root(self.base_url)
+        self.model = model
+        picked = (voices or {}).get(model)
+        if not picked and model in _DEEPSEEK_VOICES:
+            picked = model
+        if not picked:
+            picked = voice
+        if picked not in _DEEPSEEK_VOICES:
+            if picked:
+                logger.warning(
+                    "DeepSeek 语音合成音色 {!r} 不支持（可用：{}），改用默认 {}",
+                    picked, "/".join(_DEEPSEEK_VOICES), _DEEPSEEK_DEFAULT_VOICE,
+                )
+            picked = _DEEPSEEK_DEFAULT_VOICE
+        self.voice = picked
+        requested_format = str(format or _DEEPSEEK_DEFAULT_FORMAT).lower()
+        if requested_format not in _DEEPSEEK_FORMATS:
+            logger.warning(
+                "DeepSeek 语音合成不支持格式 {!r}（可用：{}），整段合成改用 {}",
+                requested_format, "/".join(_DEEPSEEK_FORMATS), _DEEPSEEK_DEFAULT_FORMAT,
+            )
+            requested_format = _DEEPSEEK_DEFAULT_FORMAT
+        self.format = requested_format
+        self.sample_rate = sample_rate
+        self.api_key = _require_env_key(api_key, f"deepseek/{model}")
+        self.stream = bool(stream)
+        self.stream_sample_rate = _DEEPSEEK_STREAM_SAMPLE_RATE
+        self.stream_idle_s = float(stream_idle_s)  # 兼容统一构造参数；单次会话不复用
+        self._ws_factory = ws_factory if ws_factory is not None else _default_ws_factory
+        self._transport = transport
+        self._http = _LazyHttpClient(lambda: httpx.Client(
+            transport=self._transport, timeout=_TTS_TIMEOUT_S))
+
+    def close(self) -> None:
+        self._http.close()
+
+    def _auth_headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json"}
+
+    def synthesize(self, text: str) -> tuple[bytes, str]:
+        client = self._http.get()
+        response = client.post(
+            f"{self.api_root}{_DEEPSEEK_TOOLS_SUFFIX}",
+            headers=self._auth_headers(),
+            json={"text": text, "voice_id": self.voice, "format": self.format},
+            timeout=_TTS_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        return response.content, self.format
+
+    def _ws_url(self) -> str:
+        parts = urlsplit(self.api_root)
+        scheme = "ws" if parts.scheme == "http" else "wss"
+        path = parts.path.rstrip("/") + _DEEPSEEK_TOOLS_SUFFIX
+        query = urlencode({"voice_id": self.voice, "format": _DEEPSEEK_STREAM_FORMAT})
+        return f"{scheme}://{parts.netloc}{path}?{query}"
+
+    def synthesize_stream(self, text: str) -> Iterator[bytes]:
+        try:
+            conn = self._ws_factory(
+                self._ws_url(), {"Authorization": f"Bearer {self.api_key}"})
+        except Exception as exc:  # noqa: BLE001 — 连接失败 = 上游不可用（调用方回落整段）
+            raise SpeechUpstreamError(
+                "TTS 流式连接", describe_upstream_error(exc, secrets=(self.api_key,))
+            ) from exc
+        try:
+            conn.send(json.dumps({"event": "text", "text": text}, ensure_ascii=False))
+            conn.send(json.dumps({"event": "finish_text"}))
+            while True:
+                msg = conn.recv()
+                if isinstance(msg, (bytes, bytearray)):
+                    if msg:
+                        yield bytes(msg)
+                    continue
+                event, data = _ws_event(msg)
+                if event == "finish":
+                    code = str(data.get("code") or "")
+                    if code != "success":
+                        diag = _format_diagnostic({
+                            "status": None,
+                            "code": _clip(redact_secrets(code, (self.api_key,))),
+                            "message": _clip(redact_secrets(
+                                str(data.get("message") or ""), (self.api_key,))),
+                        })
+                        raise SpeechUpstreamError(
+                            "TTS 流式合成", diag or "finish（上游未给出诊断）")
+                    return
+        except SpeechUpstreamError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — 收发/超时/解析异常统一上游失败（脱敏）
+            raise SpeechUpstreamError(
+                "TTS 流式合成", describe_upstream_error(exc, secrets=(self.api_key,))
+            ) from exc
+        finally:
+            _ws_close_quietly(conn)  # 单次会话结束即关闭（文档：finish 后会话结束）
+
+
 def _ws_event(msg) -> tuple[str, dict]:
     """上游 JSON 事件 → (event 名, 原报文)；非 JSON/非映射 → ("", {})。"""
     try:
@@ -1528,6 +1679,90 @@ class DashscopeAsrClient:
         return sentences
 
 
+class DeepseekAsrClient:
+    """DeepSeek 语音识别客户端（工具 API：整段上传，不支持流式）。
+
+    POST {base_url 的 /v1}/tools/asr，multipart 的 file 字段携带音频
+    （文档：16 位 PCM WAV 或 Ogg Opus，≤8 MiB、≤120 秒）→ JSON
+    {request_id, text, duration_ms}。无流式面（调用方自动回落整段转写），
+    无句级时间点（transcribe_segments 缺席 → 知识库音频摄取明确失败，
+    不估算时间坐标）。接口无 model 参数，model 段仅用于遥测标识。
+    """
+
+    provider = "deepseek"
+
+    def __init__(self, base_url: str, api_key: str, model: str,
+                 transport: httpx.BaseTransport | None = None) -> None:
+        self.base_url = str(base_url or "").rstrip("/")
+        self.api_root = _deepseek_api_root(self.base_url)
+        self.model = model
+        self.api_key = _require_env_key(api_key, f"deepseek/{model}")
+        self._transport = transport
+        self._http = _LazyHttpClient(lambda: httpx.Client(
+            transport=self._transport, timeout=_DEEPSEEK_ASR_TIMEOUT_S))
+
+    def close(self) -> None:
+        self._http.close()
+
+    def transcribe(self, audio: bytes, *, format: str) -> str:  # noqa: A002
+        fmt = str(format or "").lower().lstrip(".")
+        if fmt not in _DEEPSEEK_ASR_FORMATS:
+            raise SpeechUpstreamError(
+                "ASR 转写",
+                f"音频格式 {fmt or '未知'} 不支持（DeepSeek 语音识别只支持 wav 或 ogg/opus）",
+            )
+        if len(audio) > _DEEPSEEK_ASR_MAX_BYTES:
+            raise SpeechUpstreamError(
+                "ASR 转写",
+                f"音频超过 DeepSeek 上限 8 MiB（{len(audio)} 字节）",
+            )
+        client = self._http.get()
+        mime = "audio/wav" if fmt == "wav" else "audio/ogg"
+        try:
+            response = client.post(
+                f"{self.api_root}{_DEEPSEEK_ASR_SUFFIX}",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                files={"file": (f"audio.{fmt}", audio, mime)},
+            )
+        except httpx.HTTPError as exc:
+            raise SpeechUpstreamError(
+                "ASR 转写", describe_upstream_error(exc, secrets=(self.api_key,))
+            ) from exc
+        if not 200 <= response.status_code < 300:
+            diag = upstream_diagnostic(response, secrets=(self.api_key,))
+            raise SpeechUpstreamError("ASR 转写", _format_diagnostic(diag),
+                                      status=response.status_code)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise SpeechUpstreamError("ASR 转写", "响应非 JSON") from exc
+        text = payload.get("text") if isinstance(payload, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise RuntimeError(f"DeepSeek 转写结果为空（model={self.model}）")
+        return text
+
+
+def speech_provider_registry() -> dict:
+    """语音厂商注册表（管理桥与客户端工厂共用单点）：provider → {tts, asr}。"""
+    return {
+        "dashscope": {"tts": DashscopeTtsClient, "asr": DashscopeAsrClient},
+        "deepseek": {"tts": DeepseekTtsClient, "asr": DeepseekAsrClient},
+    }
+
+
+def _make_client(cls, **kwargs):
+    """只传构造器接受的参数（不同厂商构造参数取交集；含 **kwargs 全收）。"""
+    import inspect
+
+    try:
+        params = inspect.signature(cls).parameters
+    except (TypeError, ValueError):
+        return cls(**kwargs)
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return cls(**kwargs)
+    return cls(**{k: v for k, v in kwargs.items() if k in params})
+
+
 def _role_ref(cfg: SpeechConfig, role: str) -> tuple[str, str] | None:
     """roles.{role} → (provider键, 模型名)；缺席 = None（降级语义）。"""
     ref = cfg.roles.get(role) if isinstance(cfg.roles, dict) else None
@@ -1563,8 +1798,16 @@ def build_tts_client(cfg: SpeechConfig) -> TtsClient | None:
         return None
     params = cfg.params.get("tts") if isinstance(cfg.params, dict) else None
     params = params if isinstance(params, TtsParams) else TtsParams()
+    cls = (speech_provider_registry().get(provider_name) or {}).get("tts")
+    if cls is None:
+        logger.warning(
+            "speech roles.tts 绑定的 provider {!r} 未在厂商注册表（TTS 客户端降级缺席）",
+            provider_name,
+        )
+        return None
     try:
-        client = DashscopeTtsClient(
+        client = _make_client(
+            cls,
             base_url=binding.base_url,
             api_key=binding.api_key,
             model=model,
@@ -1602,8 +1845,16 @@ def build_asr_client(cfg: SpeechConfig) -> AsrClient | None:
     asr_params = cfg.params.get("asr") if isinstance(cfg.params, dict) else None
     if not isinstance(asr_params, AsrParams):
         asr_params = AsrParams()
+    cls = (speech_provider_registry().get(provider_name) or {}).get("asr")
+    if cls is None:
+        logger.warning(
+            "speech roles.asr 绑定的 provider {!r} 未在厂商注册表（ASR 客户端降级缺席）",
+            provider_name,
+        )
+        return None
     try:
-        return DashscopeAsrClient(
+        return _make_client(
+            cls,
             base_url=binding.base_url, api_key=binding.api_key, model=model,
             stream_model=_ASR_WS_STREAM_MODEL,
             vad=asr_params.vad, vad_silence_ms=asr_params.vad_silence_ms,

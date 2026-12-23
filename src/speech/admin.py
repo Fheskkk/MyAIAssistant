@@ -9,9 +9,10 @@ environ），web 适配器零 import 本单元（adapters 鸭子面消费，装�
 面板（归口）。
 
 厂商注册表是代码面：语音供应商非 OpenAI 通用协议（换
-厂商 = 加客户端类），前端可添加的 provider 限注册表内厂商键（v1 = dashscope，
-单厂商单实例——name 即厂商键）；写面校验 name ∈ 注册表（400 指名可用清单），
-注册表外键仅 view 只读呈现（vendor_ok=false 只读异常态），新厂商 = 代码卡。
+厂商 = 加客户端类），前端可添加的 provider 限注册表内厂商键（当前 dashscope、
+deepseek；name 即厂商键）；写面校验 name ∈ 注册表（400 指名可用清单），
+注册表外键仅 view 只读呈现（vendor_ok=false 只读异常态），新厂商 = 在
+speech.providers.speech_provider_registry 登记。
 
 密钥纪律（红线，全模块最高红线）：
 - yaml（含 overlay）只写 `${ENV_VAR}` 或 `runtime:speech/<name>` 引用；
@@ -104,14 +105,12 @@ _WRITE_PARTIAL = contextvars.ContextVar("speech_write_partial", default=False)
 
 
 def default_registry() -> dict:
-    """缺省厂商注册表（注册表是代码面：当前只有 dashscope，单厂商单实例；
-    新厂商 = 加客户端类并在此登记）。
+    """缺省厂商注册表（注册表是代码面：dashscope、deepseek 两厂商；
+    新厂商 = 加客户端类并在 speech.providers.speech_provider_registry 登记）。
     形态 = {provider键: {tts: 客户端类, asr: 客户端类}}。"""
-    from src.speech.providers import DashscopeAsrClient, DashscopeTtsClient
+    from src.speech.providers import speech_provider_registry
 
-    return {
-        "dashscope": {"tts": DashscopeTtsClient, "asr": DashscopeAsrClient},
-    }
+    return speech_provider_registry()
 
 
 # ----------------------------------------------------------------- 桥本体
@@ -122,7 +121,7 @@ class SpeechAdminBridge:
 
     overlay_path：必注入（测试 tmp_path；真实装配 = 覆盖层根下的
     speech.local.yaml）。tracked = overlay 同级 speech.yaml。
-    registry：厂商注册表缝（缺省 = default_registry()，当前只有 dashscope）。
+    registry：厂商注册表缝（缺省 = default_registry()，含 dashscope、deepseek）。
     reload_hook：装配根热载缝（main 注入——tts/asr 客户端重建换入活 web 适配器）。
     environ：环境映射缝（缺省 os.environ——真实装配用；测试注入隔离映射）。
     """

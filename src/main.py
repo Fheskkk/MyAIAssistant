@@ -2425,7 +2425,7 @@ def _build_speech_admin_bridge(sa_cells: dict):
     构造零网络零外呼；任一异常 = 降级 None（/config/speech 端点族九路
     503 声明式缺席，启动绿）。真实路径：覆盖层根下的 speech.local.yaml
     （tracked 取代码目录 configs/speech.yaml）；registry 缺省 =
-    speech.admin.default_registry()（当前只有 dashscope）；environ = os.environ
+    speech.admin.default_registry()（dashscope、deepseek）；environ = os.environ
     （真实装配，.env 自举先行——_load_dotenv 已灌入）；reload_hook 闭包经
     sa_cells 槽位解引用（web 适配器装配完成后回填）。"""
     try:
