@@ -394,6 +394,21 @@ export function hasAnyPriceField(fields: PriceFields | null | undefined): boolea
   return PRICE_FIELDS.some(({ key }) => fields[key] !== null && fields[key] !== undefined)
 }
 
+/** 价格输入框的清洗：只保留数字和一个小数点，边输边改时（如 0.02）原文不被改写。 */
+export function sanitizePriceText(raw: string): string {
+  const cleaned = raw.replace(/[^\d.]/g, '')
+  const dot = cleaned.indexOf('.')
+  if (dot === -1) return cleaned
+  return cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, '')
+}
+
+/** 把价格输入框里的文字转成数字；空或只有小数点视为未填（null）。 */
+export function parsePriceText(raw: string): number | null {
+  if (raw === '' || raw === '.') return null
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
 /** 把参考价响应里的一项转成完整 ModelPrice（币种缺省人民币，谷时价缺省 null）。 */
 export function priceFromReference(entry: PriceLookupEntry): ModelPrice {
   const fields = normalizePriceFields(entry.price)

@@ -114,6 +114,8 @@ function installApi(options: ApiOptions = {}): void {
       return { models: options.models ?? ['kimi-k3.1-pro'] }
     }
     if (method === 'POST' && path === 'config/providers') return {}
+    if (method === 'PUT' && path.startsWith('config/providers/')) return {}
+    if (method === 'DELETE' && path.startsWith('config/providers/')) return {}
     if (method === 'POST' && path === 'config/models/lookup-prices') {
       return options.lookupResult ?? { source: 'models.dev', available: true, prices: {}, missing: [] }
     }
@@ -123,10 +125,13 @@ function installApi(options: ApiOptions = {}): void {
   })
 }
 
-function mountDialog(props: Record<string, unknown> = {}): { host: HTMLElement; app: ReturnType<typeof createApp> } {
+function mountDialog(
+  props: Record<string, unknown> = {},
+  listeners: Record<string, () => void> = {},
+): { host: HTMLElement; app: ReturnType<typeof createApp> } {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const app = createApp(ChannelPullDialog, props)
+  const app = createApp(ChannelPullDialog, { ...props, ...listeners })
   app.mount(host)
   return { host, app }
 }
@@ -287,6 +292,54 @@ describe('添加渠道的厂商预设', () => {
   })
 })
 
+describe('回到上一步修改连接信息', () => {
+  it('添加渠道进入选择模型后可以回上一步，改好密钥保存会更新渠道并重新拉取', async () => {
+    installApi({ models: ['kimi-k3.1-pro'] })
+    const { host, app } = mountDialog()
+    await flush()
+
+    card(host, 'kimi').click()
+    await nextTick()
+    fill(input(host, 'channel-form-api-key'), 'sk-wrong')
+    footButton(host, '保存并拉取模型').click()
+    await flush()
+    expect(host.querySelector('.mm-pick-list'), '保存后进入选择模型步骤').not.toBeNull()
+
+    const back = host.querySelector<HTMLButtonElement>('[data-testid="channel-step-back"]')
+    expect(back, '新增渠道的模型选择步骤有上一步').not.toBeNull()
+    back!.click()
+    await nextTick()
+
+    expect(input(host, 'channel-form-id').value).toBe('kimi')
+    expect(input(host, 'channel-form-id').disabled, '已创建的渠道 ID 不可改').toBe(true)
+    expect(input(host, 'channel-form-api-key').value, '密钥不回显').toBe('')
+    expect(host.querySelector('[data-testid="channel-edit-back-note"]')).not.toBeNull()
+
+    // 不改任何内容直接保存：不发 PUT，仍回到选择模型并重新拉取
+    footButton(host, '保存并拉取模型').click()
+    await flush()
+    const putsBefore = mockedRequest.mock.calls.filter(
+      ([method, path]) => method === 'PUT' && String(path).startsWith('config/providers/'),
+    )
+    expect(putsBefore, '没有改动就不重复更新渠道').toHaveLength(0)
+    expect(host.querySelector('.mm-pick-list')).not.toBeNull()
+
+    // 再回上一步，只换密钥：只回传 api_key，不改其他字段
+    host.querySelector<HTMLButtonElement>('[data-testid="channel-step-back"]')!.click()
+    await nextTick()
+    fill(input(host, 'channel-form-api-key'), 'sk-fixed')
+    footButton(host, '保存并拉取模型').click()
+    await flush()
+    const putsAfter = mockedRequest.mock.calls.filter(
+      ([method, path]) => method === 'PUT' && String(path).startsWith('config/providers/'),
+    )
+    expect(putsAfter).toEqual([['PUT', 'config/providers/kimi', { api_key: 'sk-fixed' }]])
+    expect(host.querySelector('.mm-pick-list'), '更新后回到选择模型步骤').not.toBeNull()
+
+    app.unmount()
+  })
+})
+
 describe('模型选择策略', () => {
   it('strategy=manual 且 endpoint=null 时不盲试拉取，直接给候选与手填入口', async () => {
     installApi()
@@ -379,6 +432,98 @@ describe('套餐预设与 API 平铺', () => {
   })
 })
 
+describe('取消添加渠道', () => {
+  it('添加渠道中途点取消会删掉刚创建的渠道，不让空渠道留在列表里', async () => {
+    installApi()
+    const closed = vi.fn()
+    const { host, app } = mountDialog({}, { onClose: closed })
+    await flush()
+
+    card(host, 'kimi').click()
+    await nextTick()
+    fill(input(host, 'channel-form-api-key'), 'sk-test')
+    footButton(host, '保存并拉取模型').click()
+    await flush()
+    expect(host.querySelector('.mm-pick-list')).not.toBeNull()
+
+    footButton(host, '取消').click()
+    await flush()
+
+    expect(mockedRequest).toHaveBeenCalledWith('DELETE', 'config/providers/kimi')
+    expect(closed, '清理完再关闭弹窗').toHaveBeenCalledTimes(1)
+
+    app.unmount()
+  })
+
+  it('已有渠道拉取模型点取消只关闭弹窗，不删除渠道', async () => {
+    const row = {
+      name: 'deepseek', id: 'deepseek', display_name: 'DeepSeek API',
+      base_url: 'https://api.deepseek.com', api_key_set: true,
+      billing: 'api' as const, health: { status: 'ok' as const, errors: [] },
+    }
+    providers.value = [row]
+    installApi({ models: ['deepseek-v4-flash'] })
+    const closed = vi.fn()
+    const { host, app } = mountDialog({ provider: row }, { onClose: closed })
+    await flush()
+
+    footButton(host, '取消').click()
+    await flush()
+
+    const deletes = mockedRequest.mock.calls.filter(([method]) => method === 'DELETE')
+    expect(deletes, '已有渠道不会被取消操作删除').toHaveLength(0)
+    expect(closed).toHaveBeenCalledTimes(1)
+
+    app.unmount()
+  })
+})
+
+describe('模型全选与取消', () => {
+  const deepseekRow = {
+    name: 'deepseek', id: 'deepseek', display_name: 'DeepSeek API',
+    base_url: 'https://api.deepseek.com', api_key_set: true,
+    billing: 'api' as const, health: { status: 'ok' as const, errors: [] },
+  }
+
+  it('全选后同一按钮变成取消全选，点一下即可全部取消；清空也能一次清掉部分选择', async () => {
+    providers.value = [deepseekRow]
+    installApi({ models: ['deepseek-v4-pro', 'deepseek-v4-flash'] })
+    const { host, app } = mountDialog({ provider: deepseekRow })
+    await flush()
+
+    const selectAllBtn = host.querySelector<HTMLButtonElement>('[data-testid="channel-select-all"]')!
+    const selectNoneBtn = host.querySelector<HTMLButtonElement>('[data-testid="channel-select-none"]')!
+    const boxes = () => [...host.querySelectorAll<HTMLInputElement>('.mm-pick-row input[type="checkbox"]')]
+
+    expect(selectAllBtn.textContent).toContain('全选可用（2）')
+    expect(selectNoneBtn.disabled, '没有选中时清空按钮不可点').toBe(true)
+
+    selectAllBtn.click()
+    await nextTick()
+    expect(boxes().every((box) => box.checked), '全选后所有模型都打勾').toBe(true)
+    expect(selectAllBtn.textContent).toContain('取消全选')
+    expect(selectNoneBtn.disabled).toBe(false)
+
+    selectAllBtn.click()
+    await nextTick()
+    expect(boxes().some((box) => box.checked), '再点一次全部取消').toBe(false)
+    expect(host.textContent).toContain('已选 0 / 2')
+    expect(selectAllBtn.textContent).toContain('全选可用（2）')
+    expect(footButton(host, '下一步').disabled, '全部取消后不能进入下一步').toBe(true)
+
+    // 只勾一个：清空按钮同样能一次取消
+    boxes()[0].dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(host.textContent).toContain('已选 1 / 2')
+    selectNoneBtn.click()
+    await nextTick()
+    expect(boxes().some((box) => box.checked)).toBe(false)
+    expect(host.textContent).toContain('已选 0 / 2')
+
+    app.unmount()
+  })
+})
+
 describe('参考价自动填入与套餐渠道', () => {
   const deepseekRow = {
     name: 'deepseek', id: 'deepseek', display_name: 'DeepSeek API',
@@ -436,6 +581,44 @@ describe('参考价自动填入与套餐渠道', () => {
     expect(price.currency).toBe('USD')
     expect(price.input).toBe(1.32)
     expect((price.off_peak as Record<string, unknown>).input).toBe(0.66)
+  })
+
+  it('价格框逐字输入 0.02 时保持原文，保存为 0.02', async () => {
+    providers.value = [deepseekRow]
+    installApi({ models: ['deepseek-v4-pro'] })
+    const saved: Record<string, unknown>[] = []
+    const base = mockedRequest.getMockImplementation()!
+    mockedRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
+      if (method === 'PUT' && path === 'config/models') {
+        saved.push(body as Record<string, unknown>)
+        return {}
+      }
+      return base(method, path, body)
+    })
+
+    const { host, app } = mountDialog({ provider: deepseekRow })
+    await flush()
+
+    anyButton(host, '全选可用').click()
+    await nextTick()
+    footButton(host, '下一步').click()
+    await flush()
+
+    const priceInput = input(host, 'draft-price-deepseek-v4-pro-input')
+    for (const ch of '0.02') {
+      priceInput.value = priceInput.value + ch
+      priceInput.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    expect(priceInput.value, '逐字输入 0.02 后输入框应完整显示 0.02').toBe('0.02')
+
+    footButton(host, '添加 1 个模型').click()
+    await flush()
+    expect(saved).toHaveLength(1)
+    const price = saved[0].price as Record<string, unknown>
+    expect(price.input, '保存的价格应为 0.02').toBe(0.02)
+
+    app.unmount()
   })
 
   it('套餐渠道的确认页不显示价格输入，也不请求参考价', async () => {

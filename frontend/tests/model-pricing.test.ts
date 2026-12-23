@@ -156,6 +156,54 @@ describe('模型编辑器的参考价、币种与谷时价', () => {
     app.unmount()
   })
 
+  it('价格框逐字输入 0.02、谷时价逐字输入 0.01 时保持原文并正确保存', async () => {
+    providers.value = [providerRow()]
+    const saved: Record<string, unknown>[] = []
+    mockedRequest.mockImplementation(async (method: string, path: string, body?: unknown) => {
+      if (method === 'PUT' && path === 'config/models') {
+        saved.push(body as Record<string, unknown>)
+        return {}
+      }
+      if (method === 'GET' && path === 'config/models') return { models: [] }
+      throw new Error(`unexpected ${method} ${path}`)
+    })
+    const { host, app } = mountEditor({ defaultProvider: 'deepseek' })
+    await flush()
+
+    const nameInput = input(host, 'model-editor-name')
+    nameInput.value = 'deepseek-v4-pro'
+    nameInput.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    const priceInput = input(host, 'model-price-input')
+    for (const ch of '0.02') {
+      priceInput.value = priceInput.value + ch
+      priceInput.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    expect(priceInput.value, '逐字输入 0.02 后输入框应完整显示 0.02').toBe('0.02')
+
+    buttonByTestId(host, 'model-offpeak-toggle').click()
+    await nextTick()
+    const offPeakInput = input(host, 'model-offpeak-input')
+    for (const ch of '0.01') {
+      offPeakInput.value = offPeakInput.value + ch
+      offPeakInput.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    expect(offPeakInput.value, '逐字输入 0.01 后输入框应完整显示 0.01').toBe('0.01')
+
+    footButton(host, '保存模型').click()
+    await flush()
+
+    expect(saved).toHaveLength(1)
+    const price = saved[0].price as Record<string, unknown>
+    expect(price.input, '保存的标准价应为 0.02').toBe(0.02)
+    expect((price.off_peak as Record<string, unknown>).input, '保存的谷时价应为 0.01').toBe(0.01)
+
+    app.unmount()
+  })
+
   it('切换币种只改单位不换算数字', async () => {
     providers.value = [providerRow()]
     const editing: LibraryModel = {

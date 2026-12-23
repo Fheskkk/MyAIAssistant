@@ -19,7 +19,9 @@ import {
   library,
   lookupModelPrices,
   normalizeModelPrice,
+  parsePriceText,
   priceFromReference,
+  sanitizePriceText,
   providerBilling,
   providerId,
   providers,
@@ -46,6 +48,9 @@ const inputs = ref<string[]>([...(editing?.input_modalities?.length ? editing.in
 const outputs = ref<string[]>([...(editing?.output_modalities?.length ? editing.output_modalities : defaultModalities(category.value).output)])
 const price = ref<ModelPrice>(editing ? normalizeModelPrice(editing.price) : emptyPrice('CNY'))
 const offPeak = ref<PriceFields>(price.value.off_peak ? { ...price.value.off_peak } : emptyPriceFields())
+/** 价格框里正在输入的原文（保留「0.」这类中间态），没输过的格子为空。 */
+const priceText = ref<Partial<Record<PriceKey, string>>>({})
+const offPeakText = ref<Partial<Record<PriceKey, string>>>({})
 const showOffPeak = ref(Boolean(price.value.off_peak))
 const priceTouched = ref(false)
 const autoFilledModel = ref('')
@@ -79,22 +84,38 @@ function toggleModality(side: 'input' | 'output', value: string): void {
   else outputs.value = next
 }
 
-function parsePriceInput(raw: string): number | null {
-  const parsed = raw === '' ? null : Number(raw)
-  return parsed !== null && Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+function readPriceInput(event: Event): string {
+  const target = event.target as HTMLInputElement
+  const raw = sanitizePriceText(target.value)
+  if (target.value !== raw) target.value = raw
+  return raw
 }
 
 function onPriceInput(key: PriceKey, event: Event): void {
-  price.value = {
-    ...price.value,
-    [key]: parsePriceInput((event.target as HTMLInputElement).value),
-  }
+  const raw = readPriceInput(event)
+  priceText.value = { ...priceText.value, [key]: raw }
+  price.value = { ...price.value, [key]: parsePriceText(raw) }
   priceTouched.value = true
 }
 
 function onOffPeakInput(key: PriceKey, event: Event): void {
-  offPeak.value = { ...offPeak.value, [key]: parsePriceInput((event.target as HTMLInputElement).value) }
+  const raw = readPriceInput(event)
+  offPeakText.value = { ...offPeakText.value, [key]: raw }
+  offPeak.value = { ...offPeak.value, [key]: parsePriceText(raw) }
   priceTouched.value = true
+}
+
+/** 离开输入框时按数字归一显示（如「0.」显示为「0」、只输「.」清空）。 */
+function onPriceBlur(key: PriceKey): void {
+  if (!(key in priceText.value)) return
+  const { [key]: _removed, ...rest } = priceText.value
+  priceText.value = rest
+}
+
+function onOffPeakBlur(key: PriceKey): void {
+  if (!(key in offPeakText.value)) return
+  const { [key]: _removed, ...rest } = offPeakText.value
+  offPeakText.value = rest
 }
 
 function onCurrency(currency: PriceCurrency): void {
@@ -106,7 +127,10 @@ function onCurrency(currency: PriceCurrency): void {
 function toggleOffPeak(): void {
   showOffPeak.value = !showOffPeak.value
   priceTouched.value = true
-  if (!showOffPeak.value) offPeak.value = emptyPriceFields()
+  if (!showOffPeak.value) {
+    offPeak.value = emptyPriceFields()
+    offPeakText.value = {}
+  }
 }
 
 async function fetchReference(auto = false): Promise<void> {
@@ -129,6 +153,8 @@ async function fetchReference(auto = false): Promise<void> {
     if (entry) {
       price.value = priceFromReference(entry)
       offPeak.value = price.value.off_peak ? { ...price.value.off_peak } : emptyPriceFields()
+      priceText.value = {}
+      offPeakText.value = {}
       showOffPeak.value = Boolean(price.value.off_peak)
       autoFilledModel.value = auto ? name : ''
       const currencyLabel = price.value.currency === 'USD' ? '美元' : '人民币'
@@ -157,6 +183,8 @@ function onModelInput(): void {
   if (modelName.value.trim() === autoFilledModel.value) return
   price.value = emptyPrice('CNY')
   offPeak.value = emptyPriceFields()
+  priceText.value = {}
+  offPeakText.value = {}
   showOffPeak.value = false
   autoFilledModel.value = ''
   lookupNote.value = ''
@@ -341,13 +369,13 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             <label class="mm-price-label">{{ field.label }}</label>
             <input
               class="mm-input mm-input--price"
-              type="number"
-              min="0"
-              step="any"
+              type="text"
+              inputmode="decimal"
               placeholder="—"
-              :value="price[field.key] ?? ''"
+              :value="priceText[field.key] ?? price[field.key] ?? ''"
               :data-testid="`model-price-${field.key}`"
               @input="onPriceInput(field.key, $event)"
+              @blur="onPriceBlur(field.key)"
             />
           </div>
         </div>
@@ -368,13 +396,13 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               <label class="mm-price-label">{{ field.label }}（谷时）</label>
               <input
                 class="mm-input mm-input--price"
-                type="number"
-                min="0"
-                step="any"
+                type="text"
+                inputmode="decimal"
                 placeholder="—"
-                :value="offPeak[field.key] ?? ''"
+                :value="offPeakText[field.key] ?? offPeak[field.key] ?? ''"
                 :data-testid="`model-offpeak-${field.key}`"
                 @input="onOffPeakInput(field.key, $event)"
+                @blur="onOffPeakBlur(field.key)"
               />
             </div>
           </div>

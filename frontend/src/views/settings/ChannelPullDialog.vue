@@ -30,7 +30,9 @@ import {
   loadChannelPresets,
   loadProviders,
   lookupModelPrices,
+  parsePriceText,
   priceFromReference,
+  sanitizePriceText,
   providerBilling,
   providerDisplayName,
   providerId,
@@ -118,6 +120,10 @@ const formBilling = ref<BillingMode>('api')
 const showKey = ref(false)
 const formBusy = ref(false)
 const formError = ref('')
+/** 本次向导已经创建了渠道：再回第 1 步时改的是这个渠道（用 PUT 更新）。 */
+const channelSaved = ref(false)
+/** 创建/上次更新时提交的表单值，用来只回传真正改动的字段。 */
+let savedForm: { displayName: string; baseUrl: string; billing: BillingMode } | null = null
 
 /** 预设 label 带 Code/Coding 视为套餐（与 channel_presets.yaml 的 label 口径一致）。 */
 function defaultBillingFor(label: string): BillingMode {
@@ -173,12 +179,14 @@ function errText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function validateNewChannel(): boolean {
+function validateChannel(): boolean {
   formError.value = ''
-  const name = formName.value.trim()
-  if (!/^[a-z0-9_]+$/.test(name)) {
-    formError.value = '内部 ID 仅支持小写字母、数字与下划线（^[a-z0-9_]+$）。'
-    return false
+  if (!channelSaved.value) {
+    const name = formName.value.trim()
+    if (!/^[a-z0-9_]+$/.test(name)) {
+      formError.value = '内部 ID 仅支持小写字母、数字与下划线（^[a-z0-9_]+$）。'
+      return false
+    }
   }
   const display = cleanDisplayName(formDisplayName.value)
   if (display.error) {
@@ -189,29 +197,47 @@ function validateNewChannel(): boolean {
     formError.value = 'Base URL 需要以 http(s):// 开头。'
     return false
   }
-  if (!formApiKey.value.trim()) {
+  if (!channelSaved.value && !formApiKey.value.trim()) {
     formError.value = 'API Key 不能为空。'
     return false
   }
   return true
 }
 
-async function createChannel(): Promise<boolean> {
-  if (!validateNewChannel()) return false
+/** 第 1 步保存：第一次 POST 新建渠道；从第 2 步返回后再保存则 PUT 更新刚建的渠道。 */
+async function saveChannel(): Promise<boolean> {
+  if (!validateChannel()) return false
   formBusy.value = true
   try {
-    const name = formName.value.trim()
     const displayName = cleanDisplayName(formDisplayName.value).value ?? ''
-    const body: Record<string, string> = {
-      name,
-      base_url: formBaseUrl.value.trim(),
-      api_key: formApiKey.value.trim(),
-      billing: formBilling.value,
+    const baseUrl = formBaseUrl.value.trim()
+    const apiKey = formApiKey.value.trim()
+    if (!channelSaved.value) {
+      const name = formName.value.trim()
+      const body: Record<string, string> = {
+        name,
+        base_url: baseUrl,
+        api_key: apiKey,
+        billing: formBilling.value,
+      }
+      // 显示名是纯展示字段：留空就不传，服务端回落内部 ID。
+      if (displayName) body.display_name = displayName
+      await apiRequest('POST', 'config/providers', body)
+      activeName.value = name
+      channelSaved.value = true
+      savedForm = { displayName, baseUrl, billing: formBilling.value }
+    } else {
+      const body: Record<string, string> = {}
+      if (!savedForm || displayName !== savedForm.displayName) body.display_name = displayName
+      if (!savedForm || baseUrl !== savedForm.baseUrl) body.base_url = baseUrl
+      if (!savedForm || formBilling.value !== savedForm.billing) body.billing = formBilling.value
+      if (apiKey) body.api_key = apiKey
+      if (Object.keys(body).length) {
+        await apiRequest('PUT', `config/providers/${encodeURIComponent(activeName.value)}`, body)
+        savedForm = { displayName, baseUrl, billing: formBilling.value }
+      }
+      formApiKey.value = ''
     }
-    // 显示名是纯展示字段：留空就不传，服务端回落内部 ID。
-    if (displayName) body.display_name = displayName
-    await apiRequest('POST', 'config/providers', body)
-    activeName.value = name
     await loadProviders()
     return true
   } catch (error) {
@@ -224,7 +250,7 @@ async function createChannel(): Promise<boolean> {
 
 async function saveAndPull(): Promise<void> {
   if (formBusy.value) return
-  if (!(await createChannel())) return
+  if (!(await saveChannel())) return
   const source = modelSource.value
   presetCandidates.value = source?.models ?? []
   pulled.value = [...presetCandidates.value]
@@ -239,7 +265,15 @@ async function saveAndPull(): Promise<void> {
 
 async function saveOnly(): Promise<void> {
   if (formBusy.value) return
-  if (await createChannel()) emit('saved')
+  if (await saveChannel()) emit('saved')
+}
+
+/** 回到第 1 步修改连接信息；已保存的密钥不回显，留空表示保留。 */
+function backToConnection(): void {
+  if (!isNew) return
+  formApiKey.value = ''
+  formError.value = ''
+  step.value = 1
 }
 
 // ── 步骤 2：选择模型 ──
@@ -278,8 +312,13 @@ const visibleModels = computed(() => {
   return allModels.value.filter((name) => !q || name.toLowerCase().includes(q))
 })
 
-const availableCount = computed(() => allModels.value.filter((name) => !inLibrary.value.has(name)).length)
+const availableModels = computed(() => allModels.value.filter((name) => !inLibrary.value.has(name)))
+const availableCount = computed(() => availableModels.value.length)
 const selectedCount = computed(() => selected.value.size)
+const allAvailableSelected = computed(() => (
+  availableModels.value.length > 0
+  && availableModels.value.every((name) => selected.value.has(name))
+))
 
 async function pull(): Promise<void> {
   if (!activeName.value) return
@@ -316,6 +355,12 @@ function selectNone(): void {
   selected.value = new Set()
 }
 
+/** 已全选时再点一次取消全部选择；没选全时补齐全部可用模型。 */
+function toggleSelectAll(): void {
+  if (allAvailableSelected.value) selectNone()
+  else selectAll()
+}
+
 function addCustom(): void {
   const name = customName.value.trim()
   customError.value = ''
@@ -339,6 +384,8 @@ interface Draft {
   inputs: string[]
   outputs: string[]
   price: ModelPrice
+  /** 价格框里正在输入的原文（保留「0.」这类中间态），没输过的格子为空。 */
+  priceText: Partial<Record<PriceKey, string>>
 }
 
 const drafts = ref<Draft[]>([])
@@ -357,6 +404,7 @@ function makeDraft(name: string): Draft {
     inputs: [...defaults.input],
     outputs: [...defaults.output],
     price: emptyPrice('CNY'),
+    priceText: {},
   }
 }
 
@@ -379,6 +427,7 @@ async function fillReferencePrices(): Promise<void> {
       const entry = result.prices?.[draft.model]
       if (!entry || !draftPriceEmpty(draft)) continue
       draft.price = priceFromReference(entry)
+      draft.priceText = {}
       filled += 1
     }
     if (result.available === false) {
@@ -426,12 +475,18 @@ function toggleDraftModality(draft: Draft, side: 'input' | 'output', value: stri
 }
 
 function onDraftPrice(draft: Draft, key: PriceKey, event: Event): void {
-  const raw = (event.target as HTMLInputElement).value
-  const parsed = raw === '' ? null : Number(raw)
-  draft.price = {
-    ...draft.price,
-    [key]: parsed !== null && Number.isFinite(parsed) && parsed >= 0 ? parsed : null,
-  }
+  const target = event.target as HTMLInputElement
+  const raw = sanitizePriceText(target.value)
+  if (target.value !== raw) target.value = raw
+  draft.priceText = { ...draft.priceText, [key]: raw }
+  draft.price = { ...draft.price, [key]: parsePriceText(raw) }
+}
+
+/** 离开输入框时按数字归一显示（如「0.」显示为「0」、只输「.」清空）。 */
+function onDraftPriceBlur(draft: Draft, key: PriceKey): void {
+  if (!(key in draft.priceText)) return
+  const { [key]: _removed, ...rest } = draft.priceText
+  draft.priceText = rest
 }
 
 function onDraftCurrency(draft: Draft, event: Event): void {
@@ -477,8 +532,31 @@ async function finish(): Promise<void> {
   }
 }
 
-function close(): void {
-  if (!formBusy.value && !saving.value) emit('close')
+const closing = ref(false)
+const closeError = ref('')
+
+/**
+ * 关闭/取消向导。添加渠道中途已创建的渠道还没完成添加：
+ * 取消时顺手删掉它，避免列表里留下空渠道；仅保存渠道与已保存成功的路径不走这里。
+ */
+async function close(): Promise<void> {
+  if (formBusy.value || saving.value || closing.value) return
+  closing.value = true
+  closeError.value = ''
+  try {
+    if (isNew && channelSaved.value && activeName.value) {
+      try {
+        await apiRequest('DELETE', `config/providers/${encodeURIComponent(activeName.value)}`)
+        channelSaved.value = false
+      } catch (error) {
+        closeError.value = `清理新建渠道失败：${errText(error)}。请再点一次取消重试，或稍后到渠道列表手动删除。`
+        return
+      }
+    }
+    emit('close')
+  } finally {
+    closing.value = false
+  }
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -516,9 +594,16 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         </div>
       </div>
 
+      <div v-if="closeError" class="mm-banner mm-banner--err" role="alert" data-testid="channel-close-error">
+        {{ closeError }}
+      </div>
+
       <!-- 步骤 1 · 连接 -->
       <div v-if="step === 1">
-        <div class="mm-preset-grid" data-testid="channel-preset-grid">
+        <div v-if="channelSaved" class="mm-banner mm-banner--info" data-testid="channel-edit-back-note">
+          渠道已创建，可以在这里修改连接信息；API Key 留空表示保留原密钥；取消会删除刚创建的渠道。
+        </div>
+        <div v-else class="mm-preset-grid" data-testid="channel-preset-grid">
           <button
             v-for="card in presetCards"
             :key="card.key"
@@ -539,12 +624,13 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         </div>
 
         <div class="mm-field">
-          <label class="mm-label">内部 ID<em>*</em></label>
+          <label class="mm-label">内部 ID<em v-if="!channelSaved">*</em></label>
           <input
             v-model="formName"
             class="mm-input mm-input--mono"
             placeholder="如 siliconflow"
             autocomplete="off"
+            :disabled="channelSaved"
             data-testid="channel-form-id"
           />
         </div>
@@ -571,13 +657,13 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           />
         </div>
         <div class="mm-field">
-          <label class="mm-label">API Key<em>*</em></label>
+          <label class="mm-label">API Key<em v-if="!channelSaved">*</em></label>
           <div class="mm-input-row">
             <input
               v-model="formApiKey"
               class="mm-input mm-input--mono"
               :type="showKey ? 'text' : 'password'"
-              placeholder="sk-…"
+              :placeholder="channelSaved ? '留空 = 保留原密钥' : 'sk-…'"
               autocomplete="new-password"
               spellcheck="false"
               data-testid="channel-form-api-key"
@@ -612,8 +698,15 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
         <div v-if="formError" class="mm-banner mm-banner--err" role="alert">{{ formError }}</div>
         <div class="mm-modal-foot">
-          <button type="button" class="mm-btn mm-btn--ghost" :disabled="formBusy" @click="saveOnly">仅保存渠道</button>
-          <button type="button" class="mm-btn mm-btn--primary" :disabled="formBusy" @click="saveAndPull">
+          <button v-if="channelSaved" type="button" class="mm-btn mm-btn--ghost" :disabled="formBusy" @click="close">取消</button>
+          <button v-else type="button" class="mm-btn mm-btn--ghost" :disabled="formBusy" @click="saveOnly">仅保存渠道</button>
+          <button
+            type="button"
+            class="mm-btn mm-btn--primary"
+            :disabled="formBusy"
+            data-testid="channel-save-and-pull"
+            @click="saveAndPull"
+          >
             {{ formBusy ? '连接中…' : '保存并拉取模型' }}
           </button>
         </div>
@@ -638,10 +731,23 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             <span aria-hidden="true">⌕</span>
             <input v-model="pullQuery" placeholder="搜索模型…" autocomplete="off" />
           </label>
-          <button type="button" class="mm-chip mm-chip--filter" :aria-pressed="selectedCount > 0" @click="selectAll">
-            全选可用（{{ availableCount }}）
+          <button
+            type="button"
+            class="mm-chip mm-chip--filter"
+            :aria-pressed="allAvailableSelected"
+            :disabled="!availableCount"
+            data-testid="channel-select-all"
+            @click="toggleSelectAll"
+          >
+            {{ allAvailableSelected ? '取消全选' : `全选可用（${availableCount}）` }}
           </button>
-          <button type="button" class="mm-chip mm-chip--filter" @click="selectNone">清空</button>
+          <button
+            type="button"
+            class="mm-chip mm-chip--filter"
+            :disabled="!selectedCount"
+            data-testid="channel-select-none"
+            @click="selectNone"
+          >清空</button>
           <span class="mm-pick-count">已选 {{ selectedCount }} / {{ allModels.length }}</span>
         </div>
 
@@ -683,6 +789,13 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         </div>
 
         <div class="mm-modal-foot">
+          <button
+            v-if="isNew"
+            type="button"
+            class="mm-btn mm-btn--ghost mm-foot-back"
+            data-testid="channel-step-back"
+            @click="backToConnection"
+          >上一步</button>
           <button type="button" class="mm-btn mm-btn--ghost" @click="close">取消</button>
           <button type="button" class="mm-btn mm-btn--primary" :disabled="!selectedCount" @click="gotoStep3">
             下一步 · 已选 {{ selectedCount }} 个
@@ -763,14 +876,14 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                   v-for="field in PRICE_FIELDS"
                   :key="field.key"
                   class="mm-input mm-input--price"
-                  type="number"
-                  min="0"
-                  step="any"
+                  type="text"
+                  inputmode="decimal"
                   placeholder="—"
                   :title="draft.price.off_peak ? '含谷时价（可在渠道模型里编辑）' : undefined"
-                  :value="draft.price[field.key] ?? ''"
+                  :value="draft.priceText[field.key] ?? draft.price[field.key] ?? ''"
                   :data-testid="`draft-price-${draft.model}-${field.key}`"
                   @input="onDraftPrice(draft, field.key, $event)"
+                  @blur="onDraftPriceBlur(draft, field.key)"
                 />
               </template>
             </div>
