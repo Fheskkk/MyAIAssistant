@@ -61,18 +61,31 @@ def test_path_validation_rejects_relative_protected_nonempty_and_symlink(tmp_pat
         validate_repository_path(str(nonempty), policy)
     assert exc.value.code == "backup_path_conflict"
 
-    loose = _repo_path(tmp_path, "loose")
-    loose.mkdir()
-    os.chmod(loose, 0o755)
-    with pytest.raises(BackupPathError):
-        validate_repository_path(str(loose), policy)
-
     target = _repo_path(tmp_path, "real-target")
     target.mkdir(mode=0o700)
     link = tmp_path / "srv" / "link-target"
     link.symlink_to(target)
     with pytest.raises(BackupPathError):
         validate_repository_path(str(link), policy)
+
+
+def test_existing_directory_with_open_permissions_can_backup_unchanged(tmp_path):
+    policy, _data, _logs = _policy(tmp_path)
+    path = _repo_path(tmp_path, "shared")
+    path.mkdir()
+    os.chmod(path, 0o755)
+
+    assert validate_repository_path(str(path), policy) == path.resolve()
+    preview = inspect_repository_path(str(path), policy)
+    assert preview["valid"] and preview["state"] == "empty"
+
+    repo = BackupRepository(path, "srv-1")
+    repo.initialize()
+    # 已有目录沿用用户原来的权限，服务端不擅自收紧
+    assert stat.S_IMODE(path.stat().st_mode) == 0o755
+    result = repo.commit_package(
+        _stage(tmp_path, "1"), now=datetime(2026, 12, 21, 3, 17, tzinfo=SHANGHAI))
+    assert repo.resolve_tag(result["tag"]) == result["commit"]
 
 
 def test_preview_and_initialize_idempotent(tmp_path):

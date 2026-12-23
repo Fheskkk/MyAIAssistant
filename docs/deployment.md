@@ -95,7 +95,7 @@ python scripts/delivery.py verify-snapshot "$SNAPSHOT_DIR"
 - 自动备份支持每天/每周 + 北京时间（默认关闭，默认 03:17，避开 03:33 夜间整理）；状态、历史与恢复都在客户端。备份为到点快照：数据库在只读单快照事务导出，文件逐个完整读取；当时正在写入的半篇文档按当时内容保存，不记警告。读取失败、事件链损坏、账本快照完整性失败、数据表未登记、磁盘/权限/挂载异常时会失败且不推进最新版本。
 - 恢复在客户端需要明确确认（列出将替换与保持不变的数据类别）：服务端先把当前数据保存为 `before-restore-*` 安全备份，优雅重启（`python -m src.main` 进程内重新执行自身；容器/服务管理器也会在退出后重启），新进程在启动业务前恢复并硬校验。恢复只替换快照包含的类别；删除控制记录保留当前值不随旧备份回退；失败自动尝试退回安全备份，退回也失败则拒绝启动，需使用命令行恢复工具处理。恢复后需重新配置 `.env`、`*.local.yaml` 中的密钥/模型等设置。
 - 备份包格式 v5（按类别选择导出），与旧脚本的 v4 完整包并存；命令行恢复/校验工具在 `src/backup`（`python -m src.backup restore --repo ... --snapshot ... --dsn ... --schema ... --data-root ... --configs ... --in-place --apply`，详细参数见 `deploy/backup-restore.md`）。
-- **Docker**：镜像已安装 `git`，后端以 UID 10001 运行。客户端填写的路径是**容器内路径**；必须把宿主机备份目录 bind mount 到容器（例如 `- /srv/backups/assistant:/backups/assistant`）并让 UID 10001 可写（宿主目录建议 `chown 10001:10001`、权限 `700`）。不要把备份放在容器 overlay 可写层（会被拒绝），也不要放在 `/runtime/data` 等正式数据卷内；建议使用独立磁盘/挂载卷，并另做异地副本。
+- **Docker**：镜像已安装 `git`，后端以 UID 10001 运行。客户端填写的路径是**容器内路径**；必须把宿主机备份目录 bind mount 到容器（例如 `- /srv/backups/assistant:/backups/assistant`）并让 UID 10001 可读写（如 `chown 10001:10001`）。不要把备份放在容器 overlay 可写层（会被拒绝），也不要放在 `/runtime/data` 等正式数据卷内；建议使用独立磁盘/挂载卷，并另做异地副本。
 - 旧脚本 `scripts/backup.py`、`scripts/scheduled_joint_backup.py` 保留不动；启用内置定时后不要再让外部 cron/systemd 同时跑旧的联合备份，避免重复备份；新仓库路径不要与旧 `backup.local_dir` / `backup/joint` 重叠。内置备份不自动推送到远端 Git 或对象存储。
 
 ### 旧联合备份与恢复脚本（v4）

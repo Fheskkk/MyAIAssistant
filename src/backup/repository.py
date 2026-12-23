@@ -259,9 +259,6 @@ def validate_repository_path(raw: object, policy: PathPolicy) -> Path:
             raise BackupPathError("backup_path_invalid", "无法读取备份目录") from None
         if not stat.S_ISDIR(info.st_mode):
             raise BackupPathError("backup_path_invalid", "备份目录路径不是文件夹")
-        if stat.S_IMODE(info.st_mode) & 0o077:
-            raise BackupPathError(
-                "backup_path_conflict", "备份目录权限过宽，请设置为 700 后再使用")
         entries = list(resolved.iterdir())
         marker = resolved / MARKER_NAME
         if marker.exists():
@@ -445,6 +442,7 @@ class BackupRepository:
         if not capability.get("available"):
             raise BackupRepositoryError(
                 "backup_git_unavailable", capability.get("message") or "服务器未安装可用的 git")
+        created = False
         if self.path.exists():
             if self.path.is_symlink() or not self.path.is_dir():
                 raise BackupPathError("backup_path_conflict", "备份目录路径不可用")
@@ -457,13 +455,15 @@ class BackupRepository:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self.path.mkdir(mode=0o700)
+                created = True
             except OSError as exc:
                 raise BackupPathError(
                     "backup_path_invalid", f"无法创建备份目录：{type(exc).__name__}") from None
-        try:
-            os.chmod(self.path, 0o700)
-        except OSError:
-            pass
+        if created:
+            try:
+                os.chmod(self.path, 0o700)
+            except OSError:
+                pass
         proc = subprocess.run(
             ["git", "init", "--bare", "--quiet",
              "--initial-branch=latest", str(self.path)],
