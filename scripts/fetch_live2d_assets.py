@@ -51,6 +51,11 @@ def _download(url: str, target: Path, force: bool) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows CI/重定向输出可能是 cp1252 等编码，中文提示不能因此崩溃。
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="下载 Live2D Cubism Core（资产不入库）")
     parser.add_argument("--dest", type=Path, default=DEFAULT_DEST, help=f"下载目标目录（默认 {DEFAULT_DEST}，gitignored）")
     parser.add_argument("--core-url", default=DEFAULT_CORE_URL, help="Cubism Core 官方分发 URL")
