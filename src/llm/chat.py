@@ -36,10 +36,16 @@ class ToolCallRequest:
 
 @dataclass
 class StreamChunk:
-    """流式交付单位：文本增量填 delta，工具调用请求填 call，二选一（纯工具调用时 delta 为 None）。"""
+    """流式交付单位：文本增量填 delta，工具调用请求填 call，图片输出填 images。
+
+    原生图片输出（主对话模型自带生图）：images 每项为
+    ``{"data_b64": str, "media_type": str}``（OpenAI 兼容回包里的 data URL 解码后
+    的形态），与文本/工具调用可同时出现。
+    """
 
     delta: str | None = None
     call: ToolCallRequest | None = None
+    images: list[dict] | None = None
 
 
 @dataclass

@@ -10,6 +10,7 @@ import RoleModelSelect from '../../components/RoleModelSelect.vue'
 import EmbeddingSpacesCard from './EmbeddingSpacesCard.vue'
 import RerankStatusCard from './RerankStatusCard.vue'
 import SpeechServiceCard from './SpeechServiceCard.vue'
+import ImageServiceCard from './ImageServiceCard.vue'
 import {
   findLibraryModel,
   healthText,
@@ -379,6 +380,9 @@ onUnmounted(() => {
 
     <div class="mm-subhead">语音配置</div>
     <SpeechServiceCard />
+
+    <div class="mm-subhead">生图配置</div>
+    <ImageServiceCard />
 
     <div class="mm-subhead">向量空间</div>
     <EmbeddingSpacesCard />

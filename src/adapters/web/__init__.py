@@ -900,7 +900,7 @@ class WebAdapter:
     def __init__(self, storage, queue, kernel_ref=None, kernel=None,
                  mcp=None, tts_client=None,
                  assets_root=None, asr_client=None,
-                 provider_admin=None, speech_admin=None,
+                 provider_admin=None, speech_admin=None, image_admin=None,
                  vision_client=None, chat_vision_probe=None, speech_params=None,
                  sentence_splitter=None, sentence_remainder=None,
                  render_buffer_s: float = _RENDER_BUFFER_S_DEFAULT,
@@ -942,6 +942,9 @@ class WebAdapter:
         # import speech——鸭子面消费，：注入 kw 冻结 = speech_admin）。
         # None = 缺席面：/config/speech/* 端点族九路 503 声明式缺席。
         self._speech_admin = speech_admin
+        # 生图管理桥：鸭子面注入（ImageAdminBridge；adapters/web 零 import
+        # image——鸭子面消费）。None = 缺席面：/config/image/* 端点族 503。
+        self._image_admin = image_admin
         # TTS 出站：鸭子面注入（TtsClient 协议），None = 降级缺席；装配根
         # main 接线；speech 配置坏/缺席 = tts_client None 照常启动（降级绿）。
         self._tts_client = tts_client

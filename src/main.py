@@ -1409,21 +1409,23 @@ def _swap_recall_embedder(cells: dict, client) -> None:
 
 def _dialogue_tool_whitelist() -> frozenset[str]:
     """主对话执行器白名单：接力控制动作 + 账本 + 回忆 + 知识 + 意图 + 只读文件 + 预算延期
-    + 看图/看屏 + 形象表情/动作。
+    + 看图/看屏 + 形象表情/动作 + 生图。
 
     账本、conversation_search/read、knowledge_search/knowledge_read 是既有直调工具；
     A8 起意图五件（month/year create 与 cancel 在工具内部仍走确认流）、只读文件
     两件（授权闸不变）与预算延期（每轮最多一次 +4）也进主对话；看图（回看对话
     里出现过的图片）与看屏（请求桌面端截当前屏幕）在能力注册后可直接调用（条件
     注册：视觉能力或截屏链缺席时模型看不见）。形象表情/动作工具同理：当前激活
-    形象带对应能力时才注册。其余实际工具
-    （写文件、联网搜索、MCP、claude_code、批量任务）仍由模型经 dispatch_task 派发。
-    工具名取自各工具模块的常量，装配根不重复书写；抽成函数是为了让「白名单含哪些
-    工具」可被测试直接断言。
+    形象带对应能力时才注册。生图工具在配置了生图渠道后注册；主对话模型自带生图
+    （模型库输出含「图片」）时由执行器的动态隐藏缝对主对话隐藏，不调用工具。
+    其余实际工具（写文件、联网搜索、MCP、claude_code、批量任务）仍由模型经
+    dispatch_task 派发。工具名取自各工具模块的常量，装配根不重复书写；抽成函数
+    是为了让「白名单含哪些工具」可被测试直接断言。
     """
     from src.tools import (
         accounting_tools,
         avatar_tools,
+        imagegen,
         imagelook,
         notes_tools,
         recall_tools,
@@ -1444,6 +1446,9 @@ def _dialogue_tool_whitelist() -> frozenset[str]:
         imagelook.TOOL_NAME, screencap.TOOL_NAME,
         # 形象表情/动作：当前激活形象带对应能力时才注册，模型可直接调用
         *avatar_tools.TOOL_NAMES,
+        # 生图：配置了生图渠道且主对话模型本身不带生图能力时可用（主模型自带
+        # 生图时由 hidden_provider 隐藏，不调用工具）
+        imagegen.TOOL_NAME,
     })
 
 
@@ -1659,6 +1664,67 @@ def _chat_vision_probe(pa_cells: dict, pa=None):
     return _probe
 
 
+def _chat_native_image(pa_cells: dict) -> bool:
+    """当前主对话模型是否自带生图（模型库输出形态含「图片」）。判定故障 = False
+    （按普通文本模型处理，生图工具照常可见）。"""
+    kernel = pa_cells.get("kernel")
+    client = getattr(kernel, "_llm", None) if kernel is not None else None
+    config = getattr(client, "_config", None)
+    outputs = getattr(config, "output_modalities", ()) or ()
+    try:
+        return "图片" in outputs
+    except Exception:  # noqa: BLE001 — 判定故障按非原生生图处理
+        return False
+
+
+def _hidden_dialogue_tools(pa_cells: dict):
+    """主对话动态隐藏工具：主对话模型自带生图 → 隐藏 image_gen（模型看不到也
+    调不了工具，改由主模型回复直接出图）。"""
+    from src.tools import imagegen
+
+    def _hidden():
+        if _chat_native_image(pa_cells):
+            return frozenset({imagegen.TOOL_NAME})
+        return frozenset()
+
+    return _hidden
+
+
+def _native_image_saver(asset_store):
+    """原生图片输出落盘缝（装配根注入 Kernel）：images → 资产 id 列表。
+
+    data URL 的 base64 → 字节 → 魔数嗅探扩展名（只收 png/jpg/webp/gif）→
+    asset_store.save(source="image_gen")；单张失败只记日志并跳过（不连坐回复）。
+    """
+    def _save(images) -> list[str]:
+        import base64
+        import binascii
+
+        from src.storage.assets import sniff_image_ext
+
+        ids: list[str] = []
+        for item in images or []:
+            if not isinstance(item, dict):
+                continue
+            raw_b64 = str(item.get("data_b64") or "")
+            try:
+                data = base64.b64decode(raw_b64, validate=True)
+            except (binascii.Error, ValueError):
+                logger.warning("原生图片输出 base64 解码失败（跳过）")
+                continue
+            ext = sniff_image_ext(data)
+            if not ext:
+                logger.warning("原生图片输出无法识别图片格式（跳过，仅收 png/jpg/webp/gif）")
+                continue
+            try:
+                ids.append(asset_store.save(data, ext, source="image_gen"))
+            except Exception as exc:  # noqa: BLE001 — 落盘失败不连坐回复
+                logger.warning("原生图片输出落盘失败（跳过）：{!r}", exc)
+        return ids
+
+    return _save
+
+
 def _vision_reject_hook(marks, pa_cells: dict):
     """kernel 原生图片 400 拒收钩子（①）：以当轮 chat 客户端
     的 provider/model 写进程内降级标记（RuntimeMarkStore，零落盘——重启即重新
@@ -1847,6 +1913,8 @@ def _pa_config_from_doc(doc: dict, role: str, fallback_role: str | None = None):
         caps=caps,
         max_tokens=max_tokens,
         timeout=timeout,
+        output_modalities=llm_providers.lookup_output_modalities(
+            doc, provider_key, model_name),
     )
 
 
@@ -1875,6 +1943,8 @@ def _pa_config_from_ref(doc: dict, ref: str, role: str = "chat"):
         caps=caps,
         max_tokens=max_tokens,
         timeout=timeout,
+        output_modalities=llm_providers.lookup_output_modalities(
+            doc, provider_key, model_name),
     )
 
 
@@ -2466,6 +2536,27 @@ def _build_image_watcher():
         return None
 
 
+def _build_image_admin_bridge(watcher):
+    """生图管理桥装配（/config/image 端点族）：构造零网络零外呼；任一异常 =
+    降级 None（端点族 503 声明式缺席，启动绿）。reload_hook 直接调
+    ImageConfigWatcher.reload——写盘后立即重建客户端并换入/换出 image_gen。"""
+    try:
+        from src.image import admin as image_admin_unit # 模块名导入（装配根口径）
+
+        return image_admin_unit.ImageAdminBridge(
+            _LOCAL_CONFIG_DIR / "image.local.yaml",
+            tracked_path=paths.TRACKED_CONFIG_DIR / "image.yaml",
+            reload_hook=(watcher.reload if watcher is not None else None),
+            environ=os.environ,
+            secrets_path=_LOCAL_CONFIG_DIR / "secrets.local.yaml",
+        )
+    except Exception as exc:  # noqa: BLE001 — 管理桥构造异常 = 管理面降级缺席（启动绿）
+        logger.warning(
+            "生图管理桥装配失败（/config/image 管理面降级缺席，照常启动）：{!r}", exc,
+        )
+        return None
+
+
 async def _image_watch_loop(watcher, interval: float | None = None) -> None:
     """生图配置热更轮询：覆盖层改写/摘除数秒内换入换出 image_gen。
     单次 poll 异常只记日志（热更是增强面，永不连坐核心组）。"""
@@ -2763,7 +2854,7 @@ def _load_companion_config():
 
 def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
                                tts_client=_SPEECH_UNSET, asr_client=_SPEECH_UNSET,
-                               provider_admin=None, speech_admin=None,
+                               provider_admin=None, speech_admin=None, image_admin=None,
                                vision_client=None, chat_vision_probe=None,
                                guard=None,
                                ingest_scheduler=None,
@@ -2843,6 +2934,7 @@ def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
             sentence_remainder=flush_remainder,
             provider_admin=provider_admin, #  模型渠道管理面（None = 503 缺席）
             speech_admin=speech_admin, #  语音渠道管理面（None = 503 缺席）
+            image_admin=image_admin, #  生图渠道管理面（None = 503 缺席）
             vision_client=vision_client, #  图片转写（None = vision 角色缺席）
             chat_vision_probe=chat_vision_probe, #  chat 视觉能力探针（503 双缺面）
             ingest_scheduler=ingest_scheduler, # `/ingest-status` 只读快照源
@@ -3203,6 +3295,7 @@ async def _amain() -> None:
         base=_DATA_ROOT.parent,
         whitelist=_dialogue_tool_whitelist(),
         access_policy=read_gate,
+        hidden_provider=_hidden_dialogue_tools(pa_cells),
     ) # 主对话只暴露接力控制动作 + 账本 + 回忆 + 知识 + 意图 + 只读文件 + 预算延期
     pa_cells.update(embedding=embedding_client, reranker=reranker,
                     recall_indexer=recall_indexer) # embedding 热载换入槽位（对话原文索引同步换入）
@@ -3326,6 +3419,7 @@ async def _amain() -> None:
         vision_reject_hook=vision_reject_hook, #  原生图片 400 自降级标记
         generation_router=_library_generation_client, # 逐库生成角色
         proactive_inbox=proactive_inbox, # A8 主动消息回流（下一轮用户会话只读可见）
+        save_images=_native_image_saver(asset_store), # 主模型自带生图：原生图片落资产
     )
     pa_cells["kernel"] = brain #  热载槽位预填（接线面原型；活实例由 kernel_factory 在创建点回填覆盖）
     # web 感官（工厂形态）：环境变量显式开启；
@@ -3338,6 +3432,7 @@ async def _amain() -> None:
     # 出厂模板在只读发布树；首启覆盖层必须写入可写的本机配置目录。
     _seed_speech_local(_LOCAL_CONFIG_DIR)
     image_watcher = _build_image_watcher() #  生图第三族（None 客户端 = image_gen 不注册）
+    image_admin = _build_image_admin_bridge(image_watcher)
     vision_client = _build_vision_client(provider_admin) #  第七角色（缺席 = None）
     pa_cells["vision"] = vision_client
     _sync_look_image(pa_cells) # 视觉能力在场 → look_image 注册（缺席不注册）
@@ -3430,6 +3525,7 @@ async def _amain() -> None:
         tts_client=tts_client, asr_client=asr_client, #  直通（避免 web 分支二次装载）
         provider_admin=provider_admin, # /config 管理端点族鸭子面注入（None = 503 缺席）
         speech_admin=speech_admin, # /config/speech 管理端点族鸭子面注入（None = 503 缺席）
+        image_admin=image_admin, # /config/image 生图管理端点族鸭子面注入（None = 503 缺席）
         vision_client=vision_client, #  第七角色（缺席 = None）
         chat_vision_probe=_chat_vision_probe(pa_cells, provider_admin), #  503 双缺面探针
         quality_sources=_quality_sources(
@@ -3589,6 +3685,7 @@ async def _amain() -> None:
             vision_reject_hook=vision_reject_hook, # 自降级标记同素材（标记集进程内共享）
             generation_router=_library_generation_client, # 逐库生成角色同素材
             proactive_inbox=proactive_inbox, # A8 主动消息回流同素材（注入缝）
+            save_images=_native_image_saver(asset_store), # 原生图片落盘同素材
         )
         for channel, consumer in renderer_pairs:
             instance.renderer_registry[channel] = consumer

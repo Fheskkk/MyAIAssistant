@@ -136,6 +136,9 @@ class RunHooks:
     transform_chunk: Callable[[object], None] | None = None
     on_tool_round: Callable[[Event, Event], object] | None = None
     on_llm_failure: Callable[[BaseException, object], None] | None = None
+    # 原生图片输出落盘缝（主对话模型自带生图）：images 列表 → 资产 id 列表。
+    # 缺席 = 原生图片不落资产（行为退回纯文本）。
+    save_images: Callable[[list], list[str]] | None = None
 
 
 class RunHandle:
@@ -294,6 +297,8 @@ class AgentRunner:
         forced_wrapup = False
         # accumulate_rounds：各已成功 chat 轮的已展示文本（按流序，落账时无分隔拼接）
         shown: list[str] = []
+        # 原生图片输出（主对话模型自带生图）：与展示文本同口径跨轮累积
+        shown_images: list[dict] = []
 
         try:
             while True:
@@ -315,12 +320,13 @@ class AgentRunner:
                     ctx.system = f"{ctx.system}\n\n{self._cap_hint}"
 
                 produced: list[str] = []
+                produced_images: list[dict] = []
                 calls: list = []
                 failure: BaseException | None = None
                 attempt = 0
                 while True:
                     attempt += 1
-                    produced, calls, failure = [], [], None
+                    produced, produced_images, calls, failure = [], [], [], None
                     iterator = None
                     retry_ctx = (llm_health.retry_session() if attempt > 1
                                  else contextlib.nullcontext())
@@ -351,6 +357,12 @@ class AgentRunner:
                                 delta = getattr(chunk, "delta", None)
                                 if isinstance(delta, str) and delta:
                                     produced.append(delta)
+                                chunk_images = getattr(chunk, "images", None)
+                                if isinstance(chunk_images, list):
+                                    produced_images.extend(
+                                        dict(item) for item in chunk_images
+                                        if isinstance(item, dict) and item.get("data_b64")
+                                    )
                                 transform = self._hooks.transform_chunk
                                 if transform is not None:
                                     transform(chunk)
@@ -379,6 +391,8 @@ class AgentRunner:
                             # 调用 _already_shown_text(shown, produced) 而不会把这段
                             # 文本重复计入（未完成回复落账一致性）。
                             produced = []
+                            shown_images.extend(produced_images)
+                            produced_images = []
                         break
                     if (
                         not produced
@@ -565,12 +579,13 @@ class AgentRunner:
                 await self._finish_cancelled("".join(shown))
                 return
             content = "".join(shown if self._accumulate_rounds else produced)
+            final_images = list(shown_images if self._accumulate_rounds else produced_images)
             reply_extra = dict(self._reply_extra)
             if not content and forced_wrapup and self._cap_fallback_text:
                 content = self._cap_fallback_text
                 # 系统兜底文案不是 AI 回答：标记后对话原文库不收录
                 reply_extra["system_notice"] = TOOL_CAP_FALLBACK_NOTICE
-            if not content and self._allow_silent:
+            if not content and not final_images and self._allow_silent:
                 self.handle.silent = True
                 self.handle.reason = "model_silent"
                 self.handle.state = "completed"
@@ -587,6 +602,17 @@ class AgentRunner:
                     state="completed", content=content, rounds_used=rounds_used,
                 )
                 return
+            if final_images and self._hooks.save_images is not None:
+                try:
+                    asset_ids = self._hooks.save_images(final_images) or []
+                except Exception as exc:  # noqa: BLE001 — 落盘失败不连坐回复主路
+                    logger.bind(
+                        event_id=event.event_id, session_id=event.session_id
+                    ).warning("原生图片输出落盘失败（只落文本回复）：{!r}", exc)
+                    asset_ids = []
+                if asset_ids:
+                    reply_extra["assets"] = list(asset_ids)
+                    reply_extra["asset_kind"] = "image"
             reply = new_event(
                 "message",
                 event.session_id,

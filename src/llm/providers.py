@@ -105,6 +105,8 @@ kernel 只依赖该鸭子面，不 import 本模块。
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import json
 import os
@@ -248,6 +250,9 @@ class ChatModelConfig:
     # 出厂常量兜底）。尾参带缺省
     max_tokens: int | None = None
     timeout: float | None = None
+    # 模型库声明的输出形态（会话/生图路由：含「图片」= 主模型自带生图，
+    # 请求附 modalities 并从回复里接收图片）。尾参带缺省
+    output_modalities: tuple[str, ...] = ()
 
 
 # UnknownRoleError 类定义在 src/llm/errors.py（reload 稳定的身份锚）——
@@ -506,6 +511,24 @@ def _lookup_caps(raw: dict, provider: str, model: str) -> dict:
     return dict(caps)
 
 
+def lookup_output_modalities(raw: object, provider: str, model: str) -> tuple[str, ...]:
+    """模型库条目的输出形态（model_library[provider/模型名].output_modalities）。
+
+    缺段/缺条目/形态坏 = 空元组（保守按纯文本模型处理，不报错——它是模型元数据
+    而非装配必需项）。含「图片」表示该主对话模型自带生图能力。
+    """
+    if not isinstance(raw, dict):
+        return ()
+    section = raw.get("model_library")
+    entry = section.get(f"{provider}/{model}") if isinstance(section, dict) else None
+    if not isinstance(entry, dict):
+        return ()
+    values = entry.get("output_modalities")
+    if not isinstance(values, list):
+        return ()
+    return tuple(str(item) for item in values if isinstance(item, str) and item)
+
+
 def _validate_caps_values(caps: dict, provider: str, model: str) -> None:
     """能力声明值域校验（tool_call_reliability ∈ {high, medium, low}）。
 
@@ -590,6 +613,7 @@ def _apply_requested_budget(raw: dict, role: str, config: ChatModelConfig) -> Ch
         model=config.model, caps=config.caps,
         max_tokens=config.max_tokens if max_tokens is None else max_tokens,
         timeout=config.timeout if timeout is None else timeout,
+        output_modalities=config.output_modalities,
     )
 
 
@@ -646,6 +670,7 @@ def load_chat_config(path: str | Path | None = None, role: str = _DEFAULT_ROLE) 
         caps=caps,
         max_tokens=max_tokens,
         timeout=timeout,
+        output_modalities=lookup_output_modalities(raw, provider_key, model_name),
     )
 
 
@@ -766,15 +791,106 @@ def _resolve_budget(config: ChatModelConfig, *, max_tokens: object, timeout: obj
 
 
 def _extract_delta(payload: dict) -> str | None:
-    """OpenAI 兼容 SSE chunk → 文本增量（防御式取值，缺字段 = 无增量）。"""
+    """OpenAI 兼容 SSE chunk → 文本增量（防御式取值，缺字段 = 无增量）。
+
+    content 可为字符串，也可为 content-part 数组（取 text 段拼接——部分网关
+    在原生图片输出时用数组形态）。纯图片 data URL 不当文本透传。
+    """
     choices = payload.get("choices")
     if not isinstance(choices, list) or not choices:
         return None
     delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
     if not isinstance(delta, dict):
         return None
-    piece = delta.get("content")
-    return piece if isinstance(piece, str) and piece else None
+    return _extract_content_text(delta.get("content"))
+
+
+def _extract_content_text(content: object) -> str | None:
+    if isinstance(content, str):
+        if not content or content.strip().startswith("data:image/"):
+            return None
+        return content
+    if isinstance(content, list):
+        pieces: list[str] = []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") not in (None, "text", "output_text"):
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                pieces.append(text)
+        return "".join(pieces) or None
+    return None
+
+
+_DATA_URL_RE = re.compile(
+    r"^data:(image/[A-Za-z0-9.+-]+);base64,(.+)$", re.DOTALL | re.IGNORECASE)
+
+
+def _image_entry(item: object) -> dict | None:
+    """网关图片条目 → {data_b64, media_type}（只认 data URL / b64_json）。"""
+    url = ""
+    b64 = ""
+    media_type = "image/png"
+    if isinstance(item, str):
+        url = item
+    elif isinstance(item, dict):
+        image_url = item.get("image_url")
+        if isinstance(image_url, dict):
+            url = str(image_url.get("url") or "")
+        elif isinstance(image_url, str):
+            url = image_url
+        if not url:
+            url = str(item.get("url") or "")
+        if not url and isinstance(item.get("b64_json"), str):
+            b64 = item["b64_json"]
+            media_type = str(item.get("media_type") or "image/png")
+    else:
+        return None
+    if url:
+        match = _DATA_URL_RE.fullmatch(url.strip())
+        if match is None:
+            return None
+        media_type, b64 = match.group(1), match.group(2)
+    b64 = "".join(b64.split())
+    if not b64:
+        return None
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not raw:
+        return None
+    return {"data_b64": b64, "media_type": media_type.lower()}
+
+
+def _extract_images(payload: dict) -> list[dict] | None:
+    """OpenAI 兼容回包 → 原生图片输出（delta/message.images 与数组 content 的
+    图片段；OpenRouter/LiteLLM 等网关用 images 字段，部分网关用 content 数组）。"""
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    items: list = []
+    for key in ("delta", "message"):
+        container = choices[0].get(key)
+        if not isinstance(container, dict):
+            continue
+        images = container.get("images")
+        if isinstance(images, list):
+            items.extend(images)
+        content = container.get("content")
+        if isinstance(content, str) and content.strip().startswith("data:image/"):
+            items.append(content.strip())
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and (
+                    part.get("type") in ("image_url", "image", "output_image")
+                    or "image_url" in part
+                ):
+                    items.append(part)
+    parsed = [entry for entry in (_image_entry(item) for item in items) if entry]
+    return parsed or None
 
 
 def _extract_tool_fragments(payload: dict) -> object:
@@ -1080,6 +1196,11 @@ class OpenAICompatClient(_PersistentAsyncHttp):
                     )
             if temperature is not None:
                 body["temperature"] = temperature  # llm-governance: allow-R1 客户端透传面，仅服务已豁免调用点（提炼低温）
+            outputs = tuple(getattr(self._config, "output_modalities", ()) or ())
+            if "图片" in outputs:
+                # 主对话模型自带生图（模型库声明输出含图片）：要求网关以
+                # 文本+图片形态回包（OpenRouter/LiteLLM 等 OpenAI 兼容网关约定）
+                body["modalities"] = ["text", "image"] if "文本" in outputs else ["image"]
             body = _dialects.apply_body(body, self.dialect)
             headers = _dialects.auth_headers(self._config.api_key, self.dialect)
             try:
@@ -1142,9 +1263,11 @@ class OpenAICompatClient(_PersistentAsyncHttp):
                         if normalized is not None:
                             state["usage"] = normalized
                     piece = _extract_delta(payload)
-                    if piece:
-                        state["chars"] += len(piece)
-                        yield StreamChunk(delta=piece, call=None)
+                    images = _extract_images(payload)
+                    if piece or images:
+                        if piece:
+                            state["chars"] += len(piece)
+                        yield StreamChunk(delta=piece, call=None, images=images)
                     pending_calls.feed(_extract_tool_fragments(payload))
                     if _finish_reason(payload) == _TOOL_CALLS_FINISH:
                         for call in pending_calls.drain():

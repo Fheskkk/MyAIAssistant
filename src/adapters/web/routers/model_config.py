@@ -346,3 +346,63 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         if 200 <= int(status) < 300 and isinstance(body, (bytes, bytearray)):
             return Response(content=bytes(body), media_type="audio/mpeg")
         return bridge_response(status, body)
+
+    # ------------------------------------- /config/image 生图渠道管理
+
+    @app.get("/config/image/providers")
+    async def image_providers_list() -> JSONResponse:
+        """GET /config/image/providers（端点族）：生图渠道合并视图
+        {providers:[{name, vendor, vendor_ok, base_url, api_key_set, env_var,
+        api_key_ref, source}], available_vendors:[...], binding}——零密钥值。
+        桥缺席 = 503 image_admin_disabled。"""
+        ia = web._image_admin
+        if ia is None:
+            return error_response("image_admin_disabled")
+        return JSONResponse({
+            "providers": ia.view_providers(),
+            "available_vendors": ia.view_vendors(),
+            "binding": ia.view_binding(),
+        })
+
+    @app.post("/config/image/providers")
+    async def image_providers_add(payload: dict | None = None) -> JSONResponse:
+        """POST /config/image/providers（端点族）：添加生图渠道
+        {name, vendor, base_url, api_key}——校验/落盘（secrets.local.yaml +
+        overlay runtime 引用）与尾随热载回调全在桥内。"""
+        ia = web._image_admin
+        if ia is None:
+            return error_response("image_admin_disabled")
+        status, body = ia.add_provider(dict(payload or {}))
+        return bridge_response(status, body)
+
+    @app.put("/config/image/providers/{name}")
+    async def image_providers_update(
+        name: str, payload: dict | None = None
+    ) -> JSONResponse:
+        """PUT /config/image/providers/{name}（端点族）：改配
+        {base_url?, api_key?}（缺席 = 保留旧值）。"""
+        ia = web._image_admin
+        if ia is None:
+            return error_response("image_admin_disabled")
+        status, body = ia.update_provider(name, dict(payload or {}))
+        return bridge_response(status, body)
+
+    @app.delete("/config/image/providers/{name}")
+    async def image_providers_delete(name: str) -> JSONResponse:
+        """DELETE /config/image/providers/{name}（端点族）：删除生图渠道；
+        仍被生图绑定引用 → 409。"""
+        ia = web._image_admin
+        if ia is None:
+            return error_response("image_admin_disabled")
+        status, body = ia.delete_provider(name)
+        return bridge_response(status, body)
+
+    @app.put("/config/image/binding")
+    async def image_binding_set(payload: dict | None = None) -> JSONResponse:
+        """PUT /config/image/binding（端点族）：生图模型绑定
+        {model: "provider/model"}；model 为空 = 解除绑定。"""
+        ia = web._image_admin
+        if ia is None:
+            return error_response("image_admin_disabled")
+        status, body = ia.set_binding(dict(payload or {}))
+        return bridge_response(status, body)

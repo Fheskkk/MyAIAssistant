@@ -531,7 +531,8 @@ class ToolExecutor:
     """
 
     def __init__(self, storage, allowed_roots=None, base=None, search_provider=None,
-                 whitelist=None, blocked=None, access_policy=None) -> None:
+                 whitelist=None, blocked=None, access_policy=None,
+                 hidden_provider=None) -> None:
         self._storage = storage          # 鸭子面：append(event) + root（事件存储）
         # 自主白名单注入缝（缺省 = 全量，零行为差）：
         # None = 不设限（对话轮既有形态）；frozenset(工具名) = 白名单外调用一律
@@ -539,6 +540,10 @@ class ToolExecutor:
         # 自主上下文的写类工具比确认流更硬的闸门）。
         self._whitelist = frozenset(whitelist) if whitelist is not None else None
         self._blocked = frozenset(blocked or ())
+        # 动态隐藏缝（零参 callable → 可迭代工具名）：按当轮模型能力让工具在
+        # 主对话里暂时看不见也调不了（例如主对话模型自带生图时隐藏 image_gen）。
+        # 探针异常 = 不隐藏（回落常态，不连坐对话）。
+        self._hidden_provider = hidden_provider
         # 白名单解析基点（见 resolve_roots 口径）：缺省 = writer root（测试 fixture
         # 世界观：writer root 即应用根）；生产装配 main 显式传仓库根。
         self._base = Path(base) if base is not None else Path(getattr(storage, "root", ".")).resolve()
@@ -575,9 +580,22 @@ class ToolExecutor:
 
     # --------------------------------------------------------- 辐条③ schema
 
+    def _hidden_names(self) -> frozenset[str]:
+        provider = self._hidden_provider
+        if provider is None:
+            return frozenset()
+        try:
+            return frozenset(str(name) for name in (provider() or ()))
+        except Exception as exc:  # noqa: BLE001 — 探针故障 = 不隐藏（常态可见）
+            logger.debug("工具隐藏探针失败（按不隐藏处理）：{!r}", exc)
+            return frozenset()
+
     def render_schemas(self) -> list[ToolSchema]:
         schemas = render_schemas()
         schemas = [schema for schema in schemas if schema.name not in self._blocked]
+        hidden = self._hidden_names()
+        if hidden:
+            schemas = [schema for schema in schemas if schema.name not in hidden]
         if self._whitelist is None:
             return schemas
         return [schema for schema in schemas if schema.name in self._whitelist]
@@ -610,6 +628,12 @@ class ToolExecutor:
         started = time.monotonic()
         if tool_name in self._blocked:
             ok, text = False, f"拒绝：{tool_name} 在当前执行环境不可用"
+            assets = None
+            asset_meta = None
+        elif tool_name in self._hidden_names():
+            logger.bind(call_id=call_id, tool=tool_name).info(
+                "工具在当前上下文隐藏，拒绝调用（工具本体零触达）")
+            ok, text = False, f"拒绝：工具 {tool_name} 在当前上下文不可用"
             assets = None
             asset_meta = None
         elif self._whitelist is not None and tool_name not in self._whitelist:

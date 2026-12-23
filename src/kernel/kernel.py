@@ -227,7 +227,7 @@ class Kernel:
                  guard=None, confirm_flow=None, intention_view=None,
                  task_llm=None, compressor=None, vision_reject_hook=None,
                  run_store=None, generation_router=None, dialogue_tools=None,
-                 proactive_inbox=None) -> None:
+                 proactive_inbox=None, save_images=None) -> None:
         self._storage = storage
         self._queue = queue
         self._llm = llm
@@ -238,6 +238,9 @@ class Kernel:
         # 运行时降级标记（llm/capabilities RuntimeMarkStore，进程内）。None = 只
         # 剥离 parts 重试、不标记（kernel 不持有标记状态）。
         self._vision_reject_hook = vision_reject_hook
+        # 原生图片输出落盘缝（主对话模型自带生图）：images 列表 → 资产 id 列表；
+        # 装配根注入（kernel 不持有资产存储，save_images 缺席 = 不落原生图片）。
+        self._save_images = save_images
         # 任务执行环 LLM（task_runner 角色客户端——缺席 None =
         # 回落对话客户端 self._llm（缺席回退 chat 的口径）；测试注入
         # 缺省即命中回落面——role 解析缺席回退 chat = 注入 client 的测试缝）
@@ -997,6 +1000,7 @@ class Kernel:
                 transform_chunk=transform_chunk,
                 on_tool_round=on_tool_round,
                 on_llm_failure=on_llm_failure,
+                save_images=self._save_images,
             ),
             prior_tool_events=prior_events,
             execution_ref=self._execution_refs.get(event.event_id),

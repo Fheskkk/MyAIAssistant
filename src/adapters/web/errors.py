@@ -141,6 +141,7 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     # ---- 配置 / 模型渠道 / 语音渠道 / MCP
     "provider_admin_disabled": ErrorSpec(503, "模型渠道管理未启用"),
     "speech_admin_disabled": ErrorSpec(503, "语音渠道管理未启用"),
+    "image_admin_disabled": ErrorSpec(503, "生图渠道管理未启用"),
     "mcp_disabled": ErrorSpec(503, "MCP 服务未启用"),
     "names_unavailable": ErrorSpec(503, "名称服务暂不可用"),
     "names_revision_conflict": ErrorSpec(409, "名称已被修改"),

@@ -24,6 +24,7 @@ from src.events import new_event, validate_payload
 from src.kernel.agent_runner import (
     AgentRunner,
     RunHandle,
+    RunHooks,
     TOOL_CAP_FALLBACK_NOTICE,
     TOOL_CAP_FALLBACK_TEXT,
     TOOL_CAP_HINT,
@@ -1855,3 +1856,38 @@ def test_proactive_publish_folds_into_shared_timeline_and_compressor_uses_timeli
     assert published.session_id is None
     assert [m.content for m in kernel._folded.messages] == ["记得喝水", "谢谢", "好的"]
     assert compressor.sids == ["timeline"]
+
+
+def test_runner_persists_native_image_reply_as_message_assets():
+    """主模型自带生图：只回图片也能落成带图片附件的助手消息（不判沉默）。"""
+    async def scenario():
+        storage = MemoryStorage()
+        image = {"data_b64": "aGVsbG8=", "media_type": "image/png"}
+        llm = ScriptLLM([[SimpleNamespace(delta=None, call=None, images=[image])]])
+        saved: list[dict] = []
+
+        def save_images(images):
+            saved.extend(images)
+            return ["ast_" + "a" * 32]
+
+        runner = AgentRunner(
+            storage, llm, CountingBuilder(), FakeTools(storage),
+            context_factory=_ctx_factory(),
+            hooks=RunHooks(save_images=save_images),
+            allow_silent=True,
+            accumulate_rounds=True,
+        )
+        user = new_event("message", "ses_img", role="user", content="画一张图", channel="web")
+        await _drain(runner, user)
+        return storage, saved, runner
+
+    storage, saved, runner = asyncio.run(scenario())
+
+    assert saved == [{"data_b64": "aGVsbG8=", "media_type": "image/png"}]
+    reply = storage.events[-1]
+    assert reply.type == "message"
+    assert reply.payload["role"] == "assistant"
+    assert reply.payload["content"] == ""
+    assert reply.payload["assets"] == ["ast_" + "a" * 32]
+    assert reply.payload["asset_kind"] == "image"
+    assert runner.result.state == "completed"

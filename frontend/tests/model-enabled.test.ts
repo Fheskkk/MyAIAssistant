@@ -35,6 +35,9 @@ vi.mock('../src/views/settings/ModelEditorModal.vue', () => ({
 vi.mock('../src/views/settings/SpeechServiceCard.vue', () => ({
   default: { template: '<div data-testid="speech-card-stub"></div>' },
 }))
+vi.mock('../src/views/settings/ImageServiceCard.vue', () => ({
+  default: { template: '<div data-testid="image-card-stub"></div>' },
+}))
 vi.mock('../src/views/settings/EmbeddingSpacesCard.vue', () => ({
   default: { template: '<div data-testid="embedding-card-stub"></div>' },
 }))

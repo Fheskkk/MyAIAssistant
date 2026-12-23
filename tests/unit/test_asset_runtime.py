@@ -265,6 +265,60 @@ def test_main_dialogue_exposes_and_allows_look_image_and_look_at_screen(
     assert captured.payload["assets"]
 
 
+def test_main_dialogue_exposes_image_gen_but_hides_it_for_native_image_chat(
+        monkeypatch, tmp_path):
+    """普通对话模型可调用生图工具；主模型自带生图时工具不可见也调不了。"""
+    from src.main import _dialogue_tool_whitelist, _hidden_dialogue_tools
+    from src.tools import builtin, imagegen
+    from src.tools.registry import REGISTRY, ToolExecutor
+
+    calls: list[str] = []
+
+    class FakeImageClient:
+        sizes = ("1024x1024",)
+        timeout_s = 5.0
+
+        def generate(self, prompt, *, size=None):
+            calls.append(prompt)
+            return _png(8), "png", None
+
+    store = AssetStore(tmp_path)
+    monkeypatch.setattr(builtin, "_RUNTIME", {"asset_store": store, "root": tmp_path})
+    monkeypatch.setitem(REGISTRY, imagegen.TOOL_NAME, None)
+    monkeypatch.setattr(imagegen, "_SLOT", {})
+    imagegen.activate_image_gen(FakeImageClient())
+    storage = FakeStorage(tmp_path)
+
+    executor = ToolExecutor(storage, whitelist=_dialogue_tool_whitelist())
+    names = {schema.name for schema in executor.render_schemas()}
+    assert imagegen.TOOL_NAME in names
+
+    event = asyncio.run(executor.execute(
+        "call_image", imagegen.TOOL_NAME, {"prompt": "画一只猫"}, "timeline"))
+    assert event.payload["ok"] is True, event.payload["result"]
+    assert event.payload["assets"] and calls == ["画一只猫"]
+
+    hidden = ToolExecutor(
+        storage,
+        whitelist=_dialogue_tool_whitelist(),
+        hidden_provider=lambda: frozenset({imagegen.TOOL_NAME}),
+    )
+    assert imagegen.TOOL_NAME not in {schema.name for schema in hidden.render_schemas()}
+    refused = asyncio.run(hidden.execute(
+        "call_image_2", imagegen.TOOL_NAME, {"prompt": "再画一只"}, "timeline"))
+    assert refused.payload["ok"] is False
+    assert "当前上下文不可用" in refused.payload["result"]
+    assert calls == ["画一只猫"], "隐藏时工具本体不得被触达（零计费外呼）"
+
+    native_kernel = SimpleNamespace(_llm=SimpleNamespace(
+        _config=SimpleNamespace(output_modalities=("文本", "图片"))))
+    assert _hidden_dialogue_tools({"kernel": native_kernel})() == frozenset({"image_gen"})
+    plain_kernel = SimpleNamespace(_llm=SimpleNamespace(
+        _config=SimpleNamespace(output_modalities=("文本",))))
+    assert _hidden_dialogue_tools({"kernel": plain_kernel})() == frozenset()
+    assert _hidden_dialogue_tools({})() == frozenset()
+
+
 def test_uploaded_image_is_saved_and_served_back_through_the_asset_store(tmp_path):
     png = b"\x89PNG\r\n\x1a\nuploaded-image"
     storage = FakeStorage(tmp_path)

@@ -61,6 +61,7 @@ from src.common import config_layers as _config_layers
 from src.common import config_sources as _config_sources
 from src.common import config_version as _config_version
 from src.common import paths as _paths
+from src.common import runtime_secrets as _runtime_secrets
 from src.storage.assets import sniff_image_ext
 
 _DEFAULT_CONFIG_DIR = _paths.TRACKED_CONFIG_DIR
@@ -227,10 +228,14 @@ def _parse(raw: object) -> ImageConfig:
         if row.get("deleted"):
             logger.info("image providers 段影删墓碑条目剔除（不进绑定域）：{}", name)
             continue
+        try:
+            runtime_ref = _runtime_secrets.api_key_ref(row)
+        except _runtime_secrets.SecretReferenceError as exc:
+            raise ImageConfigError(f"providers.{name}：{exc}") from None
         providers[str(name)] = ProviderBinding(
             vendor=str(row.get("vendor") or ""),
             base_url=str(row.get("base_url") or "").rstrip("/"),
-            api_key=str(row.get("api_key") or ""),
+            api_key=runtime_ref or str(row.get("api_key") or ""),
             params=_parse_params(str(name), row.get("params")),
         )
     generate = raw.get("generate")
@@ -280,17 +285,12 @@ def load_image_config(path: str | Path | None = None) -> ImageConfig:
 
 
 def _require_env_key(raw_key: str, provider: str) -> str:
-    """api_key ${VAR} 引用展开（客户端构造期）；变量缺席 → ImageConfigError 点名变量。"""
-    key = str(raw_key or "")
-    match = _ENV_REF_PATTERN.fullmatch(key)
-    if match is None:
-        return key
-    name = match.group(1)
-    value = os.environ.get(name)
-    if not value:
-        raise ImageConfigError(
-            f"provider {provider!r} 的 api_key 引用环境变量 {name} 未设置（密钥只经环境变量注入）")
-    return value
+    """展开 ${VAR} 或 runtime: 引用（客户端构造期）；缺席/损坏 → ImageConfigError。"""
+    store = _runtime_secrets.RuntimeSecretStore(
+        _paths.local_config_dir() / "secrets.local.yaml")
+    return _runtime_secrets.resolve_key_reference(
+        raw_key, provider=provider, environ=os.environ,
+        store=store, error_type=ImageConfigError)
 
 
 # ---------------------------------------------------------------- vendor 客户端

@@ -912,4 +912,6 @@ def test_main_dialogue_whitelist_is_exactly_the_pinned_literal_set():
         "look_image", "look_at_screen",
         # 形象表情/动作（当前激活形象有对应能力时注册，模型可直接调用）
         "avatar_set_expression", "avatar_play_motion", "avatar_clear_expression",
+        # 生图（配置了生图渠道且主对话模型不带生图能力时可用）
+        "image_gen",
     })

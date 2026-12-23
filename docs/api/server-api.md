@@ -176,6 +176,11 @@
 | GET | `/config/speech/params` | GET /config/speech/params（端点族）：params.tts 合并 | 200, 401, 500 |
 | PUT | `/config/speech/params` | PUT /config/speech/params（端点族）：改参（扁平键值， | 200, 401, 422, 500 |
 | POST | `/config/speech/tts/test` | POST /config/speech/tts/test（端点族）：TTS 试听 | 200, 401, 422, 500 |
+| GET | `/config/image/providers` | GET /config/image/providers（端点族）：生图渠道合并视图 | 200, 401, 500 |
+| POST | `/config/image/providers` | POST /config/image/providers（端点族）：添加生图渠道 | 200, 401, 422, 500 |
+| PUT | `/config/image/providers/{name}` | PUT /config/image/providers/{name}（端点族）：改配 | 200, 401, 404, 422, 500 |
+| DELETE | `/config/image/providers/{name}` | DELETE /config/image/providers/{name}（端点族）：删除生图渠道； | 200, 401, 404, 422, 500 |
+| PUT | `/config/image/binding` | PUT /config/image/binding（端点族）：生图模型绑定 | 200, 401, 422, 500 |
 | GET | `/config/capabilities` | Capability Status | 200, 401, 500 |
 | POST | `/config/capabilities/probe` | Capability Probe | 200, 401, 500 |
 | GET | `/config/rerank` | Rerank Status | 200, 401, 500 |
@@ -346,6 +351,7 @@ AI 自有文档区（只读）。
 | `hard_delete_unavailable` | 409 | 物理擦除未启用 |
 | `http_error` | 400 | 请求无法完成 |
 | `identity_unavailable` | 503 | 服务器身份服务暂不可用 |
+| `image_admin_disabled` | 503 | 生图渠道管理未启用 |
 | `index_job_running` | 409 | 已有索引作业在进行 |
 | `internal_error` | 500 | 服务器内部错误 |
 | `invalid_action` | 400 | 批量操作不合法 |

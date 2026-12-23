@@ -21,7 +21,7 @@ import yaml
 
 from src.common import config_io
 
-NAMESPACES = frozenset({"providers", "speech"})
+NAMESPACES = frozenset({"providers", "speech", "image"})
 _NAME_RE = re.compile(r"^[a-z0-9_]+$")
 _ENV_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 _RUNTIME_PREFIX = "runtime:"
