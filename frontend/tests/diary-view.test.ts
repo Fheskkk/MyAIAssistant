@@ -123,6 +123,42 @@ describe('DiaryView', () => {
     expect(mockedSave.mock.calls[0][1]).toBe('原始正文·改')
   })
 
+  it('Ctrl+S 保存当前日记并拦下默认保存页面，离开日记页后不再生效', async () => {
+    const host = mount()
+    await flush()
+    const textarea = host.querySelector('textarea') as HTMLTextAreaElement
+    textarea.value = '原始正文·快捷键'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    const shortcut = new KeyboardEvent('keydown', {
+      key: 's', ctrlKey: true, bubbles: true, cancelable: true,
+    })
+    textarea.dispatchEvent(shortcut)
+    await flush()
+    expect(shortcut.defaultPrevented).toBe(true)
+    expect(mockedSave).toHaveBeenCalledTimes(1)
+    expect(mockedSave.mock.calls[0][1]).toBe('原始正文·快捷键')
+
+    // 没有改动时按 Ctrl+S 不重复提交，但仍拦下默认保存页面。
+    const idle = new KeyboardEvent('keydown', {
+      key: 's', ctrlKey: true, bubbles: true, cancelable: true,
+    })
+    textarea.dispatchEvent(idle)
+    await flush()
+    expect(idle.defaultPrevented).toBe(true)
+    expect(mockedSave).toHaveBeenCalledTimes(1)
+
+    // 离开日记页后快捷键不再拦截（其他页面按 Ctrl+S 不受影响）。
+    for (const app of apps.splice(0)) app.unmount()
+    const elsewhere = new KeyboardEvent('keydown', {
+      key: 's', ctrlKey: true, bubbles: true, cancelable: true,
+    })
+    document.dispatchEvent(elsewhere)
+    expect(elsewhere.defaultPrevented).toBe(false)
+    expect(mockedSave).toHaveBeenCalledTimes(1)
+  })
+
   it('保存响应不含正文时仍保留编辑器草稿并清除未保存状态', async () => {
     const host = mount()
     await flush()

@@ -276,10 +276,22 @@ async function onImportFinished(): Promise<void> {
   applyImportNotices()
 }
 
+/** Ctrl+S（macOS 为 Cmd+S）保存当前日记；没有改动时也拦下浏览器默认的“保存页面”。 */
+function onKeydown(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+  if (event.key.toLowerCase() !== 's') return
+  event.preventDefault()
+  void save()
+}
+
 let alive = true
-onUnmounted(() => { alive = false })
+onUnmounted(() => {
+  alive = false
+  window.removeEventListener('keydown', onKeydown)
+})
 
 onMounted(async () => {
+  window.addEventListener('keydown', onKeydown)
   // 导入在别的页面完成：挂载时直接定位到最后导入日并补展示结果。
   if (!diaryImport.running && diaryImport.finishedAt && diaryImport.lastImportedDate) {
     const d = new Date(diaryImport.lastImportedDate)
@@ -348,7 +360,13 @@ watch(() => diaryImport.finishedAt, (stamp) => {
               <span class="badge" :class="statusClass(selectedStatus)">{{ statusLabel(selectedStatus) }}</span>
             </div>
             <div class="editor-actions">
-              <button type="button" class="btn-sm btn-save" :disabled="saving || !dirty" @click="save">
+              <button
+                type="button"
+                class="btn-sm btn-save"
+                title="保存（Ctrl+S）"
+                :disabled="saving || !dirty"
+                @click="save"
+              >
                 {{ saving ? '保存中…' : '保存' }}
               </button>
               <input
