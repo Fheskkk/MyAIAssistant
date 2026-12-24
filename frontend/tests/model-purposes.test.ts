@@ -94,6 +94,30 @@ describe('ModelPurposesPanel', () => {
     app.unmount()
   })
 
+  it('灵魂复核在用途配置里可见、可选并保存到持久化角色接口', async () => {
+    roles.value = {}
+    const { host, app } = mountPanel()
+    await flush()
+
+    const card = host.querySelector('[data-role="soul_review"]') as HTMLElement
+    expect(card).not.toBeNull()
+    expect(card.textContent).toContain('灵魂复核')
+    const trigger = card.querySelector('[data-testid="role-select-soul_review"]') as HTMLButtonElement
+    trigger.click()
+    await flush()
+    const option = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((item) => item.textContent?.includes('listed-model'))
+    option?.click()
+    await flush()
+
+    expect(mockedRequest).toHaveBeenCalledWith(
+      'PUT',
+      'config/roles/soul_review',
+      { model: 'custom/listed-model' },
+    )
+    app.unmount()
+  })
+
   it('模型库为空时引导先添加模型，不提供绕过模型库的输入框', async () => {
     library.value = []
     roles.value = {}

@@ -618,6 +618,40 @@ def test_pa_reload_hook_swaps_disabled_soul_review_and_compress_holders(monkeypa
     assert summary_refiner._llm is compress
 
 
+def test_provider_admin_bridge_allows_rebinding_soul_review(tmp_path, monkeypatch):
+    """装配根允许在设置页/接口把灵魂复核改绑到模型库里的模型。"""
+    import src.main as main
+    from src.common import paths
+
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    tracked_dir = tmp_path / "tracked"
+    tracked_dir.mkdir()
+    (tracked_dir / "models.yaml").write_text(yaml.safe_dump({
+        "config_version": 1,
+        "providers": {
+            "custom": {"base_url": "http://127.0.0.1:19000/v1", "api_key": "local-noop"},
+        },
+        "roles": {"soul_review": "custom/review-a"},
+    }, allow_unicode=True), encoding="utf-8")
+    (configs / "models.local.yaml").write_text(yaml.safe_dump({
+        "config_version": 1,
+        "model_library": {
+            "custom/review-a": {"category": "文本"},
+            "custom/review-b": {"category": "文本"},
+        },
+    }, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setattr(main, "_LOCAL_CONFIG_DIR", configs)
+    monkeypatch.setattr(paths, "TRACKED_CONFIG_DIR", tracked_dir)
+
+    bridge = main._build_provider_admin_bridge({})
+    assert bridge is not None
+    status, body = bridge.set_role("soul_review", "custom/review-b")
+
+    assert status == 200, body
+    assert bridge.view_roles()["soul_review"] == "custom/review-b"
+
+
 def test_disabled_binding_wins_over_missing_api_key_at_load(tmp_path):
     doc = _base_doc()
     doc["providers"]["alpha"]["api_key"] = "${MISSING_ALPHA_KEY}"

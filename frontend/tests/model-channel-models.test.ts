@@ -87,6 +87,21 @@ describe('渠道详情里的模型（A10b）', () => {
     app.unmount()
   })
 
+  it('灵魂复核绑定在模型用途标签里显示中文名', async () => {
+    roles.value = { chat: 'dashscope/qwen-max', soul_review: 'dashscope/qwen-max' }
+    const { host, app } = mountPanel()
+    await flush()
+
+    ;(host.querySelector('[data-testid="channel-models-toggle-dashscope"]') as HTMLButtonElement).click()
+    await flush()
+
+    const detail = host.querySelector('[data-testid="channel-models-dashscope"]') as HTMLElement
+    expect(detail.textContent).toContain('灵魂复核')
+    expect(detail.textContent).not.toContain('soul_review')
+
+    app.unmount()
+  })
+
   it('被用途绑定的模型不能直接删除：提示先改绑并跳到用途配置', async () => {
     const { host, app, emitted } = mountPanel()
     await flush()

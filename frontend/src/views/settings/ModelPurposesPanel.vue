@@ -3,7 +3,7 @@
  * 用途配置面板：为 Agent 的每项职责指定模型（候选 = 渠道里已添加的模型），
  * 选中后展示其模态与价格；语音配置（渠道 / tts-asr / 参数 / 试听）并入本面板。
  *
- * A10b：八项用途统一为「先渠道、再模型」的两级下拉；不再有独立模型库页。
+ * A10b：各模型用途统一为「先渠道、再模型」的两级下拉；不再有独立模型库页。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import RoleModelSelect from '../../components/RoleModelSelect.vue'
@@ -58,6 +58,7 @@ interface PurposeDef {
 const PURPOSES: PurposeDef[] = [
   { token: 'chat', name: '主对话', icon: '💬', desc: 'Agent 日常对话的默认模型 · 顶栏快捷切换与此处同源' },
   { token: 'soul_refine', name: '灵魂提炼', icon: '🌙', desc: '从对话与日记中小步演化身份、价值观与关系三份灵魂 · 建议使用强模型' },
+  { token: 'soul_review', name: '灵魂复核', icon: '🔎', desc: '对影响较大的灵魂改动再做一次独立复核 · 未绑定时沿用「灵魂提炼」的模型' },
   { token: 'compress', name: '压缩', icon: '🗜', desc: '折叠长对话上下文 · 保留关键事实与任务状态' },
   { token: 'injection_guard', name: '守卫', icon: '🛡', desc: '轮内提示注入检测 · 只检测，不替代操作审批' },
   { token: 'task_runner', name: '任务执行', icon: '⚙', desc: '后台任务与定时工作的自主执行模型' },

@@ -175,9 +175,9 @@ _SPEECH_UNSET = object()
 # provider 管理桥角色域：known_roles = main 实际装配角色集；vision（第七角色，
 # 图片转写）缺席/悬空降级 None 不炸启动——task_runner 同款
 _PA_ASSEMBLED_ROLES = frozenset(
-    {"chat", "soul_refine", "task_runner", "injection_guard",
+    {"chat", "soul_refine", "soul_review", "task_runner", "injection_guard",
      "compress", "vision",
-     # 用途配置面板九宫格：embedding/rerank 可写绑定（热载经
+     # 用途配置面板角色：embedding/rerank 可写绑定（热载经
      # _sync_retrieval_enhancers 换入向量库/重排客户端）
      "embedding", "rerank"})
 # 热载重扫角色序（chat 首位——PUT /config 内存覆盖重放的主绑定）

@@ -681,6 +681,7 @@ export function libraryCountOf(provider: string): number {
 export const ROLE_LABELS: Record<string, string> = {
   chat: '主对话',
   soul_refine: '灵魂提炼',
+  soul_review: '灵魂复核',
   compress: '压缩',
   injection_guard: '守卫',
   task_runner: '任务执行',
