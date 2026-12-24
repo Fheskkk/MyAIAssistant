@@ -200,6 +200,32 @@ export interface ProfileInput {
   token?: string
 }
 
+/** 连接探测/身份读取的请求超时：后端无响应时按超时失败，不无限停在「检测中」。 */
+export const PROBE_TIMEOUT_MS = 5000
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒内没有响应）`))
+    }, timeoutMs)
+  })
+  try {
+    return await Promise.race([
+      fetch(url, { ...init, signal: controller.signal }),
+      timeout,
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 const ADDRESS_VALID_RE = /^https?:\/\//i
 
 function validateBaseInput(baseUrl: string): string {
@@ -420,7 +446,8 @@ export async function refreshProfileServerId(profileId: string): Promise<string>
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = `Bearer ${token}`
   const url = joinUrl(profile.base_url, 'identity')
-  const response = await fetch(url, { headers: Object.keys(headers).length ? headers : undefined })
+  const response = await fetchWithTimeout(
+    url, { headers: Object.keys(headers).length ? headers : undefined })
   if (!response.ok) throw new Error(`身份端点 HTTP ${response.status}`)
   const payload = (await response.json()) as { server_id?: unknown }
   const id = typeof payload?.server_id === 'string' ? payload.server_id : ''
@@ -516,7 +543,7 @@ export async function probeProfile(profileId: string): Promise<ProbeReport> {
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = `Bearer ${token}`
   try {
-    const response = await fetch(joinUrl(profile.base_url, 'config'), {
+    const response = await fetchWithTimeout(joinUrl(profile.base_url, 'config'), {
       headers: Object.keys(headers).length ? headers : undefined,
     })
     if (response.ok) return { result: 'connected', status: response.status }
@@ -559,7 +586,7 @@ function doProbe(): Promise<ProbeResult> {
   const headers: Record<string, string> = {}
   const token = readStoredApiToken()
   if (token) headers.Authorization = `Bearer ${token}`
-  return fetch(url, {
+  return fetchWithTimeout(url, {
     headers: Object.keys(headers).length ? headers : undefined,
   })
     .then((response) => {

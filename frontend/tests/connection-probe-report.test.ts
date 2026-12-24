@@ -5,7 +5,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  PROBE_TIMEOUT_MS,
   __resetConnectionProfilesForTests,
+  connectionState,
+  probeConnection,
   probeProfile,
 } from '../src/stores/connection'
 
@@ -139,5 +142,38 @@ describe('probeProfile 报告', () => {
     expect(report.result).toBe('unreachable')
     expect(report.reason).toContain('连接档案不存在')
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('后端一直不响应时按超时失败，不无限等待', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+      const pending = probeProfile(PROFILE.id)
+      await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
+      const report = await pending
+
+      expect(report.result).toBe('unreachable')
+      expect(report.reason).toContain('超时')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('顶栏连接探活超时', () => {
+  it('后端无响应时从「检测中」切到「断开」', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+      const pending = probeConnection()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(connectionState.value).toBe('checking')
+
+      await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
+      await expect(pending).resolves.toBe('unreachable')
+      expect(connectionState.value).toBe('unreachable')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

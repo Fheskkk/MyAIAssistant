@@ -36,6 +36,7 @@ index 非法、向量为空或含非数值）= EmbeddingResponseError：RuntimeE
 
 from __future__ import annotations
 
+import threading
 import time
 
 import httpx
@@ -104,6 +105,26 @@ class EmbeddingClient:
         self.dim: int | None = None  # 首次观测维度（之后恒定）
         self._transport = transport  # httpx 传输注入缝（测试 MockTransport；生产 None）
         self.dialect = dialect
+        # 连接复用：持久 httpx.Client 懒建（同一实例的多次 embed 共享连接池，
+        # 构建/切换补齐与逐库补嵌不再每条片段重新建连）；close() 幂等，关闭后下次
+        # 调用自动重建（与 VisionClient 同形）。
+        self._http: httpx.Client | None = None
+        self._http_lock = threading.Lock()
+
+    def _client(self) -> httpx.Client:
+        with self._http_lock:
+            if self._http is None or self._http.is_closed:
+                extra = {"transport": self._transport} if self._transport is not None else {}
+                self._http = httpx.Client(
+                    base_url=self._config.base_url, timeout=self._timeout, **extra)
+            return self._http
+
+    def close(self) -> None:
+        """关闭持久客户端（幂等；未用过亦安全）。"""
+        with self._http_lock:
+            client, self._http = self._http, None
+        if client is not None:
+            client.close()
 
     def embed(self, texts) -> list[list[float]]:
         """文本列表 → 向量列表（顺序与输入一致）；空输入 = []。
@@ -117,11 +138,10 @@ class EmbeddingClient:
         provider = str(getattr(self._config, "provider", "") or "")
         _health.ensure_available(provider, self.model)
         headers = _dialects.auth_headers(self._config.api_key, self.dialect)
-        extra = {"transport": self._transport} if self._transport is not None else {}
-        with httpx.Client(base_url=self._config.base_url, timeout=self._timeout, **extra) as client:
-            for start in range(0, len(items), self.batch_size):
-                batch = items[start:start + self.batch_size]
-                out.extend(self._embed_batch(client, batch, provider, headers))
+        client = self._client()
+        for start in range(0, len(items), self.batch_size):
+            batch = items[start:start + self.batch_size]
+            out.extend(self._embed_batch(client, batch, provider, headers))
         return out
 
     def _embed_batch(self, client, batch, provider, headers) -> list[list[float]]:

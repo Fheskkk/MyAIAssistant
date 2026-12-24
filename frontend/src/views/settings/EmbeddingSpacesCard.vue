@@ -19,6 +19,7 @@ import { errorCodeLabel, formatHealthTime, library } from '../../stores/modelAdm
 
 interface SpaceJob {
   job_id: string
+  kind?: string | null
   status: string
   processed: number
   total: number
@@ -45,6 +46,7 @@ interface SpaceRow {
   status: string
   chunks?: number
   is_default?: boolean
+  model_available?: boolean | null
   libraries?: string[]
   library_names?: string[]
   library_count?: number
@@ -103,7 +105,7 @@ const DEFAULT_EGRESS_NOTICE =
   '构建或切换时，知识片段正文会发送到所绑定的远程 embedding 服务商；请确认文本外发符合你的隐私要求。'
 const DEFAULT_BATCH_SIZE = '1'
 const BATCH_HINT =
-  '默认 1，只影响本次构建每次请求发送多少片段，越大越快但更容易超时或触发上游长度限制，不影响向量结果'
+  '默认 1，只影响本次构建或切换补齐每次请求发送多少片段，越大越快但更容易超时或触发上游长度限制，不影响向量结果'
 const STATUS_LABELS: Record<string, string> = {
   building: '构建中',
   ready: '已就绪',
@@ -126,7 +128,10 @@ const EMBED_ERROR_LABELS: Record<string, string> = {
   embedding_space_incompatible: '目标向量空间不可用或不兼容',
   space_identity_mismatch: '同名模型的向量维度与已有空间不一致',
   space_paused: '空间已暂停：上游连续失败',
-  job_running: '已有构建任务在运行',
+  embedding_paused: '向量空间已暂停：请先点「检测」',
+  job_running: '已有任务在运行，请等待完成',
+  interrupted_by_restart: '服务重启，任务已中断，请重试',
+  switch_failed: '向量空间切换失败，请重试',
   batch_too_large: '单批片段太多，上游拒绝了请求',
   payload_too_large: '单批片段太多，请求体超过上游限制',
   embedding_timeout: '上游超时：这一批片段太久没有返回',
@@ -277,10 +282,16 @@ function progress(space: SpaceRow): number {
 function progressLabel(space: SpaceRow): string {
   const job = space.job
   if (!job || (job.status !== 'queued' && job.status !== 'running')) return ''
-  if (job.status === 'queued') return '等待构建'
-  if (!job.total) return '正在统计知识片段…'
+  if (job.status === 'queued') return job.kind === 'switch' ? '等待切换' : '等待构建'
+  if (!job.total) {
+    return job.kind === 'switch' ? '正在统计需要补齐的知识片段…' : '正在统计知识片段…'
+  }
   return `${job.processed}/${job.total} · ${progress(space)}%`
 }
+const switchJobRunning = computed(() => spaces.value.some((space) => (
+  space.job?.kind === 'switch'
+  && (space.job.status === 'queued' || space.job.status === 'running')
+)))
 function switchable(space: SpaceRow): boolean {
   if (isDefaultSpace(space)) return false
   // 非默认的 active 空间（被知识库绑定后激活）也可以设为默认空间
@@ -404,6 +415,7 @@ async function load(): Promise<void> {
         || ''
       form.value.model = active.model
     }
+    schedulePoll()
   } catch (e) {
     if (isUnavailable(e)) {
       unavailable.value = true
@@ -530,9 +542,22 @@ function detectTarget(): void {
 async function switchSpace(spaceId: string): Promise<void> {
   if (busy.value) return
   actionError.value = null
+  buildNote.value = ''
+  const batchSize = Number(batchText() || DEFAULT_BATCH_SIZE)
+  if (!Number.isInteger(batchSize) || batchSize <= 0) {
+    actionError.value = { text: '批大小需要 1 以上的整数（默认 1）。', detail: '' }
+    return
+  }
   busy.value = `switch:${spaceId}`
   try {
-    await apiRequest('POST', `knowledge/embeddings/spaces/${encodeURIComponent(spaceId)}/switch`)
+    const job = await apiRequest<SpaceJob>(
+      'POST',
+      `knowledge/embeddings/spaces/${encodeURIComponent(spaceId)}/switch`,
+      { batch_size: batchSize },
+    )
+    if (job.status === 'queued' || job.status === 'running') {
+      buildNote.value = '已在后台开始补齐并切换默认空间，进度会自动刷新；完成后新空间生效。'
+    }
     await load()
   } catch (e) {
     actionError.value = apiErrorView(e)
@@ -611,6 +636,11 @@ onUnmounted(() => {
             <span v-if="isDefaultSpace(space)" class="badge badge-default" data-testid="embedding-default-badge">默认空间</span>
             <span class="hint">已保存 {{ space.chunks ?? 0 }} 个片段向量</span>
             <span class="badge" :data-status="space.status">{{ statusLabel(space.status) }}</span>
+            <span
+              v-if="space.model_available === false"
+              class="badge badge-warn"
+              data-testid="embedding-model-unavailable"
+            >模型不可用</span>
             <span v-if="progressLabel(space)" class="progress" role="status">
               {{ progressLabel(space) }}
             </span>
@@ -622,6 +652,14 @@ onUnmounted(() => {
           </div>
           <div class="hint sr-libraries" data-testid="embedding-space-libraries">
             {{ libraryBindingText(space) }}
+          </div>
+          <div
+            v-if="space.model_available === false"
+            class="hint sr-warn"
+            data-testid="embedding-model-unavailable-hint"
+          >
+            该空间绑定的模型渠道已不存在或已停用：检索会退回关键词（BM25），
+            可在「知识库」里把相关库改回跟随默认空间，或重新绑定可用空间后重建。
           </div>
 
           <div v-if="pauseOf(space).paused" class="sr-pause" data-testid="embedding-row-pause">
@@ -658,9 +696,9 @@ onUnmounted(() => {
               type="button"
               class="btn-sm"
               data-testid="embedding-switch"
-              :disabled="!!busy"
+              :disabled="!!busy || switchJobRunning"
               @click="switchSpace(space.space_id)"
-            >设为默认空间</button>
+            >{{ switchJobRunning && space.job?.kind === 'switch' && (space.job.status === 'queued' || space.job.status === 'running') ? '切换中…' : '设为默认空间' }}</button>
             <button
               v-if="retryable(space)"
               type="button"
@@ -844,6 +882,15 @@ onUnmounted(() => {
   color: var(--warn);
   font-size: 12px;
   line-height: 1.55;
+}
+.sr-warn {
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.badge-warn {
+  background: var(--conflict-bg);
+  color: var(--warn);
 }
 .badge {
   padding: 1px 8px;

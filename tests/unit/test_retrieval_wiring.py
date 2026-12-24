@@ -199,6 +199,11 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
         def switch(self, space_id):
             return {"space_id": space_id}
 
+        def start_switch(self, space_id, payload=None):
+            calls.append(("start_switch", space_id))
+            return {"job_id": "vsw_wired", "space_id": space_id,
+                    "kind": "switch", "status": "queued"}
+
         def retry(self, job_id):
             return {"job_id": job_id}
 
@@ -251,6 +256,9 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     probe = client.post("/knowledge/embeddings/spaces/sp_wired/probe")
     assert probe.status_code == 200, probe.text
     assert probe.json() == {"space_id": "sp_wired", "ok": True, "resumed": True}
+    switched = client.post("/knowledge/embeddings/spaces/sp_wired/switch")
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["job_id"] == "vsw_wired"
     archived = client.post("/knowledge/embeddings/spaces/sp_wired/archive")
     assert archived.status_code == 200, archived.text
     assert archived.json()["archived"] is True
@@ -262,7 +270,8 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     update = client.put("/config/rerank", json={"enabled": False})
     assert update.status_code == 200, update.text
     assert calls == ["list_spaces", ("start_build", {"model": "m"}),
-                     ("probe", "sp_wired"), ("archive", "sp_wired"), "get_rerank",
+                     ("probe", "sp_wired"), ("start_switch", "sp_wired"),
+                     ("archive", "sp_wired"), "get_rerank",
                      ("set_rerank", {"enabled": False})]
 
     # 能力声明也由装配根接成「未绑定 embedding + 知识检索器自己的 retrieval_status」

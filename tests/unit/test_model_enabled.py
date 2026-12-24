@@ -923,6 +923,10 @@ def test_embedding_space_gate_blocks_cached_store_and_embedder(monkeypatch):
     service.embedder = object()
     service.embedder_factory = None
     service.embedder_enabled = lambda provider, model: False
+    service._model_avail = {}
+    service._model_avail_guard = threading.Lock()
+    service._unavailable_warned = set()
+    service._unavailable_warned_guard = threading.Lock()
     monkeypatch.setattr(spaces, "load_space", lambda dsn, *, schema, space_id: {
         "space_id": space_id, "provider": "alpha", "model": "embed",
         "dimensions": 2, "metric": "cosine", "normalization": "none",
@@ -1174,6 +1178,12 @@ def test_in_flight_switch_stops_when_embedder_disabled_midway(monkeypatch):
     service._pause_row = lambda space_id: None
     service._vector_map = lambda space_id: {}
     service._set_status = lambda space_id, status: statuses.append(status)
+    service._update_job = lambda *args, **kwargs: None
+    service._load_job = lambda job_id: {"batch_size": 2}
+    service._fail_paused_job = lambda job_id, space_id, pause, keep_active=False: {
+        "job_id": job_id, "space_id": space_id, "status": "failed",
+        "error": "embedding_paused", "error_code": "embedding_paused",
+    }
     service.vector_store = lambda space_id, embedder=None: _VectorStore()
     service._connect = lambda: _Conn()
     monkeypatch.setattr(spaces, "load_space", lambda dsn, *, schema, space_id: {
@@ -1182,10 +1192,12 @@ def test_in_flight_switch_stops_when_embedder_disabled_midway(monkeypatch):
         "preprocess_version": "v1",
     })
 
-    with pytest.raises(ValueError) as info:
-        service.switch("sp")
+    target = {"space_id": "sp", "provider": "alpha", "model": "m", "dimensions": 2,
+              "status": "ready", "is_default": False}
+    result = service._run_switch("job_1", target)
 
-    assert "embedding_paused" in str(info.value)
+    assert result["status"] == "failed"
+    assert result["error_code"] == "embedding_paused"
     assert len(calls) == 1, "停用后补齐循环不得再发请求"
     assert statuses == ["building", "ready"], "停手后还原空间原状态、不激活"
 

@@ -81,9 +81,9 @@
 | POST | `/knowledge/trash/{doc_id}/restore` | POST /knowledge/trash/{doc_id}/restore：恢复最近删除里的资料或图库条目。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/embeddings/spaces` | GET /knowledge/embeddings/spaces：向量空间清单（含默认空间与每个空间的绑定知识库）。 | 200, 401, 500 |
 | POST | `/knowledge/embeddings/spaces` | POST /knowledge/embeddings/spaces：登记/启动向量空间构建作业。 | 200, 401, 500 |
-| GET | `/knowledge/embeddings/jobs/{job_id}` | GET /knowledge/embeddings/jobs/{job_id}：构建作业状态。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/embeddings/spaces/{space_id}/switch` | POST /knowledge/embeddings/spaces/{space_id}/switch：切换默认空间（被库绑定的旧默认保持 active）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/embeddings/jobs/{job_id}/retry` | POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建作业。 | 200, 401, 404, 422, 500 |
+| GET | `/knowledge/embeddings/jobs/{job_id}` | GET /knowledge/embeddings/jobs/{job_id}：构建/切换作业状态。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/embeddings/spaces/{space_id}/switch` | POST /knowledge/embeddings/spaces/{space_id}/switch：登记并启动切换默认空间的后台作业，立即返回作业（进度轮询作业/空间清单）；被库绑定的旧默认保持 active。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/embeddings/jobs/{job_id}/retry` | POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建/切换作业。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/embeddings/spaces/{space_id}/probe` | POST /knowledge/embeddings/spaces/{space_id}/probe：手动检测模型可用性。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/embeddings/spaces/{space_id}/archive` | POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use，构建中或有排队/运行中作业返回 409 space_busy。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/access` | GET /knowledge/access：库级 AI 访问授权视图（见 LibraryAccess.view）。 | 200, 401, 500 |
@@ -385,6 +385,7 @@ AI 自有文档区（只读）。
 | `item_exists` | 409 | 条目已存在 |
 | `item_not_found` | 404 | 条目不存在 |
 | `job_not_found` | 404 | 索引作业不存在 |
+| `job_running` | 409 | 该向量空间已有作业在运行，请等待完成 |
 | `library_access_revision_conflict` | 409 | 知识库授权已被修改 |
 | `library_access_unavailable` | 503 | 知识库 AI 访问授权不可用 |
 | `library_already_archived` | 409 | 该知识库已是删除状态 |

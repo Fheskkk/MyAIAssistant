@@ -218,10 +218,15 @@ function mockBackend(overrides?: BackendOptions): { resolveProbe: (value: unknow
     if (method === 'POST' && path.endsWith('/switch')) {
       const spaceId = path.split('/')[3]
       return {
-        active_space_id: spaceId,
-        default_space_id: spaceId,
-        space: spacesPayload.spaces.find((space) => space.space_id === spaceId) ?? null,
-        embedded: 0,
+        job_id: 'vsw_1',
+        space_id: spaceId,
+        kind: 'switch',
+        status: 'queued',
+        processed: 0,
+        total: 0,
+        batch_size: (body as { batch_size?: number } | undefined)?.batch_size ?? 1,
+        error: null,
+        requested: body,
       }
     }
     if (method === 'POST' && path === 'knowledge/embeddings/jobs/job_c/retry') {
@@ -273,7 +278,7 @@ describe('EmbeddingSpacesCard', () => {
     expect(batchInput.getAttribute('placeholder')).toBeNull()
     const batchNote = host.querySelector('[data-testid="embedding-batch-note"]')?.textContent ?? ''
     expect(batchNote).toContain('默认 1')
-    expect(batchNote).toContain('只影响本次构建每次请求发送多少片段')
+    expect(batchNote).toContain('只影响本次构建或切换补齐每次请求发送多少片段')
     expect(batchNote).toContain('越大越快但更容易超时或触发上游长度限制')
     expect(batchNote).toContain('不影响向量结果')
   })
@@ -349,6 +354,7 @@ describe('EmbeddingSpacesCard', () => {
     expect(mockedRequest).toHaveBeenCalledWith(
       'POST',
       'knowledge/embeddings/spaces/vsp_d/switch',
+      { batch_size: 1 },
     )
 
     const retryButton = host.querySelector(
@@ -739,6 +745,7 @@ describe('EmbeddingSpacesCard 多 active 空间', () => {
     expect(mockedRequest).toHaveBeenCalledWith(
       'POST',
       'knowledge/embeddings/spaces/vsp_bound/switch',
+      { batch_size: 1 },
     )
   })
 
@@ -765,5 +772,62 @@ describe('EmbeddingSpacesCard 多 active 空间', () => {
     expect(text).toContain('默认知识库')
     expect(text).toContain('笔记')
     expect(text).not.toContain('default')
+  })
+})
+
+describe('EmbeddingSpacesCard 切换作业与模型不可用提示', () => {
+  it('切换在后台进行时展示补齐进度并禁用切换按钮', async () => {
+    mockBackend({
+      payload: {
+        ...spacesPayload,
+        spaces: [
+          { ...spacesPayload.spaces[0], is_default: true },
+          {
+            ...spacesPayload.spaces[3],
+            space_id: 'vsp_sw',
+            status: 'ready',
+            job: {
+              job_id: 'vsw_1',
+              kind: 'switch',
+              status: 'running',
+              processed: 1,
+              total: 4,
+              error: null,
+            },
+          },
+        ],
+      },
+    })
+    const { host } = mountCard()
+    await flush()
+
+    const rows = host.querySelectorAll('[data-testid="embedding-space-row"]')
+    const switchRow = rows[1] as HTMLElement
+    expect(switchRow.textContent).toContain('1/4 · 25%')
+    const button = switchRow.querySelector(
+      '[data-testid="embedding-switch"]') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(button.textContent).toContain('切换中')
+  })
+
+  it('绑定的模型渠道已移除时标出模型不可用并提醒退回关键词检索', async () => {
+    mockBackend({
+      payload: {
+        ...spacesPayload,
+        spaces: [
+          {
+            ...spacesPayload.spaces[0],
+            model_available: false,
+          },
+        ],
+      },
+    })
+    const { host } = mountCard()
+    await flush()
+
+    expect(host.querySelector('[data-testid="embedding-model-unavailable"]')?.textContent)
+      .toContain('模型不可用')
+    expect(host.querySelector('[data-testid="embedding-model-unavailable-hint"]')?.textContent)
+      .toContain('关键词')
   })
 })

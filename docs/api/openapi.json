@@ -298,6 +298,7 @@
               "item_exists",
               "item_not_found",
               "job_not_found",
+              "job_running",
               "library_access_revision_conflict",
               "library_access_unavailable",
               "library_already_archived",
@@ -6532,7 +6533,7 @@
     },
     "/knowledge/embeddings/jobs/{job_id}": {
       "get": {
-        "description": "GET /knowledge/embeddings/jobs/{job_id}：构建作业状态。",
+        "description": "GET /knowledge/embeddings/jobs/{job_id}：构建/切换作业状态。",
         "operationId": "knowledge_embedding_job_knowledge_embeddings_jobs__job_id__get",
         "parameters": [
           {
@@ -6608,7 +6609,7 @@
     },
     "/knowledge/embeddings/jobs/{job_id}/retry": {
       "post": {
-        "description": "POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建作业。",
+        "description": "POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建/切换作业。",
         "operationId": "knowledge_embedding_retry_knowledge_embeddings_jobs__job_id__retry_post",
         "parameters": [
           {
@@ -6924,7 +6925,7 @@
     },
     "/knowledge/embeddings/spaces/{space_id}/switch": {
       "post": {
-        "description": "POST /knowledge/embeddings/spaces/{space_id}/switch：切换默认空间（被库绑定的旧默认保持 active）。",
+        "description": "POST /knowledge/embeddings/spaces/{space_id}/switch：登记并启动切换默认空间的后台作业，立即返回作业（进度轮询作业/空间清单）；被库绑定的旧默认保持 active。",
         "operationId": "knowledge_embedding_switch_knowledge_embeddings_spaces__space_id__switch_post",
         "parameters": [
           {

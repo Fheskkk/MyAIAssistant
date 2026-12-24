@@ -662,7 +662,7 @@ def test_http_embedding_space_endpoints_secret_free(env, tmp_path):
     adapter.embedding_spaces_source = env.service.list_spaces
     adapter.embedding_build_source = env.service.start_build
     adapter.embedding_job_source = env.service.job
-    adapter.embedding_switch_source = env.service.switch
+    adapter.embedding_switch_source = env.service.start_switch
     adapter.embedding_retry_source = env.service.retry
     adapter.rerank_status_source = env.service.get_rerank
     adapter.rerank_update_source = env.service.set_rerank
@@ -692,7 +692,13 @@ def test_http_embedding_space_endpoints_secret_free(env, tmp_path):
 
     switched = client.post(f"/knowledge/embeddings/spaces/{job['space_id']}/switch")
     assert switched.status_code == 200, switched.text
-    assert switched.json()["active_space_id"] == job["space_id"]
+    switch_job = switched.json()
+    assert switch_job["kind"] == "switch" and switch_job["status"] == "queued"
+    env.service.run_job(switch_job["job_id"])
+    switch_done = client.get(f"/knowledge/embeddings/jobs/{switch_job['job_id']}")
+    assert switch_done.status_code == 200
+    assert switch_done.json()["status"] == "ready"
+    assert client.get("/knowledge/embeddings/spaces").json()["active_space_id"] == job["space_id"]
 
     import psycopg
 
@@ -1603,3 +1609,139 @@ def test_cleanup_preserves_ready_space_vectors(env):
     assert deleted == 0
     assert rows[0]["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_r)
     assert _space_by_id(env.service, space_r)["status"] == "ready"
+
+
+# ------------------------------------------------------------------ 后台切换作业 / 重启恢复
+
+
+def test_switch_runs_as_background_job_with_progress_and_batch_size(env):
+    """切换默认空间登记后台作业立即返回，按请求的批大小补齐，跑完才设为默认。"""
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    env.service.switch(space_a)
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+
+    started = env.service.start_switch(space_b, {"batch_size": 2})
+
+    assert started["kind"] == "switch"
+    assert started["status"] == "queued"
+    assert started["batch_size"] == 2
+    assert env.service.list_spaces()["default_space_id"] == space_a
+    assert env.fake16.calls == 0
+
+    done = env.service.run_job(started["job_id"])
+
+    assert done["status"] == "ready"
+    assert done["processed"] == done["total"] == 3
+    # 3 条缺失片段按批大小 2 发送：两批（2 条 + 1 条）
+    assert [len(batch) for batch in env.fake16.batches] == [2, 1]
+    spaces = env.service.list_spaces()
+    assert spaces["default_space_id"] == space_b
+    assert _space_by_id(env.service, space_b)["status"] == "active"
+
+
+def test_switch_job_is_idempotent_and_blocks_build_and_other_switch(env):
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    env.service.switch(space_a)
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+    third = env.build("fake-24", 24)
+    space_c = third["space_id"]
+
+    started = env.service.start_switch(space_b)
+    again = env.service.start_switch(space_b)
+    assert again["job_id"] == started["job_id"]
+
+    with pytest.raises(ValueError) as other_error:
+        env.service.start_switch(space_c)
+    assert str(other_error.value) == "job_running"
+
+    with pytest.raises(ValueError) as build_error:
+        env.service.start_build({
+            "provider": "fake", "model": "fake-16", "dimensions": 16, "batch_size": 1,
+        })
+    assert str(build_error.value) == "job_running"
+
+    done = env.service.run_job(started["job_id"])
+    assert done["status"] == "ready"
+    assert env.service.list_spaces()["default_space_id"] == space_b
+
+
+def test_restart_recovers_interrupted_jobs_and_keeps_space_retryable(env):
+    """后端重启后遗留的 queued/running 作业落可重试失败，不卡在「构建中」。"""
+    import psycopg
+
+    first = env.build("fake-8", 8)
+    space_a = first["space_id"]
+    env.service.switch(space_a)
+    second = env.build("fake-16", 16)
+    space_b = second["space_id"]
+    switch_job = env.service.start_switch(space_b)
+    env.service._update_job(switch_job["job_id"], status="running")
+    with psycopg.connect(env.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env.schema}", public')
+        conn.execute(
+            "UPDATE vector_spaces SET status = 'building' WHERE space_id = %s",
+            (space_b,),
+        )
+
+    restarted = _service(env, lambda provider, model, dimensions: {
+        "fake-8": env.fake8, "fake-16": env.fake16, "fake-24": env.fake24,
+    }.get(model))
+
+    recovered = restarted.job(switch_job["job_id"])
+    assert recovered["status"] == "failed"
+    assert recovered["error_code"] == "interrupted_by_restart"
+    assert "重启" in recovered["error"]
+    by_id = {item["space_id"]: item for item in restarted.list_spaces()["spaces"]}
+    assert by_id[space_b]["status"] == "ready"  # 切换目标恢复可重试，不卡构建中
+
+    retried = restarted.retry(switch_job["job_id"])
+    assert retried["status"] == "queued"
+    done = restarted.run_job(switch_job["job_id"])
+    assert done["status"] == "ready"
+    assert restarted.list_spaces()["default_space_id"] == space_b
+
+
+def test_restart_marks_interrupted_build_space_failed(env):
+    import psycopg
+
+    job = env.service.start_build({
+        "provider": "fake", "model": "fake-8", "dimensions": 8, "batch_size": 1,
+    })
+    space_id = job["space_id"]
+    env.service._update_job(job["job_id"], status="running")
+    with psycopg.connect(env.dsn) as conn:
+        conn.execute(f'SET search_path TO "{env.schema}", public')
+        conn.execute(
+            "UPDATE vector_spaces SET status = 'building' WHERE space_id = %s",
+            (space_id,),
+        )
+
+    restarted = _service(env, lambda provider, model, dimensions: env.fake8)
+
+    recovered = restarted.job(job["job_id"])
+    assert recovered["status"] == "failed"
+    assert recovered["error_code"] == "interrupted_by_restart"
+    assert _space_by_id(restarted, space_id)["status"] == "failed"
+    queued = restarted.retry(job["job_id"])
+    assert queued["status"] == "queued"
+    done = restarted.run_job(job["job_id"])
+    assert done["status"] == "ready"
+
+
+def test_spaces_list_marks_unavailable_model(env):
+    job = env.service.start_build({
+        "provider": "fake", "model": "fake-8", "dimensions": 8, "batch_size": 1,
+    })
+    done = env.service.run_job(job["job_id"])
+    space_id = done["space_id"]
+
+    missing_factory = _service(env, lambda provider, model, dimensions: None)
+    items = {item["space_id"]: item for item in missing_factory.list_spaces()["spaces"]}
+    assert items[space_id]["model_available"] is False
+
+    items = {item["space_id"]: item for item in env.service.list_spaces()["spaces"]}
+    assert items[space_id]["model_available"] is True

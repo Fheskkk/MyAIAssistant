@@ -18,6 +18,8 @@ A7 命名收口（.agent/docs/notes/design/observability.md）：知识向量空
 """
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
@@ -66,12 +68,12 @@ def register(app, adapter):
     # ------------------------------------------- 向量空间生命周期 / 构建作业
     # A7 命名收口：/knowledge/embeddings/* 是知识向量空间管理的唯一路径。
     # 设计说明见 .agent/docs/notes/design/observability.md。
-    def spaces_body() -> JSONResponse:
+    async def spaces_body() -> JSONResponse:
         runner = source('embedding_spaces_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
         try:
-            return JSONResponse(runner())
+            return JSONResponse(await asyncio.to_thread(runner))
         except Exception:
             return error_response('state_unreadable')
 
@@ -80,60 +82,65 @@ def register(app, adapter):
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
         try:
-            return JSONResponse(runner(await payload(request)))
+            return JSONResponse(await asyncio.to_thread(runner, await payload(request)))
         except ValueError as exc:
             code, detail = resolve_code(str(exc), fallback='invalid_request')
             return error_response(code, detail, status=400)
         except Exception:
             return error_response('build_failed')
 
-    def job_body(job_id: str) -> JSONResponse:
+    async def job_body(job_id: str) -> JSONResponse:
         runner = source('embedding_job_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
         try:
-            return JSONResponse(runner(job_id))
+            return JSONResponse(await asyncio.to_thread(runner, job_id))
         except KeyError:
             return error_response('not_found')
         except Exception:
             return error_response('state_unreadable')
 
-    def switch_body(space_id: str) -> JSONResponse:
+    async def switch_body(space_id: str, request: Request | None = None) -> JSONResponse:
         runner = source('embedding_switch_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
+        body = await payload(request) if request is not None else {}
         try:
-            return JSONResponse(runner(space_id))
+            if body:
+                return JSONResponse(await asyncio.to_thread(runner, space_id, body))
+            return JSONResponse(await asyncio.to_thread(runner, space_id))
         except KeyError:
             return error_response('not_found')
         except ValueError as exc:
             code, detail = resolve_code(str(exc), fallback='space_not_ready')
-            status = 409 if code in ('space_in_use', 'embedding_space_incompatible') else 400
+            status = 409 if code in (
+                'space_in_use', 'embedding_space_incompatible', 'job_running') else 400
             return error_response(code, detail, status=status)
         except Exception:
             return error_response('switch_failed')
 
-    def retry_body(job_id: str) -> JSONResponse:
+    async def retry_body(job_id: str) -> JSONResponse:
         runner = source('embedding_retry_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
         try:
-            return JSONResponse(runner(job_id))
+            return JSONResponse(await asyncio.to_thread(runner, job_id))
         except KeyError:
             return error_response('not_found')
         except ValueError as exc:
             code, detail = resolve_code(str(exc), fallback='not_retryable')
-            return error_response(code, detail, status=400)
+            status = 409 if code == 'job_running' else 400
+            return error_response(code, detail, status=status)
         except Exception:
             return error_response('retry_failed')
 
-    def archive_body(space_id: str) -> JSONResponse:
+    async def archive_body(space_id: str) -> JSONResponse:
         """归档空闲向量空间（只读保留）；默认/被绑定 409 space_in_use，构建中/有作业 409 space_busy。"""
         runner = source('embedding_archive_source')
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
         try:
-            space = runner(space_id)
+            space = await asyncio.to_thread(runner, space_id)
         except KeyError:
             return error_response('not_found')
         except ValueError as exc:
@@ -144,7 +151,7 @@ def register(app, adapter):
             return error_response('state_unreadable')
         return JSONResponse({'archived': True, 'space': space})
 
-    def probe_body(space_id: str) -> JSONResponse:
+    async def probe_body(space_id: str) -> JSONResponse:
         """手动检测：成功解除暂停/失败保持暂停。
 
         检测失败是**结果**（200 + ``ok=false`` + 原因码），不是服务端故障；
@@ -154,7 +161,7 @@ def register(app, adapter):
         if runner is None:
             return unavailable('embedding_spaces_unavailable')
         try:
-            return JSONResponse(runner(space_id))
+            return JSONResponse(await asyncio.to_thread(runner, space_id))
         except KeyError:
             return error_response('not_found')
         except ValueError as exc:
@@ -166,7 +173,7 @@ def register(app, adapter):
     @app.get('/knowledge/embeddings/spaces')
     async def knowledge_embedding_spaces():
         """GET /knowledge/embeddings/spaces：向量空间清单（含默认空间与每个空间的绑定知识库）。"""
-        return spaces_body()
+        return await spaces_body()
 
     @app.post('/knowledge/embeddings/spaces')
     async def knowledge_embedding_build(request: Request):
@@ -175,18 +182,18 @@ def register(app, adapter):
 
     @app.get('/knowledge/embeddings/jobs/{job_id}')
     async def knowledge_embedding_job(job_id: str):
-        """GET /knowledge/embeddings/jobs/{job_id}：构建作业状态。"""
-        return job_body(job_id)
+        """GET /knowledge/embeddings/jobs/{job_id}：构建/切换作业状态。"""
+        return await job_body(job_id)
 
     @app.post('/knowledge/embeddings/spaces/{space_id}/switch')
-    async def knowledge_embedding_switch(space_id: str):
-        """POST /knowledge/embeddings/spaces/{space_id}/switch：切换默认空间（被库绑定的旧默认保持 active）。"""
-        return switch_body(space_id)
+    async def knowledge_embedding_switch(space_id: str, request: Request):
+        """POST /knowledge/embeddings/spaces/{space_id}/switch：登记并启动切换默认空间的后台作业，立即返回作业（进度轮询作业/空间清单）；被库绑定的旧默认保持 active。"""
+        return await switch_body(space_id, request)
 
     @app.post('/knowledge/embeddings/jobs/{job_id}/retry')
     async def knowledge_embedding_retry(job_id: str):
-        """POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建作业。"""
-        return retry_body(job_id)
+        """POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建/切换作业。"""
+        return await retry_body(job_id)
 
     @app.post('/knowledge/embeddings/spaces/{space_id}/probe')
     async def knowledge_embedding_probe(space_id: str):
@@ -194,12 +201,12 @@ def register(app, adapter):
 
         成功 = 解除该空间的「已暂停」；失败 = 保持暂停并更新原因（超时/鉴权/限流等）。
         """
-        return probe_body(space_id)
+        return await probe_body(space_id)
 
     @app.post('/knowledge/embeddings/spaces/{space_id}/archive')
     async def knowledge_embedding_archive(space_id: str):
         """POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use，构建中或有排队/运行中作业返回 409 space_busy。"""
-        return archive_body(space_id)
+        return await archive_body(space_id)
     # ------------------------------------------- 精排独立开关（不触发重嵌）
     @app.get('/config/rerank')
     async def rerank_status():
@@ -207,7 +214,7 @@ def register(app, adapter):
         if runner is None:
             return unavailable('rerank_unavailable')
         try:
-            return JSONResponse(runner())
+            return JSONResponse(await asyncio.to_thread(runner))
         except Exception:
             return error_response('state_unreadable')
 
@@ -217,7 +224,7 @@ def register(app, adapter):
         if runner is None:
             return unavailable('rerank_unavailable')
         try:
-            return JSONResponse(runner(await payload(request)))
+            return JSONResponse(await asyncio.to_thread(runner, await payload(request)))
         except ValueError as exc:
             code, detail = resolve_code(str(exc), fallback='invalid_rerank')
             return error_response(code, detail, status=400)

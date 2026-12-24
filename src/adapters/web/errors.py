@@ -128,6 +128,7 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "library_embedding_binding_locked": ErrorSpec(
         409, "该知识库正在重建索引，暂时不能更换向量模型"),
     "embedding_paused": ErrorSpec(400, "向量空间已暂停，请先检测可用性"),
+    "job_running": ErrorSpec(409, "该向量空间已有作业在运行，请等待完成"),
     "confirm_required": ErrorSpec(400, "该操作需要显式确认"),
     "asset_store_missing": ErrorSpec(503, "资产存储未装配"),
     "asset_not_found": ErrorSpec(404, "资产不存在"),

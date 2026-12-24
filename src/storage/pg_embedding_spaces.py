@@ -59,8 +59,12 @@ _SPACE_KEYS = (
 )
 _JOB_KEYS = (
     "job_id", "space_id", "status", "processed", "total", "batch_size", "error",
-    "created_at", "updated_at", "error_code",
+    "created_at", "updated_at", "error_code", "kind",
 )
+JOB_KIND_BUILD = "build"
+JOB_KIND_SWITCH = "switch"
+INTERRUPTED_ERROR_CODE = "interrupted_by_restart"
+INTERRUPTED_ERROR_TEXT = "服务重启，任务已中断，请重试"
 _PAUSE_KEYS = (
     "space_id", "provider", "model", "reason_code", "reason_label", "http_status",
     "detail", "paused_at", "last_probe_at", "last_probe_ok",
@@ -92,6 +96,7 @@ def _job_dict(row) -> dict:
     item = dict(zip(_JOB_KEYS, row))
     for key in ("processed", "total", "batch_size"):
         item[key] = int(item.get(key) or 0)
+    item["kind"] = str(item.get("kind") or JOB_KIND_BUILD)
     item["created_at"] = _iso(item.get("created_at"))
     item["updated_at"] = _iso(item.get("updated_at"))
     return item
@@ -207,6 +212,12 @@ class EmbeddingSpaceService:
         self._stores_guard = threading.Lock()
         self._space_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        # 模型可用性缓存（列表展示用）与「不可用」告警去重：同一空间/模型不再
+        # 每次检索都刷一条 warning；热载换入/清缓存时失效重算。
+        self._model_avail: dict[tuple[str, str], bool] = {}
+        self._model_avail_guard = threading.Lock()
+        self._unavailable_warned: set[str] = set()
+        self._unavailable_warned_guard = threading.Lock()
         # 启动决策闸（只护「查在跑 + 取消 + 插入作业」这三步，毫秒级，绝不在
         # 持有时发上游请求）：并发点击「开始构建」不会各插一条作业。
         self._start_guard = threading.Lock()
@@ -214,6 +225,63 @@ class EmbeddingSpaceService:
         # 启动自愈：旧备份（没有 is_default 列）恢复后知识域可能没有默认标记，
         # 把最新 active 空间补为默认（幂等；已有默认时不改动）。
         ensure_default_knowledge_space(dsn, schema=schema)
+        # 启动恢复：上一进程遗留的 queued/running 作业已无执行线程，收尾成
+        # 可重试的失败态，避免空间永远停在「构建中」。
+        self._recover_interrupted_jobs()
+
+    def _recover_interrupted_jobs(self) -> None:
+        """重启恢复：把上一进程遗留的 queued/running 作业落 failed 并恢复空间状态。
+
+        - 作业 → failed（error_code=interrupted_by_restart，中文提示可重试）；
+          已完成批次的向量原样保留，重试/重新切换按差集继续，不重复嵌入。
+        - 构建作业留下的 building 空间 → failed（重试即可继续）；
+        - 切换作业留下的 building 空间 → ready（空间本身已构建过，切换可重试）；
+        - 没有对应作业却仍在 building 的知识域空间（旧版本遗留）→ failed。
+        """
+        with self._connect() as conn:
+            with conn.transaction():
+                rows = conn.execute(
+                    """
+                    UPDATE vector_space_jobs
+                    SET status = 'failed', error = %s, error_code = %s,
+                        updated_at = now()
+                    WHERE status IN ('queued', 'running')
+                    RETURNING job_id, space_id, kind
+                    """,
+                    (INTERRUPTED_ERROR_TEXT, INTERRUPTED_ERROR_CODE),
+                ).fetchall()
+                for job_id, space_id, kind in rows:
+                    if str(kind or JOB_KIND_BUILD) == JOB_KIND_SWITCH:
+                        conn.execute(
+                            "UPDATE vector_spaces SET status = 'ready', "
+                            "archived_at = NULL "
+                            "WHERE space_id = %s AND domain = 'knowledge' "
+                            "AND status = 'building'",
+                            (str(space_id),),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE vector_spaces SET status = 'failed' "
+                            "WHERE space_id = %s AND domain = 'knowledge' "
+                            "AND status = 'building'",
+                            (str(space_id),),
+                        )
+                    logger.warning(
+                        "向量空间作业因服务重启中断，已标记为可重试失败：job={} space={} kind={}",
+                        job_id, space_id, kind,
+                    )
+                # 没有作业对应却停在 building 的知识域空间（旧版本同步切换遗留等）
+                conn.execute(
+                    """
+                    UPDATE vector_spaces v SET status = 'failed'
+                    WHERE v.domain = 'knowledge' AND v.status = 'building'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM vector_space_jobs j
+                          WHERE j.space_id = v.space_id
+                            AND j.status IN ('queued', 'running')
+                      )
+                    """
+                )
 
     def _embedder_allowed(self, provider: str, model: str) -> bool:
         """当前启停闸是否允许该 provider/model 调用 embedding（失败关闭）。"""
@@ -232,7 +300,40 @@ class EmbeddingSpaceService:
     def set_embedder(self, client) -> None:
         """embedding 热载：更新默认注入 embedder 并清空 store 缓存（旧引用失效）。"""
         self.embedder = client
+        with self._model_avail_guard:
+            self._model_avail.clear()
+        with self._unavailable_warned_guard:
+            self._unavailable_warned.clear()
         self.clear_stores()
+
+    def _warn_unavailable_once(self, space_id: str, message: str, *args) -> None:
+        """同一空间的「模型不可用」告警只打一次（状态清空/热载后重新提示）。"""
+        key = str(space_id)
+        with self._unavailable_warned_guard:
+            first = key not in self._unavailable_warned
+            self._unavailable_warned.add(key)
+        if first:
+            logger.warning(message, *args)
+        else:
+            logger.debug(message, *args)
+
+    def _model_available(self, info: dict) -> bool:
+        """空间绑定的模型当前是否能装配（缓存到热载清缓存为止；不发网络请求）。"""
+        provider = str(info.get("provider") or "unknown")
+        model = str(info.get("model") or "")
+        key = (provider, model)
+        with self._model_avail_guard:
+            if key in self._model_avail:
+                return self._model_avail[key]
+        ok = self._embedder_allowed(provider, model)
+        if ok:
+            try:
+                ok = self._resolve_embedder(info) is not None
+            except Exception:  # noqa: BLE001 — 装配失败按不可用
+                ok = False
+        with self._model_avail_guard:
+            self._model_avail[key] = ok
+        return ok
 
     # ------------------------------------------------------------------ 连接
 
@@ -477,7 +578,8 @@ class EmbeddingSpaceService:
         try:
             return self.vector_store(str(space_id))
         except Exception as exc:  # noqa: BLE001 — 检索/补嵌降级（调用方决定是否报错）
-            logger.warning("向量空间 {} 的向量存储不可用：{!r}", space_id, exc)
+            self._warn_unavailable_once(
+                str(space_id), "向量空间 {} 的向量存储不可用：{!r}", space_id, exc)
             return None
 
     def embedder_for_space(self, space_id: str):
@@ -611,6 +713,8 @@ class EmbeddingSpaceService:
             item["library_count"] = len(bound)
             # 默认空间以 effective 解析结果为准（旧数据无标记时按最新 active 回退）
             item["is_default"] = bool(item["space_id"] == default_id)
+            # 模型渠道已移除/停用或装配失败：列表显式标出，避免静默降级成关键词检索
+            item["model_available"] = self._model_available(item)
             spaces.append(item)
         return {
             # active_space_id 保留旧键但语义收窄为「默认空间」；default_space_id 是新键
@@ -638,7 +742,8 @@ class EmbeddingSpaceService:
             ).fetchone()
         return _job_dict(row) if row is not None else None
 
-    def _running_job(self, space_id: str, *, exclude: str | None = None) -> str | None:
+    def _running_job(self, space_id: str, *, exclude: str | None = None,
+                     kind: str | None = None) -> str | None:
         sql = (
             "SELECT job_id FROM vector_space_jobs "
             "WHERE space_id = %s AND status IN ('queued', 'running')"
@@ -647,6 +752,28 @@ class EmbeddingSpaceService:
         if exclude is not None:
             sql += " AND job_id <> %s"
             params.append(exclude)
+        if kind is not None:
+            sql += " AND kind = %s"
+            params.append(str(kind))
+        sql += " LIMIT 1"
+        with self._connect() as conn:
+            row = conn.execute(sql, params).fetchone()
+        return str(row[0]) if row is not None else None
+
+    def _running_switch_job(self, *, exclude: str | None = None,
+                            space_id: str | None = None) -> str | None:
+        """在跑的切换作业（默认全库查：切换同一时间只允许一个，避免默认空间竞态）。"""
+        sql = (
+            "SELECT job_id FROM vector_space_jobs "
+            "WHERE kind = %s AND status IN ('queued', 'running')"
+        )
+        params: list = [JOB_KIND_SWITCH]
+        if exclude is not None:
+            sql += " AND job_id <> %s"
+            params.append(exclude)
+        if space_id is not None:
+            sql += " AND space_id = %s"
+            params.append(str(space_id))
         sql += " LIMIT 1"
         with self._connect() as conn:
             row = conn.execute(sql, params).fetchone()
@@ -832,6 +959,9 @@ class EmbeddingSpaceService:
             running = self._running_job(space_id)
             if running is not None:
                 job = self._load_job(running)
+                if job is not None and job.get("kind") == JOB_KIND_SWITCH:
+                    # 切换作业在跑时同一个空间不能再开构建（避免两边同时写/校验）
+                    raise ValueError("job_running")
                 if job is not None and int(job["batch_size"]) == int(batch_size):
                     # 幂等：同空间同批大小的重复点击（含并发点击）不重复启动
                     item = self.job(running)
@@ -848,25 +978,27 @@ class EmbeddingSpaceService:
                 conn.execute(
                     """
                     INSERT INTO vector_space_jobs(
-                        job_id, space_id, status, processed, total, batch_size
-                    ) VALUES (%s, %s, 'queued', 0, 0, %s)
+                        job_id, space_id, status, processed, total, batch_size, kind
+                    ) VALUES (%s, %s, 'queued', 0, 0, %s, %s)
                     """,
-                    (job_id, space_id, int(batch_size)),
+                    (job_id, space_id, int(batch_size), JOB_KIND_BUILD),
                 )
         self._spawn(job_id)
         item = self.job(job_id)
         item["space"] = load_space(self.dsn, schema=self.schema, space_id=space_id)
         return item
 
-    def _cancel_running_jobs(self, space_id: str, *, reason: str) -> int:
+    def _cancel_running_jobs(self, space_id: str, *, reason: str,
+                             kind: str = JOB_KIND_BUILD) -> int:
         """把该空间在排队/在跑的作业落 canceled（不删向量、不动空间状态）。"""
         with self._connect() as conn:
             rows = conn.execute(
                 "UPDATE vector_space_jobs SET status = 'canceled', error = %s, "
                 "error_code = 'canceled_by_new_build', updated_at = now() "
-                "WHERE space_id = %s AND status IN ('queued', 'running') "
+                "WHERE space_id = %s AND kind = %s "
+                "AND status IN ('queued', 'running') "
                 "RETURNING job_id",
-                (str(reason), str(space_id)),
+                (str(reason), str(space_id), str(kind)),
             ).fetchall()
         return len(rows)
 
@@ -942,6 +1074,8 @@ class EmbeddingSpaceService:
             space = load_space(self.dsn, schema=self.schema, space_id=space_id)
             if space is None:
                 return self._fail_job(job_id, space_id, "space_missing")
+            if str(job.get("kind") or JOB_KIND_BUILD) == JOB_KIND_SWITCH:
+                return self._run_switch(job_id, space)
             if space["status"] == "archived":
                 return self._fail_job(job_id, space_id, "space_archived")
             if space["status"] != "active":
@@ -1063,29 +1197,41 @@ class EmbeddingSpaceService:
         if missing:
             store = self.vector_store(space_id, embedder=embedder)
             batch_size = max(1, int(self._load_job(job_id)["batch_size"]))
-            for start in range(0, len(missing), batch_size):
-                # 每批开始前的一次复查：被新构建取代（canceled）、已暂停或绑定模型
-                # 被停用都在这里停手，不会再有第二批请求发往上游。
-                self._check_before_batch(
-                    job_id, space_id,
-                    provider=str(space.get("provider") or "unknown"),
-                    model=str(space.get("model") or ""))
-                batch = missing[start:start + batch_size]
-                try:
-                    vectors = embedder.embed([str(row["text"]) for _key, row in batch])
-                except Exception as exc:  # noqa: BLE001 — 渠道级失败 = 暂停，其余照常上抛
-                    detail = _failure_detail(exc)
-                    if detail["pause"]:
-                        raise _SpacePaused(self._record_pause(space, detail)) from exc
-                    raise
-                if len(vectors) != len(batch):
-                    raise RuntimeError("embedding_count_mismatch")
-                chunks = [
-                    self._chunk_payload(key, row, space_id) for key, row in batch
-                ]
-                store.upsert(chunks, vectors)
-                processed += len(batch)
-                self._update_job(job_id, processed=processed)
+            original_batch = getattr(embedder, "batch_size", None)
+            if original_batch is not None and int(original_batch) != batch_size:
+                embedder.batch_size = batch_size
+            try:
+                for start in range(0, len(missing), batch_size):
+                    # 每批开始前的一次复查：被新构建取代（canceled）、已暂停或绑定模型
+                    # 被停用都在这里停手，不会再有第二批请求发往上游。
+                    self._check_before_batch(
+                        job_id, space_id,
+                        provider=str(space.get("provider") or "unknown"),
+                        model=str(space.get("model") or ""))
+                    batch = missing[start:start + batch_size]
+                    try:
+                        vectors = embedder.embed(
+                            [str(row["text"]) for _key, row in batch])
+                    except Exception as exc:  # noqa: BLE001 — 渠道级失败 = 暂停，其余照常上抛
+                        detail = _failure_detail(exc)
+                        if detail["pause"]:
+                            raise _SpacePaused(
+                                self._record_pause(space, detail)) from exc
+                        raise
+                    if len(vectors) != len(batch):
+                        raise RuntimeError("embedding_count_mismatch")
+                    chunks = [
+                        self._chunk_payload(key, row, space_id) for key, row in batch
+                    ]
+                    store.upsert(chunks, vectors)
+                    processed += len(batch)
+                    self._update_job(job_id, processed=processed)
+            finally:
+                if original_batch is not None and int(original_batch) != batch_size:
+                    try:
+                        embedder.batch_size = original_batch
+                    except Exception:  # noqa: BLE001 — 还原失败不影响作业结果
+                        pass
 
         # 最后一批之后、把空间标 ready 之前再确认一次：被取代的旧作业不得把空间
         # 状态改成 ready（新作业还在跑）；停用/暂停同样不得落 ready。
@@ -1226,12 +1372,18 @@ class EmbeddingSpaceService:
             raise KeyError(job_id)
         if job["status"] != "failed":
             raise ValueError("not_retryable")
+        kind = str(job.get("kind") or JOB_KIND_BUILD)
         other = self._running_job(job["space_id"], exclude=str(job_id))
         if other is not None:
             raise ValueError("job_running")
-        info = load_space(self.dsn, schema=self.schema, space_id=job["space_id"])
-        if info is not None and info["status"] == "archived":
-            raise ValueError("space_archived")
+        if kind == JOB_KIND_SWITCH:
+            # 切换同一时间只允许一个（不限空间），避免默认空间竞态
+            if self._running_switch_job(exclude=str(job_id)) is not None:
+                raise ValueError("job_running")
+        else:
+            info = load_space(self.dsn, schema=self.schema, space_id=job["space_id"])
+            if info is not None and info["status"] == "archived":
+                raise ValueError("space_archived")
         # 暂停期间拒绝重试：先手动「检测」通过（POST .../probe），否则又会打上游
         if self._pause_row(str(job["space_id"])) is not None:
             raise ValueError("embedding_paused")
@@ -1246,25 +1398,98 @@ class EmbeddingSpaceService:
 
     # ------------------------------------------------------------------ 切换
 
+    def start_switch(self, space_id: str, payload: dict | None = None) -> dict:
+        """登记并启动「切换默认空间」后台作业，立即返回作业（不阻塞请求）。
+
+        目标空间不存在或非知识域 → KeyError；已是默认空间 → 返回已完成作业；
+        构建中/失败 → ValueError("space_not_ready")；有排队/运行中的构建或切换
+        作业 → ValueError("job_running")。补齐、清理残留与设为默认都在后台作业
+        里完成；进度与结果经 ``job()`` 与 ``list_spaces()`` 的 ``job`` 字段查看。
+        """
+        space_id = str(space_id)
+        target = load_space(self.dsn, schema=self.schema, space_id=space_id)
+        if target is None or self._space_domain(space_id) != "knowledge":
+            raise KeyError(space_id)
+        if target["status"] == "active" and bool(target.get("is_default")):
+            existing = self._latest_job(space_id)
+            if existing is not None and existing.get("kind") == JOB_KIND_SWITCH:
+                return existing
+            return {
+                "job_id": None, "space_id": space_id, "kind": JOB_KIND_SWITCH,
+                "status": "ready", "processed": 0, "total": 0,
+                "batch_size": self.batch_size, "error": None, "error_code": None,
+                "pause": None, "space": target,
+            }
+        if target["status"] in ("building", "failed"):
+            raise ValueError("space_not_ready")
+        payload = dict(payload or {})
+        batch_size = payload.get("batch_size", self.batch_size)
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise ValueError("invalid_batch_size")
+        with self._start_guard:
+            running_switch = self._running_switch_job()
+            if running_switch is not None:
+                job = self._load_job(running_switch)
+                if job is not None and str(job.get("space_id")) == space_id:
+                    return self.job(running_switch)  # 幂等：同一空间重复点击
+                raise ValueError("job_running")
+            if self._running_job(space_id) is not None:
+                raise ValueError("job_running")
+            job_id = "vsw_" + uuid.uuid4().hex
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO vector_space_jobs(
+                        job_id, space_id, status, processed, total, batch_size, kind
+                    ) VALUES (%s, %s, 'queued', 0, 0, %s, %s)
+                    """,
+                    (job_id, space_id, int(batch_size), JOB_KIND_SWITCH),
+                )
+        self._spawn(job_id)
+        item = self.job(job_id)
+        item["space"] = load_space(self.dsn, schema=self.schema, space_id=space_id)
+        return item
+
+    def _latest_job(self, space_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT {', '.join(_JOB_KEYS)} FROM vector_space_jobs "
+                "WHERE space_id = %s ORDER BY created_at DESC, job_id DESC LIMIT 1",
+                (str(space_id),),
+            ).fetchone()
+        return _job_dict(row) if row is not None else None
+
     def switch(self, space_id: str) -> dict:
-        """切换**默认空间**：先补齐差集并校验，成功后才设为默认并激活。
+        """同步切换默认空间（兼容内部/测试调用）：登记切换作业并当场跑完。
+
+        失败时按旧口径抛出 ValueError（``embedding_paused`` / ``space_not_ready`` /
+        ``embedder_unavailable``）或 RuntimeError("switch_failed")。
+        """
+        job = self.start_switch(space_id)
+        if job.get("status") != "ready":
+            job = self.run_job(job["job_id"])
+        if job.get("status") != "ready":
+            code = str(job.get("error_code") or "")
+            error = str(job.get("error") or "")
+            if code == "embedding_paused" or error == "embedding_paused":
+                raise ValueError("embedding_paused")
+            if error in ("space_not_ready", "embedder_unavailable"):
+                raise ValueError(error)
+            raise RuntimeError("switch_failed")
+        space = load_space(self.dsn, schema=self.schema, space_id=str(space_id))
+        return {"active_space_id": str(space_id), "default_space_id": str(space_id),
+                "space": space, "embedded": int(job.get("processed") or 0)}
+
+    def _run_switch(self, job_id: str, target: dict) -> dict:
+        """后台执行「切换默认空间」作业：补齐差集并校验，成功后才设为默认并激活。
 
         逐库 embedding 后知识域可同时有多个 active 空间：旧默认空间只有没有任何
         知识库显式绑定时才归档，被绑定的旧默认保持 active（否则绑定库写不进去）；
         其他 active 空间（被库绑定的）一律保持原状。
         """
-        space_id = str(space_id)
-        target = load_space(self.dsn, schema=self.schema, space_id=space_id)
-        # 对话域等其他域的空间不归知识库切换管：与不存在的空间同样处理（KeyError → 404），
-        # 否则会归档知识域当前的默认空间，并把知识 chunk 嵌进别的域的空间。
-        if target is None or self._space_domain(space_id) != "knowledge":
-            raise KeyError(space_id)
-        if target["status"] == "active" and bool(target.get("is_default")):
-            # 已经是默认空间：无操作直接返回
-            return {"active_space_id": space_id, "default_space_id": space_id,
-                    "space": target, "embedded": 0}
+        space_id = str(target["space_id"])
         if target["status"] in ("building", "failed"):
-            raise ValueError("space_not_ready")
+            return self._fail_job(job_id, space_id, "space_not_ready", keep_active=True)
 
         # 读取顺序同 _run_build：先已有向量、后 chunk 快照，快照之后写入目标空间的
         # 向量（仍绑定它的日记索引器等）不会进入下面的残留集合。switch 后目标是
@@ -1289,19 +1514,29 @@ class EmbeddingSpaceService:
             or existing[key]["dims"] != dims
         ]
         embedded = 0
+        total = len(missing)
         previous_status = target["status"]
+        self._update_job(job_id, total=total, processed=0)
         if missing:
             # 暂停期间不补齐：切换本身也会向上游发请求，先要人工「检测」通过
-            if self._pause_row(space_id) is not None:
-                raise ValueError("embedding_paused")
+            pause = self._pause_row(space_id)
+            if pause is not None:
+                return self._fail_paused_job(
+                    job_id, space_id, pause, keep_active=True)
             embedder = self._resolve_embedder(target)
             if embedder is None:
-                raise ValueError("embedder_unavailable")
+                return self._fail_job(
+                    job_id, space_id, "embedder_unavailable",
+                    keep_active=True, error_code="embedder_unavailable")
             if previous_status != "active":
                 self._set_status(space_id, "building")
+            batch_size = max(1, int(self._load_job(job_id)["batch_size"]))
+            original_batch = getattr(embedder, "batch_size", None)
             try:
+                if original_batch is not None and int(original_batch) != batch_size:
+                    embedder.batch_size = batch_size
                 store = self.vector_store(space_id, embedder=embedder)
-                for start in range(0, len(missing), self.batch_size):
+                for start in range(0, total, batch_size):
                     # 补齐途中被标暂停（例如另一条构建失败）或模型被停用：立即停手
                     pause = self._pause_row(space_id)
                     if pause is not None:
@@ -1309,7 +1544,7 @@ class EmbeddingSpaceService:
                     if not self._embedder_allowed(provider_name, model_name):
                         raise _SpacePaused({
                             "code": "embedder_unavailable", "label": "模型不可用"})
-                    batch = missing[start:start + self.batch_size]
+                    batch = missing[start:start + batch_size]
                     vectors = embedder.embed(
                         [str(row["text"]) for _key, row in batch]
                     )
@@ -1320,6 +1555,7 @@ class EmbeddingSpaceService:
                         vectors,
                     )
                     embedded += len(batch)
+                    self._update_job(job_id, processed=embedded)
                 if not self._embedder_allowed(provider_name, model_name):
                     raise _SpacePaused({
                         "code": "embedder_unavailable", "label": "模型不可用"})
@@ -1328,15 +1564,25 @@ class EmbeddingSpaceService:
             except _SpacePaused as exc:  # 暂停期间不补嵌：还原状态，绝不激活
                 if previous_status != "active":
                     self._set_status(space_id, previous_status)
-                raise ValueError("embedding_paused") from exc
+                return self._fail_paused_job(
+                    job_id, space_id, exc.pause, keep_active=True)
             except Exception as exc:  # noqa: BLE001 — 失败还原状态，绝不激活
                 if previous_status != "active":
                     self._set_status(space_id, previous_status)
                 detail = _failure_detail(exc)
                 if detail["pause"]:
-                    self._record_pause(target, detail)
-                    raise ValueError("embedding_paused") from exc
-                raise RuntimeError("switch_failed") from exc
+                    pause = self._record_pause(target, detail)
+                    return self._fail_paused_job(
+                        job_id, space_id, pause, keep_active=True)
+                return self._fail_job(
+                    job_id, space_id, "switch_failed", keep_active=True,
+                    error_code=str(detail["code"]) if detail["classified"] else None)
+            finally:
+                if original_batch is not None and int(original_batch) != batch_size:
+                    try:
+                        embedder.batch_size = original_batch
+                    except Exception:  # noqa: BLE001 — 还原失败不影响作业结果
+                        pass
 
         # 目标空间可能是在上次归档之后，才有文档被删除或在同版本下收缩 chunk 数：
         # 这些向量仍留在目标空间里（归档空间只读，不会被日常删除面触达），必须在
@@ -1345,19 +1591,27 @@ class EmbeddingSpaceService:
         # 绑定其他空间的库的向量不属于本空间，不清理。
         stale_keys = self._stale_keys(
             existing, expected, bindings, space_id, target_is_default=True)
-
-        with self._connect() as conn:
-            with conn.transaction():
-                if stale_keys:
-                    conn.execute(
-                        "DELETE FROM knowledge_chunk_vectors "
-                        "WHERE space_id = %s AND chunk_key = ANY(%s)",
-                        (space_id, stale_keys),
-                    )
-                self._promote_default(conn, space_id)
-        item = load_space(self.dsn, schema=self.schema, space_id=space_id)
-        return {"active_space_id": space_id, "default_space_id": space_id,
-                "space": item, "embedded": embedded}
+        try:
+            with self._connect() as conn:
+                with conn.transaction():
+                    if stale_keys:
+                        conn.execute(
+                            "DELETE FROM knowledge_chunk_vectors "
+                            "WHERE space_id = %s AND chunk_key = ANY(%s)",
+                            (space_id, stale_keys),
+                        )
+                    self._promote_default(conn, space_id)
+        except Exception as exc:  # noqa: BLE001 — 失败还原状态，绝不激活
+            if previous_status != "active":
+                self._set_status(space_id, previous_status)
+            detail = _failure_detail(exc)
+            return self._fail_job(
+                job_id, space_id, "switch_failed", keep_active=True,
+                error_code=str(detail["code"]) if detail["classified"] else None)
+        self._update_job(
+            job_id, status="ready", processed=total, total=total,
+            error=None, error_code=None)
+        return self.job(job_id)
 
     def _promote_default(self, conn, space_id: str) -> None:
         """在事务内把 space_id 设为知识域默认空间（旧默认按绑定决定去留）。

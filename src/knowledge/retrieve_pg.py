@@ -32,6 +32,8 @@ SOURCE_KNOWLEDGE = "knowledge"
 # 多空间检索时每组最多取多少候选（防止「库多 + 模型多」时每组候选爆炸；
 # 仍由方案 top_k / rerank_oversample 收紧，上限只封顶）。
 SPACE_GROUP_K_CAP = 100
+# 已暂停空间的检索跳过告警去重：同一空间进程内只提示一次，避免每次检索刷屏
+_PAUSED_SPACE_WARNED: set[str] = set()
 
 
 def _knowledge_metadata(row: dict, *, space_id: str | None = None) -> dict:
@@ -237,7 +239,11 @@ class PgSpaceVectorRecaller:
             if group.get("paused") is not None:
                 # 该空间处于「已暂停」：不向上游发查询 embedding 请求，按失败组记
                 failed += 1
-                logger.warning("向量空间 {} 已暂停，跳过该组向量检索", space_id)
+                if space_id not in _PAUSED_SPACE_WARNED:
+                    _PAUSED_SPACE_WARNED.add(space_id)
+                    logger.warning("向量空间 {} 已暂停，跳过该组向量检索", space_id)
+                else:
+                    logger.debug("向量空间 {} 已暂停，跳过该组向量检索", space_id)
                 continue
             try:
                 query_text = str(query or "")

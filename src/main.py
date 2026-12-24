@@ -112,6 +112,7 @@ import contextlib
 import inspect
 import os
 import shutil
+import threading
 import sys
 from pathlib import Path
 
@@ -1059,7 +1060,7 @@ def _quality_sources(retriever, embedding_client, pa=None, embedding_source=None
             "embedding_spaces_source": admin.list_spaces,
             "embedding_build_source": admin.start_build,
             "embedding_job_source": admin.job,
-            "embedding_switch_source": admin.switch,
+            "embedding_switch_source": admin.start_switch,
             "embedding_retry_source": admin.retry,
             "embedding_probe_source": admin.probe,
             "rerank_status_source": admin.get_rerank,
@@ -1218,6 +1219,8 @@ def _build_embedder_factory(pa=None):
     EmbeddingSpaceService.start_build）。"""
     if pa is None:
         return None
+    warned: set[tuple[str, str]] = set()
+    warned_guard = threading.Lock()
 
     def _factory(provider: str, model: str, dimensions=None):
         del dimensions  # 维度随模型固定：客户端自身观测，不接受外部剪裁
@@ -1226,7 +1229,14 @@ def _build_embedder_factory(pa=None):
                 pa.merged_document(), f"{provider}/{model}", role="embedding")
             return llm_providers.make_client(config, "embedding")
         except Exception as exc:  # noqa: BLE001 — 构建面按模型不可用降级
-            logger.warning("向量空间 embedder 解析失败（{}/{}）：{!r}", provider, model, exc)
+            key = (str(provider), str(model))
+            with warned_guard:
+                first = key not in warned
+                warned.add(key)
+            if first:
+                logger.warning("向量空间 embedder 解析失败（{}/{}）：{!r}", provider, model, exc)
+            else:
+                logger.debug("向量空间 embedder 解析失败（{}/{}）：{!r}", provider, model, exc)
             return None
 
     return _factory
