@@ -41,12 +41,21 @@ const mockedRequest = vi.mocked(apiRequest)
 
 const mountedApps: Array<{ unmount: () => void }> = []
 
-function mountCard(): { host: HTMLElement; vm: any } {
+function mountCard(): { host: HTMLElement; unmount: () => void } {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const vm = createApp(EmbeddingSpacesCard).mount(host)
-  mountedApps.push(vm)
-  return { host, vm }
+  const app = createApp(EmbeddingSpacesCard)
+  app.mount(host)
+  let closed = false
+  const entry = {
+    unmount: () => {
+      if (closed) return
+      closed = true
+      app.unmount()
+    },
+  }
+  mountedApps.push(entry)
+  return { host, unmount: entry.unmount }
 }
 
 async function flush(): Promise<void> {
@@ -169,6 +178,7 @@ afterEach(() => {
   }
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 interface BackendOptions {
@@ -244,6 +254,49 @@ function bodyTextWithoutDetails(element: Element): string {
 }
 
 describe('EmbeddingSpacesCard', () => {
+  it('首次读取还没返回就关闭卡片时，迟到响应不再触发后续轮询', async () => {
+    vi.useFakeTimers()
+    let resolveFirst: (value: unknown) => void = () => undefined
+    mockedRequest.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirst = resolve }),
+    )
+    mockedRequest.mockImplementation(async () => spacesPayload)
+
+    const { unmount } = mountCard()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mockedRequest).toHaveBeenCalledTimes(1)
+
+    unmount()
+    resolveFirst(spacesPayload)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(3000)
+
+    expect(mockedRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it('轮询请求还没返回就关闭卡片时，迟到响应不再续上轮询', async () => {
+    vi.useFakeTimers()
+    let resolvePoll: (value: unknown) => void = () => undefined
+    mockedRequest.mockResolvedValueOnce(spacesPayload)
+    mockedRequest.mockImplementationOnce(
+      () => new Promise((resolve) => { resolvePoll = resolve }),
+    )
+
+    const { unmount } = mountCard()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mockedRequest).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(mockedRequest).toHaveBeenCalledTimes(2)
+
+    unmount()
+    resolvePoll(spacesPayload)
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(mockedRequest).toHaveBeenCalledTimes(2)
+  })
+
   it('展示当前激活模型、空间状态、进度与远程外发提示', async () => {
     mockBackend()
     const { host } = mountCard()

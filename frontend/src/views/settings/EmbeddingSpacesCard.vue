@@ -159,6 +159,7 @@ const form = ref({ provider: '', model: '', batch_size: DEFAULT_BATCH_SIZE as st
 /** 用户是否动过批大小（运行中的作业没有 batch_size 时用来判断「改了」）。 */
 const batchTouched = ref(false)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+let disposed = false
 
 const spaces = computed<SpaceRow[]>(() => payload.value?.spaces ?? [])
 const defaultSpaceId = computed<string>(() => (
@@ -406,6 +407,7 @@ async function load(): Promise<void> {
   error.value = ''
   try {
     const data = await apiRequest<SpacesPayload>('GET', 'knowledge/embeddings/spaces')
+    if (disposed) return
     payload.value = data
     if (data.remote_egress?.notice) remoteNotice.value = data.remote_egress.notice
     if (!form.value.model && activeSpace.value) {
@@ -417,6 +419,7 @@ async function load(): Promise<void> {
     }
     schedulePoll()
   } catch (e) {
+    if (disposed) return
     if (isUnavailable(e)) {
       unavailable.value = true
     } else {
@@ -424,7 +427,7 @@ async function load(): Promise<void> {
       error.value = errText(e)
     }
   } finally {
-    loading.value = false
+    if (!disposed) loading.value = false
   }
 }
 
@@ -432,6 +435,7 @@ function reload(): void {
   void load()
 }
 function schedulePoll(): void {
+  if (disposed) return
   if (pollTimer) clearTimeout(pollTimer)
   const running = spaces.value.some((space) => (
     space.job?.status === 'queued' || space.job?.status === 'running'
@@ -439,12 +443,7 @@ function schedulePoll(): void {
   if (!running) return
   pollTimer = setTimeout(() => {
     pollTimer = null
-    void load().then(() => {
-      const stillRunning = spaces.value.some((space) => (
-        space.job?.status === 'queued' || space.job?.status === 'running'
-      ))
-      if (stillRunning) schedulePoll()
-    })
+    void load()
   }, 1200)
 }
 
@@ -587,7 +586,11 @@ onMounted(() => {
   void load()
 })
 onUnmounted(() => {
-  if (pollTimer) clearTimeout(pollTimer)
+  disposed = true
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
 })
 </script>
 
