@@ -79,14 +79,16 @@ budgets: # 调用预算（每次调用必带 budget + timeout；本段可整段�
   # 角色回退（如 soul_refine 缺席回退 chat）后：模型随回退角色，预算仍以被请求
   # 角色的条目为准（未声明则沿用回退角色的预算）。
   defaults:
-    max_tokens: 4096
+    max_tokens: 16384        # 对话类角色默认上限；injection_guard 在下方单独保持 256
   roles:
     soul_refine:
       max_tokens: 16384        # 一次评估最多 3 条改写（soul/refine.py）× 每条 2000 字符（soul/operations.py），一次只评一个方面；4096 会截断 JSON
+    soul_review:
+      max_tokens: 16384        # 与灵魂提炼一致，兼容推理模型思考过程占用额度
     injection_guard:
       max_tokens: 256          # 检测回包为单键 JSON
     vision:
-      max_tokens: 1024 # 图片转写是一段描述文本
+      max_tokens: 16384        # 与对话类角色一致
       timeout: 60              # 与 /images 转写护栏 60s 同口径
     # 重排的预算不在此段：重排请求的超时归 configs/memory.yaml
     # retrieval.rerank_timeout（重排不走 chat/completions，无 max_tokens 概念）。
