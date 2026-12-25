@@ -94,9 +94,27 @@ class DiaryIndexWorker:
         """在线程中只读盘点，不修改事件循环持有的队列。"""
         if self._indexer is None:
             return []
+        items = [
+            (str(item["date"]), item["version"])
+            for item in self._service.list_all()
+        ]
+        if not items:
+            return []
+        batch = getattr(self._indexer, "indexed_shas", None)
+        if callable(batch):
+            try:
+                indexed = batch([day for day, _version in items]) or {}
+            except Exception as exc:  # noqa: BLE001 — 扫描失败由夜间对账兜底
+                logger.warning("日记索引启动扫描失败（夜间对账补）：{}",
+                               exc.__class__.__name__)
+                return []
+            return [
+                (day, version)
+                for day, version in items
+                if indexed.get(day) != version
+            ]
         missing: list[tuple[str, str]] = []
-        for item in self._service.list_all():
-            day, version = item["date"], item["version"]
+        for day, version in items:
             try:
                 if self._indexer.indexed_sha(day) != version:
                     missing.append((day, version))

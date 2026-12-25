@@ -223,6 +223,12 @@ export const rolesError = ref('')
 export const balances = ref<Record<string, BalanceInfo>>({})
 export const balanceBusy = ref('')
 
+// 同一份数据的并发读取合并成一次请求（例如设置页壳的角标与模型页同时挂载）；
+// 数据本身留在上面的 ref 里做会话内缓存，重新进入页面先显示旧数据再后台刷新。
+let providersInFlight: Promise<void> | null = null
+let libraryInFlight: Promise<void> | null = null
+let rolesInFlight: Promise<void> | null = null
+
 function errText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -449,7 +455,7 @@ export function defaultModalities(category: string): { input: string[]; output: 
   return { input: ['文本'], output: ['文本'] }
 }
 
-export async function loadProviders(): Promise<void> {
+async function runLoadProviders(): Promise<void> {
   providersLoading.value = true
   providersError.value = ''
   try {
@@ -499,10 +505,17 @@ export async function loadProviders(): Promise<void> {
     }
     registryVendors.value = vendors
   } catch (error) {
+    // 失败时保留 providers 里的旧数据（不清空已显示的列表），只给出错误提示。
     providersError.value = errText(error)
   } finally {
     providersLoading.value = false
+    providersInFlight = null
   }
+}
+
+export function loadProviders(): Promise<void> {
+  if (!providersInFlight) providersInFlight = runLoadProviders()
+  return providersInFlight
 }
 
 function normalizeModelList(raw: unknown): ChannelPresetModelList {
@@ -554,7 +567,7 @@ export async function loadChannelPresets(): Promise<void> {
   }
 }
 
-export async function loadLibrary(): Promise<void> {
+async function runLoadLibrary(): Promise<void> {
   libraryLoading.value = true
   libraryError.value = ''
   try {
@@ -572,10 +585,16 @@ export async function loadLibrary(): Promise<void> {
     libraryError.value = errText(error)
   } finally {
     libraryLoading.value = false
+    libraryInFlight = null
   }
 }
 
-export async function loadRoles(): Promise<void> {
+export function loadLibrary(): Promise<void> {
+  if (!libraryInFlight) libraryInFlight = runLoadLibrary()
+  return libraryInFlight
+}
+
+async function runLoadRoles(): Promise<void> {
   rolesLoading.value = true
   rolesError.value = ''
   try {
@@ -596,7 +615,13 @@ export async function loadRoles(): Promise<void> {
     rolesError.value = errText(error)
   } finally {
     rolesLoading.value = false
+    rolesInFlight = null
   }
+}
+
+export function loadRoles(): Promise<void> {
+  if (!rolesInFlight) rolesInFlight = runLoadRoles()
+  return rolesInFlight
 }
 
 export async function saveRole(token: string, refValue: string): Promise<void> {

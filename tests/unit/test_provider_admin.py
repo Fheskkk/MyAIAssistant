@@ -981,3 +981,45 @@ def test_pricing_snapshot_includes_billing_and_prices(tmp_path):
     assert snapshot["providers"]["custom"]["billing"] == "plan"
     assert snapshot["models"]["custom/m1"]["currency"] == "USD"
     assert snapshot["models"]["custom/m1"]["off_peak"]["input"] == 0.5
+
+
+def test_views_reuse_cached_yaml_until_files_change(tmp_path, monkeypatch):
+    """配置没变时多个视图共用同一份解析结果；文件内容变了才重新解析。"""
+    import src.llm.provider_admin as admin
+
+    bridge, _callbacks = _bridge(tmp_path)
+    real_load = admin.yaml.safe_load
+    calls: list[int] = []
+
+    def counting_load(text):
+        calls.append(1)
+        return real_load(text)
+
+    monkeypatch.setattr(admin.yaml, "safe_load", counting_load)
+    bridge.merged_document()
+    bridge.view_providers()
+    bridge.view_models()
+    bridge.view_roles()
+    assert len(calls) == 2  # 覆盖层与 tracked 各解析一次
+
+    overlay = tmp_path / "models.local.yaml"
+    overlay.write_text(
+        "config_version: 1\nproviders: {}\nroles:\n  chat: custom/model-a\n",
+        encoding="utf-8",
+    )
+    assert bridge.view_roles() == {"chat": "custom/model-a"}
+    assert len(calls) == 3  # 外部改动覆盖层后重新解析一次
+
+
+def test_cached_views_follow_writes_without_stale_data(tmp_path):
+    """写入后下一次读取立即看到新内容（缓存不能被旧数据或写入中的对象污染）。"""
+    bridge, _callbacks = _bridge(tmp_path)
+    assert bridge.view_providers()[0]["name"] == "custom"
+
+    assert bridge.upsert_model({"provider": "custom", "model": "m1"})[0] == 201
+    assert [model["ref"] for model in bridge.view_models()] == ["custom/m1"]
+    assert bridge.set_role("chat", "custom/m1")[0] == 200
+    assert bridge.view_roles() == {"chat": "custom/m1"}
+    assert bridge.update_provider("custom", {"display_name": "改名"})[0] == 200
+    row = next(row for row in bridge.view_providers() if row["name"] == "custom")
+    assert row["display_name"] == "改名"

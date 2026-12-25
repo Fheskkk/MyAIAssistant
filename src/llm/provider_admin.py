@@ -69,9 +69,11 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import functools
 import os
 import re
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -349,6 +351,26 @@ def _parse_channel_presets(doc: object) -> dict:
     return {"schema_version": _PRESETS_SCHEMA_VERSION, "presets": presets}
 
 
+# ----------------------------------------------------------------- 解析缓存
+
+
+class _YamlSnapshot:
+    """单个 YAML 文件按原文缓存的解析结果（只读缓存，读面取副本）。"""
+
+    __slots__ = ("doc", "healthy", "parse_error", "version_error")
+
+    def __init__(self, doc: dict | None, healthy: bool, *,
+                 parse_error: str | None = None,
+                 version_error: _config_version.ConfigVersionError | None = None) -> None:
+        self.doc = doc
+        self.healthy = healthy
+        self.parse_error = parse_error
+        self.version_error = version_error
+
+
+_MISSING_YAML = _YamlSnapshot(None, True)
+
+
 # ----------------------------------------------------------------- 桥本体
 
 
@@ -387,6 +409,11 @@ class ProviderAdminBridge:
         # models.dev 参考价进程内缓存（成功 TTL 6h / 失败 60s；不落盘）
         self._reference_cache: tuple[float, dict] | None = None
         self._reference_failure_until = 0.0
+        # 配置文件解析缓存：路径 → (原文, 解析快照)。原文不变就复用解析结果，
+        # 避免每次视图/合并都重新 yaml.safe_load（58KB 覆盖层一次约 200ms）。
+        # 读面拿深拷贝，写面改自己的副本并在落盘后清缓存。
+        self._yaml_cache: dict[Path, tuple[str, _YamlSnapshot]] = {}
+        self._yaml_cache_guard = threading.Lock()
 
     # ------------------------------------------------------------- 写盘错误边界
 
@@ -422,35 +449,64 @@ class ProviderAdminBridge:
 
     # ------------------------------------------------------------- 配置读取
 
-    def _read_yaml_doc(self, path: Path) -> tuple[dict | None, bool]:
-        """yaml 文档读取：(doc, healthy)。缺席 → (None, True)（缺席容忍面）；
-        解析失败 → (None, False)（坏档——查询面降级、写面拒绝的判别源）。"""
+    def _yaml_snapshot(self, path: Path) -> _YamlSnapshot:
+        """按文件原文缓存解析结果（线程安全；外部改文件后按原文变化自动重解析）。"""
         if not path.is_file():
-            return None, True
+            return _MISSING_YAML
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 — 读失败按坏档（与解析失败同型）
+            return _YamlSnapshot(None, False, parse_error=repr(exc))
+        with self._yaml_cache_guard:
+            cached = self._yaml_cache.get(path)
+        if cached is not None and cached[0] == text:
+            return cached[1]
+        snapshot = self._parse_yaml(path, text)
+        with self._yaml_cache_guard:
+            current = self._yaml_cache.get(path)
+            if current is not None and current[0] == text:
+                snapshot = current[1]  # 并发下同内容只留一份解析结果
+            else:
+                self._yaml_cache[path] = (text, snapshot)
+        return snapshot
+
+    def _parse_yaml(self, path: Path, text: str) -> _YamlSnapshot:
+        try:
+            raw = yaml.safe_load(text)
         except Exception as exc:  # noqa: BLE001 — 坏档 = 健康位 False（不炸查询面）
-            logger.warning("provider 管理配置解析失败（坏档降级）：{}：{!r}", path, exc)
-            return None, False
+            return _YamlSnapshot(None, False, parse_error=repr(exc))
         try:
             _config_version.ensure_supported(raw, path)
-        except _config_version.ConfigVersionError as exc:  # 未来版本 = 坏档（查询降级、写面拒绝）
-            logger.warning("provider 管理配置版本不受支持（坏档降级）：{}", exc)
+        except _config_version.ConfigVersionError as exc:  # 未来版本 = 坏档
+            return _YamlSnapshot(None, False, version_error=exc)
+        return _YamlSnapshot(raw if isinstance(raw, dict) else {}, True)
+
+    def _read_yaml_doc(self, path: Path) -> tuple[dict | None, bool]:
+        """yaml 文档读取：(doc, healthy)。缺席 → (None, True)（缺席容忍面）；
+        解析失败 → (None, False)（坏档——查询面降级、写面拒绝的判别源）。
+        返回副本：调用方（尤其写面）可自由修改，不会污染缓存。"""
+        snapshot = self._yaml_snapshot(path)
+        if not snapshot.healthy:
+            if snapshot.version_error is not None:
+                logger.warning("provider 管理配置版本不受支持（坏档降级）：{}", snapshot.version_error)
+            else:
+                logger.warning(
+                    "provider 管理配置解析失败（坏档降级）：{}：{}",
+                    path, snapshot.parse_error or "读取失败")
             return None, False
-        return (raw if isinstance(raw, dict) else {}), True
+        if snapshot.doc is None:
+            return None, True
+        return copy.deepcopy(snapshot.doc), True
 
     def _ensure_supported_versions(self) -> None:
         """装载兜底面（merged_document）的版本闸：覆盖层/tracked 任一为未来或非法
         版本 → ConfigVersionError 上抛（查询面仍按坏档降级；装载面绝不把未来版本
         覆盖层当空表、静默回落 tracked 渠道）。YAML 损坏不在此拦截（坏档语义不变）。"""
         for path in (self._overlay_path, self._tracked_path):
-            if not path.is_file():
-                continue
-            try:
-                raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001 — 坏档由既有降级语义处理
-                continue
-            _config_version.ensure_supported(raw, path)
+            snapshot = self._yaml_snapshot(path)
+            if snapshot.version_error is not None:
+                error = snapshot.version_error
+                raise type(error)(*error.args)  # 新实例：不复用缓存里的异常对象
 
     def _overlay_doc(self) -> tuple[dict, bool]:
         doc, healthy = self._read_yaml_doc(self._overlay_path)
@@ -1555,3 +1611,5 @@ class ProviderAdminBridge:
         键插入序保持（文本序可对账）；写盘机械面经 storage/config_io
         （llm/ 零文件写原语——LLM 无文件写入能力，笔画归 storage）。"""
         _config_io.write_yaml_doc(self._overlay_path, overlay)
+        with self._yaml_cache_guard:
+            self._yaml_cache.pop(self._overlay_path, None)

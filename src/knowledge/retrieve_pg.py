@@ -877,14 +877,9 @@ class PgKnowledgeRetriever:
         status = pipeline.status()
         plan = self._last_plan or self.default_plan()
         # 读活状态：按当前有效空间与 embedder 判定（停用后立即不可用，不报旧可用）。
+        # _active_vector 已按当前启停闸筛过（store 非空即已允许），不再重复判定。
         vector_store, embedder = self._active_vector()
-        if self._multi_space and vector_store is not None:
-            provider_name, model_name = self._space_identity(vector_store)
-            embedding_available = (
-                embedder is not None
-                and self._embedder_allowed(provider_name, model_name))
-        else:
-            embedding_available = vector_store is not None and embedder is not None
+        embedding_available = vector_store is not None and embedder is not None
         status.update(
             plan=plan.library_id,
             top_k=plan.retrieval.top_k,

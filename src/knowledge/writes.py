@@ -472,5 +472,42 @@ class KnowledgeWrites:
         ).fetchone()
         return str(row[0]) if row else None
 
+    def indexed_shas(self, conn, doc_ids, space_id: str,
+                     chunk_profile: str) -> dict[str, str]:
+        """批量对账读面：返回 doc_id → sha（仅当前正文已具备该口径全部切片与
+        该空间向量的文档；缺失/未就绪/向量不全的 doc_id 不出现在结果里）。"""
+        ids = [str(doc_id) for doc_id in doc_ids if doc_id]
+        if not ids:
+            return {}
+        rows = conn.execute(
+            """
+            SELECT d.doc_id, d.sha256
+            FROM knowledge_documents d
+            JOIN LATERAL (
+                SELECT c.version, count(*) AS chunk_count
+                FROM knowledge_chunks c
+                WHERE c.doc_id = d.doc_id
+                  AND c.metadata->>'chunk_profile' = %s
+                GROUP BY c.version
+                ORDER BY c.version DESC
+                LIMIT 1
+            ) c ON true
+            JOIN LATERAL (
+                SELECT count(*) AS vector_count
+                FROM knowledge_chunk_vectors v
+                WHERE v.space_id = %s AND v.doc_id = d.doc_id
+                  AND v.version = c.version
+            ) v ON true
+            WHERE d.doc_id = ANY(%s) AND d.status = 'ready'
+              AND c.chunk_count > 0 AND v.vector_count = c.chunk_count
+            """,
+            (chunk_profile, space_id, ids),
+        ).fetchall()
+        return {
+            str(doc_id): str(sha)
+            for doc_id, sha in rows
+            if doc_id and sha is not None
+        }
+
 
 __all__ = ["ChunkRow", "DocumentHeader", "KnowledgeWrites", "VectorRow"]

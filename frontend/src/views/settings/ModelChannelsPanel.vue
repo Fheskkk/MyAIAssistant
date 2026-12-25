@@ -387,10 +387,10 @@ async function confirmDeleteModel(): Promise<void> {
       </div>
     </div>
 
-    <div v-if="providersLoading" class="mm-card mm-empty">
+    <div v-if="providersLoading && !providers.length" class="mm-card mm-empty">
       <div class="mm-empty-title">正在读取渠道…</div>
     </div>
-    <div v-else-if="providersError" class="mm-card mm-empty">
+    <div v-else-if="providersError && !providers.length" class="mm-card mm-empty">
       <div class="mm-empty-title">渠道面板暂不可达</div>
       <div class="mm-empty-sub">{{ providersError }}</div>
       <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="refresh">重试</button>
@@ -410,7 +410,12 @@ async function confirmDeleteModel(): Promise<void> {
       <div class="mm-hint" style="margin-top: 10px">完整密钥仅存本机环境配置，界面只显示设置状态。</div>
     </div>
 
-    <div v-else class="mm-ch-list" data-testid="model-channel-list">
+    <template v-else>
+      <div v-if="providersError" class="mm-banner mm-banner--err" role="alert">
+        刷新没有成功，下面还是上次读取的渠道：{{ providersError }}
+        <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="refresh">重试</button>
+      </div>
+      <div class="mm-ch-list" data-testid="model-channel-list">
       <div class="mm-list-caption">
         <span>{{ providers.length }} 个渠道 · {{ totalModels }} 个模型</span>
         <span class="mm-hint">拉取只得到候选，勾选后才加入渠道</span>
@@ -591,7 +596,8 @@ async function confirmDeleteModel(): Promise<void> {
           </div>
         </section>
       </article>
-    </div>
+      </div>
+    </template>
 
     <ChannelPullDialog
       v-if="pullOpen"

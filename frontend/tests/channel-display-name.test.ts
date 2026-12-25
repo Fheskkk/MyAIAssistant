@@ -9,6 +9,7 @@ import {
   loadChannelPresets,
   loadProviders,
   providers,
+  providersError,
   roles,
   type ModelProviderRow,
 } from '../src/stores/modelAdmin'
@@ -76,6 +77,7 @@ function footButton(host: HTMLElement, text: string): HTMLButtonElement {
 beforeEach(() => {
   mockedRequest.mockReset()
   providers.value = []
+  providersError.value = ''
   library.value = []
   roles.value = {}
   channelPresets.value = []
@@ -303,5 +305,37 @@ describe('编辑渠道：显示名', () => {
     expect(putCall?.[2]).not.toHaveProperty('api_key')
 
     app.unmount()
+  })
+})
+
+describe('渠道数据层：并发读取与刷新失败', () => {
+  it('同时触发两次渠道读取只发一次请求', async () => {
+    let resolveRequest: (value: unknown) => void = () => {}
+    mockedRequest.mockReturnValueOnce(new Promise((resolve) => {
+      resolveRequest = resolve
+    }))
+
+    const first = loadProviders()
+    const second = loadProviders()
+    resolveRequest({
+      providers: [{
+        name: 'kimi', id: 'kimi', display_name: 'Kimi 主力',
+        base_url: 'https://api.moonshot.cn/v1', api_key_set: true,
+      }],
+    })
+    await Promise.all([first, second])
+
+    expect(mockedRequest).toHaveBeenCalledTimes(1)
+    expect(providers.value.map((row) => row.name)).toEqual(['kimi'])
+  })
+
+  it('刷新失败时保留已有渠道列表，只提示错误', async () => {
+    providers.value = [providerRow()]
+    mockedRequest.mockRejectedValueOnce(new Error('网络断开'))
+
+    await loadProviders()
+
+    expect(providers.value.map((row) => row.name)).toEqual(['kimi'])
+    expect(providersError.value).toContain('网络断开')
   })
 })

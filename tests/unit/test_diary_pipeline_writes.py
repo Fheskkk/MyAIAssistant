@@ -31,10 +31,11 @@ class FakeWrites:
     """记录管线调用；append_version 返回固定版本号。"""
 
     def __init__(self, new_version: int = 7, sha: str | None = None,
-                 exists: bool = True) -> None:
+                 exists: bool = True, sha_by_doc: dict | None = None) -> None:
         self.calls: list[tuple] = []
         self._new_version = new_version
         self._sha = sha
+        self._sha_by_doc = dict(sha_by_doc or {})
         self.exists = exists
 
     def document_exists(self, conn, doc_id):
@@ -44,6 +45,11 @@ class FakeWrites:
     def indexed_sha(self, conn, doc_id, space_id, chunk_profile):
         self.calls.append(("indexed_sha", doc_id, space_id, chunk_profile))
         return self._sha
+
+    def indexed_shas(self, conn, doc_ids, space_id, chunk_profile):
+        self.calls.append(("indexed_shas", list(doc_ids), space_id, chunk_profile))
+        return {doc_id: self._sha_by_doc[doc_id]
+                for doc_id in doc_ids if doc_id in self._sha_by_doc}
 
     def upsert_indexed_document(self, conn, header):
         self.calls.append(("upsert_indexed_document", header))
@@ -339,3 +345,45 @@ def test_disabled_embedder_pauses_diary_index_without_calling_embed(monkeypatch)
     assert result == {"status": "pending", "error": "embedding_unavailable"}
     assert calls == [], "embedding 停用期间日记索引不得向上游发请求"
     assert [call[0] for call in writes.calls] == ["indexed_sha"]
+
+
+class _SpaceOnly:
+    """向量空间替身：embedder 不可用时，只读索引状态的检查仍应可用。"""
+
+    def __init__(self) -> None:
+        self.resolved: list[str] = []
+
+    def effective_space(self, library_id):
+        self.resolved.append(library_id)
+        return {"space_id": "vsp_diary", "dimensions": 2, "model": "model-a"}
+
+    def embedder_for_space(self, space_id):
+        return None
+
+
+def test_indexed_sha_uses_space_without_resolving_embedder(monkeypatch):
+    """embedding 模型暂时不可用时，检查已索引状态仍照常返回（启动扫描不炸）。"""
+    writes = FakeWrites(sha="sha-ready")
+    spaces = _SpaceOnly()
+    indexer = _indexer(monkeypatch, writes, spaces=spaces)
+
+    assert indexer.indexed_sha("2026-01-05") == "sha-ready"
+    assert spaces.resolved == ["diary"]
+
+
+def test_indexed_shas_queries_all_days_in_one_batch(monkeypatch):
+    writes = FakeWrites(sha_by_doc={
+        "diary_2026-01-01": "v1",
+        "diary_2026-01-03": "v3",
+    })
+    spaces = _SpaceOnly()
+    indexer = _indexer(monkeypatch, writes, spaces=spaces)
+
+    result = indexer.indexed_shas(["2026-01-01", "2026-01-02", "2026-01-03"])
+
+    assert result == {
+        "2026-01-01": "v1",
+        "2026-01-02": None,
+        "2026-01-03": "v3",
+    }
+    assert spaces.resolved == ["diary"]

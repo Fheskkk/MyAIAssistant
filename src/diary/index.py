@@ -17,6 +17,7 @@ chunk_profile，规则升级后 indexed_sha 判为未索引，夜间对账自动
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from loguru import logger
 
@@ -91,11 +92,11 @@ class DiaryIndexer:
                            event_type, exc.__class__.__name__)
             return False
 
-    def _resolve_target(self):
-        """本次写入/对账的目标空间与 embedder：每次按 effective_space('diary') 解析。
+    def _resolve_space(self) -> tuple[str, int, str]:
+        """解析目标空间（只需知道写到哪个空间的读面用这里，不碰 embedder）。
 
-        返回 (space_id, dimensions, embedder)。显式 space_id 或未注入空间服务时
-        沿用构造期确定了空间。
+        返回 (space_id, dimensions, 空间绑定模型名)。显式 space_id 或未注入
+        空间服务时沿用构造期空间。
         """
         if self._spaces is not None and self._explicit_space_id is None:
             info = self._spaces.effective_space(DIARY_LIBRARY_ID)
@@ -103,11 +104,24 @@ class DiaryIndexer:
                 raise ValueError("无激活的知识向量空间（日记索引缺席）")
             sid = str(info["space_id"])
             dims = int(info["dimensions"])
+            self.space_id = sid
+            self.dimensions = dims
+            return sid, dims, str(info.get("model") or "")
+        if not self.space_id:
+            raise ValueError("无激活的知识向量空间（日记索引缺席）")
+        return self.space_id, self.dimensions, ""
+
+    def _resolve_target(self):
+        """本次写入的目标空间与 embedder：每次按 effective_space('diary') 解析。
+
+        返回 (space_id, dimensions, embedder)。显式 space_id 或未注入空间服务时
+        沿用构造期确定了空间。
+        """
+        if self._spaces is not None and self._explicit_space_id is None:
+            sid, dims, space_model = self._resolve_space()
             if self.embedder is None:
                 # embedding 停用/缺席（热载 set_embedder(None)）：不向上游发请求，
-                # 保留旧索引等待恢复；indexed_sha 仍需解析空间。
-                self.space_id = sid
-                self.dimensions = dims
+                # 保留旧索引等待恢复。
                 return sid, dims, None
             resolver = getattr(self._spaces, "embedder_for_space", None)
             if callable(resolver):
@@ -125,12 +139,9 @@ class DiaryIndexer:
                     raise ValueError(
                         f"向量空间 {sid} 的 embedder 不可用（维度未知或不一致）")
                 client_model = str(getattr(embedder, "model", "") or "")
-                space_model = str(info.get("model") or "")
                 if client_model and space_model and client_model != space_model:
                     raise ValueError(
                         f"向量空间 {sid} 的 embedder 模型不一致（{client_model} != {space_model}）")
-            self.space_id = sid
-            self.dimensions = dims
             return sid, dims, embedder
         if not self.space_id:
             raise ValueError("无激活的知识向量空间（日记索引缺席）")
@@ -150,18 +161,48 @@ class DiaryIndexer:
         """embedding 热载换入/停用：None = 暂停索引（不向上游发请求，保留旧向量等待恢复）。"""
         self.embedder = client
 
-    def indexed_sha(self, day: str) -> str | None:
-        """当前正文已具备完整 chunk 与当前空间向量时返回 sha，否则 None。"""
-        space_id, _dims, _embedder = self._resolve_target()
+    def _indexed_sha_for_space(self, day: str, space_id: str) -> str | None:
         with self._connect() as conn:
             return self._writes.indexed_sha(
                 conn, diary_doc_id(day), space_id, DIARY_CHUNK_PROFILE)
+
+    def indexed_sha(self, day: str) -> str | None:
+        """当前正文已具备完整 chunk 与当前空间向量时返回 sha，否则 None。
+
+        只需解析空间（不解析 embedder）：启动扫描/对账不该触发模型装配。"""
+        space_id, _dims, _model = self._resolve_space()
+        return self._indexed_sha_for_space(day, space_id)
+
+    def indexed_shas(self, days: Iterable[str]) -> dict[str, str | None]:
+        """批量对账读面：一次空间解析 + 一个连接查一批日期的已索引 sha。"""
+        day_list = [str(day) for day in days]
+        out: dict[str, str | None] = {day: None for day in day_list}
+        if not day_list:
+            return out
+        space_id, _dims, _model = self._resolve_space()
+        doc_ids = [diary_doc_id(day) for day in day_list]
+        batch = getattr(self._writes, "indexed_shas", None)
+        with self._connect() as conn:
+            if callable(batch):
+                found = batch(conn, doc_ids, space_id, DIARY_CHUNK_PROFILE) or {}
+                for day, doc_id in zip(day_list, doc_ids):
+                    sha = found.get(doc_id)
+                    if sha is not None:
+                        out[day] = str(sha)
+            else:
+                # 仅无批量方法的测试替身：同一连接逐篇查询
+                for day, doc_id in zip(day_list, doc_ids):
+                    sha = self._writes.indexed_sha(
+                        conn, doc_id, space_id, DIARY_CHUNK_PROFILE)
+                    if sha is not None:
+                        out[day] = str(sha)
+        return out
 
     def index(self, day: str, text: str, version: str) -> dict:
         doc_id = diary_doc_id(day)
         space_id, dimensions, embedder = self._resolve_target()
         # 同版本已就绪：重复导入不重算 embedding、不新增文档版本；索引缺失/失败时照常重建。
-        if self.indexed_sha(day) == version:
+        if self._indexed_sha_for_space(day, space_id) == version:
             return {"status": "unchanged", "error": None}
         if not str(text or "").strip():
             if self._remove(doc_id):

@@ -267,3 +267,35 @@ def test_diary_rewrite_and_delete_purge_vectors_in_other_spaces_too(postgres_dsn
             "SELECT count(*) FROM knowledge_chunk_vectors WHERE doc_id = %s", (doc_id,),
         ).fetchone()
     assert row[0] == 0
+
+def test_indexed_shas_batch_matches_single(postgres_dsn, schema):
+    """启动扫描用的批量查询与单篇查询口径一致：就绪返回 sha，缺失/向量不全为 None。"""
+    import psycopg
+
+    from src.diary.index import DiaryIndexer, diary_doc_id
+    _setup_space(postgres_dsn, schema)
+    indexer = DiaryIndexer(postgres_dsn, schema=schema, embedder=FakeEmbedder())
+    text_a = "第一篇日记正文。"
+    text_b = "第二篇日记正文。"
+    indexer.index("2026-12-01", text_a, _sha(text_a))
+    indexer.index("2026-12-02", text_b, _sha(text_b))
+
+    # 2026-12-02 删掉一条向量，应判为未完整索引。
+    with psycopg.connect(postgres_dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}"')
+        conn.execute(
+            "DELETE FROM knowledge_chunk_vectors WHERE ctid = ("
+            " SELECT ctid FROM knowledge_chunk_vectors WHERE doc_id = %s LIMIT 1)",
+            (diary_doc_id("2026-12-02"),),
+        )
+        conn.commit()
+
+    result = indexer.indexed_shas(["2026-12-01", "2026-12-02", "2026-12-03"])
+
+    assert result == {
+        "2026-12-01": _sha(text_a),
+        "2026-12-02": None,
+        "2026-12-03": None,
+    }
+    assert indexer.indexed_sha("2026-12-01") == _sha(text_a)
+    assert indexer.indexed_sha("2026-12-02") is None

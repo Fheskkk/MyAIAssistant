@@ -955,10 +955,10 @@ def _roles_availability(pa) -> dict:
         return {}
     try:
         doc = pa.merged_document()
-        roles = pa.view_roles()
     except Exception as exc:  # noqa: BLE001 — 状态读失败不炸查询面
         logger.debug("角色可用性读取失败（降级空表）：{!r}", exc)
         return {}
+    raw_roles = doc.get("roles") if isinstance(doc.get("roles"), dict) else {}
     providers = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
     default_provider = doc.get("default_provider")
     try:
@@ -967,8 +967,11 @@ def _roles_availability(pa) -> dict:
     except Exception as exc:  # noqa: BLE001 — 与 setup-status 同口径：非法 enabled 标不可用
         config_error = str(exc) or exc.__class__.__name__
     out: dict = {}
-    for role, ref in roles.items():
-        text = str(ref or "").strip()
+    for role, ref in raw_roles.items():
+        # 与 view_roles 同口径：只认字符串键值（非标量坏条目跳过）
+        if not isinstance(role, str) or not isinstance(ref, str):
+            continue
+        text = ref.strip()
         if not text:
             continue
         head, sep, rest = text.partition("/")

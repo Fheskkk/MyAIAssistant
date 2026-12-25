@@ -86,4 +86,27 @@ describe('ModelChannelsPanel channel health', () => {
 
     app.unmount()
   })
+
+  it('后台刷新时先显示已有渠道，不整页退回加载中', async () => {
+    providersLoading.value = true
+    const { host, app } = mountPanel()
+    await flush()
+
+    expect(host.querySelector('[data-testid="model-channel-list"]')).not.toBeNull()
+    expect(host.textContent).not.toContain('正在读取渠道')
+
+    app.unmount()
+  })
+
+  it('刷新失败时保留已有渠道并显示错误提示', async () => {
+    providersError.value = '请求失败（HTTP 500）'
+    const { host, app } = mountPanel()
+    await flush()
+
+    expect(host.querySelector('[data-testid="model-channel-list"]')).not.toBeNull()
+    expect(host.textContent).toContain('刷新没有成功')
+    expect(host.textContent).toContain('请求失败（HTTP 500）')
+
+    app.unmount()
+  })
 })

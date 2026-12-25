@@ -116,3 +116,20 @@ def test_stale_queued_version_is_skipped_after_new_save():
     assert result == "stale"
     assert svc.indexed == []
     assert worker.pending_count == 0
+
+
+def test_startup_scan_uses_batch_index_status_when_available():
+    svc = FakeService()
+    svc.current = {"2026-12-01": "v1", "2026-12-02": "v2", "2026-12-03": "v3"}
+
+    class BatchIndexer:
+        def indexed_shas(self, days):
+            assert list(days) == ["2026-12-01", "2026-12-02", "2026-12-03"]
+            return {"2026-12-01": "v1", "2026-12-02": "v1"}
+
+        def indexed_sha(self, day):
+            raise AssertionError("批量可用时不应逐篇查询")
+
+    worker = DiaryIndexWorker(svc, indexer=BatchIndexer(), poll_seconds=60)
+
+    assert worker.find_missing() == [("2026-12-02", "v2"), ("2026-12-03", "v3")]

@@ -481,13 +481,7 @@ def test_roles_availability_reports_disabled_state_and_reason():
     doc = _main_doc()
     doc["providers"]["alpha"]["enabled"] = False
     doc["model_library"]["beta/embed-model"]["enabled"] = False
-    pa = SimpleNamespace(
-        merged_document=lambda: doc,
-        view_roles=lambda: {
-            "chat": "alpha/chat-model",
-            "embedding": "beta/embed-model",
-        },
-    )
+    pa = SimpleNamespace(merged_document=lambda: doc)
 
     roles = main._roles_availability(pa)
 
@@ -1002,13 +996,11 @@ def test_roles_availability_marks_dangling_binding_disabled():
     import src.main as main
 
     doc = _main_doc()
-    pa = SimpleNamespace(
-        merged_document=lambda: doc,
-        view_roles=lambda: {
-            "chat": "ghost/model",
-            "embedding": "beta/embed-model",
-        },
-    )
+    doc["roles"] = {
+        "chat": "ghost/model",
+        "embedding": "beta/embed-model",
+    }
+    pa = SimpleNamespace(merged_document=lambda: doc)
 
     roles = main._roles_availability(pa)
 
@@ -1300,20 +1292,14 @@ def test_roles_availability_marks_invalid_enabled_disabled():
 
     doc = _main_doc()
     doc["providers"]["beta"]["enabled"] = "false"
-    pa = SimpleNamespace(
-        merged_document=lambda: doc,
-        view_roles=lambda: {"chat": "alpha/chat-model"},
-    )
+    pa = SimpleNamespace(merged_document=lambda: doc)
     roles = main._roles_availability(pa)
     assert roles["chat"]["state"] == "disabled"
     assert "enabled" in roles["chat"]["reason"]
 
     doc2 = _main_doc()
     doc2["model_library"]["alpha/chat-model"]["enabled"] = "no"
-    pa2 = SimpleNamespace(
-        merged_document=lambda: doc2,
-        view_roles=lambda: {"chat": "alpha/chat-model"},
-    )
+    pa2 = SimpleNamespace(merged_document=lambda: doc2)
     roles2 = main._roles_availability(pa2)
     assert roles2["chat"]["state"] == "disabled"
     assert "enabled" in roles2["chat"]["reason"]

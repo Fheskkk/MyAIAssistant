@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
-import { apiRequest } from '../api/client'
 import SettingsTabIcon from '../components/SettingsTabIcon.vue'
+import { loadProviders } from '../stores/modelAdmin'
 import { modelProviderCount } from '../stores/modelProviderCount'
 
 const route = useRoute()
@@ -19,13 +19,9 @@ const TABS = [
 const currentTab = computed(() =>
   TABS.find((tab) => route.path === tab.path) ?? TABS[0])
 
-onMounted(async () => {
-  try {
-    const data = await apiRequest<{ providers?: unknown[] }>('GET', 'config/providers')
-    channelCount.value = Array.isArray(data?.providers) ? data.providers.length : 0
-  } catch {
-    /* 页签计数是非关键增强面，连接失败时保持零计数 */
-  }
+onMounted(() => {
+  // 与模型设置页共用同一份加载（并发只发一次请求；失败时保留旧计数）。
+  void loadProviders()
 })
 </script>
 
