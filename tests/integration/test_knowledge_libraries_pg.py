@@ -1194,3 +1194,70 @@ def test_gallery_caption_optional_and_regenerate_in_pg(env):
                 (doc_id,))
             versions = [r[0] for r in cur.fetchall()]
             assert versions and all(v == 2 for v in versions)
+
+
+def test_gallery_reupload_after_trash_auto_restores_like_documents(env):
+    """与普通资料一致：图库照片删进最近删除后重传同一文件，自动恢复并保留原元数据，不另建副本。"""
+    import psycopg
+
+    gallery = env["gallery"]
+    trash = env["trash"]
+    assets = env["assets"]
+    dsn = env["store"].dsn
+    schema = env["schema"]
+    raw = PNG + b"reupload-restore-real-pg"
+
+    album_id = gallery.create_album("gallery", {"name": "重传恢复相册"})["album"]["album_id"]
+    first = gallery.ingest_image(
+        "gallery", "sunset.png", raw, "png", "海边的夕阳",
+        title="夕阳", note="夏季度假", album_id=album_id, tags=["海边"])
+    assert first["duplicate"] is False
+    doc_id = first["doc_id"]
+
+    gallery.delete_item("gallery", doc_id)
+    assert gallery.list_items("gallery")["count"] == 0
+    assert trash.list_items(library_id="gallery")["count"] == 1
+
+    # 重传同一内容（换文件名、带新表单值）：自动恢复回图库，保留原相册/备注/标签/描述
+    again = gallery.ingest_image(
+        "gallery", "renamed.png", raw, "png", "不该覆盖的新描述",
+        note="新备注", tags=["别的"])
+    assert again["duplicate"] is True
+    assert again["doc_id"] == doc_id
+    assert again["album_id"] == album_id
+    assert again["note"] == "夏季度假"
+    assert again["caption_preview"] == "海边的夕阳"
+    assert "海边" in [t["name"] for t in again["tags"]]
+    assert "别的" not in [t["name"] for t in again["tags"]]
+    assert gallery.list_items("gallery")["count"] == 1
+    assert trash.list_items(library_id="gallery")["count"] == 0
+    assert assets.load(again["asset_id"])[0] == raw
+
+    # 墓碑已清、向量补嵌触发后切片仍在可检索读面
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'SET search_path TO "{schema}"')
+            cur.execute(
+                "SELECT count(*) FROM knowledge_document_tombstones WHERE doc_id = %s",
+                (doc_id,))
+            assert cur.fetchone()[0] == 0
+    assert doc_id in {row["doc_id"] for row in env["store"].iter_chunks()}
+
+    # 已在正常图库时再传 → 明确 409 item_exists
+    with pytest.raises(GalleryError) as excinfo:
+        gallery.ingest_image("gallery", "sunset.png", raw, "png", "海边的夕阳")
+    assert excinfo.value.code == "item_exists" and excinfo.value.status == 409
+
+    # 再次删进回收站且已过期：重传不报错，按新内容正常入库
+    gallery.delete_item("gallery", doc_id)
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'SET search_path TO "{schema}"')
+            cur.execute(
+                "UPDATE knowledge_trash_items SET expires_at = now() - interval '1 day' "
+                "WHERE doc_id = %s", (doc_id,))
+    fresh = gallery.ingest_image("gallery", "sunset.png", raw, "png", "海边的夕阳")
+    assert fresh["duplicate"] is False
+    assert fresh["doc_id"] == doc_id
+    assert gallery.list_items("gallery")["count"] == 1
+    assert trash.list_items(library_id="gallery")["count"] == 0

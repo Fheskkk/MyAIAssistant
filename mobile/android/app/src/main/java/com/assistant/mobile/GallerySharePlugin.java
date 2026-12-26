@@ -40,7 +40,7 @@ import java.util.List;
  */
 @CapacitorPlugin(name = "GalleryShare")
 public class GallerySharePlugin extends Plugin {
-    private static final int MAX_FILES = 50;
+    private static final int MAX_FILES = 100;
     private static final long MAX_BYTES = 10L * 1024 * 1024;
 
     private boolean initialConsumed = false;
@@ -113,9 +113,13 @@ public class GallerySharePlugin extends Plugin {
             return;
         }
         final List<Uri> uris = new ArrayList<>();
+        int truncatedCount = 0;
         Intent data = result.getData();
         ClipData clip = data.getClipData();
         if (clip != null) {
+            // 回退文件选择器（ACTION_OPEN_DOCUMENT）本身不限张数：超上限部分不能静默丢弃，
+            // 通过 truncatedCount 告知 Web 层提示用户；系统 Photo Picker 已按 MAX_FILES 限量。
+            truncatedCount = Math.max(0, clip.getItemCount() - MAX_FILES);
             int count = Math.min(clip.getItemCount(), MAX_FILES);
             for (int i = 0; i < count; i++) {
                 Uri uri = clip.getItemAt(i).getUri();
@@ -126,7 +130,12 @@ public class GallerySharePlugin extends Plugin {
         } else if (data.getData() != null) {
             uris.add(data.getData());
         }
-        new Thread(() -> call.resolve(collectUris(uris, 0L))).start();
+        final int dropped = truncatedCount;
+        new Thread(() -> {
+            JSObject resultBody = collectUris(uris, 0L);
+            resultBody.put("truncatedCount", dropped);
+            call.resolve(resultBody);
+        }).start();
     }
 
     private boolean isShareIntent(Intent intent) {

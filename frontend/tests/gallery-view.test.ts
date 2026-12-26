@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as knowledgeApi from '../src/api/knowledge'
 import type { GalleryItem } from '../src/api/knowledge'
+import { ApiError } from '../src/api/client'
 import { clearAssetCache } from '../src/composables/useAuthenticatedAssets'
 import GalleryView from '../src/views/GalleryView.vue'
 
@@ -492,6 +493,51 @@ describe('图库主界面', () => {
       .toContain('暂不支持音视频')
     expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
       .toContain('已存入 1 张')
+  })
+
+  it('上传重复图不算失败，部分重复与全部重复的提示口径与安卓一致', async () => {
+    const dupError = () => new ApiError(
+      'http', 409, '这张图已在图库里（同库相同文件只收一次）', undefined, { error: 'item_exists' })
+
+    // 1) 一张存入、两张已在图库 → 不弹错误横幅、不进失败列表
+    api.uploadGalleryImage
+      .mockResolvedValueOnce({ ...ITEM })
+      .mockRejectedValueOnce(dupError())
+      .mockRejectedValueOnce(dupError())
+    const { host } = mount()
+    await flush()
+
+    const input = host.querySelector('[data-testid="gallery-upload-input"]') as HTMLInputElement
+    const files = [
+      new File(['1'], 'new.jpg', { type: 'image/jpeg' }),
+      new File(['2'], 'dup1.jpg', { type: 'image/jpeg' }),
+      new File(['3'], 'dup2.jpg', { type: 'image/jpeg' }),
+    ]
+    Object.defineProperty(input, 'files', { value: files, configurable: true })
+    input.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    expect(host.querySelector('[data-testid="gallery-partial-failures"]')).toBeNull()
+    expect(host.querySelector('[data-testid="error-banner"]')).toBeNull()
+    expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
+      .toBe('已存入 1 张，2 张已在图库')
+
+    // 2) 全部重复 → 只显示「均已在图库」，不当作「没有入库成功」报错
+    api.uploadGalleryImage.mockReset()
+      .mockRejectedValueOnce(dupError())
+      .mockRejectedValueOnce(dupError())
+    Object.defineProperty(input, 'files', {
+      value: files.slice(1), configurable: true,
+    })
+    input.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    expect(host.querySelector('[data-testid="error-banner"]')).toBeNull()
+    expect(host.querySelector('[data-testid="gallery-partial-failures"]')).toBeNull()
+    expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
+      .toBe('2 张均已在图库')
   })
 
   it('删除照片走「最近删除」而不是永久删除', async () => {

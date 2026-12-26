@@ -18,12 +18,18 @@ interface SharedFile {
 
 interface GallerySharePlugin {
   getPending(): Promise<{ files?: SharedFile[] }>
-  /** 系统照片选择器多选（不申请相册权限）；用户取消返回空数组，启动失败 reject。 */
-  pickImages(): Promise<{ files?: SharedFile[] }>
+  /** 系统照片选择器多选（不申请相册权限）；用户取消 files 为空，超上限忽略数见 truncatedCount。 */
+  pickImages(): Promise<{ files?: SharedFile[]; truncatedCount?: number }>
   addListener(
     eventName: 'shareReceived',
     listener: (data: { files?: SharedFile[] }) => void,
   ): Promise<{ remove: () => Promise<void> | void }>
+}
+
+export interface PickedImages {
+  files: File[]
+  /** 超出单次上限（100 张）被忽略的条数（只在回退文件选择器多选超限时非 0）。 */
+  truncatedCount: number
 }
 
 const GalleryShare = registerPlugin<GallerySharePlugin>('GalleryShare')
@@ -59,13 +65,14 @@ async function toFiles(list: SharedFile[] | undefined): Promise<File[]> {
 /**
  * 调起安卓系统照片选择器（按「照片 / 相册」浏览多选，不申请相册权限）。
  * 返回 `null` 表示原生插件不可用或启动失败，调用方应回退 `<input type="file">`；
- * 返回 `[]` 表示用户主动取消（此时不要再弹第二个选择器）。
+ * 返回对象表示选择完成（用户取消时 `files` 为 `[]`，此时不要再弹第二个选择器）。
  */
-export async function pickImagesFromSystemPicker(): Promise<File[] | null> {
+export async function pickImagesFromSystemPicker(): Promise<PickedImages | null> {
   if (!shareInSupported()) return null
   try {
     const result = await GalleryShare.pickImages()
-    return await toFiles(result?.files)
+    const files = await toFiles(result?.files)
+    return { files, truncatedCount: Number(result?.truncatedCount || 0) }
   } catch {
     return null
   }

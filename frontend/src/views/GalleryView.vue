@@ -363,7 +363,13 @@ function switchTab(next: Tab): void {
   else void loadItems(true)
 }
 
-/** 多选上传：逐张调用（服务端逐张做画面描述），失败逐条列出。 */
+/** 与安卓端同口径：409 或 item_exists = 已在图库（重复跳过），不算上传失败。 */
+function isDuplicateUploadError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false
+  return error.status === 409 || String(error.body?.error || '') === 'item_exists'
+}
+
+/** 多选上传：逐张调用（服务端逐张做画面描述）；失败逐条列出，重复单独计数。 */
 async function onFilesPicked(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
@@ -373,23 +379,32 @@ async function onFilesPicked(event: Event): Promise<void> {
   uploadProgress.done = 0
   uploadProgress.total = files.length
   partialFailures.value = []
+  notice.value = ''
+  errorText.value = ''
   let succeeded = 0
+  let duplicated = 0
   for (const file of files) {
     try {
       await uploadGalleryImage(GALLERY_LIBRARY, file, file.name)
       succeeded += 1
     } catch (error) {
-      partialFailures.value.push(`${file.name}：${describeError(error)}`)
+      if (isDuplicateUploadError(error)) duplicated += 1
+      else partialFailures.value.push(`${file.name}：${describeError(error)}`)
     }
     uploadProgress.done += 1
   }
   uploading.value = false
-  if (succeeded && partialFailures.value.length) {
-    notice.value = `已存入 ${succeeded} 张，失败 ${partialFailures.value.length} 张（原因见下）`
-  } else if (succeeded) {
-    notice.value = `已存入 ${succeeded} 张图片`
-  } else {
+  const failedCount = partialFailures.value.length
+  if (!succeeded && !duplicated) {
     errorText.value = '这次没有图片入库成功，原因见下'
+  } else if (!succeeded && duplicated && !failedCount) {
+    notice.value = `${duplicated} 张均已在图库`
+  } else {
+    const parts: string[] = []
+    if (succeeded) parts.push(`已存入 ${succeeded} 张`)
+    if (duplicated) parts.push(`${duplicated} 张已在图库`)
+    if (failedCount) parts.push(`失败 ${failedCount} 张（原因见下）`)
+    notice.value = parts.join('，')
   }
   await reload()
 }

@@ -401,6 +401,18 @@ class GalleryStore:
                 (doc_id, tag_id),
             )
 
+    def find_doc_by_sha(self, library_id: str, sha256: str) -> dict | None:
+        """按库 + 内容 sha256 查文档行（含 deleted 状态），供重传恢复判定。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT doc_id, library_id, status FROM knowledge_documents "
+                "WHERE library_id = %s AND sha256 = %s",
+                (str(library_id), str(sha256)),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"doc_id": row[0], "library_id": row[1], "status": row[2]}
+
     def get_item(self, library_id: str, doc_id: str, *,
                  include_deleted: bool = False) -> dict | None:
         sql = _ITEM_SELECT + " WHERE i.library_id = %s AND i.doc_id = %s"

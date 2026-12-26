@@ -25,6 +25,7 @@ const cameraInput = ref<HTMLInputElement | null>(null)
 const albumId = ref('')
 const tagsText = ref('')
 const cameraHint = ref('')
+const pickHint = ref('')
 const albumPicking = ref(false)
 
 const summary = importSummary
@@ -71,11 +72,15 @@ function enqueuePicked(files: File[]): void {
 async function pickAlbumFiles(): Promise<void> {
   if (albumPicking.value) return
   albumPicking.value = true
+  pickHint.value = ''
   try {
-    // 优先走系统照片选择器（按相册/图集浏览多选）；返回 null 才回退文件选择，取消（[]）不再重弹。
-    const picked = await pickImagesFromSystemPicker()
-    if (picked !== null) {
-      enqueuePicked(picked)
+    // 优先走系统照片选择器（按相册/图集浏览多选）；返回 null 才回退文件选择，取消（空 files）不再重弹。
+    const result = await pickImagesFromSystemPicker()
+    if (result !== null) {
+      if (result.truncatedCount > 0) {
+        pickHint.value = `一次最多导入 100 张，多选的 ${result.truncatedCount} 张未加入。`
+      }
+      enqueuePicked(result.files)
       return
     }
     albumInput.value?.click()
@@ -105,7 +110,10 @@ function pickCamera(): void {
           <button class="ghost-btn" type="button" @click="pickCamera">拍照</button>
         </div>
         <p class="sheet-hint">
-          图片会存入服务器图库，自动生成画面描述用于搜索；不会自动出现在对话里。
+          图片会存入服务器图库，自动生成画面描述用于搜索（每次最多选 100 张）；不会自动出现在对话里。
+        </p>
+        <p v-if="pickHint" class="sheet-warn" role="status" data-testid="gallery-pick-hint">
+          {{ pickHint }}
         </p>
 
         <label class="field">

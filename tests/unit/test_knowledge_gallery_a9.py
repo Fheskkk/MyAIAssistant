@@ -84,6 +84,8 @@ class _Writes:
 
     def insert_upload_document(self, conn, header):
         self.calls.append(("insert_upload_document", header))
+        if self.store is not None:
+            self.store.sha_by_doc[header.doc_id] = header.sha256
         return True
 
     def set_modality(self, conn, doc_id, modality):
@@ -154,6 +156,7 @@ class _GalleryStore:
 
     def __init__(self) -> None:
         self.items: dict[str, dict] = {}
+        self.sha_by_doc: dict[str, str] = {}
         self.captions: dict[str, str] = {}
         self.albums: dict[str, dict] = {}
         self.tags: dict[str, dict] = {}
@@ -261,6 +264,14 @@ class _GalleryStore:
         if item.get("status") == "deleted" and not include_deleted:
             return None
         return self._view(item)
+
+    def find_doc_by_sha(self, library_id, sha256):
+        for doc_id, item in self.items.items():
+            if (item.get("library_id") == library_id
+                    and self.sha_by_doc.get(doc_id) == sha256):
+                return {"doc_id": doc_id, "library_id": library_id,
+                        "status": item.get("status")}
+        return None
 
     def list_items(self, library_id, *, album_id=None, unfiled=False, tag=None,
                    query=None, limit=50, before=None, deleted=False):
@@ -642,6 +653,8 @@ def test_duplicate_image_is_reported_as_item_exists():
     class _DedupWrites(_Writes):
         def insert_upload_document(self, conn, header):
             self.calls.append(("insert_upload_document", header))
+            if self.store is not None:
+                self.store.sha_by_doc[header.doc_id] = header.sha256
             return False
 
     service, _store = _service(writes=_DedupWrites())
@@ -651,6 +664,84 @@ def test_duplicate_image_is_reported_as_item_exists():
         service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
 
     assert excinfo.value.code == "item_exists"
+
+
+def test_reupload_trashed_image_auto_restores_with_original_metadata():
+    """用户把图删进最近删除后再传同一文件：自动恢复回原相册/标签/备注，不报错也不覆盖原信息。"""
+    service, store = _service(writes=None)
+    trash = _Trash(store)
+    service._trash = trash
+
+    class _UniqueWrites(_Writes):
+        def insert_upload_document(self, conn, header):
+            super().insert_upload_document(conn, header)
+            return header.doc_id not in self.store.items
+
+    service._writes = _UniqueWrites(store)
+    service._store.create_album(LIB, "alb_sea", "海边")
+    raw = _image(b"reupload-same-bytes")
+
+    first = service.ingest_image(
+        LIB, "sea.png", raw, "png", "傍晚的海", title="旧标题", note="旧备注",
+        album_id="alb_sea", tags=["旅行"])
+    assert first["duplicate"] is False
+    service.delete_item(LIB, first["doc_id"])
+    assert store.items[first["doc_id"]]["status"] == "deleted"
+
+    # 用户在最近删除之外重新上传同一文件（即便换了文件名、填了不同备注和标签）：直接恢复且不改原信息
+    again = service.ingest_image(
+        LIB, "renamed.png", raw, "png", "新描述", note="新备注", tags=["别的"])
+    assert again["duplicate"] is True
+    assert again["doc_id"] == first["doc_id"]
+    assert again["title"] == "旧标题"
+    assert again["note"] == "旧备注"
+    assert again["caption_preview"] == "傍晚的海"
+    assert again["album_id"] == "alb_sea"
+    assert store.items[first["doc_id"]]["status"] == "ready"
+    assert trash.list_items()["count"] == 0
+
+    # 恢复后再传一次（此时已在正常图库）→ 才是 409 item_exists
+    with pytest.raises(GalleryError) as excinfo:
+        service.ingest_image(LIB, "sea.png", raw, "png", "傍晚的海")
+    assert excinfo.value.code == "item_exists"
+    assert excinfo.value.status == 409
+
+
+def test_reupload_trashed_image_restore_failure_is_503_not_item_exists():
+    """最近删除里的原件恢复失败时：如实报 503 恢复失败，绝不误报 409 已在图库。"""
+    service, store = _service()
+    raw = _image(b"restore-fails")
+    first = service.ingest_image(LIB, "a.png", raw, "png", "一只猫")
+    service.delete_item(LIB, first["doc_id"])
+
+    service._trash = _Trash(store, error=TrashError("storage_failed", 503, "磁盘故障"))
+    with pytest.raises(GalleryError) as excinfo:
+        service.ingest_image(LIB, "a.png", raw, "png", "一只猫")
+
+    assert excinfo.value.code == "storage_failed"
+    assert excinfo.value.status == 503
+    assert store.items[first["doc_id"]]["status"] == "deleted"
+
+
+def test_reupload_expired_trashed_image_is_ingested_as_new():
+    """重传时对应回收条目刚好到期被清理：按全新图片正常入库，不报错也不误报重复。"""
+    service, store = _service()
+    raw = _image(b"expired-purged")
+    first = service.ingest_image(LIB, "a.png", raw, "png", "一只猫")
+    service.delete_item(LIB, first["doc_id"])
+
+    class _ExpiredTrash(_Trash):
+        def restore_document(self, doc_id, **kwargs):
+            # 模拟到期触发物理清理后抛 404：回收条目与文档行都已删除
+            self.entries.pop(doc_id, None)
+            self.store.items.pop(doc_id, None)
+            raise TrashError("document_not_found", 404, "已到期清理")
+
+    service._trash = _ExpiredTrash(store)
+    item = service.ingest_image(LIB, "a.png", raw, "png", "一只猫")
+    assert item["duplicate"] is False
+    assert item["doc_id"] == first["doc_id"]
+    assert store.items[first["doc_id"]]["status"] == "ready"
 
 
 def test_reference_asset_requires_existing_asset():

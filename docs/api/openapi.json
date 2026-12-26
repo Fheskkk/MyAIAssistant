@@ -8209,7 +8209,7 @@
     },
     "/knowledge/libraries/{library_id}/images": {
       "post": {
-        "description": "POST images：上传图片入图库（caption 当正文 → 切块 → 可检索）。",
+        "description": "POST images：上传图片入图库（caption 当正文 → 切块 → 可检索）。\n\n409 ``item_exists`` 只在条目当前已在图库时返回；同库同内容在最近删除里时\n先自动恢复并返回 200（``duplicate: true``），保留原相册/标签/标题/备注。",
         "operationId": "library_image_upload_knowledge_libraries__library_id__images_post",
         "parameters": [
           {
@@ -8705,7 +8705,7 @@
         ]
       },
       "post": {
-        "description": "POST items：引用已有资产入图库（对话「收藏」，不复制字节）。",
+        "description": "POST items：引用已有资产入图库（对话「收藏」，不复制字节）。\n\n状态码与重传恢复口径同 `POST .../images`：新建 201；重传恢复最近删除条目 200\n（`duplicate: true`）；当前已在图库 409 `item_exists`。",
         "operationId": "library_item_reference_knowledge_libraries__library_id__items_post",
         "parameters": [
           {

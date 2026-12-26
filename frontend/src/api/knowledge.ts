@@ -113,6 +113,8 @@ export interface GalleryItem {
   expires_at?: string | null
   /** 最近删除条目为 true：缩略图改走回收目录预览端点。 */
   trash?: boolean
+  /** 写入接口响应可选键：true 表示命中已有/已恢复条目（非新建）；列表接口不返回。 */
+  duplicate?: boolean
 }
 
 /** 条目标签的两种形状（A9a 实际返回对象数组，客户端必须两种都认）。 */
@@ -496,13 +498,16 @@ export function listGalleryItems(
   )
 }
 
-/** 图片上传入图库（服务端做画面描述 + 文本索引；音视频 415）。 */
+/**
+ * 图片上传入图库：成功（201 新建 / 200 重传恢复已有条目，含 `duplicate`）返回 GalleryItem；
+ * 当前已在图库返回 409 `item_exists`；音视频 415 `unsupported_media`。
+ */
 export function uploadGalleryImage(
   libraryId: string, file: File | Blob, filename?: string,
-): Promise<{ item?: GalleryItem; duplicate?: boolean }> {
+): Promise<GalleryItem> {
   const form = new FormData()
   form.append('file', file, filename ?? (file instanceof File ? file.name : 'image.jpg'))
-  return apiRequest<{ item?: GalleryItem; duplicate?: boolean }>(
+  return apiRequest<GalleryItem>(
     'POST', `${libraryPath(libraryId)}/images`, form)
 }
 

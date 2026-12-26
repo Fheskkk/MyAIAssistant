@@ -822,6 +822,9 @@ class _GalleryRoutes:
     def __init__(self) -> None:
         self.calls: list = []
         self.missing_items: set[str] = set()
+        self.restored_item: dict | None = None
+        self.restore_error: Exception | None = None
+        self.ingest_error: Exception | None = None
 
     def list_items(self, library_id, **kwargs):
         self.calls.append(("list", library_id, kwargs))
@@ -835,8 +838,16 @@ class _GalleryRoutes:
 
     def ingest_image(self, library_id, filename, data, ext, caption, **kwargs):
         self.calls.append(("ingest_image", library_id, filename, caption, kwargs))
+        if self.ingest_error is not None:
+            raise self.ingest_error
         return {"doc_id": "kdoc_img", "caption_preview": caption[:200],
                 "caption_pending": not bool(caption), "asset_id": "ast_new"}
+
+    def restore_trashed_image(self, library_id, data):
+        self.calls.append(("restore_trashed_image", library_id))
+        if self.restore_error is not None:
+            raise self.restore_error
+        return self.restored_item
 
     def reference_asset(self, library_id, asset_id, data, ext, caption, **kwargs):
         self.calls.append(("reference_asset", library_id, asset_id, caption))
@@ -1615,6 +1626,65 @@ def test_gallery_reference_asset_keeps_asset_when_vision_missing(tmp_path):
 
     assert resp.status_code == 201
     assert ("reference_asset", "gallery", "ast_chat", "") in gallery.calls
+
+
+def test_gallery_trashed_reupload_restores_200_and_live_duplicate_stays_409(tmp_path):
+    """409 只在当前已在图库时返回；重传命中最近删除时自动恢复返回 200，且不再白调看图模型。"""
+    class _CountingVision:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def transcribe(self, content, *, mime=None, prompt=None):
+            self.calls += 1
+            return "新的描述"
+
+    png = _png((30, 120, 80))
+    gallery = _GalleryRoutes()
+    vision = _CountingVision()
+    gallery.restored_item = {
+        "doc_id": "kdoc_trashed", "asset_id": "ast_old", "caption_preview": "原描述",
+        "caption_pending": False, "note": "原备注", "album_id": "alb_old",
+    }
+
+    # 1) 上传重传命中最近删除 → 200 + duplicate=True，不调 vision、不走 ingest
+    client = _client(tmp_path, gallery_service=gallery, vision_client=vision)
+    resp = client.post("/knowledge/libraries/gallery/images", headers=AUTH,
+                       files={"file": ("again.png", png, "image/png")})
+    assert resp.status_code == 200
+    assert resp.json()["duplicate"] is True
+    assert resp.json()["doc_id"] == "kdoc_trashed"
+    assert resp.json()["note"] == "原备注"
+    assert vision.calls == 0
+    assert not [c for c in gallery.calls if c[0] == "ingest_image"]
+
+    # 2) 引用入图库（聊天存入）同样恢复 → 200 + duplicate=True，不调 vision
+    asset_png = _png((10, 20, 30))
+    client_ref = _client(
+        tmp_path, gallery_service=gallery, vision_client=vision,
+        asset_store=_AssetBlobs({"ast_chat": (asset_png, "png")}))
+    ref = client_ref.post("/knowledge/libraries/gallery/items", headers=AUTH,
+                          json={"asset_id": "ast_chat"})
+    assert ref.status_code == 200 and ref.json()["duplicate"] is True
+    assert vision.calls == 0
+    assert not [c for c in gallery.calls if c[0] == "reference_asset"]
+
+    # 3) 未在回收站、当前已在图库 → 409 item_exists（口径与安卓一致）
+    gallery.restored_item = None
+    gallery.ingest_error = GalleryError(
+        "item_exists", 409, "这张图已在图库里（同库相同文件只收一次）")
+    dup = client.post("/knowledge/libraries/gallery/images", headers=AUTH,
+                      files={"file": ("dup.png", png, "image/png")})
+    assert dup.status_code == 409 and dup.json()["error"] == "item_exists"
+
+    # 4) 回收站恢复失败 → 503 storage_failed，绝不误报 409
+    gallery.ingest_error = None
+    gallery.restore_error = GalleryError(
+        "storage_failed", 503, "这份图片在最近删除里，恢复原件失败；请稍后重试")
+    failed = client.post("/knowledge/libraries/gallery/images", headers=AUTH,
+                         files={"file": ("fail.png", png, "image/png")})
+    assert failed.status_code == 503 and failed.json()["error"] == "storage_failed"
+    assert not [c for c in gallery.calls
+                if c[0] == "ingest_image" and c[2] == "fail.png"]
 
 
 def test_gallery_regenerate_caption_route_success_and_error_codes(tmp_path):

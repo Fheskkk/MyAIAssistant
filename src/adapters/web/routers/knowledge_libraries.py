@@ -249,7 +249,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.post("/knowledge/libraries/{library_id}/items")
     async def library_item_reference(library_id: str,
                                      payload: dict | None = None) -> JSONResponse:
-        """POST items：引用已有资产入图库（对话「收藏」，不复制字节）。"""
+        """POST items：引用已有资产入图库（对话「收藏」，不复制字节）。
+
+        状态码与重传恢复口径同 `POST .../images`：新建 201；重传恢复最近删除条目 200
+        （`duplicate: true`）；当前已在图库 409 `item_exists`。
+        """
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
@@ -270,6 +274,15 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         from src.storage.assets import sniff_image_ext
 
         sniffed = sniff_image_ext(data)
+        if sniffed is None:
+            _caption, failure = await web.caption_for_gallery(data, sniffed)
+            if failure is not None:
+                return failure
+        restored = await _restore_or_error_response(gallery, library_id, data)
+        if isinstance(restored, JSONResponse):
+            return restored
+        if restored is not None:
+            return JSONResponse({**restored, "duplicate": True}, status_code=200)
         caption, failure = await web.caption_for_gallery(data, sniffed)
         if failure is not None:
             return failure
@@ -287,7 +300,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库收藏失败（{}）：{!r}", asset_id, exc)
             return error_response("pg_failed", "图库收藏失败")
-        return JSONResponse(item, status_code=201)
+        return JSONResponse(item, status_code=200 if item.get("duplicate") else 201)
 
     @app.post("/knowledge/libraries/{library_id}/images")
     async def library_image_upload(library_id: str,
@@ -296,7 +309,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                                    note: str = Form(default=""),
                                    album_id: str = Form(default=""),
                                    tags: str = Form(default="")) -> JSONResponse:
-        """POST images：上传图片入图库（caption 当正文 → 切块 → 可检索）。"""
+        """POST images：上传图片入图库（caption 当正文 → 切块 → 可检索）。
+
+        409 ``item_exists`` 只在条目当前已在图库时返回；同库同内容在最近删除里时
+        先自动恢复并返回 200（``duplicate: true``），保留原相册/标签/标题/备注。
+        """
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
@@ -312,6 +329,15 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         from src.storage.assets import sniff_image_ext
 
         sniffed = sniff_image_ext(content)
+        if sniffed is None:
+            _caption, failure = await web.caption_for_gallery(content, sniffed)
+            if failure is not None:
+                return failure
+        restored = await _restore_or_error_response(gallery, library_id, content)
+        if isinstance(restored, JSONResponse):
+            return restored
+        if restored is not None:
+            return JSONResponse({**restored, "duplicate": True}, status_code=200)
         caption, failure = await web.caption_for_gallery(content, sniffed)
         if failure is not None:
             return failure
@@ -329,7 +355,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库图片入库失败（{}）：{!r}", filename, exc)
             return error_response("pg_failed", "图片入库失败")
-        return JSONResponse(item, status_code=201)
+        return JSONResponse(item, status_code=200 if item.get("duplicate") else 201)
 
     @app.get("/knowledge/libraries/{library_id}/items/{doc_id}")
     async def library_item_detail(library_id: str, doc_id: str) -> JSONResponse:
@@ -720,3 +746,18 @@ def _media_response(filename: str, content: bytes) -> JSONResponse | None:
     if not is_media_upload(filename, content):
         return None
     return error_response("unsupported_media", UNSUPPORTED_MEDIA_MESSAGE)
+
+
+async def _restore_or_error_response(gallery, library_id: str,
+                                    data: bytes) -> dict | JSONResponse | None:
+    """重传恢复：命中已恢复条目返回 dict；未命中 None；失败返回对应错误响应（不误报 409）。"""
+    hook = getattr(gallery, "restore_trashed_image", None)
+    if not callable(hook):
+        return None
+    try:
+        return await _call(hook, library_id, data)
+    except GalleryError as exc:
+        return _error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("图库重传恢复最近删除条目异常（{}）：{!r}", library_id, exc)
+        return error_response("pg_failed", "图片恢复失败，请稍后重试")

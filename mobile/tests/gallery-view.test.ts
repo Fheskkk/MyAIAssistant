@@ -31,7 +31,8 @@ const api = vi.hoisted(() => ({
 }))
 
 const sharePicker = vi.hoisted(() => ({
-  pickImagesFromSystemPicker: vi.fn(async () => null as File[] | null),
+  pickImagesFromSystemPicker: vi.fn(async () =>
+    null as { files: File[]; truncatedCount: number } | null),
 }))
 
 const assets = vi.hoisted(() => ({
@@ -380,9 +381,10 @@ describe('画面描述补生成与相册选图来源', () => {
     }
 
     it('系统照片选择器选中图片后直接入导入队列，不再触发文件选择框', async () => {
-      sharePicker.pickImagesFromSystemPicker.mockResolvedValueOnce([
-        new File(['a'], 'from-picker.jpg', { type: 'image/jpeg' }),
-      ])
+      sharePicker.pickImagesFromSystemPicker.mockResolvedValueOnce({
+        files: [new File(['a'], 'from-picker.jpg', { type: 'image/jpeg' })],
+        truncatedCount: 0,
+      })
       api.uploadGalleryImage.mockResolvedValue({ doc_id: 'new1', asset_id: 'na1' })
       const host = mount()
       await flush()
@@ -399,7 +401,9 @@ describe('画面描述补生成与相册选图来源', () => {
     })
 
     it('用户在系统选择器里取消时不再弹出文件选择框', async () => {
-      sharePicker.pickImagesFromSystemPicker.mockResolvedValueOnce([])
+      sharePicker.pickImagesFromSystemPicker.mockResolvedValueOnce({
+        files: [], truncatedCount: 0,
+      })
       const host = mount()
       await flush()
       const button = await openImport(host)
@@ -411,6 +415,34 @@ describe('画面描述补生成与相册选图来源', () => {
 
       expect(inputClick).not.toHaveBeenCalled()
       expect(gallery.imports).toHaveLength(0)
+    })
+
+    it('多选超过 100 张被截断时明确提示多出的张数，再次取消后提示清空', async () => {
+      sharePicker.pickImagesFromSystemPicker
+        .mockResolvedValueOnce({
+          files: [new File(['a'], 'keep.jpg', { type: 'image/jpeg' })],
+          truncatedCount: 15,
+        })
+        .mockResolvedValueOnce({ files: [], truncatedCount: 0 })
+      api.uploadGalleryImage.mockResolvedValue({ doc_id: 'k1', asset_id: 'a1' })
+      const host = mount()
+      await flush()
+      const button = await openImport(host)
+      const albumInput = host.querySelector('[data-testid="gallery-album-input"]') as HTMLInputElement
+      const inputClick = vi.spyOn(albumInput, 'click').mockImplementation(() => {})
+
+      button.click()
+      await flush()
+
+      expect(inputClick).not.toHaveBeenCalled()
+      expect(host.querySelector('[data-testid="gallery-pick-hint"]')?.textContent)
+        .toContain('多选的 15 张未加入')
+
+      // 下一次正常选择或取消后，旧的截断提示被清掉
+      button.click()
+      await flush()
+      expect(inputClick).not.toHaveBeenCalled()
+      expect(host.querySelector('[data-testid="gallery-pick-hint"]')).toBeNull()
     })
 
     it('系统照片选择器不可用时回退到原文件选择器', async () => {

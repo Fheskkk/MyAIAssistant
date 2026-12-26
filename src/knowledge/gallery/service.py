@@ -145,12 +145,58 @@ class GalleryService:
 
     # ------------------------------------------------------------- 入库
 
+    def restore_trashed_image(self, library_id: str, data: bytes) -> dict | None:
+        """上传转写前的重传恢复：同库同 sha 在最近删除里时先恢复，返回已恢复的图库条目。"""
+        row = self._row(library_id)
+        key = str(row["library_id"])
+        payload = bytes(data or b"")
+        if not payload:
+            return None
+        return self._restore_trashed_by_sha(key, hashlib.sha256(payload).hexdigest())
+
+    def _restore_trashed_by_sha(self, key: str, digest: str) -> dict | None:
+        """把最近删除里的同库同内容文档恢复出来（与文本资料重传同一流程）。
+
+        无对应记录 / 状态正常 / 已过期被物理清理：返回 None，交正常入库继续。
+        恢复后带图库条目行：返回该条目（保留原标题/备注/相册/标签，不重写正文）。
+        恢复后仍是普通文档行（原非图库条目）：返回 None，交后续只补图库侧表。
+        """
+        finder = getattr(self._store, "find_doc_by_sha", None)
+        if not callable(finder):
+            return None
+        doc = finder(key, digest)
+        if not doc or str(doc.get("status") or "") != "deleted":
+            return None
+        doc_id = str(doc["doc_id"])
+        trash = self._require_trash()
+        try:
+            trash.restore_document(doc_id, expected_library_id=key)
+        except Exception as exc:  # noqa: BLE001 — 区分到期已清理与真恢复失败
+            if finder(key, digest) is None:
+                logger.info(
+                    "图库重传命中的最近删除条目已到期清理（{}，库 {}），按新文件继续入库",
+                    doc_id, key)
+                return None
+            logger.warning(
+                "图库重传恢复最近删除条目失败（{}，库 {}）：{!r}", doc_id, key, exc)
+            raise GalleryError(
+                "storage_failed", 503,
+                "这份图片在最近删除里，恢复原件失败；请稍后重试") from exc
+        try:
+            return self.get_item(key, doc_id)
+        except GalleryError:
+            return None
+
     def ingest_image(self, library_id: str, filename: str, data: bytes, ext: str,
                      caption: str, *, title: str | None = None, note: str = "",
                      album_id: str | None = None, tags=None,
                      width: int | None = None, height: int | None = None,
                      source: str = "upload") -> dict:
-        """上传图片入图库：原件落资产目录（不复制字节到 PG），caption 当正文（可空后补）。"""
+        """上传图片入图库：原件落资产目录（不复制字节到 PG），caption 当正文（可空后补）。
+
+        同库同内容在最近删除里时先自动恢复（返回原条目 + ``duplicate=True``）；
+        当前已在图库才报 409 ``item_exists``。
+        """
         row = self._row(library_id)
         key = str(row["library_id"])
         payload = bytes(data or b"")
@@ -158,23 +204,28 @@ class GalleryService:
             raise GalleryError("empty_file", 400, "图片内容为空")
         if self._asset_store is None:
             raise GalleryError("asset_store_missing", 503, "资产存储未装配")
+        restored = self._restore_trashed_by_sha(
+            key, hashlib.sha256(payload).hexdigest())
+        if restored is not None:
+            return {**restored, "duplicate": True}
         try:
             asset_id = self._asset_store.save(payload, ext, source="gallery")
         except Exception as exc:  # noqa: BLE001 — 本地文件失败带说明
             raise GalleryError(
                 "storage_failed", 503, f"原件存储失败：{exc.__class__.__name__}") from exc
-        return self._persist_image(
+        item = self._persist_image(
             key, filename, payload, ext, caption, asset_id=asset_id,
             title=title, note=note, album_id=album_id, tags=tags,
             width=width, height=height, source=source,
         )
+        return {**item, "duplicate": False}
 
     def reference_asset(self, library_id: str, asset_id: str, data: bytes, ext: str,
                         caption: str, *, title: str | None = None, note: str = "",
                         album_id: str | None = None, tags=None,
                         width: int | None = None, height: int | None = None,
                         source: str = "chat_favorite") -> dict:
-        """引用已有资产（对话「收藏到图库」）：只建引用，不复制字节。"""
+        """引用已有资产（对话「收藏到图库」）：只建引用，不复制字节；重传恢复同上传。"""
         row = self._row(library_id)
         key = str(row["library_id"])
         asset = str(asset_id or "").strip()
@@ -184,12 +235,20 @@ class GalleryService:
             raise GalleryError("asset_store_missing", 503, "资产存储未装配")
         if self._asset_store.find(asset) is None:
             raise GalleryError("asset_not_found", 404, f"资产不存在：{asset}")
+        payload = bytes(data or b"")
+        restored = (
+            self._restore_trashed_by_sha(key, hashlib.sha256(payload).hexdigest())
+            if payload else None
+        )
+        if restored is not None:
+            return {**restored, "duplicate": True}
         filename = str(title or "").strip() or f"{asset}.{ext}"
-        return self._persist_image(
-            key, filename, bytes(data or b""), ext, caption, asset_id=asset,
+        item = self._persist_image(
+            key, filename, payload, ext, caption, asset_id=asset,
             title=title, note=note, album_id=album_id, tags=tags,
             width=width, height=height, source=source,
         )
+        return {**item, "duplicate": False}
 
     def _persist_image(self, library_id: str, filename: str, data: bytes, ext: str,
                        caption: str, *, asset_id: str, title: str | None, note: str,
@@ -224,7 +283,7 @@ class GalleryService:
                         if existing is not None:
                             raise GalleryError(
                                 "item_exists", 409,
-                                "这张图已在图库里（同库同画面只收一次）",
+                                "这张图已在图库里（同库相同文件只收一次）",
                                 doc_id=doc_id)
                         # 同内容文档已在该库但不是图库条目（早期上传/直接建的行）：
                         # 复用正文与切片，只补图库侧表，不重写版本（避免主键冲突）。
@@ -255,7 +314,8 @@ class GalleryService:
         except Exception as exc:  # noqa: BLE001 — 唯一冲突 = 409，其余 = 503
             if exc.__class__.__name__ in ("UniqueViolation", "UniqueViolationError"):
                 raise GalleryError(
-                    "item_exists", 409, "这张图已在图库里", doc_id=doc_id) from exc
+                    "item_exists", 409,
+                    "这张图已在图库里（同库相同文件只收一次）", doc_id=doc_id) from exc
             logger.warning("图库条目入库失败（{}）：{!r}", library_id, exc)
             raise GalleryError(
                 "pg_failed", 503, f"图库条目写入失败：{exc.__class__.__name__}") from exc
