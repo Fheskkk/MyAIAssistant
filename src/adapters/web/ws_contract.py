@@ -36,6 +36,7 @@ FRAME_ASR_PARTIAL = "asr_partial"
 FRAME_ASR_DISCARDED = "asr_discarded"
 FRAME_USER_ACTIVITY = "user_activity"
 FRAME_AVATAR_ACTION = "avatar_action"
+FRAME_SPEECH_NOTICE = "speech_notice"
 
 # 下行数据帧全集（黄金帧列表测试以此为准）
 DOWNLINK_FRAME_TYPES = frozenset({
@@ -56,6 +57,7 @@ DOWNLINK_FRAME_TYPES = frozenset({
     FRAME_ASR_DISCARDED,
     FRAME_USER_ACTIVITY,
     FRAME_AVATAR_ACTION,
+    FRAME_SPEECH_NOTICE,
 })
 
 # 壳控制帧（服务端 → 壳，走同一条下行连接；壳收到后回 capture_result/capture_error）
@@ -88,8 +90,11 @@ FRAME_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     FRAME_AVATAR_ACTION: (
         "session_id", "request_id", "avatar_id", "action", "fade_ms",
     ),
+    FRAME_SPEECH_NOTICE: ("session_id", "kind", "code", "message"),
     FRAME_CAPTURE_REQUEST: ("request_id",),
 }
+
+SPEECH_NOTICE_KINDS = ("asr", "tts")
 
 # 形象动作帧的 action 取值（表达式开/关、清空、播动作）；expression/motion 必须
 # 带 capability_id（客户端在自己已加载的 descriptor 里查，帧里不下发文件路径），
@@ -156,6 +161,17 @@ WS_CLOSE_TOO_BIG = 1009       # 上行二进制单帧超长
 WS_CLOSE_UNAVAILABLE = 1013   # ASR/资产存储未装配
 WS_CLOSE_UNAUTHORIZED = 4401  # 令牌缺失/错误（deny-before-accept）
 
+# 上行关闭帧 reason（短 ASCII 机器码，向后兼容：旧客户端只读 code 不读 reason）
+CLOSE_REASON_UPLINK_BUSY = "uplink_busy"
+CLOSE_REASON_FRAME_INVALID = "uplink_frame_invalid"
+CLOSE_REASON_FRAME_TOO_LARGE = "uplink_frame_too_large"
+CLOSE_REASON_CANCELLED = "cancelled"
+
+# /stream/audio query 与 /audio 表单可选参数：值为 discard 时，识别失败/空结果
+# 不落盘录音、不落 (语音) 占位事件、不入队 AI，直接回原因（speech_notice / 非 2xx）。
+ASR_FAILURE_PARAM = "on_asr_failure"
+ASR_FAILURE_DISCARD = "discard"
+
 
 def frame_spec_errors(frame: object) -> list[str]:
     """出站帧契约校验（测试/调试用）：返回违规描述，空列表 = 合规。
@@ -180,6 +196,9 @@ def frame_spec_errors(frame: object) -> list[str]:
         state = frame.get("state")
         if state not in RUN_STATES:
             errors.append(f"run_state.state 非法：{state!r}")
+    if kind == FRAME_SPEECH_NOTICE:
+        if frame.get("kind") not in SPEECH_NOTICE_KINDS:
+            errors.append(f"speech_notice.kind 非法：{frame.get('kind')!r}")
     if kind == FRAME_AVATAR_ACTION:
         action = frame.get("action")
         if action not in AVATAR_ACTIONS:

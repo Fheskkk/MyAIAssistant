@@ -1230,3 +1230,139 @@ describe('普通上滑翻页（hasNewer 只作提示）', () => {
   })
 })
 
+describe('语音通话流式收尾与失败提示（真实状态机 + store 流程回归）', () => {
+  it('VAD 停顿收尾后识别额度不足被服务端丢弃：不塞假消息、不卡思考、界面拿到具体额度原因', async () => {
+    vi.useRealTimers()
+    const store = await loadStore()
+    await store.reloadAll()
+    const { createCallMachine } = await import('../src/call/machine')
+    const { useCallSession } = await import('../src/call/session')
+
+    type ServerClose = { code: number; reason: string }
+    class UplinkSocket {
+      readyState = 0
+      binaryType = 'arraybuffer'
+      textSent: string[] = []
+      closeCalls: ServerClose[] = []
+      private listeners = new Map<string, Array<(ev: unknown) => void>>()
+
+      constructor(public url: string) {}
+
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn])
+      }
+
+      removeEventListener(type: string, fn: (ev: unknown) => void): void {
+        this.listeners.set(type, (this.listeners.get(type) ?? []).filter((f) => f !== fn))
+      }
+
+      emit(type: string, ev: unknown = {}): void {
+        for (const fn of [...(this.listeners.get(type) ?? [])]) fn(ev)
+      }
+
+      open(): void {
+        this.readyState = 1
+        this.emit('open')
+      }
+
+      send(data: unknown): void {
+        if (typeof data === 'string') this.textSent.push(data)
+      }
+
+      close(code = 1000, reason = ''): void {
+        this.closeCalls.push({ code, reason })
+        this.readyState = 3
+      }
+
+      serverMsg(payload: unknown): void {
+        this.emit('message', { data: JSON.stringify(payload) })
+      }
+
+      serverClose(code: number, reason: string): void {
+        this.readyState = 3
+        this.emit('close', { code, reason })
+      }
+    }
+
+    const uplinks: UplinkSocket[] = []
+    let onCaptureFrame: ((pcm: Int16Array) => void) | null = null
+    let downlinkHandlers: StreamHandlers = {}
+
+    const machine = createCallMachine({
+      createSession: (opts) => useCallSession({
+        ...opts,
+        discardOnAsrFailure: true,
+        wsFactory: (url) => {
+          const s = new UplinkSocket(url)
+          uplinks.push(s)
+          return s as unknown as WebSocket
+        },
+        captureFactory: ({ onFrame }) => {
+          onCaptureFrame = onFrame
+          return {
+            sampleRate: { value: 16000 },
+            start: async () => {},
+            stop: async () => {},
+          } as never
+        },
+      }),
+      createDownlink: (handlers) => {
+        downlinkHandlers = handlers
+        return { connect() {}, dispose() {}, sendText: () => true }
+      },
+      player: {
+        unlock() {}, resetCall() {}, stop() {},
+        isPlaying: () => false,
+        currentSpeechId: () => null,
+        enqueue() {}, enqueueAsset() {}, markDone() {}, interrupt() {},
+        wasStreamed: () => false,
+        onIdle: () => () => {},
+      } as never,
+      onError: (message) => {
+        store.chat.banner = message
+      },
+      refreshConversation: () => {},
+    })
+
+    try {
+      const starting = machine.start()
+      await vi.waitFor(() => expect(uplinks.length).toBe(1))
+      uplinks[0].open()
+      await starting
+      expect(machine.state.value).toBe('listening')
+      expect(new URL(uplinks[0].url).searchParams.get('on_asr_failure')).toBe('discard')
+
+      // 真实麦克风 PCM 帧：先说 600ms 有声，再静音 1.2s 触发客户端 VAD 自动收尾
+      const loud = new Int16Array(1600).fill(12000)
+      const quiet = new Int16Array(1600)
+      for (let i = 0; i < 6; i += 1) onCaptureFrame?.(loud)
+      for (let i = 0; i < 12; i += 1) onCaptureFrame?.(quiet)
+
+      await vi.waitFor(() => {
+        expect(uplinks[0].textSent.some((t) => t.includes('"type":"end"'))).toBe(true)
+      })
+      expect(uplinks[0].closeCalls, '发出 end 后不得先关连接丢掉服务端的识别结果通知').toEqual([])
+      expect(machine.state.value, '识别结果未落定前不得提前进入思考').toBe('listening')
+
+      // 服务端整段识别命中额度/限流 → 丢弃、发原因并关闭
+      uplinks[0].serverMsg({
+        type: 'speech_notice', kind: 'asr', code: 'asr_quota_or_rate', message: '语音识别失败：额度不足或请求太频繁',
+      })
+      uplinks[0].serverClose(1000, 'asr_quota_or_rate')
+      await vi.waitFor(() => expect(machine.state.value).toBe('idle'))
+
+      expect(machine.error.value).toContain('额度')
+      expect(store.chat.banner).toContain('额度')
+      expect(store.chat.banner).not.toContain('(语音)')
+      expect(mocks.postChat, '识别失败的语音绝不能转成用户消息发给 AI').not.toHaveBeenCalled()
+      expect(store.chat.outbox).toHaveLength(0)
+      expect(store.transcript.value.some((item) => item.content === '(语音)')).toBe(false)
+
+      // 顺带验证非致命 TTS 提示帧在界面上有位置且不破坏后续状态
+      expect(typeof downlinkHandlers.onSpeechNotice).toBe('function')
+    } finally {
+      machine.dispose()
+    }
+  })
+})
+

@@ -16,6 +16,8 @@ export const call = createCallMachine({
     onFinal: options.onFinal,
     onIgnored: options.onIgnored,
     onFailure: options.onFailure,
+    onNotice: options.onNotice,
+    discardOnAsrFailure: true,
   }),
   createDownlink: (handlers) => {
     const url = wsUrlFor(settings.serverBase, settings.apiToken)

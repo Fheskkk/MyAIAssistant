@@ -13,7 +13,7 @@ OpenAPI operationId 的来源）。A4 起 main 是唯一装配根，本层不再
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 from src.adapters.web.errors import bridge_response, error_response
@@ -345,6 +345,25 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         status, body = await sa.test_tts(text)
         if 200 <= int(status) < 300 and isinstance(body, (bytes, bytearray)):
             return Response(content=bytes(body), media_type="audio/mpeg")
+        return bridge_response(status, body)
+
+    @app.post("/config/speech/asr/test")
+    async def speech_asr_test(file: UploadFile | None = File(default=None)) -> JSONResponse:
+        """POST /config/speech/asr/test（端点族）：ASR 识别测试（multipart `file`）。
+        就绪且识别出文字 → 200 {text, empty:false}；服务连通但无说话声 → 200
+        {text:"", empty:true, message}；未绑定 503 asr_not_configured、密钥缺席 503
+        asr_key_missing、配置无效 503 asr_config_invalid、格式/参数问题 400、上游
+        失败或超时 502（统一错误信封 error=稳定码、detail=人话说明）。纯测试：
+        不写事件、不落资产、不触发 AI，状态码/报文经 bridge_response 收口。"""
+        sa = web._speech_admin
+        if sa is None:
+            return error_response("speech_admin_disabled")
+        if file is None:
+            return error_response("missing_file", "缺少测试音频文件（multipart 字段 file）")
+        filename = str(file.filename or "")
+        ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        content = await file.read()
+        status, body = await sa.test_asr(content, ext)
         return bridge_response(status, body)
 
     # ------------------------------------- /config/image 生图渠道管理

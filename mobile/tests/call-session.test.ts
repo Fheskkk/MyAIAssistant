@@ -265,3 +265,102 @@ describe('通话状态机', () => {
     expect(downlink.disposed).toBe(true)
   })
 })
+
+describe('通话编排的失败原因与非致命提示', () => {
+  function setupReasonMachine(opts?: { failFirstStartWith?: string }) {
+    const errors: string[] = []
+    const sessions: Array<{ startCount: number; opts: Record<string, unknown>; session: CallSession }> = []
+    const downlinkHandlers: StreamHandlers[] = []
+    const player = new FakePlayer()
+    let first = true
+    const machine = createCallMachine({
+      createSession: (options) => {
+        const holder: { startCount: number; opts: Record<string, unknown>; session: CallSession } = {
+          startCount: 0,
+          opts: options as unknown as Record<string, unknown>,
+          session: null as unknown as CallSession,
+        }
+        const session: CallSession = {
+          state: { value: 'idle' } as CallSession['state'],
+          async start() {
+            holder.startCount += 1
+            const hook = first ? opts?.failFirstStartWith : undefined
+            first = false
+            if (hook) {
+              session.state.value = 'idle'
+              ;(options as { onNotice?: (m: string, s: boolean) => void }).onNotice?.(hook, false)
+              return false
+            }
+            session.state.value = 'recording'
+            return true
+          },
+          async stop() {
+            session.state.value = 'idle'
+          },
+          dispose() {},
+        }
+        holder.session = session
+        sessions.push(holder)
+        return session
+      },
+      createDownlink: (handlers) => {
+        downlinkHandlers.push(handlers)
+        return { connect() {}, dispose() {}, sendText: () => true }
+      },
+      player: player as unknown as PcmPlayer,
+      onError: (m) => { errors.push(m) },
+      refreshConversation: () => {},
+    })
+    return { machine, errors, sessions, downlinkHandlers }
+  }
+
+  it('「没听清」软提示不结束通话、立即自动重新收音，并把原因放在 notice 而非 error', async () => {
+    const ctx = setupReasonMachine()
+    await ctx.machine.start()
+    expect(ctx.machine.state.value).toBe('listening')
+
+    const onNotice = ctx.sessions[0].opts.onNotice as (m: string, s: boolean) => void
+    onNotice('没有听清说话声，请靠近手机再说一次', true)
+
+    await vi.waitFor(() => expect(ctx.sessions[0].startCount).toBe(2))
+    await vi.waitFor(() => expect(ctx.machine.state.value).toBe('listening'))
+    expect(ctx.machine.notice.value).toContain('没有听清')
+    expect(ctx.machine.error.value).toBe('')
+    ctx.machine.dispose()
+  })
+
+  it('录音中识别密钥无效硬故障：结束通话并保留具体原因，不被重拨失败文案覆盖', async () => {
+    const ctx = setupReasonMachine()
+    await ctx.machine.start()
+
+    const onNotice = ctx.sessions[0].opts.onNotice as (m: string, s: boolean) => void
+    onNotice('语音识别失败：识别渠道的 API Key 无效', false)
+    await vi.waitFor(() => expect(ctx.machine.state.value).toBe('idle'))
+
+    expect(ctx.machine.error.value).toBe('语音识别失败：识别渠道的 API Key 无效')
+    expect(ctx.errors).toContain('语音识别失败：识别渠道的 API Key 无效')
+    expect(ctx.sessions[0].startCount, '硬故障后不得自动重新发起收音').toBe(1)
+    ctx.machine.dispose()
+  })
+
+  it('首轮启动因密钥未设失败时展示真实原因，而不是「无法启动麦克风或语音连接」', async () => {
+    const ctx = setupReasonMachine({ failFirstStartWith: '语音识别 API Key 未设置，请在电脑端填写密钥' })
+    await ctx.machine.start()
+
+    expect(ctx.machine.state.value).toBe('idle')
+    expect(ctx.machine.error.value).toBe('语音识别 API Key 未设置，请在电脑端填写密钥')
+    expect(ctx.machine.error.value).not.toContain('无法启动麦克风或语音连接')
+    ctx.machine.dispose()
+  })
+
+  it('TTS 播报失败通过 speech_notice 到达时只更新 notice，不改变通话状态', async () => {
+    const ctx = setupReasonMachine()
+    await ctx.machine.start()
+    expect(ctx.machine.state.value).toBe('listening')
+
+    ctx.downlinkHandlers[0].onSpeechNotice?.({ kind: 'tts', code: 'tts_timeout', message: '语音播报失败：合成超时' })
+    expect(ctx.machine.notice.value).toBe('语音播报失败：合成超时')
+    expect(ctx.machine.state.value).toBe('listening')
+    ctx.machine.dispose()
+  })
+})

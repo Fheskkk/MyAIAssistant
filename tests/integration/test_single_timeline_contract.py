@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -141,3 +142,100 @@ def test_audio_uplink_is_globally_exclusive_and_second_connection_closes_1008(tm
     # 第一条连接断开后名额释放，可以重新建立上行
     with client.websocket_connect("/stream/audio") as _third:
         pass
+
+
+def _recv_close(ws) -> WebSocketDisconnect:
+    with pytest.raises(WebSocketDisconnect) as exc:
+        while True:
+            ws.receive_text()
+    return exc.value
+
+
+def _send_one_utterance(ws) -> None:
+    # 每帧 100ms（≤120ms 上限），发 3 帧共 300ms
+    frame = b"MAAS" + (16000).to_bytes(4, "little") + b"\x01\x00" * 1600
+    for _ in range(3):
+        ws.send_bytes(frame)
+    ws.send_text(json.dumps({"type": "end", "reason": "manual"}))
+
+
+def test_audio_uplink_close_reasons_name_exact_unavailable_cause(tmp_path):
+    """客户端靠关闭 reason 分清：没绑识别模型 / 密钥没设 / 存储未就绪 / 另一处正在收音。"""
+    adapter, _queue = _adapter(tmp_path)
+    client = TestClient(adapter.app)
+
+    adapter._asr_client = None
+    with client.websocket_connect("/stream/audio") as ws:
+        exc = _recv_close(ws)
+    assert exc.code == 1013 and exc.reason == "asr_not_configured", (
+        f"未绑定识别模型应给 1013/asr_not_configured，实得 {exc.code}/{exc.reason!r}"
+    )
+
+    adapter._asr_unavailable_code = "asr_key_missing"
+    with client.websocket_connect("/stream/audio") as ws:
+        exc = _recv_close(ws)
+    assert exc.code == 1013 and exc.reason == "asr_key_missing"
+
+    adapter._asr_client = FakeASR()
+    adapter._asset_store = None
+    with client.websocket_connect("/stream/audio") as ws:
+        exc = _recv_close(ws)
+    assert exc.code == 1013 and exc.reason == "asset_store_missing"
+
+    adapter2, _q2 = _adapter(tmp_path)
+    adapter2._uplink_active = True
+    with TestClient(adapter2.app).websocket_connect("/stream/audio") as ws:
+        exc = _recv_close(ws)
+    assert exc.code == 1008 and exc.reason == ws_contract.CLOSE_REASON_UPLINK_BUSY == "uplink_busy"
+
+
+def test_real_ws_discard_mode_drops_failed_recording_and_skips_ai(tmp_path):
+    """走真实 /stream/audio：带 on_asr_failure=discard 时识别 401 失败——磁盘无 WAV、队列无消息、收到原因。"""
+
+    class _RejectingASR:
+        provider = "deepseek"
+        model = "asr"
+
+        def transcribe(self, _audio, *, format):
+            err = RuntimeError("upstream rejected")
+            err.status = 401
+            err.diagnostic = "Authentication Fails (bad api key)"
+            raise err
+
+    adapter, queue = _adapter(tmp_path)
+    adapter._asr_client = _RejectingASR()
+    client = TestClient(adapter.app)
+
+    with client.websocket_connect("/stream/audio?on_asr_failure=discard") as ws:
+        _send_one_utterance(ws)
+        notice = json.loads(ws.receive_text())
+        assert notice["type"] == "speech_notice" and notice["kind"] == "asr"
+        assert notice["code"] == "asr_auth_failed", f"应告知密钥被拒，实得 {notice}"
+        exc = _recv_close(ws)
+        assert exc.code == 1000 and exc.reason == "asr_auth_failed"
+
+    asset_files = [p for p in (tmp_path / "assets").rglob("*") if p.is_file()]
+    assert asset_files == [], f"失败的录音文件不应写入磁盘，实际残留 {asset_files}"
+    assert queue.empty(), "识别失败不应触发 AI 回复队列"
+
+
+def test_real_ws_legacy_mode_still_delivers_placeholder_to_ai(tmp_path):
+    """不带新参数的旧客户端走原逻辑：识别失败后仍落 (语音) 并进入回复队列。"""
+
+    class _FailingASR:
+        provider = "fake-asr"
+        model = "m"
+
+        def transcribe(self, _audio, *, format):
+            raise RuntimeError("synthetic asr down")
+
+    adapter, queue = _adapter(tmp_path)
+    adapter._asr_client = _FailingASR()
+    client = TestClient(adapter.app)
+
+    with client.websocket_connect("/stream/audio") as ws:
+        _send_one_utterance(ws)
+        exc = _recv_close(ws)
+        assert exc.code == 1000, f"旧模式应正常关闭，实得 {exc.code}"
+
+    assert queue.qsize() == 1, "旧客户端不带新参数时必须保持原有占位入队行为"

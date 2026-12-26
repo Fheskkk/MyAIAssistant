@@ -373,3 +373,164 @@ def test_missing_runtime_key_preview_is_safe(tmp_path):
     assert status == 502
     assert "runtime:speech/dashscope" in body["error"]
     assert "secret" not in body["error"].lower()
+
+
+# ------------------------------------------------- ASR 识别测试与未装配细分原因
+
+
+class _PreviewAsrClient:
+    mode = "ok"
+    instances: list = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.closed = False
+        type(self).instances.append(self)
+
+    def close(self):
+        self.closed = True
+
+    def transcribe(self, _audio, *, format):
+        mode = type(self).mode
+        if mode == "auth":
+            raise speech_providers.SpeechUpstreamError(
+                "ASR 转写", "401 Authentication Fails", status=401)
+        if mode == "format":
+            raise speech_providers.SpeechUpstreamError(
+                "ASR 转写", "音频格式 mp3 不支持（DeepSeek 语音识别只支持 wav 或 ogg/opus）")
+        if mode == "empty":
+            return ""
+        return "今天天气不错"
+
+
+def _asr_bridge(tmp_path: Path, *, roles: dict | None = None, env_key: str | None = "ds-key") -> speech_admin.SpeechAdminBridge:
+    _PreviewAsrClient.mode = "ok"
+    _PreviewAsrClient.instances = []
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    bridge = _bridge(
+        tmp_path,
+        providers={"dashscope": {"base_url": "https://speech.test/v1", "api_key": "${DS_TEST_KEY}"}},
+        roles={"asr": "dashscope/paraformer"} if roles is None else roles,
+        registry={"dashscope": {"tts": FakeTtsClient, "asr": _PreviewAsrClient}},
+    )
+    bridge._environ.clear()
+    if env_key is not None:
+        bridge._environ["DS_TEST_KEY"] = env_key
+    return bridge
+
+
+def test_asr_preview_bridge_success_empty_and_failures_never_touch_disk(tmp_path):
+    """保护：设置页点「识别测试」能直接看出通不通、认出了什么，且不写聊天记录/配置、不触发热载。"""
+    import asyncio
+
+    reloaded = []
+    bridge = _asr_bridge(tmp_path)
+    bridge._reload_hook = lambda: reloaded.append(True)
+    overlay_before = (tmp_path / "speech.local.yaml").read_text(encoding="utf-8")
+
+    status, body = asyncio.run(bridge.test_asr(b"RIFFfake", "wav"))
+    assert status == 200 and body == {"text": "今天天气不错", "empty": False}
+    assert _PreviewAsrClient.instances[0].kwargs["api_key"] == "ds-key"
+    assert _PreviewAsrClient.instances[0].closed is True, "测试客户端用完必须关闭底层连接"
+
+    _PreviewAsrClient.mode = "empty"
+    status, body = asyncio.run(bridge.test_asr(b"RIFFfake", "wav"))
+    assert status == 200 and body["empty"] is True and body["text"] == ""
+
+    _PreviewAsrClient.mode = "auth"
+    status, body = asyncio.run(bridge.test_asr(b"RIFFfake", "wav"))
+    assert status == 502 and body["code"] == "asr_auth_failed"
+    assert "ds-key" not in str(body), "错误报文绝不能带出真实 API Key"
+
+    _PreviewAsrClient.mode = "format"
+    status, body = asyncio.run(bridge.test_asr(b"ID3fake", "mp3"))
+    assert status == 502 and body["code"] == "asr_rejected" and "不支持" in body["error"]
+
+    status, body = asyncio.run(bridge.test_asr(b"bad", "exe"))
+    assert status == 400 and body["code"] == "unsupported_media"
+
+    assert (tmp_path / "speech.local.yaml").read_text(encoding="utf-8") == overlay_before
+    assert reloaded == [], "识别测试不应触发热重载或改写配置"
+
+
+def test_asr_preview_bridge_missing_binding_and_key_are_told_apart(tmp_path):
+    import asyncio
+
+    unbound = _asr_bridge(tmp_path / "unbound", roles={})
+    status, body = asyncio.run(unbound.test_asr(b"RIFF", "wav"))
+    assert status == 503 and body["code"] == "asr_not_configured"
+
+    no_key = _asr_bridge(tmp_path / "nokey", env_key=None)
+    status, body = asyncio.run(no_key.test_asr(b"RIFF", "wav"))
+    assert status == 503 and body["code"] == "asr_key_missing"
+
+
+def test_asr_test_http_endpoint_uses_unified_envelope(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.adapters.web.errors import install_error_handlers
+    from src.adapters.web.routers import model_config as model_config_router
+
+    bridge = _asr_bridge(tmp_path)
+    app = FastAPI()
+    install_error_handlers(app)
+    model_config_router.register(app, type("W", (), {"_speech_admin": bridge})())
+    client = TestClient(app)
+
+    ok = client.post("/config/speech/asr/test", files={"file": ("a.wav", b"RIFF", "audio/wav")})
+    assert ok.status_code == 200 and ok.json()["text"] == "今天天气不错"
+
+    _PreviewAsrClient.mode = "auth"
+    bad = client.post("/config/speech/asr/test", files={"file": ("a.wav", b"RIFF", "audio/wav")})
+    assert bad.status_code == 502, f"上游 401 必须映射为对客户端友好的 502，实得 {bad.status_code}"
+    body = bad.json()
+    assert body["error"] == "asr_auth_failed", f"统一错误码应在 error 字段，实得 {body}"
+    assert "401" in body["detail"] or "Authentication" in body["detail"]
+    assert "ds-key" not in str(body)
+
+
+def test_unavailable_cause_and_reload_hook_publish_precise_reason(tmp_path, monkeypatch):
+    """保护：服务端启动和热改配置后，界面上看到的「密钥没设 / 渠道配错 / 没绑定」与服务端真实状态一致。"""
+    from types import SimpleNamespace
+
+    from src import main
+
+    monkeypatch.setattr(main, "_LOCAL_CONFIG_DIR", tmp_path)
+    doc_unbound = {"roles": {}, "providers": {}}
+    assert main._speech_unavailable_cause("asr", doc_unbound) == (None, "")
+
+    doc_no_key = {
+        "roles": {"asr": "dashscope/paraformer"},
+        "providers": {"dashscope": {"base_url": "https://dashscope.test/api/v1",
+                                    "api_key": "${SYNTHETIC_UNSET_DASHSCOPE_KEY}"}},
+    }
+    code_no_key, msg_no_key = main._speech_unavailable_cause("asr", doc_no_key)
+    assert code_no_key == "asr_key_missing", f"密钥环境变量未设应识别为 asr_key_missing，实得 {code_no_key}"
+    assert "SYNTHETIC_UNSET_DASHSCOPE_KEY" in msg_no_key or "密钥" in msg_no_key
+
+    doc_bad_provider = {
+        "roles": {"tts": "ghost/cosyvoice"},
+        "providers": {},
+    }
+    code_bad, _ = main._speech_unavailable_cause("tts", doc_bad_provider)
+    assert code_bad == "tts_not_ready"
+
+    # 模拟热载时密钥缺失 → web._asr_client 换为 None 且原因属性同步写入
+    fake_web = SimpleNamespace(_asr_client=object(), _tts_client=object())
+    monkeypatch.setattr(main, "_sa_build_role_client",
+                       lambda role, doc, registry: (_ for _ in ()).throw(
+                           speech_providers.SpeechConfigError("缺少环境变量 SYNTHETIC_UNSET_DASHSCOPE_KEY")))
+    monkeypatch.setattr(main, "_sa_swap_speech_params", lambda web, doc: None)
+
+    class _Bridge:
+        def merged_document(self):
+            return doc_no_key
+
+    cells = {"bridge": _Bridge(), "web": fake_web}
+    main._sa_reload_hook(cells)()
+
+    assert fake_web._asr_client is None
+    assert fake_web._asr_unavailable_code == "asr_key_missing", (
+        f"热载后 _asr_unavailable_code 未同步更新，实得 {fake_web._asr_unavailable_code!r}"
+    )

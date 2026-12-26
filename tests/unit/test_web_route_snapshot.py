@@ -140,6 +140,7 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/config/speech/params', 'speech_params_view'),
     ('APIRoute', 'PUT', '/config/speech/params', 'speech_params_set'),
     ('APIRoute', 'POST', '/config/speech/tts/test', 'speech_tts_test'),
+    ('APIRoute', 'POST', '/config/speech/asr/test', 'speech_asr_test'),
     ('APIRoute', 'GET', '/config/image/providers', 'image_providers_list'),
     ('APIRoute', 'POST', '/config/image/providers', 'image_providers_add'),
     ('APIRoute', 'PUT', '/config/image/providers/{name}', 'image_providers_update'),

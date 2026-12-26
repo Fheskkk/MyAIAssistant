@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-from src.adapters.web import WebAdapter
+from src.adapters.web import WebAdapter, ws_contract
 from src.speech.sentence import flush_remainder, split_sentences
 
 SID = "ses_task13"
@@ -248,6 +248,96 @@ def test_asset_store_failure_only_drops_archive_not_playback_or_text(tmp_path):
     assert [frame["seq"] for frame in _frames(ws, "audio_done")] == [0, 1]
     assert _frames(ws, "audio") == []       # 不生成伪回放资产
     assert assets is None                    # 未落盘 = 无 delivery 资产引用
+
+
+def test_tts_failures_emit_one_reason_notice_per_turn_and_keep_text(tmp_path):
+    """保护：合成渠道密钥被拒时用户每轮听到一次明确原因，而不是无声失败或句句刷屏。"""
+    import httpx
+
+    class _AuthFailTTS(FakeTTS):
+        stream = False
+
+        def synthesize(self, text):
+            self.calls.append(text)
+            request = httpx.Request("POST", "https://tts.example.invalid/synth")
+            response = httpx.Response(401, request=request)
+            raise httpx.HTTPStatusError("401 unauthorized", request=request, response=response)
+
+    tts = _AuthFailTTS()
+
+    async def scenario():
+        adapter = _adapter(tmp_path, tts, FakeAssetStore(), stream=False)
+        ws = FakeWS()
+        adapter.hub.register(ws)
+        await adapter.render(_render("第一句。第二句。第三句。"), SID)
+        await adapter.flush(SID)
+        await adapter.render(_render("下一轮又一句。"), SID)
+        await adapter.flush(SID)
+        await asyncio.sleep(0)
+        return ws
+
+    ws = asyncio.run(scenario())
+    notices = _frames(ws, "speech_notice")
+    assert len(notices) == 2, (
+        f"第一轮 3 句全败只应提示 1 次、第二轮再提示 1 次（共 2 条），实得 {len(notices)} 条：{notices}"
+    )
+    for notice in notices:
+        assert notice["kind"] == "tts" and notice["code"] == "tts_auth_failed"
+        assert ws_contract.frame_spec_errors(notice) == [], f"提示帧不合契约：{notice}"
+    assert "".join(f["delta"] for f in _frames(ws, "chunk")) == "第一句。第二句。第三句。下一轮又一句。", (
+        "语音播报失败绝不能影响文字回复内容完整投递"
+    )
+    assert len(_frames(ws, "done")) == 2
+
+
+def test_tts_unbound_stays_silent_but_bound_unready_notifies(tmp_path):
+    """保护：本来就没开语音合成不弹错误；配了语音合成却因密钥没填没启动时要提醒一次原因。"""
+    async def scenario():
+        adapter = _adapter(tmp_path, None, FakeAssetStore(), stream=False)
+        ws = FakeWS()
+        adapter.hub.register(ws)
+        # 情况一：未绑定 TTS（_tts_unavailable_code 缺省 None）→ 静默
+        await adapter.render(_render("纯文字对话。"), SID)
+        await adapter.flush(SID)
+        silent_count = len(_frames(ws, "speech_notice"))
+        # 情况二：绑了 TTS 但密钥未填 → 告知原因
+        adapter._tts_unavailable_code = "tts_not_ready"
+        adapter._tts_unavailable_detail = "语音合成已绑定「dashscope」，但 API Key 未设置"
+        await adapter.render(_render("这次该出声的。"), SID)
+        await adapter.flush(SID)
+        await asyncio.sleep(0)
+        return silent_count, ws
+
+    silent_count, ws = asyncio.run(scenario())
+    assert silent_count == 0, "用户没绑定语音合成时不应弹播报错误"
+    notices = _frames(ws, "speech_notice")
+    assert len(notices) == 1 and notices[0]["code"] == "tts_not_ready"
+    assert "API Key" in notices[0]["message"]
+
+
+def test_tts_store_notice_only_when_sentence_never_played(tmp_path):
+    """保护：流式已经出声只是留档没存盘时不误报「无法播放」；整段没播成且存盘失败才报存储原因。"""
+    async def scenario():
+        # 流式：已出块播放，仅后台留档失败 → 不弹播报失败
+        stream_adapter = _adapter(tmp_path / "s", FakeTTS(), FakeAssetStore(fail=True), stream=True)
+        stream_ws = FakeWS()
+        stream_adapter.hub.register(stream_ws)
+        await stream_adapter.render(_render("能出声的句子。"), SID)
+        await stream_adapter.flush(SID)
+
+        # 整段：合成出来但存盘失败，客户端拿不到任何音频 → 提示存储失败
+        whole_adapter = _adapter(tmp_path / "w", FakeTTS(), FakeAssetStore(fail=True), stream=False)
+        whole_ws = FakeWS()
+        whole_adapter.hub.register(whole_ws)
+        await whole_adapter.render(_render("播不出去的句子。"), SID)
+        await whole_adapter.flush(SID)
+        await asyncio.sleep(0)
+        return stream_ws, whole_ws
+
+    stream_ws, whole_ws = asyncio.run(scenario())
+    assert _frames(stream_ws, "speech_notice") == [], "流式已出声的句子不应谎报播报失败"
+    whole_notices = _frames(whole_ws, "speech_notice")
+    assert [n.get("code") for n in whole_notices] == ["tts_store_failed"]
 
 
 def test_persisted_assets_can_be_replayed_after_refresh(tmp_path):

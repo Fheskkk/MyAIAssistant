@@ -162,9 +162,20 @@ describe('parseStreamFrame', () => {
     expect(parseStreamFrame(JSON.stringify({ type: 'tool_call', name: 'x' }))).toEqual({})
     expect(parseStreamFrame(JSON.stringify({ type: 'citations', citations: [] }))).toEqual({})
     expect(parseStreamFrame(JSON.stringify({ type: 'future_frame', value: 1 }))).toEqual({})
+    expect(parseStreamFrame(JSON.stringify({ type: 'speech_notice', kind: 'bad', code: 'x', message: 'y' }))).toEqual({})
+    expect(parseStreamFrame(JSON.stringify({ type: 'speech_notice', kind: 'tts', code: 'x', message: '' }))).toEqual({})
     expect(parseStreamFrame('plain text')).toEqual({})
     expect(parseStreamFrame('{"broken"')).toEqual({})
     expect(parseStreamFrame('[1,2,3]')).toEqual({})
     expect(parseStreamFrame('123')).toEqual({})
+  })
+
+  it('合法 speech_notice 解析为非收尾通知（不产生 done、不影响音频配对状态字段）', () => {
+    const parsed = parseStreamFrame(JSON.stringify({
+      type: 'speech_notice', kind: 'tts', code: 'tts_auth_failed', message: '语音播报失败：密钥无效',
+    }))
+    expect(parsed.done).toBeUndefined()
+    expect(parsed.delta).toBeUndefined()
+    expect(parsed.speechNotice).toEqual({ kind: 'tts', code: 'tts_auth_failed', message: '语音播报失败：密钥无效' })
   })
 })

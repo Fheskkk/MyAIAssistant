@@ -20,6 +20,10 @@ GOLDEN_DOWNLINK_TYPES = {
     "avatar_action",
 }
 
+# 旧客户端已依赖的下行帧全集（加法演进红线：一个都不许删、不许改名）
+LEGACY_DOWNLINK_TYPES = set(GOLDEN_DOWNLINK_TYPES)
+GOLDEN_DOWNLINK_TYPES = LEGACY_DOWNLINK_TYPES | {"speech_notice"}
+
 GOLDEN_SHELL_TYPES = {"capture_request"}
 
 VALID_FRAMES = [
@@ -59,6 +63,8 @@ VALID_FRAMES = [
     {"type": "avatar_action", "session_id": "ses_1", "request_id": "ava_2",
      "avatar_id": "hiyori", "action": "clear_expressions", "fade_ms": 300},
     {"type": "capture_request", "request_id": "cap_1"},
+    {"type": "speech_notice", "session_id": None, "kind": "tts",
+     "code": "tts_auth_failed", "message": "语音播报失败：密钥无效"},
 ]
 
 
@@ -89,12 +95,30 @@ def test_adapter_frame_constants_alias_contract():
     assert web_adapter._FRAME_KIND_ASR_DISCARDED == ws_contract.FRAME_ASR_DISCARDED
     assert web_adapter._FRAME_KIND_USER_ACTIVITY == ws_contract.FRAME_USER_ACTIVITY
     assert web_adapter._FRAME_KIND_AVATAR_ACTION == ws_contract.FRAME_AVATAR_ACTION
+    assert web_adapter._FRAME_KIND_SPEECH_NOTICE == ws_contract.FRAME_SPEECH_NOTICE
     assert tuple(web_adapter._CONFIRM_OPTIONS) == ws_contract.CONFIRM_REQUEST_OPTIONS
 
 
 def test_valid_frames_have_no_spec_errors():
     for frame in VALID_FRAMES:
         assert ws_contract.frame_spec_errors(frame) == [], frame
+
+
+def test_legacy_downlink_types_and_required_fields_are_preserved():
+    """已发布客户端认识的帧类型与必填字段不因新增提示帧而减少或改名。"""
+    assert LEGACY_DOWNLINK_TYPES <= ws_contract.DOWNLINK_FRAME_TYPES
+    for frame_type in LEGACY_DOWNLINK_TYPES:
+        assert frame_type in ws_contract.FRAME_REQUIRED_FIELDS
+
+
+def test_speech_notice_frame_validation():
+    """语音提示帧必须带 kind/code/message，kind 只认 asr / tts。"""
+    good = {"type": "speech_notice", "session_id": None, "kind": "asr",
+            "code": "asr_timeout", "message": "语音识别超时"}
+    assert ws_contract.frame_spec_errors(good) == []
+    assert ws_contract.frame_spec_errors({**good, "kind": "other"})
+    assert ws_contract.frame_spec_errors({k: v for k, v in good.items() if k != "code"})
+    assert ws_contract.frame_spec_errors({k: v for k, v in good.items() if k != "message"})
 
 
 def test_tool_call_is_not_a_contract_frame():

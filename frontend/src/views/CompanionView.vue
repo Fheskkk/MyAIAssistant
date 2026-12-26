@@ -43,6 +43,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { classifyMicFailure } from '../audio/voiceErrors'
 import {
   companionAvailability,
   companionCapabilities,
@@ -158,10 +159,13 @@ const overlayVoiceState = overlayVoice.state
 const overlayUserText = overlayVoice.userText
 const overlayAssistantText = overlayVoice.assistantText
 
-/** 权限被拒/启动失败提示（右键菜单内展示，不弹文字气泡） */
-const OVERLAY_VOICE_HINT_DENIED = '麦克风权限被拒绝，无法开始对话——请在系统设置中允许后重试。'
-const OVERLAY_VOICE_HINT_FAILED = '语音启动失败，请再点一次试试。'
+/** 权限被拒/启动失败提示（气泡行内承托，菜单收起后仍保留原因可见） */
+const OVERLAY_VOICE_HINT_FAILED = '语音启动失败，请检查麦克风或语音服务配置后重试。'
 const overlayVoiceHint = ref('')
+
+watch(overlayVoice.notice, (value) => {
+  if (value) overlayVoiceHint.value = value
+})
 
 const voiceActionBusy = ref(false)
 
@@ -196,7 +200,6 @@ const menuVoiceLabel = computed(() => {
 
 function closeOverlayMenu(): void {
   menuOpen.value = false
-  overlayVoiceHint.value = ''
 }
 
 /** 打开独立形象控制面板窗口（定位/尺寸由壳侧紧贴形象窗口右侧；不改形象窗口尺寸）。 */
@@ -234,7 +237,6 @@ function openOverlayMenu(event: MouseEvent): void {
   const maxY = Math.max(8, window.innerHeight - MENU_HEIGHT_PX - 8)
   menuX.value = Math.min(Math.max(8, event.clientX), maxX)
   menuY.value = Math.min(Math.max(8, event.clientY), maxY)
-  overlayVoiceHint.value = ''
   dragPending = false
   menuOpen.value = true
   // overlay 与主窗口各持独立 store：启动探测失败/迟到配置后，下一次打开菜单
@@ -269,18 +271,18 @@ function runMenuAction(action: OverlayWindowAction): void {
   invokeOverlayWindowAction(action)
 }
 
-/** 麦克风权限预探（先探权限零 POST：被拒即不建会话、不起上行——
- *  零请求面由本视图先兜；探得的轨立即释放，正式采集由 useAudioCapture
- *  自行申请）。 */
-async function probeOverlayMic(): Promise<boolean> {
+/** 麦克风权限/设备预探：返回 null = 可用；非 null = 具体原因（权限/无设备/被占用分开，不误报权限） */
+async function probeOverlayMic(): Promise<string | null> {
+  const md = navigator.mediaDevices
+  if (!md || typeof md.getUserMedia !== 'function') {
+    return classifyMicFailure(null, { probeUnavailable: true }).message
+  }
   try {
-    const md = navigator.mediaDevices
-    if (!md || typeof md.getUserMedia !== 'function') return false
     const stream = await md.getUserMedia({ audio: true })
     for (const t of stream.getTracks()) t.stop()
-    return true
-  } catch {
-    return false
+    return null
+  } catch (err) {
+    return classifyMicFailure(err).message
   }
 }
 
@@ -288,24 +290,30 @@ async function probeOverlayMic(): Promise<boolean> {
 async function toggleOverlayVoice(): Promise<void> {
   if (!overlayMode.value || !ready.value) return
   if (connectionState.value !== 'connected') {
-    overlayVoiceHint.value = '语音不可用：后端未连接。'
+    overlayVoiceHint.value = connectionState.value === 'auth-failed'
+      ? '语音不可用：访问令牌无效，请在主窗口「设置 → 连接」里检查令牌。'
+      : '语音不可用：连不上后端服务器，请检查网络或服务器地址。'
     return
   }
   if (voiceActionBusy.value || overlayVoice.starting.value) return
   if (overlayVoiceState.value !== 'idle') {
     overlayVoice.stop()
+    overlayVoice.notice.value = ''
+    overlayVoiceHint.value = ''
     return
   }
   voiceActionBusy.value = true
   try {
-    if (!(await probeOverlayMic())) {
-      overlayVoiceHint.value = OVERLAY_VOICE_HINT_DENIED
+    overlayVoiceHint.value = ''
+    overlayVoice.notice.value = ''
+    const micError = await probeOverlayMic()
+    if (micError) {
+      overlayVoiceHint.value = micError
       return
     }
-    overlayVoiceHint.value = ''
     await overlayVoice.start()
     if (overlayVoiceState.value === 'idle' && !overlayVoice.starting.value) {
-      overlayVoiceHint.value = OVERLAY_VOICE_HINT_FAILED
+      overlayVoiceHint.value = overlayVoice.notice.value || OVERLAY_VOICE_HINT_FAILED
     }
   } finally {
     voiceActionBusy.value = false

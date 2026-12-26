@@ -4,7 +4,7 @@
 映射成 HTTP/WS 形状。我不是：业务实现（服务在各自单元；web 只持有鸭子面
 注入的依赖）。
 
-GET /assets/{id} 是资产字节的唯一 HTTP 投递口；/audio、/images 先保全原件再转写再落账（转写失败不等于摄取失败）。
+GET /assets/{id} 是资产字节的唯一 HTTP 投递口；/images 与 /audio 默认模式先保全原件再转写再落账（转写失败不等于摄取失败）；/audio 显式 on_asr_failure=discard 模式失败时不保存录音、直接返回具体 asr_* 错误码。
 
 本模块由 WebAdapter._register_routes() 按固定顺序调用：路径、方法、handler
 函数名、注册顺序与拆分前逐条一致（路由快照测试守护；handler 名同时是
@@ -34,6 +34,7 @@ from src.adapters.web import (
     asset_content_type,
     log_speech_call,
 )
+from src.adapters.web import ws_contract
 from src.adapters.web.errors import error_response
 from src.common.timeline import TIMELINE_SESSION_ID
 
@@ -68,6 +69,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.post("/audio")
     async def audio_ingest(
         file: UploadFile | None = File(default=None),
+        on_asr_failure: str | None = Form(default=None),
     ) -> JSONResponse:
         """POST /audio（接口契约）：multipart 上传音频原件 → 服务端
         ASR 转写 → 落账普通 user message（携 assets=[ast_id]，来源标记 timeline）→
@@ -75,15 +77,24 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         400 缺 file / 格式白名单外 / multipart 损坏；413 超 10MB 或（wav）超
         60s；503 ASR 客户端未装配（roles.asr 缺席/配置坏——声明式缺席）。
 
+        可选表单字段 on_asr_failure=discard（新版客户端显式声明）：ASR 未装配时按
+        具体原因返回 503（asr_not_configured / asr_key_missing / asr_config_invalid）；
+        识别失败/超时/上游拒绝 → 502 asr_* 分类码，识别结果为空 → 422 asr_empty；
+        失败与空结果均不保存录音文件、不落 "(语音)" 事件、不入队触发 AI（仅记日志
+        与遥测）。不带该参数的旧客户端逐字保持既有行为。
+
         单时间线：不再接受/需要 session_id 表单字段，不再创建或声明会话。
-        处理序（与 _ingest_chat 同构的摄取纪律）：①原件经 asset_store 落盘
-        （保全先于一切，落盘失败 OSError 上抛——数据神圣，响应面归 ASGI 层）
-        ②转写（失败/超时/空结果 → content="(语音)" 占位 + transcribed=false，
-        转写失败 ≠ 摄取失败，详情只进 app 日志）③先落盘（含 spool 降级保全，
-        降级应答带 degraded=true）后入队。音频字节与转写失败详情
-        永不进事件流。拒绝分支（400/413/503）零落账零入队零 asset 残留。"""
+        处理序（默认摄取纪律）：①原件经 asset_store 落盘（保全先于一切，落盘失败
+        OSError 上抛——数据神圣，响应面归 ASGI 层）②转写（失败/超时/空结果 →
+        content="(语音)" 占位 + transcribed=false，转写失败 ≠ 摄取失败，详情只进
+        app 日志）③先落盘（含 spool 降级保全，降级应答带 degraded=true）后入队。
+        音频字节与转写失败详情永不进事件流。拒绝分支零落账零入队零 asset 残留。"""
+        discard = str(on_asr_failure or "").strip() == ws_contract.ASR_FAILURE_DISCARD
         asr = web._asr_client
         if asr is None:
+            if discard:
+                code, detail = web.asr_unavailable_notice()
+                return error_response(code, detail)
             return error_response("unavailable", "语音转写未装配（/audio 功能缺席）")
         if web._asset_store is None:
             return error_response(
@@ -104,6 +115,39 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         logger.bind(session_id=TIMELINE_SESSION_ID).info(
             "web 语音上传：{}（{} bytes）", file.filename, len(content),
         )
+        if discard:
+            t_asr = time.monotonic()
+            stat: dict = {}
+            text, transcribed = await web._transcribe_or_placeholder(
+                asr, content, ext, stat=stat, discard_mode=True)
+            asr_ms = round((time.monotonic() - t_asr) * 1000.0, 1)
+            if not transcribed:
+                code = str(stat.get("code") or "asr_failed")
+                detail = str(stat.get("message") or "")
+                logger.bind(session_id=TIMELINE_SESSION_ID).warning(
+                    "web /audio 识别未成功，按 discard 策略丢弃录音（未落盘、未落事件、未入队；"
+                    "code={}, reason={}）", code, stat.get("reason"))
+                log_speech_call(session_id=TIMELINE_SESSION_ID, speech_id=None, seq=None,
+                                kind="asr", provider=_client_label(asr, "provider"),
+                                model=_client_label(asr, "model"), mode="whole",
+                                submit_ms=0.0, first_chunk_ms=asr_ms, done_ms=asr_ms,
+                                chars=0, bytes=len(content), ok=False,
+                                reason=stat.get("reason"), persist_ok=None, persist_ms=None)
+                return error_response(code, detail)
+            ast_id, persist_ok, persist_ms = await web._save_audio_asset(content, ext)
+            log_speech_call(session_id=TIMELINE_SESSION_ID, speech_id=None, seq=None,
+                            kind="asr", provider=_client_label(asr, "provider"),
+                            model=_client_label(asr, "model"), mode="whole",
+                            submit_ms=0.0, first_chunk_ms=asr_ms, done_ms=asr_ms,
+                            chars=len(text), bytes=len(content), ok=True, reason=None,
+                            persist_ok=persist_ok, persist_ms=persist_ms)
+            event, degraded = await web._ingest_audio(text, ast_id)
+            body: dict = {"event_id": event.event_id, "content": text, "transcribed": True}
+            if ast_id is not None:
+                body["asset_id"] = ast_id
+            if degraded:
+                body["degraded"] = True
+            return JSONResponse(body, status_code=200)
         # ① 原件保全先于一切（本地目录；失败文本降级，不伪造资产）
         ast_id, persist_ok, persist_ms = await web._save_audio_asset(content, ext)
         # ② 转写（失败/超时/空结果 → 占位降级；详情只进 app 日志）
