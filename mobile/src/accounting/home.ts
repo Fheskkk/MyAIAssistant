@@ -200,10 +200,9 @@ export async function loadMoreHome(): Promise<void> {
   }
 }
 
-/** 写后重读已加载月份，保留用户展开状态和滚动位置。 */
+/** 写后重读已加载月份，保留用户展开状态和滚动位置；未就绪或未拉出月份时重新初始化。 */
 export async function refreshHome(): Promise<void> {
   if (!ready || !fetchedMonths.size) {
-    if (ready && homeEndReached.value) return
     await resetHome()
     return
   }

@@ -13,12 +13,13 @@ const api = vi.hoisted(() => ({
 vi.mock('../src/api/accounting', () => api)
 
 import {
-  categories, meta, monthSummary, reloadAll, resetAccountingView, revision,
-  saveTransaction, removeTransaction,
+  categories, meta, monthSummary, reloadAccountingForServerChange, reloadAll,
+  resetAccountingView, revision, saveTransaction, removeTransaction,
 } from '../src/stores/accounting'
 import {
-  homeItems, homeLoading, resetHome, resetHomeState,
+  homeItems, homeLoading, refreshHome, resetHome, resetHomeState,
 } from '../src/accounting/home'
+import { settings } from '../src/stores/settings'
 
 const category = {
   id: 'cat-food', name: '餐饮', emoji: '🍲', type: 'EXPENSE',
@@ -39,6 +40,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   resetAccountingView()
   resetHomeState()
+  settings.serverBase = 'http://server-a.test'
   api.listCategories.mockResolvedValue({ items: [category] })
   api.listTransactions.mockResolvedValue({ items: [txn], total: 1, has_more: false })
   api.getStats.mockResolvedValue(summary)
@@ -88,6 +90,31 @@ describe('mobile accounting shared state', () => {
     await oldLoad
     expect(categories.value.map((item) => item.id)).toEqual(['cat-food'])
   })
+
+  it('切换服务器后旧服务器的分类、明细和汇总全部替换为新服务器数据', async () => {
+    const notesOf = (): string[] => homeItems.value.flatMap((item) =>
+      item.kind === 'day' ? item.section.rows.map((row) => row.note) : [])
+
+    await reloadAll()
+    await resetHome()
+    expect(categories.value.map((item) => item.name)).toContain('餐饮')
+    expect(notesOf()).toContain('午饭')
+
+    const salaryCategory = { ...category, id: 'cat-side', name: '副业' }
+    const salaryTxn = {
+      ...txn, id: 'txn-9', category_id: 'cat-side', category_name: '副业',
+      type: 'INCOME', note: '稿费',
+    }
+    api.listCategories.mockResolvedValue({ items: [salaryCategory] })
+    api.listTransactions.mockResolvedValue({ items: [salaryTxn], total: 1, has_more: false })
+    api.getStats.mockResolvedValue({ ...summary, expense_total_minor: 0, income_total_minor: 2580 })
+
+    await reloadAccountingForServerChange()
+
+    expect(categories.value.map((item) => item.name)).toEqual(['副业'])
+    expect(monthSummary.value?.income_total_minor).toBe(2580)
+    expect(notesOf()).toEqual(['稿费'])
+  })
 })
 
 describe('home history loading', () => {
@@ -121,5 +148,17 @@ describe('home history loading', () => {
     resolvePage({ items: [txn], total: 1, has_more: false })
     await pending
     expect(homeItems.value).toHaveLength(0)
+  })
+
+  it('空账本首次加载到底后，别处新增一笔账再刷新也能拉出来', async () => {
+    api.getAccountingMeta.mockResolvedValueOnce({ earliest_date: null, latest_date: null })
+    api.listTransactions.mockResolvedValueOnce({ items: [], total: 0, has_more: false })
+    await resetHome()
+    expect(homeItems.value).toHaveLength(0)
+
+    await refreshHome()
+    const found = homeItems.value.some((item) =>
+      item.kind === 'day' && item.section.rows.some((row) => row.note === '午饭'))
+    expect(found).toBe(true)
   })
 })

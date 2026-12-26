@@ -11,6 +11,7 @@ import { appIconSupported, applyAppIconChoice, getAppIconChoice } from '../appIc
 import type { AppIconChoice } from '../appIcon'
 import { androidCompatibility, parseServerVersion } from '../core/compat'
 import { reloadAll, unsentOutboxCount } from '../stores/chat'
+import { reloadAccountingForServerChange } from '../stores/accounting'
 import { LAUNCH_TABS, settings, updateSettings } from '../stores/settings'
 import type { LaunchTab } from '../stores/settings'
 import aiAvatarUrl from '../assets/ai-avatar.png'
@@ -190,7 +191,8 @@ async function onSave(): Promise<void> {
   const token = form.apiToken.trim()
   // 切换服务器/令牌 = 切换数据分区：旧分区还有未发送消息时先拦住，
   // 避免用户以为消息会跟着走（它们会留在原服务器分区，不会发到新服务器）。
-  if ((base !== settings.serverBase || token !== settings.apiToken)) {
+  const connectionChanged = base !== settings.serverBase || token !== settings.apiToken
+  if (connectionChanged) {
     const unsent = unsentOutboxCount()
     if (unsent > 0) {
       saveError.value =
@@ -206,6 +208,7 @@ async function onSave(): Promise<void> {
     apiToken: token,
   })
   await reloadAll()
+  if (connectionChanged) void reloadAccountingForServerChange()
   savedNotice.value = '已保存'
   if (!props.forced) emit('close')
 }

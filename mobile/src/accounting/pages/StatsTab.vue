@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { AccountingType } from '../../api/accounting'
 import { getStats } from '../../api/accounting'
-import { revision } from '../../stores/accounting'
+import { refreshAccountingData, revision } from '../../stores/accounting'
 import { currentMonth, formatMinor, monthRange } from '../format'
 import { categoryShares, dailyBars } from '../stats'
 import MonthBar from '../components/MonthBar.vue'
@@ -40,6 +40,10 @@ async function load(): Promise<void> {
 watch([month, type], load)
 watch(revision, load)
 void load()
+
+function retryLoad(): void {
+  void refreshAccountingData()
+}
 </script>
 
 <template>
@@ -56,7 +60,17 @@ void load()
         <template v-else>支出 {{ formatMinor(data.expense_total_minor, { symbol: true }) }}</template>
       </span>
     </div>
-    <p v-if="errorText" class="l-error">{{ errorText }}</p>
+    <div
+      v-if="errorText" class="l-error" role="alert"
+      data-testid="accounting-stats-error"
+      style="display:flex;align-items:center;gap:8px"
+    >
+      <span style="flex:1;min-width:0">{{ errorText }}</span>
+      <button
+        type="button" class="l-text-btn" data-testid="accounting-stats-retry"
+        :disabled="loading" @click="retryLoad"
+      >{{ loading ? '重试中…' : '重试' }}</button>
+    </div>
     <div class="l-scroll" style="padding-top:8px">
       <div v-if="loading && !data" class="l-empty">加载中…</div>
       <template v-else>

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   downloadAndInstall: vi.fn(),
   probeConfig: vi.fn(),
   probeIdentity: vi.fn(),
+  reloadAccountingForServerChange: vi.fn(async () => {}),
 }))
 
 vi.mock('../src/stores/settings', async () => {
@@ -35,7 +36,13 @@ vi.mock('../src/stores/settings', async () => {
   }
 })
 
-vi.mock('../src/stores/chat', () => ({ reloadAll: vi.fn(async () => {}) }))
+vi.mock('../src/stores/chat', () => ({
+  reloadAll: vi.fn(async () => {}),
+  unsentOutboxCount: () => 0,
+}))
+vi.mock('../src/stores/accounting', () => ({
+  reloadAccountingForServerChange: mocks.reloadAccountingForServerChange,
+}))
 vi.mock('../src/api/client', () => ({
   probeConfig: mocks.probeConfig,
   probeIdentity: mocks.probeIdentity,
@@ -219,5 +226,32 @@ describe('SettingsView 冷启动首页', () => {
     expect(mocks.updateSettings).toHaveBeenCalledWith({ launchTab: 'accounting' })
     expect(host.textContent).toContain('下次冷启动')
     expect(host.textContent).toContain('从后台切回会保持当前页')
+  })
+})
+
+describe('SettingsView 保存连接', () => {
+  it('服务器地址或令牌变化后保存会同步重载账本；连接未变时保存不重置账本', async () => {
+    const host = mount()
+    await flush()
+
+    button(host, '保存').click()
+    await flush()
+    expect(mocks.reloadAccountingForServerChange).not.toHaveBeenCalled()
+
+    const baseInput = host.querySelector<HTMLInputElement>(
+      'input[placeholder="http://你的服务器地址:8800"]',
+    )
+    expect(baseInput).not.toBeNull()
+    baseInput!.value = 'http://new-server.test:8800'
+    baseInput!.dispatchEvent(new Event('input'))
+    await nextTick()
+    button(host, '保存').click()
+    await flush()
+
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      serverBase: 'http://new-server.test:8800',
+      apiToken: 'api-token',
+    })
+    expect(mocks.reloadAccountingForServerChange).toHaveBeenCalled()
   })
 })

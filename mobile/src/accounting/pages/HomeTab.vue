@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { categories, monthSummary } from '../../stores/accounting'
+import { categories, monthSummary, refreshAccountingData } from '../../stores/accounting'
 import {
   type HomeFilter, type HomeItem, homeEndReached, homeError, homeFilter,
   homeItems, homeLoading, homeLoadingMore, loadMoreHome, resetHome,
@@ -17,6 +17,7 @@ const emit = defineEmits<{
 }>()
 
 const showFilter = ref(false)
+const retrying = ref(false)
 const scrollEl = ref<HTMLElement | null>(null)
 const categoryById = computed(() => new Map(categories.value.map((item) => [item.id, item])))
 const filterActive = computed(() => {
@@ -69,6 +70,16 @@ async function resetHomeWith(filter: HomeFilter): Promise<void> {
   homeFilter.value = filter
   if (scrollEl.value) scrollEl.value.scrollTop = 0
   await resetHome()
+}
+
+async function retryLoad(): Promise<void> {
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    await refreshAccountingData()
+  } finally {
+    retrying.value = false
+  }
 }
 
 function emojiFor(id: string): string {
@@ -141,7 +152,17 @@ defineExpose({
       <span>已按条件筛选</span>
       <button class="l-text-btn" style="min-height:30px" @click="resetHomeWith({ type: '', keyword: '', categoryIds: null })">清除</button>
     </div>
-    <p v-if="homeError" class="l-error" role="alert">{{ homeError }}</p>
+    <div
+      v-if="homeError" class="l-error" role="alert"
+      data-testid="accounting-home-error"
+      style="display:flex;align-items:center;gap:8px"
+    >
+      <span style="flex:1;min-width:0">{{ homeError }}</span>
+      <button
+        type="button" class="l-text-btn" data-testid="accounting-home-retry"
+        :disabled="retrying" @click="retryLoad"
+      >{{ retrying ? '重试中…' : '重试' }}</button>
+    </div>
 
     <div ref="scrollEl" class="l-scroll" @scroll="onScroll">
       <div v-if="homeLoading && !homeItems.length" class="l-empty">加载中…</div>

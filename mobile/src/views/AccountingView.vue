@@ -5,7 +5,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import type { PluginListenerHandle } from '@capacitor/core'
 import '../accounting/ledger.css'
 import {
-  monthSummary, reloadAll, resetAccountingView,
+  monthSummary, refreshAccountingData, reloadAll, resetAccountingView,
 } from '../stores/accounting'
 import { currentMonth } from '../accounting/format'
 import { ensureHomeVisible, refreshHome, resetHomeState } from '../accounting/home'
@@ -37,6 +37,11 @@ const lockHint = ref('')
 const homeRef = ref<InstanceType<typeof HomeTab> | null>(null)
 const tabbarVisible = computed(() => !subpage.value && !showRecord.value)
 let backHandle: PluginListenerHandle | null = null
+let appStateHandle: PluginListenerHandle | null = null
+let resumeInFlight: Promise<void> | null = null
+let disposed = false
+/** KeepAlive 首次挂载会紧接着触发 onActivated，首次加载已在 onMounted 做，不重复拉。 */
+let skipInitialActivated = true
 
 function openCreate(): void {
   recordId.value = null
@@ -86,13 +91,32 @@ async function unlock(): Promise<void> {
   lockBusy.value = false
 }
 
+/**
+ * App 从后台切回前台：开着应用锁走原有锁定/解锁流程（解锁后子页重新挂载取数）；
+ * 未开应用锁且未锁定则直接重拉账本数据，避免首次断网失败后只能退出重进。
+ */
+function onAppResume(): Promise<void> {
+  if (resumeInFlight) return resumeInFlight
+  const request = (async () => {
+    const enabled = await readLockEnabled()
+    lockEnabled.value = enabled
+    if (locked.value || lockBusy.value) return
+    if (enabled) {
+      locked.value = true
+      await unlock()
+      return
+    }
+    await refreshAccountingData()
+  })().finally(() => {
+    if (resumeInFlight === request) resumeInFlight = null
+  })
+  resumeInFlight = request
+  return request
+}
+
 async function onVisibility(): Promise<void> {
   if (document.visibilityState !== 'visible') return
-  lockEnabled.value = await readLockEnabled()
-  if (lockEnabled.value && !locked.value && !lockBusy.value) {
-    locked.value = true
-    await unlock()
-  }
+  await onAppResume()
 }
 
 watch(monthSummary, (value) => {
@@ -130,6 +154,13 @@ function unregisterBack(): void {
 }
 
 onMounted(async () => {
+  document.addEventListener('visibilitychange', onVisibility)
+  CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+    if (isActive) void onAppResume()
+  }).then((handle) => {
+    if (disposed) void handle.remove()
+    else appStateHandle = handle
+  }).catch(() => {})
   lockEnabled.value = await readLockEnabled()
   if (lockEnabled.value) {
     locked.value = true
@@ -137,7 +168,6 @@ onMounted(async () => {
   } else {
     await reloadAll()
   }
-  document.addEventListener('visibilitychange', onVisibility)
   registerBack()
   if (props.openRecordRequest) {
     openCreate()
@@ -147,6 +177,11 @@ onMounted(async () => {
 
 onActivated(() => {
   registerBack()
+  if (skipInitialActivated) {
+    skipInitialActivated = false
+    return
+  }
+  if (!locked.value && !lockBusy.value && !lockEnabled.value) void refreshAccountingData()
 })
 
 onDeactivated(() => {
@@ -154,7 +189,10 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
   document.removeEventListener('visibilitychange', onVisibility)
+  void appStateHandle?.remove()
+  appStateHandle = null
   unregisterBack()
   resetHomeState()
   resetAccountingView()

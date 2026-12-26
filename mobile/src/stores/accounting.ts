@@ -7,6 +7,8 @@ import {
   listCategories, updateTransaction,
 } from '../api/accounting'
 import { currentMonth, monthRange } from '../accounting/format'
+import { refreshHome, resetHomeState } from '../accounting/home'
+import { settings } from './settings'
 
 export const categories = ref<AccountingCategory[]>([])
 export const meta = ref<AccountingMeta>({ earliest_date: null, latest_date: null })
@@ -109,4 +111,37 @@ export function resetAccountingView(): void {
 /** 连接切换时使所有进行中的账本请求失效。 */
 export function invalidateAccountingRequests(): void {
   serial += 1
+}
+
+let refreshInFlight: Promise<void> | null = null
+
+/**
+ * 切回前台、切回账本页签或点击「重试」时统一刷新：
+ * 重拉分类/日期范围/本月汇总与明细，并递增 revision 让统计页和日明细页重读。
+ * 并发触发复用同一次刷新，不重复发请求；内部各自处理错误，不向调用方抛异常。
+ */
+export function refreshAccountingData(): Promise<void> {
+  if (!settings.serverBase) return Promise.resolve()
+  if (refreshInFlight) return refreshInFlight
+  revision.value += 1
+  const request = Promise.all([reloadAll(), refreshHome()])
+    .then(() => undefined, () => undefined)
+    .finally(() => {
+      if (refreshInFlight === request) refreshInFlight = null
+    })
+  refreshInFlight = request
+  return request
+}
+
+/**
+ * 服务器地址或令牌变更后：作废在途旧请求、清空旧服务器的分类/汇总/明细与筛选，
+ * 再按新连接重拉（旧响应由 serial 代次拦截，不会覆盖新服务器数据）。
+ */
+export function reloadAccountingForServerChange(): Promise<void> {
+  invalidateAccountingRequests()
+  resetAccountingView()
+  resetHomeState()
+  refreshInFlight = null
+  revision.value += 1
+  return refreshAccountingData()
 }
