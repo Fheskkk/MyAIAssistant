@@ -2202,13 +2202,55 @@ class WebAdapter:
     # --------------------------------------------------- 图库图片 caption
 
     async def caption_for_gallery(self, content: bytes, sniffed: str | None):
-        """图库条目入库用的 caption（与知识库图片资料入库同一套护栏）。
+        """图库条目入库用的尽力 caption：拿不到描述不阻断原件与条目入库。
 
-        返回 ``(caption, error_response)``：成功 = (文本, None)，失败 = (None, 响应)。
-        与知识库图片资料入库同一口径：vision 缺席 = 503 声明式缺席；转写失败/空白
-        = 4xx 拒绝入库（知识库口径 ≠ 对话摄取「转写失败≠摄取失败」，重传即可）；
-        护栏命中只在 caption 头部加既有警告行，不阻断。差异只有一处：失败码用
-        A9a 契约里的 `vision_unavailable` / `caption_empty`（图库端点族统一错误码）。
+        返回 ``(caption, error_response)``：``sniffed is None``（非图片）= (None, 415)；
+        其余情况一律 ``error_response=None``——vision 缺席、转写异常/超时、空白或纯
+        标点都返回 ``("", None)``，由入库侧用占位正文落库并标记 ``caption_pending``，
+        用户事后可在图库手动补生成描述。护栏命中只在 caption 头部加既有警告行。
+        """
+        from src.adapters.web.errors import error_response
+
+        if sniffed is None:
+            return None, error_response(
+                "unsupported_media_type",
+                "文件内容不是可识别的图片（png/jpeg/webp/gif）",
+            )
+        text = await self._try_gallery_caption(content, sniffed)
+        if text is None:
+            return "", None
+        if await self._caption_guard_flag(text):
+            from src.common.guardmark import _GUARD_WARNING_MARK
+            text = _GUARD_WARNING_MARK + "\n" + text
+        return text, None
+
+    async def _try_gallery_caption(self, content: bytes, sniffed: str) -> str | None:
+        """尽力调 vision 转写一次：vision 缺席、异常或有效文本为空均返回 None。"""
+        if self._vision_client is None:
+            return None
+        try:
+            caption = await asyncio.wait_for(
+                asyncio.to_thread(self._vision_client.transcribe, content,
+                                  mime=_IMAGE_CONTENT_TYPES[sniffed],
+                                  prompt=_KB_IMAGE_CAPTION_PROMPT),
+                timeout=_IMAGE_TRANSCRIBE_TIMEOUT_S,
+            )
+        except Exception as exc:  # noqa: BLE001 — 转写失败不阻断原件入库
+            logger.warning(
+                "图库 caption 转写未成功（不影响原件入库，可稍后补生成描述）：{!r}", exc,
+            )
+            return None
+        if not _effective_text(caption):
+            logger.warning("图库 caption 空白/纯标点（不影响原件入库，可稍后补生成描述）")
+            return None
+        return str(caption).strip()
+
+    async def regenerate_gallery_caption(self, content: bytes, sniffed: str | None):
+        """手动补生成画面描述（严格口径）：只在本次真拿到有效描述时才算成功。
+
+        与入库解耦后的 ``caption_for_gallery`` 相对：这里是用户显式触发的模型调用，
+        失败要如实告知原因——未装配 vision = 503 ``vision_unavailable``；转写失败/空
+        = 422 ``caption_empty``；非图片 = 415 ``unsupported_media_type``。
         """
         from src.adapters.web.errors import error_response
 
@@ -2220,25 +2262,11 @@ class WebAdapter:
         if self._vision_client is None:
             return None, error_response(
                 "vision_unavailable",
-                "图库图片入库未装配 vision 角色（图片检索依赖画面描述）",
+                "未装配看图模型（vision），请先在设置页配置看图模型后再生成描述",
             )
-        try:
-            caption = await asyncio.wait_for(
-                asyncio.to_thread(self._vision_client.transcribe, content,
-                                  mime=_IMAGE_CONTENT_TYPES[sniffed],
-                                  prompt=_KB_IMAGE_CAPTION_PROMPT),
-                timeout=_IMAGE_TRANSCRIBE_TIMEOUT_S,
-            )
-        except Exception as exc:  # noqa: BLE001 — caption 失败 = 拒绝入库（零残留）
-            logger.warning("图库 caption 转写失败，拒绝入库：{!r}", exc)
-            return None, error_response(
-                "caption_empty",
-                f"画面描述转写失败（{exc.__class__.__name__}），请重试",
-            )
-        if not _effective_text(caption):
-            logger.warning("图库 caption 空白/纯标点，拒绝入库")
-            return None, error_response("caption_empty", "画面描述为空，无法检索")
-        text = str(caption).strip()
+        text = await self._try_gallery_caption(content, sniffed)
+        if text is None:
+            return None, error_response("caption_empty", "画面描述为空或转写失败，请重试")
         if await self._caption_guard_flag(text):
             from src.common.guardmark import _GUARD_WARNING_MARK
             text = _GUARD_WARNING_MARK + "\n" + text
