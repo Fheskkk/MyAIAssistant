@@ -43,6 +43,7 @@ from src.backup.repository import (
     MARKER_NAME,
     SAFETY_TAG_PREFIX,
     TAG_PREFIX,
+    WRITE_PERMISSION_MESSAGE,
     BackupRepository,
     GitCommandError,
     PathPolicy,
@@ -262,8 +263,8 @@ class BackupService:
         state = self._state_copy()
         return dict(state.get("repository") or {})
 
-    def preview_path(self, raw: object) -> dict:
-        preview = inspect_repository_path(raw, self._policy())
+    def preview_path(self, raw: object, *, probe_write: bool = True) -> dict:
+        preview = inspect_repository_path(raw, self._policy(), probe_write=probe_write)
         if not preview.get("valid"):
             return preview
         server_id = self._read_server_id_or_none()
@@ -395,6 +396,13 @@ class BackupService:
                         "backup_git_unavailable",
                         capability.get("message") or "服务器未安装可用的 git")
                 resolved_path = validate_repository_path(raw_dir, self._policy())
+                writable_preview = inspect_repository_path(
+                    str(resolved_path), self._policy(), probe_write=True)
+                if not writable_preview.get("valid"):
+                    raise BackupPathError(
+                        writable_preview.get("error") or "backup_path_conflict",
+                        writable_preview.get("message") or "备份目录不可用",
+                    )
                 state = self._state_copy()
                 state_repo = state.get("repository") or {}
                 previous_path = state_repo.get("path")
@@ -432,7 +440,11 @@ class BackupService:
                             "backup_confirm_required",
                             "首次使用该备份目录需要确认初始化",
                         )
-                    marker = repo.initialize()
+                    try:
+                        marker = repo.initialize()
+                    except PermissionError:
+                        raise BackupPathError(
+                            "backup_path_conflict", WRITE_PERMISSION_MESSAGE) from None
                     repo_init = True
             # 初始化/校验通过后保存设置（保留旧键）
             if resolved_path is not None and str(resolved_path) != validated.repository_dir:
@@ -494,7 +506,7 @@ class BackupService:
         }
         if not settings.repository_dir:
             return result
-        preview = self.preview_path(settings.repository_dir)
+        preview = self.preview_path(settings.repository_dir, probe_write=False)
         if preview.get("managed") and preview.get("valid"):
             st = dict(preview)
             st.update({"state": "managed", "initialized": True})
@@ -1177,7 +1189,7 @@ class BackupService:
         settings, _, config_error = self._load_settings_or_defaults()
         snapshots: list[dict] = []
         if not config_error and settings.repository_dir:
-            preview = self.preview_path(settings.repository_dir)
+            preview = self.preview_path(settings.repository_dir, probe_write=False)
             if preview.get("managed") and preview.get("valid"):
                 try:
                     repo = BackupRepository(Path(preview["path"]), self._server_id())

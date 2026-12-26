@@ -1790,7 +1790,7 @@
     },
     "/backup/check": {
       "post": {
-        "description": "POST /backup/check：只读检查备份目录（不写盘）。",
+        "description": "POST /backup/check：检查备份目录路径与读写权限（短暂试写临时文件并立即删除）。",
         "operationId": "backup_check_backup_check_post",
         "requestBody": {
           "content": {

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -32,6 +33,16 @@ MARKER_NAME = ".assistant-backup.json"
 LOCK_NAME = ".assistant-backup.lock"
 STAGING_PREFIX = ".assistant-backup-staging-"
 INDEX_PREFIX = ".assistant-backup-index-"
+PROBE_PREFIX = ".assistant-backup-probe-"
+
+WRITE_PERMISSION_MESSAGE = (
+    "服务端运行账号没有这个目录的写入权限；请检查目录权限后重试"
+    "（Docker 部署请给 UID 10001 授权）"
+)
+ACCESS_PERMISSION_MESSAGE = (
+    "服务端运行账号无法访问这个目录（没有进入或读取权限）；请检查目录权限"
+    "（Docker 部署请给 UID 10001 授权）"
+)
 HOOKS_DIR = ".assistant-backup-hooks"
 TAG_PREFIX = "backup-"
 SAFETY_TAG_PREFIX = "before-restore-"
@@ -125,6 +136,38 @@ def _overlaps(a: Path, b: Path) -> bool:
     return paths.is_within(a, b) or paths.is_within(b, a)
 
 
+def _user_entries(directory: Path) -> list[Path]:
+    """列出目录内非探测临时文件的条目（忽略并发/残留探测文件，避免误判非空）。"""
+    try:
+        return [
+            entry for entry in directory.iterdir()
+            if not entry.name.startswith(PROBE_PREFIX)
+        ]
+    except PermissionError:
+        raise BackupPathError("backup_path_conflict", ACCESS_PERMISSION_MESSAGE) from None
+
+
+def _probe_writable(directory: Path) -> None:
+    """真实试写一个小临时文件并立即删除，确认当前进程身份对目录确有写入权限。"""
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix=PROBE_PREFIX, dir=str(directory))
+    except PermissionError:
+        raise BackupPathError("backup_path_conflict", WRITE_PERMISSION_MESSAGE) from None
+    except OSError as exc:
+        if exc.errno == errno.EROFS:
+            raise BackupPathError(
+                "backup_path_conflict", "备份目录所在的磁盘或挂载为只读，无法写入备份"
+            ) from None
+        raise BackupPathError(
+            "backup_path_conflict",
+            "备份目录暂时无法写入；请检查目录权限、剩余磁盘空间或挂载状态",
+        ) from None
+    with contextlib.suppress(OSError):
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        os.unlink(tmp_name)
+
+
 def _reject_symlink_components(candidate: Path) -> None:
     current = Path(candidate.anchor or "/")
     parts = candidate.parts[1:] if candidate.anchor else candidate.parts
@@ -134,6 +177,8 @@ def _reject_symlink_components(candidate: Path) -> None:
             info = os.lstat(current)
         except FileNotFoundError:
             break
+        except PermissionError:
+            raise BackupPathError("backup_path_conflict", ACCESS_PERMISSION_MESSAGE) from None
         except OSError as exc:
             raise BackupPathError(
                 "backup_path_invalid", f"无法检查备份目录路径：{type(exc).__name__}"
@@ -255,11 +300,13 @@ def validate_repository_path(raw: object, policy: PathPolicy) -> Path:
     if resolved.exists():
         try:
             info = resolved.lstat()
+        except PermissionError:
+            raise BackupPathError("backup_path_conflict", ACCESS_PERMISSION_MESSAGE) from None
         except OSError:
             raise BackupPathError("backup_path_invalid", "无法读取备份目录") from None
         if not stat.S_ISDIR(info.st_mode):
             raise BackupPathError("backup_path_invalid", "备份目录路径不是文件夹")
-        entries = list(resolved.iterdir())
+        entries = _user_entries(resolved)
         marker = resolved / MARKER_NAME
         if marker.exists():
             if not _valid_marker_file(marker):
@@ -279,14 +326,26 @@ def validate_repository_path(raw: object, policy: PathPolicy) -> Path:
     if not parent.is_dir():
         raise BackupPathError("backup_path_invalid", "备份目录的上级路径不是文件夹")
     if not os.access(parent, os.W_OK | os.X_OK):
-        raise BackupPathError("backup_path_conflict", "备份目录的上级目录不可写")
+        raise BackupPathError(
+            "backup_path_conflict",
+            "备份目录的上级目录不可写（请检查目录权限；Docker 部署需授权 UID 10001）",
+        )
     return resolved
 
 
-def inspect_repository_path(raw: object, policy: PathPolicy) -> dict:
-    """只读检查目录，返回给客户端确认/预览用的结构（不写盘）。"""
+def inspect_repository_path(raw: object, policy: PathPolicy, *, probe_write: bool = False) -> dict:
+    """检查目录，返回给客户端确认/预览用的结构。
+
+    probe_write=True 时会在目标目录（不存在时为最近存在的上级目录）真实试写一个
+    临时探测文件并立即删除；probe_write=False 时不写盘（供后台状态刷新使用）。
+    """
     try:
         resolved = validate_repository_path(raw, policy)
+        if probe_write:
+            probe_dir = resolved
+            while not probe_dir.exists() and probe_dir.parent != probe_dir:
+                probe_dir = probe_dir.parent
+            _probe_writable(probe_dir)
     except BackupPathError as exc:
         return {
             "valid": False, "state": "invalid", "path": str(raw or ""),
@@ -296,7 +355,7 @@ def inspect_repository_path(raw: object, policy: PathPolicy) -> dict:
     exists = resolved.exists()
     marker = resolved / MARKER_NAME if exists else None
     managed = bool(exists and marker and marker.is_file() and _is_bare_repo(resolved))
-    empty = bool(exists and not any(resolved.iterdir()))
+    empty = bool(exists and not _user_entries(resolved))
     state = "managed" if managed else ("empty" if empty else ("new" if not exists else "conflict"))
     mount = _mount_info(resolved if exists else resolved.parent)
     usage = shutil.disk_usage(resolved if exists else resolved.parent)
@@ -449,13 +508,15 @@ class BackupRepository:
             if (self.path / MARKER_NAME).exists():
                 marker = self.verify_managed()
                 return marker
-            if any(self.path.iterdir()):
+            if _user_entries(self.path):
                 raise BackupPathError("backup_path_conflict", "备份目录已有其他文件，拒绝初始化")
         else:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self.path.mkdir(mode=0o700)
                 created = True
+            except PermissionError:
+                raise BackupPathError("backup_path_conflict", WRITE_PERMISSION_MESSAGE) from None
             except OSError as exc:
                 raise BackupPathError(
                     "backup_path_invalid", f"无法创建备份目录：{type(exc).__name__}") from None

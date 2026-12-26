@@ -25,6 +25,9 @@ def _failure(exc: Exception) -> JSONResponse:
         logger.warning("备份接口未登记错误（按 backup_failed）：{!r}", exc)
         code = "backup_failed"
     detail = getattr(exc, "detail", None) or ""
+    stderr = getattr(exc, "stderr", "")
+    if stderr:
+        logger.warning("备份 Git 错误详情 [{}]：{}", code, stderr)
     extra = getattr(exc, "extra", None) or None
     return error_response(code, detail or None, extra=extra)
 
@@ -62,7 +65,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.post("/backup/check")
     async def backup_check(payload: dict) -> JSONResponse:
-        """POST /backup/check：只读检查备份目录（不写盘）。"""
+        """POST /backup/check：检查备份目录路径与读写权限（短暂试写临时文件并立即删除）。"""
         admin = _admin(web)
         if admin is None:
             return error_response("backup_unavailable")

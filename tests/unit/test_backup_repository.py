@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +14,7 @@ import pytest
 
 from src.backup.errors import BackupPathError, BackupRepositoryError
 from src.backup.repository import (
+    PROBE_PREFIX,
     BackupRepository,
     PathPolicy,
     git_capability,
@@ -114,6 +117,90 @@ def test_preview_and_initialize_idempotent(tmp_path):
     with pytest.raises(BackupRepositoryError) as exc:
         BackupRepository(path, "srv-2").verify_managed()
     assert exc.value.code == "backup_repository_invalid"
+
+
+def test_unwritable_existing_dir_is_reported_before_saving(tmp_path, monkeypatch):
+    """能看不能写的空目录在检查时就报没有写入权限，而不是误判为可用目录。"""
+    policy, _data, _logs = _policy(tmp_path)
+    target = _repo_path(tmp_path, "readonly-dir")
+    target.mkdir(mode=0o755)
+
+    real_mkstemp = tempfile.mkstemp
+
+    def denied_mkstemp(*args, **kwargs):
+        directory = kwargs.get("dir")
+        prefix = kwargs.get("prefix") or (args[0] if args else "")
+        if directory is not None and Path(directory) == target \
+                and str(prefix).startswith(PROBE_PREFIX):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", denied_mkstemp)
+
+    preview = inspect_repository_path(str(target), policy, probe_write=True)
+    assert preview["valid"] is False, preview
+    assert preview["error"] == "backup_path_conflict"
+    assert "写入权限" in preview["message"] and "10001" in preview["message"]
+    assert "PermissionError" not in preview["message"]
+    # 不写盘的后台预检维持原只读语义
+    assert inspect_repository_path(str(target), policy)["valid"] is True
+    assert not list(target.iterdir())
+
+
+def test_write_probe_leaves_no_files_and_does_not_create_target(tmp_path):
+    """检查试写后目录里不残留探测文件，也不会替用户提前创建目标目录。"""
+    policy, _data, _logs = _policy(tmp_path)
+    existing = _repo_path(tmp_path, "writable-existing")
+    existing.mkdir(mode=0o755)
+    preview = inspect_repository_path(str(existing), policy, probe_write=True)
+    assert preview["valid"] and preview["state"] == "empty"
+    assert list(existing.iterdir()) == []
+
+    fresh = _repo_path(tmp_path, "writable-new")
+    fresh_preview = inspect_repository_path(str(fresh), policy, probe_write=True)
+    assert fresh_preview["valid"] and fresh_preview["state"] == "new"
+    assert not fresh.exists()
+    leftover = [p for p in fresh.parent.iterdir() if p.name.startswith(PROBE_PREFIX)]
+    assert leftover == []
+
+
+def test_permission_denied_paths_return_readable_chinese_message(tmp_path, monkeypatch):
+    """目录打不开或上级目录进不去时，提示中文权限原因而非英文异常名或笼统失败。"""
+    policy, _data, _logs = _policy(tmp_path)
+    locked = _repo_path(tmp_path, "locked")
+    locked.mkdir(mode=0o700)
+    blocked_parent = _repo_path(tmp_path, "blocked-parent")
+    blocked_parent.mkdir(mode=0o700)
+    blocked_child = blocked_parent / "sub"
+
+    real_iterdir = Path.iterdir
+    real_lstat = os.lstat
+
+    def fake_iterdir(self):
+        if self == locked:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_iterdir(self)
+
+    def fake_lstat(path, *args, **kwargs):
+        if Path(path) == blocked_child:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "iterdir", fake_iterdir)
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+
+    unreadable = inspect_repository_path(str(locked), policy, probe_write=True)
+    assert unreadable["valid"] is False, unreadable
+    assert unreadable["error"] == "backup_path_conflict"
+    assert "权限" in unreadable["message"] and "PermissionError" not in unreadable["message"]
+
+    with pytest.raises(BackupPathError) as exc:
+        validate_repository_path(str(locked), policy)
+    assert "权限" in exc.value.detail and "PermissionError" not in exc.value.detail
+
+    ancestor = inspect_repository_path(str(blocked_child), policy, probe_write=True)
+    assert ancestor["valid"] is False, ancestor
+    assert "权限" in ancestor["message"] and "PermissionError" not in ancestor["message"]
 
 
 def _stage(root: Path, name: str, *, extra: str = "") -> Path:

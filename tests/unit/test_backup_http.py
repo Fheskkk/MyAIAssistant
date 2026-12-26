@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from src.adapters.web import WebAdapter
 from src.backup.errors import BackupError
+from src.backup.repository import GitCommandError
 
 
 class _FakeAdmin:
@@ -177,3 +178,20 @@ def test_backup_error_mapping_and_auth(tmp_path):
     assert remote.get("/backup").status_code == 401
     ok = remote.get("/backup", headers={"Authorization": "Bearer tok"})
     assert ok.status_code == 200
+
+
+def test_git_stderr_is_not_returned_to_client(tmp_path):
+    """Git 失败时客户端只收到固定中文说明，看不到底层 stderr 里的路径与英文报错。"""
+    admin = _FakeAdmin()
+    admin.error = GitCommandError(
+        "初始化 Git 仓库失败",
+        stderr="fatal: cannot mkdir /root/private-backup: Permission denied",
+    )
+    client, _ = _client(tmp_path, admin)
+    response = client.put("/backup/settings", json={
+        "repository_dir": "/root/private-backup", "confirm_initialize": True,
+    })
+    assert response.status_code == 503
+    assert response.json()["error"] == "backup_git_failed"
+    assert response.json()["detail"] == "初始化 Git 仓库失败"
+    assert "Permission denied" not in response.text and "private-backup" not in response.text

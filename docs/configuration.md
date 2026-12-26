@@ -38,6 +38,7 @@ backup:
 - 类别含义：`account` 账号与资料（名称、聊天头像）；`avatar` 虚拟形象（Live2D 模型、默认/当前形象）；`conversation` 对话与记忆（聊天、任务/安排、对话附件与对话检索）；`knowledge` 用户知识库（日记、图库、上传资料/自建库与最近删除）；`notes` AI 的笔记（不进向量库/RAG）；`soul` 灵魂；`accounting` 账本。至少选一项，缺省全部；未选类别不进备份且恢复时保持当前数据不变。
 - 备份只读正式数据；不包含 `.env`、`secrets.local.yaml`、其他 `*.local.yaml`、模型/语音/MCP 设置与密钥；恢复后需重新配置。虚拟形象只提取 `enabled`、`active_skin` 与本机 `default_avatar` 白名单键。
 - `ASSISTANT_BACKUP_YAML` 显式指定配置文件时，设置由该文件管理，客户端界面只读；`config_lifecycle check` 会校验新键并探测 `backup.local.yaml` 的原子写盘能力。
+- 备份目录权限按后端进程运行身份判断（Docker 为 UID 10001）。客户端点「检查目录」或「保存设置」时会做短暂写入试写（立即删除临时文件），无写入/访问权限或磁盘只读时直接给出中文权限提示；后台刷新状态与历史不试写。
 - 旧 `local_dir` / `remote_dir` 仍供 `scripts/backup.py` 使用；内置备份使用独立 `repository_dir`，两者不要指向同一目录。
 
 ## 密钥管理

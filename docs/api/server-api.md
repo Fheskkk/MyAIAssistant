@@ -281,7 +281,7 @@ AI 自有文档区（只读）。
 | --- | --- | --- | --- |
 | GET | `/backup` | GET /backup：备份设置、类别、能力、仓库/调度/运行/恢复状态。 | 200, 401, 500 |
 | GET | `/backup/status` | GET /backup/status：轻量状态（运行阶段、上次结果、下次运行、恢复状态）。 | 200, 401, 500 |
-| POST | `/backup/check` | POST /backup/check：只读检查备份目录（不写盘）。 | 200, 401, 422, 500 |
+| POST | `/backup/check` | POST /backup/check：检查备份目录路径与读写权限（短暂试写临时文件并立即删除）。 | 200, 401, 422, 500 |
 | PUT | `/backup/settings` | PUT /backup/settings：保存设置并按需初始化备份仓库。 | 200, 401, 422, 500 |
 | POST | `/backup/run` | POST /backup/run：手动立即备份（202；结果轮询 /backup/status）。 | 200, 401, 500 |
 | POST | `/backup/verify` | POST /backup/verify：校验仓库完整性与最新备份包。 | 200, 401, 500 |

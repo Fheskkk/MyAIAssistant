@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -11,7 +13,7 @@ import pytest
 import yaml
 
 from src.backup.errors import BackupError
-from src.backup.repository import git_capability
+from src.backup.repository import PROBE_PREFIX, git_capability
 from src.backup.service import BackupService
 from src.common import paths
 from src.common.timeutil import SHANGHAI
@@ -116,6 +118,62 @@ def test_reject_nonempty_and_protected_paths(tmp_path):
     assert preview["valid"] is False
     with pytest.raises(BackupError):
         service.save_settings({"repository_dir": str(inside_data), "confirm_initialize": True})
+
+
+def test_save_settings_rejects_unwritable_dir_with_permission_reason(tmp_path, monkeypatch):
+    """保存没有写入权限的目录时直接说明缺写权限、不写配置，也不报笼统的 Git 失败。"""
+    clock = _Clock(datetime(2026, 12, 22, 12, 0, tzinfo=SHANGHAI))
+    service = _service(tmp_path, clock)
+    target = _backup_dir(tmp_path, "no-write")
+    target.mkdir(mode=0o755)
+
+    real_mkstemp = tempfile.mkstemp
+
+    def denied_mkstemp(*args, **kwargs):
+        directory = kwargs.get("dir")
+        prefix = kwargs.get("prefix") or (args[0] if args else "")
+        if directory is not None and Path(directory) == target \
+                and str(prefix).startswith(PROBE_PREFIX):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", denied_mkstemp)
+
+    preview = service.preview_path(str(target))
+    assert preview["valid"] is False and "写入权限" in preview["message"]
+
+    with pytest.raises(BackupError) as exc:
+        service.save_settings({"repository_dir": str(target), "confirm_initialize": True})
+    assert exc.value.code == "backup_path_conflict"
+    assert "写入权限" in exc.value.detail
+    assert not (paths.local_config_dir() / "backup.local.yaml").exists()
+    assert list(target.iterdir()) == []
+
+
+def test_background_view_and_history_do_not_probe_write(tmp_path, monkeypatch):
+    """刷新备份页状态和查看历史只读目录，不在备份目录里写试写探测文件。"""
+    clock = _Clock(datetime(2026, 12, 22, 12, 0, tzinfo=SHANGHAI))
+    service = _service(tmp_path, clock)
+    target = _backup_dir(tmp_path)
+    service.save_settings({"repository_dir": str(target), "confirm_initialize": True})
+    resolved_target = target.resolve()
+
+    real_mkstemp = tempfile.mkstemp
+
+    def forbid_probe_mkstemp(*args, **kwargs):
+        directory = kwargs.get("dir")
+        prefix = str(kwargs.get("prefix") or (args[0] if args else ""))
+        if directory is not None and Path(directory).resolve() == resolved_target \
+                and prefix.startswith(PROBE_PREFIX):
+            raise AssertionError("后台刷新状态不应往备份目录写探测文件")
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", forbid_probe_mkstemp)
+
+    view = service.get_view()
+    assert view["repository"]["state"] == "managed", view["repository"]
+    assert service.history()["runs"] == []
+    assert service.preview_path(str(target), probe_write=False)["valid"] is True
 
 
 def test_missing_marker_requires_reinitialize_and_never_auto_creates(tmp_path):
