@@ -112,6 +112,7 @@ export interface ParsedFrame {
   asrPartial?: { text: string }
   asrDiscarded?: boolean
   userActivity?: UserActivityEvent
+  speechNotice?: { kind: 'asr' | 'tts'; code: string; message: string }
 }
 
 export interface StreamHandlers {
@@ -130,6 +131,7 @@ export interface StreamHandlers {
   onAsrPartial?: (event: { text: string }) => void
   onAsrDiscarded?: () => void
   onUserActivity?: (event: UserActivityEvent) => void
+  onSpeechNotice?: (event: { kind: 'asr' | 'tts'; code: string; message: string }) => void
   onStatus?: (status: StreamStatus) => void
   onAuthFailed?: () => void
   /** 契约关闭码（§6）：给用户可读原因；willRetry=false 表示不再自动重连。 */
@@ -321,6 +323,13 @@ export function parseStreamFrame(text: string): ParsedFrame {
           ...(isNonNegInt(frame.generation) ? { generation: frame.generation } : {}),
         },
       }
+    case 'speech_notice': {
+      const kind = frame.kind === 'asr' || frame.kind === 'tts' ? frame.kind : null
+      const code = typeof frame.code === 'string' ? frame.code.trim() : ''
+      const message = typeof frame.message === 'string' ? frame.message.trim() : ''
+      if (!kind || !code || !message) return {}
+      return { speechNotice: { kind, code, message } }
+    }
     default:
       return {}
   }
@@ -424,6 +433,7 @@ export class StreamConnection {
       if (frame.asrPartial) this.handlers.onAsrPartial?.(frame.asrPartial)
       if (frame.asrDiscarded) this.handlers.onAsrDiscarded?.()
       if (frame.userActivity) this.handlers.onUserActivity?.(frame.userActivity)
+      if (frame.speechNotice) this.handlers.onSpeechNotice?.(frame.speechNotice)
       if (frame.done) this.handlers.onDone?.()
     })
     socket.addEventListener('error', () => {

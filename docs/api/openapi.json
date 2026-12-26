@@ -34,6 +34,17 @@
               }
             ],
             "title": "File"
+          },
+          "on_asr_failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On Asr Failure"
           }
         },
         "title": "Body_audio_ingest_audio_post",
@@ -176,6 +187,25 @@
         "title": "Body_library_image_upload_knowledge_libraries__library_id__images_post",
         "type": "object"
       },
+      "Body_speech_asr_test_config_speech_asr_test_post": {
+        "properties": {
+          "file": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          }
+        },
+        "title": "Body_speech_asr_test_config_speech_asr_test_post",
+        "type": "object"
+      },
       "Body_upload_brand_avatar_config_brand_avatar__role__post": {
         "properties": {
           "file": {
@@ -208,6 +238,16 @@
             "enum": [
               "album_exists",
               "album_not_found",
+              "asr_auth_failed",
+              "asr_config_invalid",
+              "asr_empty",
+              "asr_failed",
+              "asr_key_missing",
+              "asr_not_configured",
+              "asr_quota_or_rate",
+              "asr_rejected",
+              "asr_timeout",
+              "asr_unreachable",
               "asset_not_found",
               "asset_store_missing",
               "avatar_exists",
@@ -1681,7 +1721,7 @@
     },
     "/audio": {
       "post": {
-        "description": "POST /audio（接口契约）：multipart 上传音频原件 → 服务端\nASR 转写 → 落账普通 user message（携 assets=[ast_id]，来源标记 timeline）→\n入队进对话主环。200 → {event_id, content, asset_id, transcribed}；\n400 缺 file / 格式白名单外 / multipart 损坏；413 超 10MB 或（wav）超\n60s；503 ASR 客户端未装配（roles.asr 缺席/配置坏——声明式缺席）。\n\n单时间线：不再接受/需要 session_id 表单字段，不再创建或声明会话。\n处理序（与 _ingest_chat 同构的摄取纪律）：①原件经 asset_store 落盘\n（保全先于一切，落盘失败 OSError 上抛——数据神圣，响应面归 ASGI 层）\n②转写（失败/超时/空结果 → content=\"(语音)\" 占位 + transcribed=false，\n转写失败 ≠ 摄取失败，详情只进 app 日志）③先落盘（含 spool 降级保全，\n降级应答带 degraded=true）后入队。音频字节与转写失败详情\n永不进事件流。拒绝分支（400/413/503）零落账零入队零 asset 残留。",
+        "description": "POST /audio（接口契约）：multipart 上传音频原件 → 服务端\nASR 转写 → 落账普通 user message（携 assets=[ast_id]，来源标记 timeline）→\n入队进对话主环。200 → {event_id, content, asset_id, transcribed}；\n400 缺 file / 格式白名单外 / multipart 损坏；413 超 10MB 或（wav）超\n60s；503 ASR 客户端未装配（roles.asr 缺席/配置坏——声明式缺席）。\n\n可选表单字段 on_asr_failure=discard（新版客户端显式声明）：ASR 未装配时按\n具体原因返回 503（asr_not_configured / asr_key_missing / asr_config_invalid）；\n识别失败/超时/上游拒绝 → 502 asr_* 分类码，识别结果为空 → 422 asr_empty；\n失败与空结果均不保存录音文件、不落 \"(语音)\" 事件、不入队触发 AI（仅记日志\n与遥测）。不带该参数的旧客户端逐字保持既有行为。\n\n单时间线：不再接受/需要 session_id 表单字段，不再创建或声明会话。\n处理序（默认摄取纪律）：①原件经 asset_store 落盘（保全先于一切，落盘失败\nOSError 上抛——数据神圣，响应面归 ASGI 层）②转写（失败/超时/空结果 →\ncontent=\"(语音)\" 占位 + transcribed=false，转写失败 ≠ 摄取失败，详情只进\napp 日志）③先落盘（含 spool 降级保全，降级应答带 degraded=true）后入队。\n音频字节与转写失败详情永不进事件流。拒绝分支零落账零入队零 asset 残留。",
         "operationId": "audio_ingest_audio_post",
         "requestBody": {
           "content": {
@@ -4991,6 +5031,70 @@
           }
         ],
         "summary": "Setup Status",
+        "tags": [
+          "配置与模型"
+        ]
+      }
+    },
+    "/config/speech/asr/test": {
+      "post": {
+        "description": "POST /config/speech/asr/test（端点族）：ASR 识别测试（multipart `file`）。\n就绪且识别出文字 → 200 {text, empty:false}；服务连通但无说话声 → 200\n{text:\"\", empty:true, message}；未绑定 503 asr_not_configured、密钥缺席 503\nasr_key_missing、配置无效 503 asr_config_invalid、格式/参数问题 400、上游\n失败或超时 502（统一错误信封 error=稳定码、detail=人话说明）。纯测试：\n不写事件、不落资产、不触发 AI，状态码/报文经 bridge_response 收口。",
+        "operationId": "speech_asr_test_config_speech_asr_test_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_speech_asr_test_config_speech_asr_test_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Speech Asr Test",
         "tags": [
           "配置与模型"
         ]

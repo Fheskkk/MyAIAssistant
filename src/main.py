@@ -2351,6 +2351,90 @@ def _sa_build_role_client(role: str, doc: dict, registry: dict):
     return cls(base_url=base_url, api_key=api_key, model=model)
 
 
+def _speech_unavailable_cause(role: str, doc: dict) -> tuple[str | None, str]:
+    """角色客户端为 None 时的细分原因：(code, 中文说明)。
+
+    未绑定返回 (None, "")（ASR 上行由适配器兜底为 asr_not_configured；TTS 未绑定保持静默）。
+    供启动装配与 _sa_reload_hook 共用，保证首次启动和热改配置后提示一致。
+    """
+    from src.speech import admin as speech_admin_unit
+    from src.speech import providers as speech_providers
+
+    is_asr = role == "asr"
+    roles = doc.get("roles") if isinstance(doc, dict) and isinstance(doc.get("roles"), dict) else {}
+    ref = roles.get(role)
+    if not ref:
+        return None, ""
+    provider_name, _, model = str(ref).partition("/")
+    label = "语音识别" if is_asr else "语音合成"
+    suffix = "" if is_asr else "（文字回复不受影响）"
+    config_code = "asr_config_invalid" if is_asr else "tts_not_ready"
+    key_code = "asr_key_missing" if is_asr else "tts_not_ready"
+    providers = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
+    raw_entry = providers.get(provider_name)
+    if raw_entry is None:
+        entry = None
+    elif isinstance(raw_entry, dict):
+        entry = raw_entry if not raw_entry.get("deleted") else None
+    else:
+        entry = {
+            "api_key": getattr(raw_entry, "api_key", None),
+            "base_url": getattr(raw_entry, "base_url", ""),
+        }
+    registry = speech_admin_unit.default_registry()
+    vendor_cls = (registry.get(provider_name) or {}).get(role)
+    if not model or entry is None or vendor_cls is None:
+        return config_code, (
+            f"{label}绑定的渠道「{provider_name or '（空）'}」不存在、已删除或型号写法有误，"
+            f"请在「语音服务」里重新绑定{suffix}"
+        )
+    try:
+        _runtime_secrets.resolve_api_key(
+            entry, provider=f"{provider_name}/{model}", environ=os.environ,
+            store=_runtime_secrets.RuntimeSecretStore(_LOCAL_CONFIG_DIR / "secrets.local.yaml"),
+            error_type=speech_providers.SpeechConfigError)
+    except Exception as exc:  # noqa: BLE001 — 密钥引用缺席/损坏统一归为密钥未设置
+        detail = str(exc).replace("\n", " ")[:100]
+        return key_code, (
+            f"{label}已绑定「{provider_name}」，但 API Key 未设置或引用无效"
+            f"{f'（{detail}）' if detail else ''}，请在「语音服务」里填写密钥{suffix}"
+        )
+    return config_code, (
+        f"{label}已绑定「{provider_name}」，但客户端未能启动（请检查渠道地址、模型名或音色参数）{suffix}"
+    )
+
+
+def _speech_merged_doc_for_diag(speech_admin=None) -> dict:
+    """读取当前生效的语音配置合并文档（桥可用走合并视图，否则读装载原始层）。"""
+    if speech_admin is not None:
+        merged_fn = getattr(speech_admin, "merged_document", None)
+        if callable(merged_fn):
+            try:
+                doc = merged_fn()
+                if isinstance(doc, dict):
+                    return doc
+            except Exception:  # noqa: BLE001 — 诊断读取失败退装载面
+                pass
+    try:
+        from src.speech.providers import load_speech_config
+
+        cfg = load_speech_config()
+        return {"roles": dict(cfg.roles or {}), "providers": dict(cfg.providers or {})}
+    except Exception:  # noqa: BLE001 — 诊断面永不拖垮启动
+        return {}
+
+
+def _apply_speech_unavailable_diag(web, role: str, client, doc: dict) -> None:
+    if role not in ("asr", "tts"):
+        return
+    code, detail = (None, "") if client is not None else _speech_unavailable_cause(role, doc)
+    try:
+        setattr(web, f"_{role}_unavailable_code", code)
+        setattr(web, f"_{role}_unavailable_detail", detail)
+    except Exception:  # noqa: BLE001 — 提示原因是增强面，绝不因桩/受限对象连坐装配主干
+        logger.debug("语音未装配原因记录跳过（目标对象不支持属性写入）：role={}", role)
+
+
 def _ctor_params(cls) -> set[str] | None:
     """构造形参名集合；含 **kwargs 或签名不可取 → None（视为全收）。"""
     import inspect
@@ -2427,6 +2511,7 @@ def _sa_reload_hook(sa_cells: dict):
                 )
                 continue
             _sa_swap_client(web, role, client)
+            _apply_speech_unavailable_diag(web, role, client, doc)
         _sa_swap_speech_params(web, doc)
         logger.info("语音管理热载：tts/asr 客户端重扫完成（换入活 web 适配器）")
 
@@ -2962,6 +3047,11 @@ def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
             intention_view=intention_view, # 待办/日程只读总览（None = 503 缺席）
             knowledge_events=knowledge_events, # 生命周期事件（资料上传/删除落账）
         )
+        _speech_diag_doc = _speech_merged_doc_for_diag(speech_admin)
+        _apply_speech_unavailable_diag(
+            web_sensory, "asr", getattr(web_sensory, "_asr_client", None), _speech_diag_doc)
+        _apply_speech_unavailable_diag(
+            web_sensory, "tts", getattr(web_sensory, "_tts_client", None), _speech_diag_doc)
         if refinement_runtime is not None:
             web_sensory.soul_operations = refinement_runtime.soul_operations
         companion_cfg = _load_companion_config() #  装配期装载（enabled:false → None = 零注入）

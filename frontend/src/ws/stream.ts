@@ -148,6 +148,13 @@ export interface AsrPartialEvent {
   text: string
 }
 
+/**speech_notice（语音失败原因通知：非收尾元数据帧，不触发 done，不改动对话事实） */
+export interface SpeechNoticeEvent {
+  kind: 'asr' | 'tts'
+  code: string
+  message: string
+}
+
 /**user_message（实时语音 final 落账后的服务端投影——所有下行连接同收的上屏面；
  *  非收尾元数据帧。event_id 唯一，前端按此去重） */
 export interface UserMessageEvent {
@@ -213,6 +220,7 @@ export interface ParsedStreamFrame {
   citations?: CitationDto[]
   command?: CommandFrameEvent
   runState?: RunStateEvent
+  speechNotice?: SpeechNoticeEvent
 }
 
 export interface StreamHandlers {
@@ -251,6 +259,8 @@ export interface StreamHandlers {
   onCommand?: (event: CommandFrameEvent) => void
   /**run_state（真实运行终态；非收尾元数据帧——取消确认以此为准） */
   onRunState?: (event: RunStateEvent) => void
+  /**speech_notice（语音失败原因通知；非收尾元数据帧——可选挂接，不挂即忽略） */
+  onSpeechNotice?: (event: SpeechNoticeEvent) => void
 }
 
 const RECONNECT_BASE_DELAY_MS = 500
@@ -549,6 +559,14 @@ export function parseStreamFrame(text: string): ParsedStreamFrame {
             },
           }
         }
+        if (type === 'speech_notice') {
+          // 语音失败原因通知：畸形忽略且不触发收尾（忽略 ≠ 收尾）。
+          const kind = frame.kind === 'asr' || frame.kind === 'tts' ? frame.kind : null
+          const code = typeof frame.code === 'string' ? frame.code.trim() : ''
+          const message = typeof frame.message === 'string' ? frame.message.trim() : ''
+          if (!kind || !code || !message) return {}
+          return { speechNotice: { kind, code, message } }
+        }
         return {}
       }
     } catch {
@@ -705,6 +723,7 @@ export class StreamConnection {
       if (frame.citations) this.handlers.onCitations?.(frame.citations)
       if (frame.command) this.handlers.onCommand?.(frame.command)
       if (frame.runState) this.handlers.onRunState?.(frame.runState)
+      if (frame.speechNotice) this.handlers.onSpeechNotice?.(frame.speechNotice)
       if (frame.done) this.handlers.onDone?.()
     })
     socket.addEventListener('error', () => {

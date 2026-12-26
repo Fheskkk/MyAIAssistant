@@ -15,15 +15,15 @@
  *   performance.now / requestAnimationFrame 计时形态）。
  *
  * 上传（契约，multipart 原生 fetch——apiRequest 只发 JSON）：
- * FormData `file`（.wav，audio/wav）；单时间线不再提交 session_id、不再创建会话；
- * 200 → content server truth 交消费侧本地追加（后端 web WS 推帧点穷举仅 chunk/
- * emotion/audio/user_message，转写消息现身 = 200 响应体直出通道，与文本流乐观追加
- * 同构）。录音原件前端零留存：编码后 PCM 即弃，blob 仅随请求发出，
+ * 默认只带 file 分区（.wav，audio/wav）；opts.discardOnAsrFailure 开启时附可选表单
+ * on_asr_failure=discard（不携带 session_id、不创建会话）。200 → content server truth
+ * 交消费侧本地追加。录音原件前端零留存：编码后 PCM 即弃，blob 仅随请求发出，
  * 无 object URL、无本地存储持留。
  *
- * 错误面：权限被拒 = 行内错误条（浮层不现身——观测面）；上传
- * 4xx/5xx/网络失败 = 浮层错误条（503 措辞指路设置页绑定 asr 渠道 + 链接跳
- * /settings，消费侧渲染；413/400 明示「录音未送达」）。
+ * 错误面：麦克风失败按权限被拒 / 未找到设备 / 被占用分型显示行内错误条（浮层不现身）；
+ * 上传非 2xx = 浮层错误条（discard 模式下服务端返回 asr_* / asset_store_missing 时直接
+ * 展示真实原因 detail、不写「录音未送达」，配置类错误附 /settings 链接；未开 discard 时保留
+ * 旧 503 措辞与 413/400「录音未送达」）。
  */
 import { computed, ref, watch } from 'vue'
 import { authHeaders, currentApiBase, joinUrl, noteUnauthorized } from '../api/client'
@@ -31,6 +31,7 @@ import { registerProfileResetHandler } from '../stores/profileActivity'
 // File 读法补齐（jsdom 环境面——生产 compliant 引擎 no-op；上传解析侧依赖）
 import '../audio/blobCompat'
 import { encodeWav } from '../audio/wav'
+import { ASR_CONFIG_CODES, classifyMicFailure } from '../audio/voiceErrors'
 
 export type VoiceInputState = 'idle' | 'recording' | 'uploading' | 'error'
 /** 浮层错误条分型（消费侧按 asr-absent 渲染 /settings 链接） */
@@ -41,6 +42,8 @@ export interface VoiceInputOptions {
   onTranscribed: (content: string, eventId: string) => void | Promise<void>
   /** 丢弃/取消后焦点回输入框（焦点约定同构） */
   onRefocus: () => void
+  /** 显式开启 /audio on_asr_failure=discard：失败直接给原因，不塞 (语音)（默认 false 保持旧行为） */
+  discardOnAsrFailure?: boolean
 }
 
 /** 采集目标采样率（固定 16kHz——AudioContext 构造参数即采集侧换算点） */
@@ -61,18 +64,24 @@ function audioContextCtor(): typeof AudioContext | null {
   return g.AudioContext ?? g.webkitAudioContext ?? null
 }
 
-/** 非 2xx 响应错误 detail 提取（detail/error/message 三键——client.readErrorDetail 同口径） */
-export async function readErrorDetail(response: Response): Promise<string> {
+/** 非 2xx 响应错误体读取：detail 供展示、error 为稳定码（程序分支用） */
+export async function readErrorPayload(response: Response): Promise<{ detail: string; code: string }> {
   try {
     const data = (await response.json()) as { detail?: unknown; error?: unknown; message?: unknown }
+    const code = typeof data?.error === 'string' ? data.error : ''
     for (const key of ['detail', 'error', 'message'] as const) {
       const value = data?.[key]
-      if (typeof value === 'string' && value) return value
+      if (typeof value === 'string' && value) return { detail: value, code }
     }
-    return ''
+    return { detail: '', code }
   } catch {
-    return ''
+    return { detail: '', code: '' }
   }
+}
+
+/** 非 2xx 响应错误 detail 提取（detail/error/message 三键——client.readErrorDetail 同口径） */
+export async function readErrorDetail(response: Response): Promise<string> {
+  return (await readErrorPayload(response)).detail
 }
 
 /** 手搓 multipart/form-data 请求体（字节级 RFC 7578 形态）：
@@ -85,6 +94,7 @@ export function buildMultipartBody(
   wavBytes: Uint8Array<ArrayBuffer>,
   filename: string,
   fileType = 'audio/wav', // 图片上传复用（useImageUpload 传图片 MIME）
+  extraFields?: Record<string, string>,
 ): { body: Uint8Array<ArrayBuffer>; contentType: string } {
   const boundary = `----lz63wav${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
   const encoder = new TextEncoder()
@@ -93,7 +103,23 @@ export function buildMultipartBody(
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${fileType}\r\n\r\n`,
     )
   const fileTail = encoder.encode(`\r\n--${boundary}--\r\n`)
-  const parts = [fileHead, wavBytes, fileTail]
+  const entries = Object.entries(extraFields ?? {}).filter(([k]) => k && k !== 'file')
+  if (!entries.length) {
+    const parts = [fileHead, wavBytes, fileTail]
+    const total = parts.reduce((sum, p) => sum + p.length, 0)
+    const body = new Uint8Array(total)
+    let offset = 0
+    for (const part of parts) {
+      body.set(part, offset)
+      offset += part.length
+    }
+    return { body, contentType: `multipart/form-data; boundary=${boundary}` }
+  }
+  const parts: Uint8Array[] = [fileHead, wavBytes, encoder.encode('\r\n')]
+  for (const [key, value] of entries) {
+    parts.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`))
+  }
+  parts.push(encoder.encode(`--${boundary}--\r\n`))
   const total = parts.reduce((sum, p) => sum + p.length, 0)
   const body = new Uint8Array(total)
   let offset = 0
@@ -301,12 +327,8 @@ export function useVoiceInput(opts: VoiceInputOptions) {
       wireInterruptListeners(media)
       state.value = 'recording'
     } catch (e) {
-      // 权限被拒 → 行内错误条 + 重试点按可再请求（勿缓存「已拒绝」态）；其余采集失败同位提示
-      if ((e as { name?: string } | null)?.name === 'NotAllowedError') {
-        inlineError.value = '麦克风权限被拒：请在浏览器允许麦克风后，点麦克风重试'
-      } else {
-        inlineError.value = '麦克风启动失败：请检查设备后点麦克风重试'
-      }
+      // 按真实异常名分型（权限被拒 / 找不到设备 / 被占用），勿把所有失败都说成权限或泛称
+      inlineError.value = classifyMicFailure(e).message
       state.value = 'idle'
     }
   }
@@ -333,7 +355,12 @@ export function useVoiceInput(opts: VoiceInputOptions) {
     pcmChunks = [] // 编码入请求体后 PCM 即弃——录音原件前端零留存
     const wav = new Uint8Array(await encodeWav(pcm, TARGET_SAMPLE_RATE).arrayBuffer())
     if (disposed || seq !== uploadSeq || controller.signal.aborted) return
-    const { body, contentType } = buildMultipartBody(wav, `voice-${Date.now()}.wav`)
+    const { body, contentType } = buildMultipartBody(
+      wav,
+      `voice-${Date.now()}.wav`,
+      'audio/wav',
+      opts.discardOnAsrFailure ? { on_asr_failure: 'discard' } : undefined,
+    )
     try {
       const res = await fetch(joinUrl(currentApiBase(), 'audio'), {
         method: 'POST',
@@ -344,8 +371,12 @@ export function useVoiceInput(opts: VoiceInputOptions) {
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return // 卸载/换代——在途续延作废
       noteUnauthorized(res)
       if (!res.ok) {
-        const detail = await readErrorDetail(res)
-        if (res.status === 503) {
+        const { detail, code } = await readErrorPayload(res)
+        if (opts.discardOnAsrFailure && (code.startsWith('asr_') || code === 'asset_store_missing')) {
+          // 新模式下服务端已明确丢弃失败录音并给出真实原因：如实展示，不再说「录音未送达」
+          errorKind.value = ASR_CONFIG_CODES.has(code) ? 'asr-absent' : 'upload'
+          errorText.value = detail || '语音识别失败，请稍后重试'
+        } else if (res.status === 503) {
           // 503 = asr 未装配：措辞指路设置页绑定 asr 渠道（链接由消费侧渲染）
           errorKind.value = 'asr-absent'
           errorText.value = detail

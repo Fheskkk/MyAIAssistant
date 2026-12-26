@@ -82,6 +82,7 @@ const callStatus = computed(() => {
 })
 const callHint = computed(() => {
   if (call.error.value) return call.error.value
+  if (call.notice.value) return call.notice.value
   if (call.state.value === 'speaking') return '需要插话时，点“打断”后直接说话'
   if (call.state.value === 'listening') return '停顿约 1 秒后自动发送'
   return ''

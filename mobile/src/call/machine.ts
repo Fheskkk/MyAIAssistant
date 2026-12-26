@@ -19,6 +19,7 @@ export interface CallDependencies {
     onFinal: () => void
     onIgnored: () => void
     onFailure: (message: string) => void
+    onNotice?: (message: string, soft: boolean) => void
   }) => CallSession
   createDownlink: (handlers: StreamHandlers) => {
     connect(): void
@@ -36,6 +37,8 @@ export interface CallMachine {
   userText: Ref<string>
   assistantText: Ref<string>
   error: Ref<string>
+  /** 非致命语音提示（如「没听清」重听提示、语音播报失败原因；不影响通话继续） */
+  notice: Ref<string>
   /** 本轮回答被用户插话/打断过；下一轮回答开始说话时清除（形象页状态用）。 */
   interrupted: Ref<boolean>
   start(): Promise<void>
@@ -49,6 +52,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
   const userText = ref('')
   const assistantText = ref('')
   const error = ref('')
+  const notice = ref('')
   const interrupted = ref(false)
   let session: CallSession | null = null
   let downlink: ReturnType<CallDependencies['createDownlink']> | null = null
@@ -163,6 +167,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
       onAudioChunk: () => {
         if (!isCurrent(run) || !replyOpen || replyDone) return
         pendingAudio += 1
+        notice.value = ''
         markSpeaking(run)
       },
       onAudioBinary: (header, bytes) => {
@@ -199,6 +204,10 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
           maybeRearm(run)
         }
       },
+      onSpeechNotice: (event) => {
+        if (!isCurrent(run) || event.kind !== 'tts') return
+        notice.value = event.message
+      },
     }
   }
 
@@ -212,6 +221,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     if (starting || active) return
     starting = true
     error.value = ''
+    notice.value = ''
     interrupted.value = false
     const run = ++generation
     setState('connecting')
@@ -226,6 +236,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
       session = dependencies.createSession({
         onPartial: (text) => {
           if (isCurrent(run)) {
+            notice.value = ''
             userText.value = text
             publish()
           }
@@ -246,6 +257,22 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
         },
         onFailure: (message) => {
           if (isCurrent(run)) fail(message)
+        },
+        onNotice: (message, soft) => {
+          if (!isCurrent(run)) return
+          if (soft) {
+            if (starting) return
+            // 没听清说话声：服务端已丢弃本段（无 AI 回复），温和提示后立即恢复聆听
+            notice.value = message
+            replyOpen = true
+            replyDone = true
+            pendingAudio = 0
+            rearming = false
+            void rearm(run)
+            return
+          }
+          // 密钥错/超时/额度/被拒等真实故障：结束通话并显示具体原因，不无限重试
+          fail(message)
         },
       })
       downlink.connect()
@@ -292,6 +319,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     dependencies.player.stop()
     resetTurn()
     interrupted.value = false
+    notice.value = ''
     setState('idle')
   }
 
@@ -315,5 +343,5 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     if (active && replyOpen && replyDone) maybeRearm(generation)
   })
 
-  return { state, userText, assistantText, error, interrupted, start, stop, interrupt, dispose }
+  return { state, userText, assistantText, error, notice, interrupted, start, stop, interrupt, dispose }
 }

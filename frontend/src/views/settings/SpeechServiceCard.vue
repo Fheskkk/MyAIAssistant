@@ -16,6 +16,9 @@ import {
   noteUnauthorized,
 } from '../../api/client'
 import { connectionEpoch } from '../../stores/connectionEpoch'
+import { encodeWav } from '../../audio/wav'
+import { classifyMicFailure } from '../../audio/voiceErrors'
+import { buildMultipartBody } from '../../composables/useVoiceInput'
 
 interface SpeechProviderRow {
   name: string
@@ -336,6 +339,216 @@ async function previewTts(): Promise<void> {
   }
 }
 
+// ── 识别测试（测当前 asr 绑定能否真实转写；服务端纯测试接口，零聊天落账零 AI 触发） ──
+
+const asrRecording = ref(false)
+const asrBusy = ref(false)
+const asrElapsedSec = ref(0)
+const asrResultText = ref('')
+const asrEmptyMessage = ref('')
+const asrError = ref('')
+
+const ASR_TEST_SAMPLE_RATE = 16000
+const ASR_TEST_MAX_MS = 10_000
+const ASR_TEST_MAX_BYTES = 10 * 1024 * 1024
+
+let asrStream: MediaStream | null = null
+let asrAudioCtx: AudioContext | null = null
+let asrSource: MediaStreamAudioSourceNode | null = null
+let asrProcessor: ScriptProcessorNode | null = null
+let asrPcmChunks: Float32Array[] = []
+let asrStopTimer: ReturnType<typeof setTimeout> | null = null
+let asrTickTimer: ReturnType<typeof setInterval> | null = null
+let asrAbort: AbortController | null = null
+let cardDisposed = false
+
+function audioContextCtor(): typeof AudioContext | null {
+  const g = globalThis as unknown as {
+    AudioContext?: typeof AudioContext
+    webkitAudioContext?: typeof AudioContext
+  }
+  return g.AudioContext ?? g.webkitAudioContext ?? null
+}
+
+function clearAsrTimers(): void {
+  if (asrStopTimer !== null) {
+    clearTimeout(asrStopTimer)
+    asrStopTimer = null
+  }
+  if (asrTickTimer !== null) {
+    clearInterval(asrTickTimer)
+    asrTickTimer = null
+  }
+}
+
+function teardownAsrCapture(): void {
+  clearAsrTimers()
+  if (asrProcessor) {
+    asrProcessor.onaudioprocess = null
+    try { asrProcessor.disconnect() } catch { /* 已断开 */ }
+    asrProcessor = null
+  }
+  if (asrSource) {
+    try { asrSource.disconnect() } catch { /* 已断开 */ }
+    asrSource = null
+  }
+  if (asrStream) {
+    for (const track of asrStream.getTracks()) {
+      try { track.stop() } catch { /* 已停止 */ }
+    }
+    asrStream = null
+  }
+  if (asrAudioCtx) {
+    const ctx = asrAudioCtx
+    asrAudioCtx = null
+    void ctx.close().catch(() => undefined)
+  }
+}
+
+function resetAsrTestOutput(): void {
+  asrResultText.value = ''
+  asrEmptyMessage.value = ''
+  asrError.value = ''
+}
+
+async function startAsrRecord(): Promise<void> {
+  if (asrBusy.value || asrRecording.value) return
+  resetAsrTestOutput()
+  const md = navigator.mediaDevices
+  if (!md || typeof md.getUserMedia !== 'function') {
+    asrError.value = classifyMicFailure(null, { probeUnavailable: true }).message + ' 也可以改用「选择音频文件」测试。'
+    return
+  }
+  const Ctor = audioContextCtor()
+  if (!Ctor) {
+    asrError.value = '当前环境不支持音频采集，可改用「选择音频文件」测试。'
+    return
+  }
+  try {
+    const media = await md.getUserMedia({ audio: true })
+    if (cardDisposed) {
+      for (const t of media.getTracks()) t.stop()
+      return
+    }
+    asrStream = media
+    const ctx = new Ctor({ sampleRate: ASR_TEST_SAMPLE_RATE })
+    asrAudioCtx = ctx
+    const src = ctx.createMediaStreamSource(media)
+    asrSource = src
+    const proc = ctx.createScriptProcessor(4096, 1, 1)
+    asrProcessor = proc
+    asrPcmChunks = []
+    proc.onaudioprocess = (event: AudioProcessingEvent) => {
+      const input = event.inputBuffer.getChannelData(0)
+      asrPcmChunks.push(new Float32Array(input))
+    }
+    src.connect(proc)
+    proc.connect(ctx.destination)
+    asrElapsedSec.value = 0
+    asrRecording.value = true
+    const startedAt = Date.now()
+    asrTickTimer = setInterval(() => {
+      asrElapsedSec.value = Math.floor((Date.now() - startedAt) / 1000)
+    }, 250)
+    asrStopTimer = setTimeout(() => void stopAsrRecord(), ASR_TEST_MAX_MS)
+  } catch (err) {
+    teardownAsrCapture()
+    asrRecording.value = false
+    asrError.value = classifyMicFailure(err).message
+  }
+}
+
+async function stopAsrRecord(): Promise<void> {
+  if (!asrRecording.value) return
+  asrRecording.value = false
+  teardownAsrCapture()
+  const total = asrPcmChunks.reduce((sum, chunk) => sum + chunk.length, 0)
+  const pcm = new Float32Array(total)
+  let offset = 0
+  for (const chunk of asrPcmChunks) {
+    pcm.set(chunk, offset)
+    offset += chunk.length
+  }
+  asrPcmChunks = []
+  if (total < ASR_TEST_SAMPLE_RATE / 10) {
+    asrError.value = '录音太短（不足 0.1 秒），请正常说一句话再试。'
+    return
+  }
+  const wav = new Uint8Array(await encodeWav(pcm, ASR_TEST_SAMPLE_RATE).arrayBuffer())
+  await runAsrTest(wav, 'asr-test.wav')
+}
+
+function toggleAsrRecord(): void {
+  if (asrRecording.value) {
+    void stopAsrRecord()
+  } else {
+    void startAsrRecord()
+  }
+}
+
+async function onAsrFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (input) input.value = ''
+  if (!file || asrBusy.value || asrRecording.value) return
+  resetAsrTestOutput()
+  if (file.size > ASR_TEST_MAX_BYTES) {
+    asrError.value = '测试音频超过 10 MiB 上限，请选择更短的音频文件。'
+    return
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  await runAsrTest(bytes, file.name || 'test-audio.wav')
+}
+
+async function runAsrTest(bytes: Uint8Array<ArrayBuffer>, filename: string): Promise<void> {
+  asrBusy.value = true
+  resetAsrTestOutput()
+  const controller = new AbortController()
+  asrAbort = controller
+  const timer = setTimeout(() => controller.abort(), 70_000)
+  try {
+    const safeName = (filename || 'asr-test.wav').replace(/["\r\n]/g, '_')
+    const { body, contentType } = buildMultipartBody(bytes, safeName)
+    const response = await fetch(joinUrl(currentApiBase(), 'config/speech/asr/test'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': contentType }),
+      body,
+      signal: controller.signal,
+    })
+    noteUnauthorized(response)
+    const data = (await response.json().catch(() => ({}))) as {
+      text?: unknown
+      message?: unknown
+      detail?: unknown
+      error?: unknown
+    }
+    if (cardDisposed) return
+    if (response.ok) {
+      if (typeof data.text === 'string' && data.text.trim()) {
+        asrResultText.value = data.text
+      } else {
+        asrEmptyMessage.value = typeof data.message === 'string' && data.message
+          ? data.message
+          : '识别服务已连通，但没有听出有效说话声。'
+      }
+    } else {
+      const detail = [data.detail, data.error].find((v): v is string => typeof v === 'string' && !!v)
+      asrError.value = detail || `识别测试失败（HTTP ${response.status}）`
+    }
+  } catch (err) {
+    console.warn('[speech-service] 识别测试请求失败', err)
+    if (!cardDisposed) {
+      asrError.value = controller.signal.aborted
+        ? '识别测试等待超时：服务端超过 70 秒未返回结果，请检查网络或渠道状态。'
+        : '识别测试请求未能送达：请检查网络连接或服务端是否可达。'
+    }
+  } finally {
+    clearTimeout(timer)
+    if (asrAbort === controller) asrAbort = null
+    if (!cardDisposed) asrBusy.value = false
+  }
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     formOpen.value = false
@@ -351,6 +564,9 @@ onMounted(() => {
 })
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
+  cardDisposed = true
+  teardownAsrCapture()
+  asrAbort?.abort()
   closePreview()
 })
 </script>
@@ -479,6 +695,35 @@ onUnmounted(() => {
         <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="closePreview">关闭</button>
       </div>
       <div v-if="previewError" class="mm-hint is-danger">{{ previewError }}</div>
+
+      <div class="mm-divider"></div>
+      <div class="mm-form-sec-title">识别测试<span class="mm-sec-sub">测当前 asr 绑定能否真实转写 · 不写入聊天记录、不触发 AI</span></div>
+      <div class="mm-param-row" data-testid="asr-test-controls">
+        <button
+          type="button"
+          class="mm-btn mm-btn--primary mm-btn--sm"
+          data-testid="asr-test-record"
+          :disabled="asrBusy"
+          @click="toggleAsrRecord"
+        >
+          {{ asrRecording ? `停止并识别（已录 ${asrElapsedSec}s）` : asrBusy ? '识别中…' : '录一段测试（最长 10 秒）' }}
+        </button>
+        <label class="mm-btn mm-btn--ghost mm-btn--sm" :style="{ opacity: asrRecording || asrBusy ? '0.6' : '1' }">
+          选择音频文件
+          <input
+            type="file"
+            accept=".wav,.mp3,.m4a,.ogg,.opus,audio/wav,audio/mpeg,audio/ogg"
+            data-testid="asr-test-file"
+            style="display: none"
+            :disabled="asrRecording || asrBusy"
+            @change="onAsrFileChange"
+          />
+        </label>
+      </div>
+      <div v-if="asrBusy && !asrRecording" class="mm-hint" role="status">正在调用当前 asr 渠道识别，请稍候…</div>
+      <div v-if="asrResultText" class="mm-ok" data-testid="asr-test-success">✓ 识别成功：{{ asrResultText }}</div>
+      <div v-if="asrEmptyMessage" class="mm-hint" data-testid="asr-test-empty">{{ asrEmptyMessage }}</div>
+      <div v-if="asrError" class="mm-banner mm-banner--err" data-testid="asr-test-error" role="alert">{{ asrError }}</div>
     </template>
   </section>
 </template>
