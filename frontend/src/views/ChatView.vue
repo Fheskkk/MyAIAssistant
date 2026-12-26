@@ -1547,8 +1547,10 @@ async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
     // 发送落定：拉取快照把乐观条升级为已提交条目（补 event_id；跨端一致）
     requestHistoryRefresh()
     void refreshGlobalTotal()
-    // 运行态从 POST accepted 起算；停止按钮只在此后出现
-    beginRun(data?.turn_ref || '')
+    // 运行态从 POST accepted 起算；停止按钮只在此后出现。
+    // 本轮未结束时再发的消息在服务端排队：不顶掉当前在跑轮的 turn_ref（停止与终态仍对应本轮），
+    // 本轮结束后下一轮开始输出时再进入运行态（handleStreamDelta）
+    if (!runActive.value) beginRun(data?.turn_ref || '')
   } catch (e) {
     // POST 失败：助手不会应答，等待窗与思考中态随之关闭（错误横幅 + 原消息重试承托反馈）
     awaitingReply.value = false
@@ -2385,7 +2387,6 @@ onUnmounted(() => {
             class="chat-input"
             :placeholder="`和${brand.ai_name}说点什么... 或输入 / 使用斜杠命令`"
             rows="1"
-            :disabled="runPhase === 'running' || runPhase === 'stopping'"
             @keydown.enter.exact.prevent="onEnterKey"
             @keydown.esc="onEscapeKey"
             @compositionstart="composing = true"
@@ -2466,7 +2467,7 @@ onUnmounted(() => {
             type="button"
             data-testid="chat-send"
             class="send-btn"
-            :disabled="sending || chatModelMissing || runPhase === 'running' || runPhase === 'stopping' || !inputText.trim()"
+            :disabled="sending || chatModelMissing || !inputText.trim()"
             @click="handleSend()"
           >
             发送

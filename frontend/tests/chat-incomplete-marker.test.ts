@@ -505,7 +505,7 @@ describe('ChatView 停止/中断后的对账', () => {
     await flush()
     await sendAndStream(host)
 
-    // 运行中发送按钮是禁用的，Enter 仍能发出（enterCommand 就是「输入再按 Enter」）；第二条还在
+    // 运行中输入框可用，Enter 也能发出（enterCommand 就是「输入再按 Enter」）；第二条还在
     // 服务端队列里，快照里没有它。失败提示若不随认领就位而被追加到末尾，就会排到第二条后面
     server.persistUserOnPost = false
     await enterCommand(host, '再试一次')
