@@ -104,6 +104,8 @@ export interface GalleryItem {
   size?: number
   status?: string
   caption_preview?: string
+  /** 画面描述是否待生成（后端 2026-12-26 起返回；老客户端忽略即可）。 */
+  caption_pending?: boolean
   /** 服务端返回 `{tag_id,name}` 对象数组；旧数据/测试替身可能是纯名字。 */
   tags?: GalleryTagRef[]
   url?: string | null
@@ -531,6 +533,15 @@ export function updateGalleryItem(
 ): Promise<GalleryItem> {
   return apiRequest<GalleryItem>(
     'PATCH', `${libraryPath(libraryId)}/items/${encodeURIComponent(docId)}`, payload)
+}
+
+/** 手动补生成画面描述：成功 200 返回更新后的条目；未装配看图模型 503 vision_unavailable，转写失败 422 caption_empty。 */
+export function generateGalleryItemCaption(
+  libraryId: string,
+  docId: string,
+): Promise<GalleryItem> {
+  return apiRequest<GalleryItem>(
+    'POST', `${libraryPath(libraryId)}/items/${encodeURIComponent(docId)}/caption`)
 }
 
 /** 删除照片 = 进「最近删除」（30 天内可恢复）。 */

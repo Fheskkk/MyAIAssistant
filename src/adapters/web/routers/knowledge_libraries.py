@@ -359,6 +359,45 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             logger.warning("图库条目更新失败（{}）：{!r}", doc_id, exc)
             return error_response("pg_failed", "图库条目更新失败")
 
+    @app.post("/knowledge/libraries/{library_id}/items/{doc_id}/caption")
+    async def library_item_generate_caption(library_id: str,
+                                            doc_id: str) -> JSONResponse:
+        """POST caption：用户手动为图库条目补生成画面描述（重读原件转写 → 更新正文并补嵌）。"""
+        gallery = _gallery(web)
+        if gallery is None:
+            return _absent("图库面")
+        store = getattr(web, "_asset_store", None)
+        if store is None:
+            return error_response("asset_store_missing", "资产存储未装配")
+        try:
+            item = await _call(gallery.get_item, library_id, doc_id)
+        except GalleryError as exc:
+            return _error(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("图库条目读取失败（{}）：{!r}", doc_id, exc)
+            return error_response("pg_failed", "图库条目读取失败")
+        asset_id = str(item.get("asset_id") or "").strip()
+        if not asset_id:
+            return error_response("asset_not_found", "图库条目缺少原件资产")
+        loaded = await _call(store.load, asset_id)
+        if loaded is None:
+            return error_response("asset_not_found", f"原件资产不存在：{asset_id}")
+        data, _ext = loaded
+        from src.storage.assets import sniff_image_ext
+
+        sniffed = sniff_image_ext(data)
+        caption, failure = await web.regenerate_gallery_caption(data, sniffed)
+        if failure is not None:
+            return failure
+        try:
+            updated = await _call(gallery.set_caption, library_id, doc_id, caption)
+        except GalleryError as exc:
+            return _error(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("图库画面描述写入失败（{}）：{!r}", doc_id, exc)
+            return error_response("pg_failed", "画面描述写入失败")
+        return JSONResponse(updated)
+
     @app.delete("/knowledge/libraries/{library_id}/items/{doc_id}")
     async def library_item_delete(library_id: str, doc_id: str) -> JSONResponse:
         """DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。"""

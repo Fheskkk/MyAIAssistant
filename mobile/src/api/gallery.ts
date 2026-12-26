@@ -34,6 +34,8 @@ export interface GalleryItem {
   size?: number
   status?: string
   caption_preview?: string
+  /** 画面描述是否待生成（上传解耦后服务端返回；无描述但已生成完成时为 false）。 */
+  caption_pending?: boolean
   tags?: GalleryTagRef[]
   url?: string | null
   /** 最近删除列表额外给出的到期时刻。 */
@@ -187,6 +189,18 @@ export function updateGalleryItem(
 ): Promise<GalleryItem> {
   return apiRequest<GalleryItem>(
     'PATCH', `${libraryPath(libraryId)}/items/${encodeURIComponent(docId)}`, payload)
+}
+
+/**
+ * 手动补生成画面描述：服务端重读原件调 vision 生成并补向量。
+ * 成功 200 返回更新后的条目；未配看图模型 503 vision_unavailable，转写失败 422 caption_empty。
+ */
+export function generateGalleryItemCaption(
+  docId: string,
+  libraryId = GALLERY_LIBRARY,
+): Promise<GalleryItem> {
+  return apiRequest<GalleryItem>(
+    'POST', `${libraryPath(libraryId)}/items/${encodeURIComponent(docId)}/caption`)
 }
 
 /**

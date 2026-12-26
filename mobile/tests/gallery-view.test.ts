@@ -27,6 +27,11 @@ const api = vi.hoisted(() => ({
   deleteGalleryAlbum: vi.fn(),
   createGalleryTag: vi.fn(),
   deleteGalleryTag: vi.fn(),
+  generateGalleryItemCaption: vi.fn(),
+}))
+
+const sharePicker = vi.hoisted(() => ({
+  pickImagesFromSystemPicker: vi.fn(async () => null as File[] | null),
 }))
 
 const assets = vi.hoisted(() => ({
@@ -38,6 +43,7 @@ loadTrashThumbnailUrl: vi.fn(async () => null),
 }))
 
 vi.mock('../src/api/gallery', () => ({ GALLERY_LIBRARY: 'gallery', ...api }))
+vi.mock('../src/gallery/share', () => sharePicker)
 vi.mock('../src/api/assets', () => assets)
 vi.mock('@capacitor/app', () => ({
   App: { addListener: vi.fn(async () => ({ remove: vi.fn(async () => {}) })) },
@@ -328,5 +334,97 @@ describe('GalleryView', () => {
     await flush()
 
     expect(host.querySelector('.gallery-dialog')?.textContent).toContain('保留 7 天')
+  })
+})
+
+describe('画面描述补生成与相册选图来源', () => {
+  it('详情里无描述照片显示待生成提示，点「生成画面描述」成功后展示新描述', async () => {
+    api.listGalleryItems.mockResolvedValue({
+      items: [{
+        doc_id: 'd9', asset_id: 'a9', filename: 'p.png',
+        caption_preview: '', caption_pending: true, tags: [],
+      }],
+      next_cursor: null,
+      count: 1,
+    })
+    api.generateGalleryItemCaption.mockResolvedValue({
+      doc_id: 'd9', asset_id: 'a9', filename: 'p.png',
+      caption_preview: '傍晚的海滩', caption_pending: false, tags: [],
+    })
+    const host = mount()
+    await flush()
+
+    ;(host.querySelector('.gallery-card') as HTMLElement).click()
+    await flush()
+    expect(host.textContent).toContain('暂未生成画面描述')
+
+    ;(host.querySelector('[data-testid="gallery-detail-gen-caption"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.generateGalleryItemCaption).toHaveBeenCalledWith('d9')
+    expect(host.querySelector('.detail-caption')?.textContent).toContain('傍晚的海滩')
+  })
+
+  describe('从相册选择入口', () => {
+    beforeEach(() => {
+      sharePicker.pickImagesFromSystemPicker.mockReset().mockResolvedValue(null)
+    })
+
+    async function openImport(host: HTMLElement): Promise<HTMLButtonElement> {
+      ;(host.querySelector('[data-testid="gallery-import"]') as HTMLButtonElement).click()
+      await flush()
+      const button = Array.from(host.querySelectorAll<HTMLButtonElement>('.import-actions button'))
+        .find((node) => (node.textContent || '').includes('从相册选择'))
+      if (!button) throw new Error('导入面板里找不到「从相册选择」按钮')
+      return button
+    }
+
+    it('系统照片选择器选中图片后直接入导入队列，不再触发文件选择框', async () => {
+      sharePicker.pickImagesFromSystemPicker.mockResolvedValueOnce([
+        new File(['a'], 'from-picker.jpg', { type: 'image/jpeg' }),
+      ])
+      api.uploadGalleryImage.mockResolvedValue({ doc_id: 'new1', asset_id: 'na1' })
+      const host = mount()
+      await flush()
+      const button = await openImport(host)
+      const albumInput = host.querySelector('[data-testid="gallery-album-input"]') as HTMLInputElement
+      const inputClick = vi.spyOn(albumInput, 'click').mockImplementation(() => {})
+
+      button.click()
+      await flush()
+
+      expect(sharePicker.pickImagesFromSystemPicker).toHaveBeenCalledTimes(1)
+      expect(inputClick).not.toHaveBeenCalled()
+      expect(gallery.imports.map((task) => task.name)).toContain('from-picker.jpg')
+    })
+
+    it('用户在系统选择器里取消时不再弹出文件选择框', async () => {
+      sharePicker.pickImagesFromSystemPicker.mockResolvedValueOnce([])
+      const host = mount()
+      await flush()
+      const button = await openImport(host)
+      const albumInput = host.querySelector('[data-testid="gallery-album-input"]') as HTMLInputElement
+      const inputClick = vi.spyOn(albumInput, 'click').mockImplementation(() => {})
+
+      button.click()
+      await flush()
+
+      expect(inputClick).not.toHaveBeenCalled()
+      expect(gallery.imports).toHaveLength(0)
+    })
+
+    it('系统照片选择器不可用时回退到原文件选择器', async () => {
+      sharePicker.pickImagesFromSystemPicker.mockResolvedValueOnce(null)
+      const host = mount()
+      await flush()
+      const button = await openImport(host)
+      const albumInput = host.querySelector('[data-testid="gallery-album-input"]') as HTMLInputElement
+      const inputClick = vi.spyOn(albumInput, 'click').mockImplementation(() => {})
+
+      button.click()
+      await flush()
+
+      expect(inputClick).toHaveBeenCalledTimes(1)
+    })
   })
 })

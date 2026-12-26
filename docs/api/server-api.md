@@ -61,6 +61,7 @@
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Detail | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Update | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}/items/{doc_id}` | DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/items/{doc_id}/caption` | POST caption：用户手动为图库条目补生成画面描述（重读原件转写 → 更新正文并补嵌）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail` | 缩略图：服务端切图并缓存（最长边 480px，不放大）；超大像素/损坏/不支持格式回退原图。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/search` | GET search：图库文本检索（相关度排序、游标分页；不做以图搜图）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/storage` | GET storage：存储占用（在架/最近删除/按相册/未整理）。 | 200, 401, 404, 422, 500 |

@@ -35,6 +35,7 @@ vi.mock('../src/api/knowledge', async () => {
     batchGalleryItems: vi.fn(),
     uploadGalleryImage: vi.fn(),
     updateGalleryItem: vi.fn(),
+    generateGalleryItemCaption: vi.fn(),
     createAlbum: vi.fn(),
     renameAlbum: vi.fn(),
     deleteAlbum: vi.fn(),
@@ -597,5 +598,48 @@ describe('图库主界面', () => {
     expect(api.deleteAlbum).toHaveBeenCalledWith('gallery', 'alb_one')
     expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
       .toContain('回到「未整理」')
+  })
+
+  it('无画面描述的照片详情显示待生成提示，点按钮补生成后展示新描述', async () => {
+    seed({
+      items: [
+        { ...ITEM, caption_preview: '', caption_pending: true },
+        SECOND_ITEM,
+      ],
+    })
+    api.generateGalleryItemCaption.mockResolvedValue({
+      ...ITEM, caption_preview: '补写：清晨的海', caption_pending: false,
+    })
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('.gallery-thumb') as HTMLElement).click()
+    await flush()
+    expect(host.textContent).toContain('暂未生成画面描述')
+
+    ;(host.querySelector('[data-testid="gallery-detail-gen-caption"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.generateGalleryItemCaption).toHaveBeenCalledWith('gallery', 'kdoc_a')
+    expect(host.querySelector('.gallery-detail-caption')?.textContent).toContain('补写：清晨的海')
+  })
+
+  it('批量补生成画面描述在首张失败时停止并如实提示原因', async () => {
+    seed({
+      items: [
+        { ...ITEM, caption_preview: '', caption_pending: true },
+        { ...SECOND_ITEM, caption_preview: '', caption_pending: true },
+      ],
+    })
+    api.generateGalleryItemCaption.mockRejectedValue(new Error('未装配看图模型，请先配置'))
+    const { host } = mount()
+    await flush()
+
+    ;(host.querySelector('[data-testid="gallery-gen-missing-captions"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.generateGalleryItemCaption).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('已生成 0/2 张')
+    expect(host.textContent).toContain('未装配看图模型')
   })
 })

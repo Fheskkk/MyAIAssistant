@@ -18,6 +18,7 @@ import {
   createGalleryTag,
   deleteGalleryAlbum,
   deleteGalleryTag,
+  generateGalleryItemCaption,
   getGalleryLibrary,
   getGalleryRetentionDays,
   getGalleryStorage,
@@ -394,6 +395,43 @@ export async function runBatch(request: BatchRequest): Promise<BatchOutcome | nu
 export interface SaveResult {
   ok: boolean
   error: string
+}
+
+export interface CaptionGenerateResult extends SaveResult {
+  item?: GalleryItem
+  done?: number
+  total?: number
+}
+
+/** 单张补生成画面描述：成功同步更新当前列表对应条目，失败原因原样返回。 */
+export async function generateCaptionForItem(docId: string): Promise<CaptionGenerateResult> {
+  try {
+    const updated = await generateGalleryItemCaption(docId)
+    gallery.items = gallery.items.map((item) => (item.doc_id === docId ? updated : item))
+    return { ok: true, error: '', item: updated }
+  } catch (error) {
+    return { ok: false, error: describeError(error) }
+  }
+}
+
+/**
+ * 为当前列表里标记「描述待生成」（caption_pending=true）的照片逐张补生成描述。
+ * 遇第一张失败立即中止（例如未配置看图模型时第一张就报 503，不连刷请求）。
+ */
+export async function generateMissingCaptions(): Promise<CaptionGenerateResult> {
+  const targets = gallery.items.filter((item) => item.caption_pending === true)
+  let done = 0
+  for (const target of targets) {
+    try {
+      const updated = await generateGalleryItemCaption(target.doc_id)
+      gallery.items = gallery.items.map((item) =>
+        (item.doc_id === updated.doc_id ? updated : item))
+      done += 1
+    } catch (error) {
+      return { ok: false, error: describeError(error), done, total: targets.length }
+    }
+  }
+  return { ok: true, error: '', done, total: targets.length }
 }
 
 export async function saveItem(

@@ -68,6 +68,7 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/images', 'library_image_upload'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/items/{doc_id}', 'library_item_detail'),
     ('APIRoute', 'PATCH', '/knowledge/libraries/{library_id}/items/{doc_id}', 'library_item_update'),
+    ('APIRoute', 'POST', '/knowledge/libraries/{library_id}/items/{doc_id}/caption', 'library_item_generate_caption'),
     ('APIRoute', 'DELETE', '/knowledge/libraries/{library_id}/items/{doc_id}', 'library_item_delete'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail', 'library_item_thumbnail'),
     ('APIRoute', 'GET', '/knowledge/libraries/{library_id}/search', 'library_search'),

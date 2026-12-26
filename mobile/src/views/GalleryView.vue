@@ -26,6 +26,7 @@ import {
   deleteItem,
   dismissNotice,
   gallery,
+  generateMissingCaptions,
   hasImportActivity,
   importSummary,
   loadMore,
@@ -65,6 +66,25 @@ const importOpen = ref(false)
 const detailItem = ref<GalleryItem | null>(null)
 const searchText = ref('')
 const actionError = ref('')
+const captionBatchBusy = ref(false)
+const captionBatchMsg = ref('')
+const pendingCaptionCount = computed(
+  () => gallery.items.filter((item) => item.caption_pending === true).length,
+)
+
+async function runGenerateMissingCaptions(): Promise<void> {
+  if (captionBatchBusy.value) return
+  captionBatchBusy.value = true
+  captionBatchMsg.value = ''
+  try {
+    const result = await generateMissingCaptions()
+    captionBatchMsg.value = result.ok
+      ? `已为 ${result.done ?? 0} 张照片生成画面描述`
+      : `已生成 ${result.done ?? 0}/${result.total ?? 0} 张；后续未生成原因：${result.error}`
+  } finally {
+    captionBatchBusy.value = false
+  }
+}
 const actionBusy = ref(false)
 const confirmDialog = ref<ConfirmState | null>(null)
 const confirmBusy = ref(false)
@@ -471,6 +491,24 @@ onUnmounted(() => {
     >
       正在导入 {{ importSummary.done }}/{{ importSummary.total }}…点此查看进度
     </button>
+
+    <button
+      v-if="pendingCaptionCount > 0"
+      type="button"
+      class="import-strip"
+      :disabled="captionBatchBusy"
+      data-testid="gallery-gen-missing-captions"
+      @click="runGenerateMissingCaptions"
+    >
+      {{
+        captionBatchBusy
+          ? '正在生成画面描述…'
+          : `为列表中 ${pendingCaptionCount} 张缺描述照片生成画面描述`
+      }}
+    </button>
+    <p v-if="captionBatchMsg" class="gallery-notice" data-testid="gallery-caption-msg">
+      {{ captionBatchMsg }}
+    </p>
 
     <button v-if="gallery.notice" type="button" class="gallery-notice" @click="dismissNotice">
       {{ gallery.notice }}

@@ -42,8 +42,13 @@ def normalize_names(values) -> list[str]:
             out.append(text)
     return out
 
+# 未生成画面描述时的占位正文（与对话图片转写降级占位同源文案）：对外 caption 一律
+# 视为空串，避免把占位词本身暴露成「描述」或让搜索「图片」误命中全部待生成条目。
+NO_CAPTION_PLACEHOLDER = "（图片）"
+
 _CAPTION_TEXT = (
-    "COALESCE((SELECT v.text FROM knowledge_document_versions v "
+    "COALESCE((SELECT CASE WHEN btrim(v.text) = '" + NO_CAPTION_PLACEHOLDER
+    + "' THEN '' ELSE v.text END FROM knowledge_document_versions v "
     "WHERE v.doc_id = i.doc_id ORDER BY v.version DESC LIMIT 1), '')"
 )
 
@@ -147,6 +152,7 @@ def _item(row, tags=None) -> dict:
         item[key] = _iso(item.get(key))
     caption = str(item.pop("caption") or "")
     item["caption_preview"] = caption[:200]
+    item["caption_pending"] = not bool(caption.strip())
     item["modality"] = "image"
     item["url"] = f"/assets/{item['asset_id']}" if item.get("asset_id") else None
     item["tags"] = list(tags or [])

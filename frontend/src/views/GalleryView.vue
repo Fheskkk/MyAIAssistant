@@ -22,6 +22,7 @@ import {
   deleteGalleryItem,
   deleteTag,
   galleryStorage,
+  generateGalleryItemCaption,
   listAlbums,
   listGalleryItems,
   listLibraries,
@@ -567,6 +568,58 @@ function closeDetail(): void {
   detailError.value = ''
 }
 
+const captionDetailBusy = ref(false)
+const captionBatchBusy = ref(false)
+const captionBatchMsg = ref('')
+const pendingCaptionItems = computed(() =>
+  items.value.filter((entry) => entry.caption_pending === true))
+
+function replaceLoadedItem(updated: GalleryItem): void {
+  items.value = items.value.map((entry) =>
+    (entry.doc_id === updated.doc_id ? updated : entry))
+}
+
+async function generateDetailCaption(): Promise<void> {
+  const item = detailItem.value
+  if (!item || captionDetailBusy.value) return
+  captionDetailBusy.value = true
+  detailError.value = ''
+  try {
+    const updated = await generateGalleryItemCaption(
+      item.library_id || GALLERY_LIBRARY, item.doc_id)
+    detailItem.value = updated
+    replaceLoadedItem(updated)
+    notice.value = '画面描述已生成'
+  } catch (err) {
+    detailError.value = describeError(err)
+  } finally {
+    captionDetailBusy.value = false
+  }
+}
+
+async function generateMissingCaptions(): Promise<void> {
+  if (captionBatchBusy.value) return
+  const targets = pendingCaptionItems.value.map((entry) => entry)
+  captionBatchBusy.value = true
+  captionBatchMsg.value = ''
+  let done = 0
+  try {
+    for (const target of targets) {
+      // 逐张补生成；第一张失败即中止（如未配识图模型时首张即 503，不连刷请求）。
+      const updated = await generateGalleryItemCaption(
+        target.library_id || GALLERY_LIBRARY, target.doc_id)
+      replaceLoadedItem(updated)
+      done += 1
+    }
+    notice.value = `已为 ${done} 张缺描述照片生成画面描述`
+    captionBatchMsg.value = ''
+  } catch (err) {
+    captionBatchMsg.value = `已生成 ${done}/${targets.length} 张；后续未生成原因：${describeError(err)}`
+  } finally {
+    captionBatchBusy.value = false
+  }
+}
+
 async function saveDetail(): Promise<void> {
   const item = detailItem.value
   if (!item) return
@@ -940,6 +993,17 @@ onMounted(() => {
 
         <ErrorBanner v-if="errorText" :message="errorText" />
         <div v-if="notice" class="gallery-notice" data-testid="gallery-notice">{{ notice }}</div>
+        <div v-if="pendingCaptionItems.length" class="gallery-notice" data-testid="gallery-caption-batch-bar">
+          <span>列表中有 {{ pendingCaptionItems.length }} 张照片暂未生成画面描述。</span>
+          <button
+            type="button"
+            class="btn-sm"
+            :disabled="captionBatchBusy"
+            data-testid="gallery-gen-missing-captions"
+            @click="generateMissingCaptions"
+          >{{ captionBatchBusy ? '正在生成…' : '补生成画面描述' }}</button>
+        </div>
+        <ErrorBanner v-if="captionBatchMsg" :message="captionBatchMsg" />
         <ul v-if="partialFailures.length" class="gallery-failures" data-testid="gallery-partial-failures">
           <li v-for="(reason, index) in partialFailures" :key="index">{{ reason }}</li>
         </ul>
@@ -1147,9 +1211,19 @@ onMounted(() => {
               <span>标签（逗号分隔，可多选）</span>
               <input v-model="detailTags" class="gallery-input" data-testid="gallery-detail-tags" />
             </label>
-            <div v-if="detailItem.caption_preview" class="gallery-detail-caption">
+            <div v-if="detailItem.caption_preview || detailItem.caption_pending" class="gallery-detail-caption">
               <div class="gallery-detail-caption-title">画面描述（AI 生成，用于检索）</div>
-              <p>{{ detailItem.caption_preview }}</p>
+              <p v-if="detailItem.caption_preview">{{ detailItem.caption_preview }}</p>
+              <template v-else>
+                <p>暂未生成画面描述，可先用标题、标签、备注、文件名搜索。</p>
+                <button
+                  type="button"
+                  class="btn-sm"
+                  :disabled="captionDetailBusy"
+                  data-testid="gallery-detail-gen-caption"
+                  @click="generateDetailCaption"
+                >{{ captionDetailBusy ? '正在生成…' : '生成画面描述' }}</button>
+              </template>
             </div>
             <div class="gallery-detail-meta">
               <span>{{ detailItem.width }}×{{ detailItem.height }}</span>

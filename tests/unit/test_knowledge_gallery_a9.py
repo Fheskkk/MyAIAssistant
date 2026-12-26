@@ -80,6 +80,7 @@ class _Writes:
     def __init__(self, store=None) -> None:
         self.calls: list = []
         self.store = store
+        self.versions: dict[str, int] = {}
 
     def insert_upload_document(self, conn, header):
         self.calls.append(("insert_upload_document", header))
@@ -89,7 +90,25 @@ class _Writes:
         self.calls.append(("set_modality", doc_id, modality))
 
     def insert_version(self, conn, doc_id, version, text, chunk_count):
+        from src.knowledge.gallery.store import NO_CAPTION_PLACEHOLDER
+
         self.calls.append(("insert_version", doc_id, version, chunk_count))
+        self.versions[doc_id] = version
+        if self.store is not None:
+            self.store.captions[doc_id] = text
+            if doc_id in self.store.items:
+                clean = "" if text.strip() == NO_CAPTION_PLACEHOLDER else text
+                self.store.items[doc_id]["caption_preview"] = clean[:200]
+
+    def append_version(self, conn, doc_id, text, chunk_count):
+        version = int(self.versions.get(doc_id, 0)) + 1
+        self.versions[doc_id] = version
+        self.calls.append(("append_version", doc_id, version, text))
+        if self.store is not None:
+            self.store.captions[doc_id] = text
+            if doc_id in self.store.items:
+                self.store.items[doc_id]["caption_preview"] = text[:200]
+        return version
 
     def write_chunks(self, conn, doc_id, version, rows, *, upsert=False):
         self.calls.append(("write_chunks", doc_id, len(rows)))
@@ -135,6 +154,7 @@ class _GalleryStore:
 
     def __init__(self) -> None:
         self.items: dict[str, dict] = {}
+        self.captions: dict[str, str] = {}
         self.albums: dict[str, dict] = {}
         self.tags: dict[str, dict] = {}
         self.item_tags: dict[str, list[str]] = {}
@@ -217,6 +237,10 @@ class _GalleryStore:
 
     # 条目
     def insert_item(self, conn, **kwargs):
+        from src.knowledge.gallery.store import NO_CAPTION_PLACEHOLDER
+
+        initial = self.captions.get(kwargs["doc_id"], "")
+        preview = "" if initial.strip() == NO_CAPTION_PLACEHOLDER else initial[:200]
         self.items[kwargs["doc_id"]] = {
             **kwargs,
             "deleted_at": None,
@@ -224,7 +248,7 @@ class _GalleryStore:
             "created_at": "2026-12-18T00:00:00Z",
             "updated_at": "2026-12-18T00:00:00Z",
             "filename": kwargs["title"] or "IMG.png",
-            "size": 3, "sha256": "x", "status": "ready", "caption_preview": "",
+            "size": 3, "sha256": "x", "status": "ready", "caption_preview": preview,
         }
 
     def set_item_tags(self, conn, doc_id, tag_ids):
@@ -319,6 +343,7 @@ class _GalleryStore:
             view["caption_preview"] = str(item.get("caption") or "")[:200]
         else:
             view.setdefault("caption_preview", "")
+        view["caption_pending"] = not bool(str(view["caption_preview"] or "").strip())
         view["url"] = f"/assets/{item['asset_id']}"
         return view
 
@@ -545,13 +570,54 @@ def test_ingest_image_triggers_library_scoped_reindex_only():
     assert calls == [LIB]
 
 
-def test_ingest_image_rejects_empty_caption():
+def test_ingest_image_without_caption_still_persists_original_and_item():
+    """用户没配看图模型也能先把照片存进图库，按备注/标签找到，描述标记待生成。"""
+    reindex_calls: list = []
+    service, _store = _service(reindex=lambda lib: reindex_calls.append(lib))
+
+    item = service.ingest_image(
+        LIB, "a.png", _image(), "png", "", note="海边旅行", tags="海边",
+    )
+
+    assert item["caption_pending"] is True
+    assert item["caption_preview"] == ""
+    assert item["note"] == "海边旅行"
+    assert len(_store.items) == 1
+    assert service.search(LIB, "海边旅行")["count"] == 1
+    # 占位正文不对外暴露也不被搜索当描述命中（搜「图片」只可能命中文件名等）
+    assert item["doc_id"] not in [
+        entry["doc_id"] for entry in service.search(LIB, "图片")["items"]
+    ]
+    assert reindex_calls == [LIB]
+
+
+def test_set_caption_updates_caption_and_clears_old_vectors():
+    """补生成画面描述后描述可搜索，旧版本向量被清掉并重新触发补嵌，备注等不变。"""
+    reindex_calls: list = []
+    service, _store = _service(reindex=lambda lib: reindex_calls.append(lib))
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "", note="原备注")
+
+    updated = service.set_caption(LIB, item["doc_id"], "橙色天空下的海边日落")
+
+    assert updated["caption_pending"] is False
+    assert updated["caption_preview"].startswith("橙色天空")
+    assert updated["note"] == "原备注"
+    assert service.search(LIB, "橙色天空")["count"] == 1
+    call_names = [call[0] for call in service._writes.calls]
+    assert "append_version" in call_names
+    assert ("delete_vectors", item["doc_id"]) in service._writes.calls
+    assert reindex_calls == [LIB, LIB]
+
+
+def test_set_caption_rejects_blank_caption():
     service, _store = _service()
+    item = service.ingest_image(LIB, "a.png", _image(), "png", "已有描述")
 
     with pytest.raises(GalleryError) as excinfo:
-        service.ingest_image(LIB, "a.png", _image(), "png", "   ")
+        service.set_caption(LIB, item["doc_id"], "   ")
 
     assert excinfo.value.code == "caption_empty"
+    assert service.get_item(LIB, item["doc_id"])["caption_pending"] is False
 
 
 def test_ingest_image_rejects_text_library():
