@@ -61,6 +61,7 @@
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Detail | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Update | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}/items/{doc_id}` | DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/items/{doc_id}/caption` | POST caption：用户手动为图库条目补生成画面描述（重读原件转写 → 更新正文并补嵌）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail` | 缩略图：服务端切图并缓存（最长边 480px，不放大）；超大像素/损坏/不支持格式回退原图。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/search` | GET search：图库文本检索（相关度排序、游标分页；不做以图搜图）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/storage` | GET storage：存储占用（在架/最近删除/按相册/未整理）。 | 200, 401, 404, 422, 500 |
@@ -176,6 +177,7 @@
 | GET | `/config/speech/params` | GET /config/speech/params（端点族）：params.tts 合并 | 200, 401, 500 |
 | PUT | `/config/speech/params` | PUT /config/speech/params（端点族）：改参（扁平键值， | 200, 401, 422, 500 |
 | POST | `/config/speech/tts/test` | POST /config/speech/tts/test（端点族）：TTS 试听 | 200, 401, 422, 500 |
+| POST | `/config/speech/asr/test` | POST /config/speech/asr/test（端点族）：ASR 识别测试（multipart `file`）。 | 200, 401, 422, 500 |
 | GET | `/config/image/providers` | GET /config/image/providers（端点族）：生图渠道合并视图 | 200, 401, 500 |
 | POST | `/config/image/providers` | POST /config/image/providers（端点族）：添加生图渠道 | 200, 401, 422, 500 |
 | PUT | `/config/image/providers/{name}` | PUT /config/image/providers/{name}（端点族）：改配 | 200, 401, 404, 422, 500 |
@@ -295,6 +297,16 @@ AI 自有文档区（只读）。
 | --- | --- | --- |
 | `album_exists` | 409 | 相册已存在 |
 | `album_not_found` | 404 | 相册不存在 |
+| `asr_auth_failed` | 502 | 语音识别密钥无效或无权限，请检查语音识别渠道的 API Key |
+| `asr_config_invalid` | 503 | 语音识别配置无效（渠道地址、模型或参数有误） |
+| `asr_empty` | 422 | 没有识别到有效说话声，请靠近麦克风后再试 |
+| `asr_failed` | 502 | 语音识别失败，请稍后重试或查看服务端日志 |
+| `asr_key_missing` | 503 | 语音识别密钥未设置，请在语音服务设置中填写 API Key |
+| `asr_not_configured` | 503 | 尚未配置语音识别模型，请在语音服务设置中绑定 |
+| `asr_quota_or_rate` | 502 | 语音识别额度不足、欠费或请求过于频繁，请检查账户额度 |
+| `asr_rejected` | 502 | 语音识别服务拒绝了这段音频（格式不支持或内容未通过审核） |
+| `asr_timeout` | 502 | 语音识别超时，请检查网络后重试 |
+| `asr_unreachable` | 502 | 连不上语音识别服务，请检查网络或渠道地址 |
 | `asset_not_found` | 404 | 资产不存在 |
 | `asset_store_missing` | 503 | 资产存储未装配 |
 | `avatar_exists` | 409 | 同名形象已存在 |

@@ -53,13 +53,14 @@ _TERMINAL = frozenset({"end", "whole", "skip"})
 class _StreamSlot:
     """单句流式状态：工作线程 → 监护协程的原始条目队列 + 交付队列 + 停止标志。"""
 
-    __slots__ = ("raw", "items", "stop", "got_chunk")
+    __slots__ = ("raw", "items", "stop", "got_chunk", "last_error")
 
     def __init__(self) -> None:
         self.raw: asyncio.Queue = asyncio.Queue()
         self.items: asyncio.Queue = asyncio.Queue()
         self.stop = threading.Event()
         self.got_chunk = False
+        self.last_error: BaseException | None = None
 
 
 class SpeechTurnQueue:
@@ -74,7 +75,8 @@ class SpeechTurnQueue:
                  clock: Callable[[], float] | None = None,
                  stream_sample_rate: int | None = None,
                  generation: int = 0,
-                 on_late: OnRecord | None = None) -> None:
+                 on_late: OnRecord | None = None,
+                 on_failure=None) -> None:
         # semaphore（可选关键字参数）：适配器实例级共享信号量；缺省 = 本队列独享
         self._sem = semaphore if semaphore is not None \
             else asyncio.Semaphore(max(1, int(max_concurrent)))
@@ -89,6 +91,9 @@ class SpeechTurnQueue:
         self._on_late = on_late
         self._late_audio_dropped = 0
         self._late_audio_bytes = 0
+        # 可选失败回调（seq, info{reason, exc, truncated}）：供上层给用户发失败原因提示；
+        # 与 on_record 遥测分离（异常对象/诊断文本绝不进 speech_calls.jsonl）。
+        self._on_failure = on_failure
         self._tasks: dict[int, asyncio.Task] = {}
         self._streams: dict[int, _StreamSlot] = {}
         self._background: set[asyncio.Task] = set()
@@ -214,6 +219,15 @@ class SpeechTurnQueue:
         except Exception as exc:  # noqa: BLE001 — 遥测失败不连坐语音链路
             logger.debug("语音遥测回调失败（seq={}）：{!r}", seq, exc)
 
+    def _notify_failure(self, seq: int, exc, reason: str | None = None, *,
+                        truncated: bool = False) -> None:
+        if self._on_failure is None:
+            return
+        try:
+            self._on_failure(seq, {"reason": reason, "exc": exc, "truncated": bool(truncated)})
+        except Exception as cb_exc:  # noqa: BLE001 — 提示回调失败不连坐语音队列
+            logger.debug("语音失败提示回调异常（seq={}）：{!r}", seq, cb_exc)
+
     async def drain(self) -> None:
         """await 全部已提交句按序交付完毕（失败句跳过）+ 后台留档收尾；之后不再接受提交。"""
         self._closed = True
@@ -278,8 +292,9 @@ class SpeechTurnQueue:
                     "web 句级语音合成失败，跳过该句（seq={}，speech_id={}；文本与回执不受影响）：{!r}",
                     seq, self._speech_id, exc,
                 )
-                self._record(seq, False, "timeout" if isinstance(exc, asyncio.TimeoutError)
-                             else type(exc).__name__)
+                reason = "timeout" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
+                self._notify_failure(seq, exc, reason, truncated=False)
+                self._record(seq, False, reason)
                 return None
             audio = result[0] if isinstance(result, tuple) and result else b""
             done = self._clock()
@@ -323,6 +338,7 @@ class SpeechTurnQueue:
                 seq, self._speech_id, exc,
             )
             slot.items.put_nowait(("skip", None)) # 终止条目唤醒交付协程，drain 不挂
+            self._notify_failure(seq, exc, "dispatch", truncated=False)
             self._record(seq, False, "dispatch")
             return
         except BaseException:
@@ -332,7 +348,7 @@ class SpeechTurnQueue:
             while True:
                 item = await asyncio.wait_for(slot.raw.get(), timeout=timeout)
                 slot.items.put_nowait(item)
-                self._observe(seq, item)
+                self._observe(seq, item, slot)
                 if item[0] in _TERMINAL:
                     return
         except asyncio.TimeoutError:
@@ -343,13 +359,14 @@ class SpeechTurnQueue:
                 "截断该句" if slot.got_chunk else "跳过该句",
             )
             slot.items.put_nowait(("end", False) if slot.got_chunk else ("skip", None))
+            self._notify_failure(seq, None, "timeout", truncated=bool(slot.got_chunk))
             self._record(seq, False, "timeout")
         except asyncio.CancelledError:
             slot.stop.set()
             self._stats.pop(seq, None)
             raise
 
-    def _observe(self, seq: int, item) -> None:
+    def _observe(self, seq: int, item, slot: _StreamSlot | None = None) -> None:
         """流式条目计时（监护协程内，事件循环线程）：首块时刻、累计字节、终态回调。"""
         st = self._stats.get(seq)
         if st is None:
@@ -365,6 +382,9 @@ class SpeechTurnQueue:
                     entry["first"] = st["first"]
                 entry["bytes"] += len(value)
         elif kind == "end":
+            if not value:
+                self._notify_failure(seq, slot.last_error if slot else None, "truncated",
+                                     truncated=True)
             self._record(seq, bool(value), None if value else "truncated")
         elif kind == "whole":
             audio = value[0] if value else b""
@@ -376,6 +396,7 @@ class SpeechTurnQueue:
             self._record(seq, True, mode="degraded", first=done,
                          nbytes=len(audio) if isinstance(audio, (bytes, bytearray)) else 0)
         elif kind == "skip":
+            self._notify_failure(seq, slot.last_error if slot else None, None, truncated=False)
             self._record(seq, False, "failed", mode="degraded")
 
     def _stream_worker(self, seq: int, text: str, synth: Synth,
@@ -400,6 +421,7 @@ class SpeechTurnQueue:
                     slot.got_chunk = True
                     push(("chunk", data[:cut]))
             except Exception as exc:  # noqa: BLE001 — 流式失败分首块前/后两支
+                slot.last_error = exc
                 if slot.stop.is_set():
                     return
                 if slot.got_chunk:
@@ -420,6 +442,7 @@ class SpeechTurnQueue:
                         "web 句级语音合成失败，跳过该句（seq={}，speech_id={}；整段回落亦失败）：{!r}",
                         seq, self._speech_id, exc2,
                     )
+                    slot.last_error = exc2
                     push(("skip", None))
                     return
                 push(("whole", (audio, fmt)))

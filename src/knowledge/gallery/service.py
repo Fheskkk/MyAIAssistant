@@ -28,6 +28,7 @@ from src.knowledge.config import TRASH_RETENTION_DAYS
 from src.knowledge.documents import document_id
 from src.knowledge.gallery.store import (
     MATCH_RANK_BY_FIELD,
+    NO_CAPTION_PLACEHOLDER,
     GalleryStore,
     new_id,
     normalize_names,
@@ -149,7 +150,7 @@ class GalleryService:
                      album_id: str | None = None, tags=None,
                      width: int | None = None, height: int | None = None,
                      source: str = "upload") -> dict:
-        """上传图片入图库：原件落资产目录（不复制字节到 PG），caption 当正文。"""
+        """上传图片入图库：原件落资产目录（不复制字节到 PG），caption 当正文（可空后补）。"""
         row = self._row(library_id)
         key = str(row["library_id"])
         payload = bytes(data or b"")
@@ -194,9 +195,9 @@ class GalleryService:
                        caption: str, *, asset_id: str, title: str | None, note: str,
                        album_id: str | None, tags, width: int | None,
                        height: int | None, source: str) -> dict:
-        text = str(caption or "").strip()
-        if not text:
-            raise GalleryError("caption_empty", 422, "画面描述为空（没拿到可检索的正文）")
+        # 解耦口径：原件与条目先落库；没有画面描述时用占位正文保结构完整，
+        # 由读面映射为 caption_preview="" + caption_pending=True，事后可补生成。
+        text = str(caption or "").strip() or NO_CAPTION_PLACEHOLDER
         if album_id:
             if self._store.get_album(library_id, album_id) is None:
                 raise GalleryError("invalid_album", 400, f"相册不存在：{album_id}")
@@ -208,9 +209,7 @@ class GalleryService:
         name = str(filename or "").strip() or "未命名图片"
         stem = str(title or "").strip() or name.rsplit(".", 1)[0] or "未命名图片"
         parsed = ParsedDoc(text=text, title=stem, sections=[(stem, text)])
-        chunks = chunk_doc(parsed)
-        if not chunks:
-            raise GalleryError("caption_empty", 422, "画面描述切不出可检索片段")
+        chunks = chunk_doc(parsed) or [text]
 
         header = DocumentHeader(
             doc_id=doc_id, filename=name, size=len(data), sha256=digest,
@@ -395,6 +394,52 @@ class GalleryService:
             raise GalleryError(
                 "pg_failed", 503, f"图库条目更新失败：{exc.__class__.__name__}") from exc
         return self.get_item(key, doc_id)
+
+    def set_caption(self, library_id: str, doc_id: str, caption: str) -> dict:
+        """补写画面描述正文：追加新版本 → 重写切片 → 清旧向量（同事务）→ 触发补嵌。
+
+        与日记正文更新同一套版本机制（检索按最新 version 取切片）；title/note/相册/
+        标签均保持原值不动。空描述或占位符拒绝写入（调用方补生成面已先校验）。
+        """
+        row = self._row(library_id)
+        key = str(row["library_id"])
+        current = self._store.get_item(key, doc_id)
+        if current is None:
+            raise GalleryError("item_not_found", 404, f"图库条目不存在：{doc_id}")
+        text = str(caption or "").strip()
+        if not text or text == NO_CAPTION_PLACEHOLDER:
+            raise GalleryError("caption_empty", 422, "画面描述为空，未写入")
+        stem = str(current.get("title") or "").strip() or "未命名图片"
+        name = str(current.get("filename") or "未命名图片")
+        parsed = ParsedDoc(text=text, title=stem, sections=[(stem, text)])
+        chunks = chunk_doc(parsed) or [text]
+        doc_key = str(current["doc_id"])
+        try:
+            with self._store._connect() as conn:  # noqa: SLF001 — 同包内的连接面
+                with conn.transaction():
+                    new_version = self._writes.append_version(
+                        conn, doc_key, text, len(chunks))
+                    self._writes.write_chunks(conn, doc_key, new_version, [
+                        ChunkRow(seq=seq, text=chunk, metadata={
+                            "chunk_index": seq,
+                            "filename": name,
+                            "title": stem,
+                            "source": "gallery",
+                            "modality": "image",
+                            "library_id": key,
+                            "asset_id": current.get("asset_id"),
+                        })
+                        for seq, chunk in enumerate(chunks)
+                    ])
+                    self._writes.delete_vectors(conn, doc_key)
+        except GalleryError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("图库画面描述写入失败（{}）：{!r}", doc_key, exc)
+            raise GalleryError(
+                "pg_failed", 503, f"画面描述写入失败：{exc.__class__.__name__}") from exc
+        self._trigger_reindex(key)
+        return self.get_item(key, doc_key)
 
     def _require_trash(self):
         if self._trash is None:

@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/stores/settings', () => ({ settings: mocks.settings }))
 
 import { loadAssetUrl, loadGalleryThumbUrl, resetAssetCache } from '../src/api/assets'
-import { listGalleryItems, searchGalleryItems } from '../src/api/gallery'
+import { generateGalleryItemCaption, listGalleryItems, searchGalleryItems } from '../src/api/gallery'
 
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
@@ -43,6 +43,19 @@ beforeEach(() => {
 })
 
 describe('图库条目与搜索参数', () => {
+  it('补生成画面描述走 POST .../items/{doc_id}/caption 端点', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      doc_id: 'kdoc_1', asset_id: 'a1', caption_preview: '海边日落', caption_pending: false,
+    }))
+
+    const item = await generateGalleryItemCaption('kdoc_1')
+
+    const { url, init } = lastCall()
+    expect(url.pathname).toBe('/knowledge/libraries/gallery/items/kdoc_1/caption')
+    expect(init.method).toBe('POST')
+    expect(item.caption_preview).toBe('海边日落')
+    expect(item.caption_pending).toBe(false)
+  })
   it('未整理筛选序列化为 unfiled=1，且不带 album_id', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ items: [], next_cursor: null, count: 0 }))
 

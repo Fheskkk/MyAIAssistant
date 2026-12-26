@@ -74,6 +74,17 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "http_error": ErrorSpec(400, "请求无法完成"),
     # ---- 对话 / 任务 / 会话
     "model_not_configured": ErrorSpec(503, "对话模型尚未配置"),
+    # ---- 语音识别（自检 /audio 失败显式模式 / 实时上行提示共用稳定码）
+    "asr_not_configured": ErrorSpec(503, "尚未配置语音识别模型，请在语音服务设置中绑定"),
+    "asr_key_missing": ErrorSpec(503, "语音识别密钥未设置，请在语音服务设置中填写 API Key"),
+    "asr_config_invalid": ErrorSpec(503, "语音识别配置无效（渠道地址、模型或参数有误）"),
+    "asr_auth_failed": ErrorSpec(502, "语音识别密钥无效或无权限，请检查语音识别渠道的 API Key"),
+    "asr_quota_or_rate": ErrorSpec(502, "语音识别额度不足、欠费或请求过于频繁，请检查账户额度"),
+    "asr_timeout": ErrorSpec(502, "语音识别超时，请检查网络后重试"),
+    "asr_rejected": ErrorSpec(502, "语音识别服务拒绝了这段音频（格式不支持或内容未通过审核）"),
+    "asr_unreachable": ErrorSpec(502, "连不上语音识别服务，请检查网络或渠道地址"),
+    "asr_failed": ErrorSpec(502, "语音识别失败，请稍后重试或查看服务端日志"),
+    "asr_empty": ErrorSpec(422, "没有识别到有效说话声，请靠近麦克风后再试"),
     "no_active_run": ErrorSpec(409, "当前没有进行中的回复"),
     "task_not_found": ErrorSpec(404, "后台任务不存在"),
     "task_finished": ErrorSpec(409, "任务已结束"),

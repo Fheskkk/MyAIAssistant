@@ -15,6 +15,7 @@ import {
   removeImport,
   retryImport,
 } from '../stores/gallery'
+import { pickImagesFromSystemPicker } from './share'
 
 defineProps<{ open: boolean }>()
 const emit = defineEmits<{ (event: 'close'): void }>()
@@ -24,6 +25,7 @@ const cameraInput = ref<HTMLInputElement | null>(null)
 const albumId = ref('')
 const tagsText = ref('')
 const cameraHint = ref('')
+const albumPicking = ref(false)
 
 const summary = importSummary
 const hasTasks = computed(() => summary.value.total > 0)
@@ -58,8 +60,28 @@ function takeFiles(event: Event, fromCamera = false): void {
   enqueueFiles(files, { ...(albumId.value ? { albumId: albumId.value } : {}), tags: tags() })
 }
 
-function pickAlbumFiles(): void {
-  albumInput.value?.click()
+function enqueuePicked(files: File[]): void {
+  if (!files.length) return
+  enqueueFiles(files, {
+    ...(albumId.value ? { albumId: albumId.value } : {}),
+    tags: tags(),
+  })
+}
+
+async function pickAlbumFiles(): Promise<void> {
+  if (albumPicking.value) return
+  albumPicking.value = true
+  try {
+    // 优先走系统照片选择器（按相册/图集浏览多选）；返回 null 才回退文件选择，取消（[]）不再重弹。
+    const picked = await pickImagesFromSystemPicker()
+    if (picked !== null) {
+      enqueuePicked(picked)
+      return
+    }
+    albumInput.value?.click()
+  } finally {
+    albumPicking.value = false
+  }
 }
 
 function pickCamera(): void {
@@ -77,7 +99,9 @@ function pickCamera(): void {
 
       <div class="sheet-body">
         <div class="import-actions">
-          <button class="warm-btn" type="button" @click="pickAlbumFiles">从相册选择（可多选）</button>
+          <button class="warm-btn" type="button" :disabled="albumPicking" @click="pickAlbumFiles">
+            {{ albumPicking ? '正在打开相册…' : '从相册选择（可多选）' }}
+          </button>
           <button class="ghost-btn" type="button" @click="pickCamera">拍照</button>
         </div>
         <p class="sheet-hint">
@@ -144,6 +168,11 @@ function pickCamera(): void {
           <p>
             也支持在微信/相册里选中图片后「分享」到 MyAIAssistant，分享进来的图片
             会直接出现在这里的导入队列。
+          </p>
+          <p>
+            手机相册里加锁或私密的图集按系统规则对第三方应用隐藏，选图界面里不会出现。
+            可在手机自带相册解锁后点「分享」发到本应用（部分机型禁止私密相册分享），
+            或先在手机相册里移出私密相册再选择。
           </p>
         </details>
       </div>

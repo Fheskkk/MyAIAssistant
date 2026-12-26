@@ -18,6 +18,8 @@ interface SharedFile {
 
 interface GallerySharePlugin {
   getPending(): Promise<{ files?: SharedFile[] }>
+  /** 系统照片选择器多选（不申请相册权限）；用户取消返回空数组，启动失败 reject。 */
+  pickImages(): Promise<{ files?: SharedFile[] }>
   addListener(
     eventName: 'shareReceived',
     listener: (data: { files?: SharedFile[] }) => void,
@@ -54,8 +56,22 @@ async function toFiles(list: SharedFile[] | undefined): Promise<File[]> {
   return files
 }
 
-/** 冷启动：读取启动 Intent 里带进来的分享图片（读一次即清空原生待处理队列）。 */
-export async function readSharedImages(): Promise<File[]> {
+/**
+ * 调起安卓系统照片选择器（按「照片 / 相册」浏览多选，不申请相册权限）。
+ * 返回 `null` 表示原生插件不可用或启动失败，调用方应回退 `<input type="file">`；
+ * 返回 `[]` 表示用户主动取消（此时不要再弹第二个选择器）。
+ */
+export async function pickImagesFromSystemPicker(): Promise<File[] | null> {
+  if (!shareInSupported()) return null
+  try {
+    const result = await GalleryShare.pickImages()
+    return await toFiles(result?.files)
+  } catch {
+    return null
+  }
+}
+
+/** 冷启动：读取启动 Intent 里带进来的分享图片（读一次即清空原生待处理队列）。 */export async function readSharedImages(): Promise<File[]> {
   if (!shareInSupported()) return []
   try {
     const result = await GalleryShare.getPending()

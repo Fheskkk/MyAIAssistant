@@ -890,6 +890,7 @@ function connectStream(): void {
       onCitations: handleCitations, // 引用帧 → 当前回答引用条
       onCommand: handleCommand, // 指令结果帧 → 命令回显 + 遗忘提案卡
       onRunState: handleRunState, // 真实运行终态（已停止只认它）
+      onSpeechNotice: handleSpeechNotice, // 语音播报失败原因（非收尾通知，不改对话状态）
     }),
   )
   connection.connect()
@@ -923,6 +924,8 @@ const voice = useVoiceInput({
   },
   // 丢弃/取消焦点回输入框（与 scheduleSendRefocus 同款）
   onRefocus: () => inputEl.value?.focus(),
+  // 识别失败不存废录音、不塞 (语音)，直接拿具体原因上屏
+  discardOnAsrFailure: true,
 })
 // 解构承接（setup 顶层 ref 自动解包——模板 voiceState 等直接可用；动作面留 voice.* 调用）
 const {
@@ -949,14 +952,31 @@ const ASR_STREAM_ENABLED = true
  *  到达时以最后一条 partial（缺席 = "(语音)" 占位）补一条本地 user 条目——与整段路径
  *  200 回包本地追加同构；服务端 final 原文以 /history 为准。done 帧 / 用户发文字即复位 */
 let voiceStreamPending = false
+/** 实时语音启动/收音失败的具体原因（就近显示在行内错误条，不盲目回落重录） */
+const liveVoiceError = ref('')
+/** TTS 播报失败的非致命原因提示（点击可关闭；文字回复不受影响） */
+const ttsVoiceNotice = ref('')
+let lastLiveFailureCode = ''
 
 const voiceSession = useVoiceSession({
   vad: 'client', // ：说完停顿自动提交 + 播放期开口打断（停止按钮保留兜底）
+  discardOnAsrFailure: true,
   onFinal: () => {
     voiceStreamPending = true
+    liveVoiceError.value = ''
+  },
+  onError: (info) => {
+    lastLiveFailureCode = info.code
+    voiceStreamPending = false
+    clearAsrPartial()
+    liveVoiceError.value = info.message
   },
 })
 const voiceSessionState = voiceSession.state
+
+function handleSpeechNotice(event: { kind: 'asr' | 'tts'; code: string; message: string }): void {
+  if (event.kind === 'tts') ttsVoiceNotice.value = event.message
+}
 
 function handleAsrPartial(event: { text: string }): void {
   setAsrPartial(event.text)
@@ -999,14 +1019,20 @@ function handleStreamDelta(delta: string): void {
 /** 麦克风钮统一入口：整段路径进行中 → 交给它；流式录音中 → 停止；空闲 → 流式优先，
  *  步失败（无 Worklet / 上行未 open / 采集失败）回落整段路径 */
 async function onMicClick(): Promise<void> {
+  liveVoiceError.value = ''
+  voice.inlineError.value = ''
+  lastLiveFailureCode = ''
   if (voiceSessionState.value === 'recording') {
     await voiceSession.stop()
     return
   }
-  if (voiceSessionState.value === 'connecting') return
+  if (voiceSessionState.value === 'connecting' || voiceSessionState.value === 'transcribing') return
   if (voiceState.value === 'idle' && !voiceDegraded.value && ASR_STREAM_ENABLED && audioWorkletSupported()) {
     clearAsrPartial()
     if (await voiceSession.start()) return
+    // 只有「服务器可访问但实时 WS 通道不通」才值得退回整段录音；
+    // 未绑定 asr / 密钥缺失 / 通道被占用 / 令牌错 / 麦克风异常 / 服务器不可达都已由 onError 给出准确原因，不再重录一遍。
+    if (lastLiveFailureCode !== 'voice_ws_unreachable') return
   }
   voice.onMicClick()
 }
@@ -2301,9 +2327,22 @@ onUnmounted(() => {
           aria-live="polite"
         >
           <span class="mic-rec-dot" aria-hidden="true"></span>
-          <span class="mic-overlay-label">{{ voiceSessionState === 'connecting' ? '连接中…' : '正在聆听（边说边识别）' }}</span>
+          <span class="mic-overlay-label">{{ voiceSessionState === 'connecting' ? '连接中…' : voiceSessionState === 'transcribing' ? '识别中…' : '正在聆听（边说边识别）' }}</span>
           <button v-if="voiceSessionState === 'recording'" type="button" class="mic-stop-btn" @click="voiceSession.stop()">停止</button>
         </div>
+        <p v-if="liveVoiceError" data-testid="live-voice-error" class="mic-permission-bar" role="alert">
+          {{ liveVoiceError }}
+        </p>
+        <p
+          v-if="ttsVoiceNotice"
+          data-testid="tts-voice-notice"
+          class="mic-permission-bar"
+          role="status"
+          title="点击关闭提示"
+          @click="ttsVoiceNotice = ''"
+        >
+          {{ ttsVoiceNotice }}
+        </p>
         <!-- 权限/启动失败行内错误条（权限被拒零浮层现身——此处就近承托；
              重试点按可再请求——不缓存「已拒绝」态） -->
         <p v-if="voiceInlineError" class="mic-permission-bar" role="alert">

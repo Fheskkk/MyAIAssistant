@@ -10,7 +10,7 @@ import { computed, ref, watch } from 'vue'
 import { loadAssetUrl } from '../api/assets'
 import type { GalleryItem } from '../api/gallery'
 import { formatBytes, formatDate, sourceLabel, tagNames } from '../gallery/format'
-import { gallery, saveItem } from '../stores/gallery'
+import { gallery, generateCaptionForItem, saveItem } from '../stores/gallery'
 
 const props = defineProps<{ item: GalleryItem | null }>()
 const emit = defineEmits<{
@@ -27,6 +27,9 @@ const tagsText = ref('')
 const busy = ref(false)
 const message = ref('')
 const failedState = ref(false)
+const captionText = ref('')
+const captionPending = ref(false)
+const captionBusy = ref(false)
 
 const open = computed(() => props.item !== null)
 
@@ -37,6 +40,9 @@ watch(
     imageFailed.value = false
     message.value = ''
     failedState.value = false
+    captionBusy.value = false
+    captionText.value = String(item?.caption_preview || '')
+    captionPending.value = Boolean(item?.caption_pending ?? false) || !captionText.value
     if (!item) return
     title.value = String(item.title || '')
     note.value = String(item.note || '')
@@ -77,6 +83,24 @@ function remove(): void {
   const item = props.item
   if (!item) return
   emit('delete', item.doc_id)
+}
+
+async function onGenerateCaption(): Promise<void> {
+  const item = props.item
+  if (!item || captionBusy.value) return
+  captionBusy.value = true
+  message.value = ''
+  failedState.value = false
+  const result = await generateCaptionForItem(item.doc_id)
+  captionBusy.value = false
+  failedState.value = !result.ok
+  if (result.ok) {
+    captionText.value = String(result.item?.caption_preview || '')
+    captionPending.value = false
+    message.value = '画面描述已生成'
+  } else {
+    message.value = `生成失败：${result.error}`
+  }
 }
 </script>
 
@@ -123,9 +147,19 @@ function remove(): void {
           />
         </label>
 
-        <div v-if="item.caption_preview" class="detail-caption">
+        <div v-if="captionText || captionPending" class="detail-caption">
           <span class="detail-caption-title">画面描述（用于检索，只读）</span>
-          <p>{{ item.caption_preview }}</p>
+          <p v-if="captionText">{{ captionText }}</p>
+          <template v-else>
+            <p>暂未生成画面描述，可先用标题、标签、备注、文件名搜索。</p>
+            <button
+              type="button"
+              class="ghost-btn"
+              :disabled="captionBusy"
+              data-testid="gallery-detail-gen-caption"
+              @click="onGenerateCaption"
+            >{{ captionBusy ? '正在生成…' : '生成画面描述' }}</button>
+          </template>
         </div>
 
         <dl class="detail-meta">

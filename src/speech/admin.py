@@ -71,6 +71,7 @@ from src.common import config_version as _config_version
 from src.common import runtime_secrets as _runtime_secrets
 from src.speech.providers import (
     SpeechConfigError,
+    SpeechUpstreamError,
     TtsParams,
     describe_upstream_error,
     parse_streaming_params,
@@ -99,6 +100,9 @@ _TRACKED_NAME = "speech.yaml"
 # providers._TTS_TIMEOUT_S 同源口径，超时 = 合成失败支）
 _TTS_TEST_MAX_CHARS = 200
 _TTS_TEST_TIMEOUT_S = 10.0
+_ASR_TEST_MAX_BYTES = 10 * 1024 * 1024  # 与 /audio 上传上限一致（10 MiB）
+_ASR_TEST_EXTS = frozenset({"wav", "mp3", "m4a", "ogg", "opus"})
+_ASR_TEST_TIMEOUT_S = 60.0  # 覆盖 DeepSeek ASR 55s 内部超时与百炼任务轮询
 
 _WRITE_STAGE = contextvars.ContextVar("speech_write_stage", default="配置文件")
 _WRITE_PARTIAL = contextvars.ContextVar("speech_write_partial", default=False)
@@ -745,6 +749,123 @@ class SpeechAdminBridge:
                 body["upstream"] = upstream_diagnostic(response, secrets=secrets)
             return status, body
         return 200, bytes(audio or b"")
+
+    @staticmethod
+    def _reject_asr(message: str, code: str, status: int) -> tuple[int, dict]:
+        return int(status), {"error": message, "code": code}
+
+    async def test_asr(self, audio: bytes, fmt: str) -> tuple[int, dict]:
+        """ASR 识别测试：按当前 roles.asr 合并配置现场构造识别客户端转写一段音频。
+
+        与 test_tts 同纪律：绑定缺席 503（asr_not_configured）/ 参数或扩展名问题 400 /
+        密钥缺席 503（asr_key_missing）/ 渠道配置构造失败 503（asr_config_invalid）/
+        上游失败或超时 502（asr_* 分类码），报文经 bridge_response 落成统一信封
+        （error=稳定码，detail=中文说明，code 为兼容副本）。调用成功但无有效说话声
+        → 200 {"text": "", "empty": True, "message": ...}（空结果与调用失败分开表达）。
+        纯测试动作：零配置落盘、零热载、零事件/资产写入、零 AI 触发；不记转写正文进日志。
+        """
+        ext = str(fmt or "").strip().lower().lstrip(".")
+        if not ext or ext not in _ASR_TEST_EXTS:
+            return self._reject_asr(
+                "测试音频格式不支持（可选 wav / mp3 / m4a / ogg / opus；"
+                "DeepSeek 识别仅收 wav 或 ogg/opus）", "unsupported_media", 400)
+        data = bytes(audio or b"")
+        if not data:
+            return self._reject_asr("测试音频为空，请录一段声音或选择非空音频文件",
+                                    "invalid_parameter", 400)
+        if len(data) > _ASR_TEST_MAX_BYTES:
+            return self._reject_asr("测试音频超过 10 MiB 上限，请缩短录音后再试",
+                                    "file_too_large", 413)
+
+        overlay, overlay_ok = self._overlay_doc()
+        merged = self._merged_providers(overlay if overlay_ok else {},
+                                        self._tracked_doc())
+        ref = self.view_roles().get("asr")
+        if not ref:
+            return self._reject_asr(
+                "尚未绑定语音识别（asr）用途——请先在本页上方「语音识别 asr」选择渠道并填写模型名保存",
+                "asr_not_configured", 503)
+        provider_name, _, model = str(ref).partition("/")
+        hit = merged.get(provider_name)
+        if hit is None:
+            return self._reject_asr(
+                f"asr 绑定的渠道 {provider_name} 不存在或已删除，请重新绑定", "asr_config_invalid", 503)
+        cls = (self._registry.get(provider_name) or {}).get("asr")
+        if cls is None:
+            return self._reject_asr(
+                f"厂商 {provider_name} 不支持语音识别（asr）", "asr_config_invalid", 503)
+        binding, _source = hit
+        try:
+            key = _runtime_secrets.resolve_api_key(
+                binding, provider=provider_name, environ=self._environ,
+                store=self._secrets, error_type=SpeechConfigError)
+        except (SpeechConfigError, _runtime_secrets.SecretReferenceError) as exc:
+            return self._reject_asr(f"语音识别密钥未就绪：{exc}", "asr_key_missing", 503)
+        secrets = (key,) if key else ()
+        client = None
+        try:
+            client = cls(
+                base_url=str(binding.get("base_url") or "").rstrip("/"),
+                api_key=key,
+                model=model,
+            )
+        except Exception as exc:  # noqa: BLE001 — 构造失败（含密钥展开异常）→ 脱敏说明
+            diagnostic = describe_upstream_error(exc, secrets=secrets)
+            logger.warning("ASR 测试客户端构造失败（{}）：{}", provider_name, type(exc).__name__)
+            code = "asr_key_missing" if isinstance(exc, SpeechConfigError) else "asr_config_invalid"
+            return self._reject_asr(
+                f"语音识别客户端未能启动（{provider_name}/{model}）：{diagnostic}"[:300],
+                code, 503)
+
+        try:
+            text = await asyncio.wait_for(
+                asyncio.to_thread(client.transcribe, data, format=ext),
+                timeout=_ASR_TEST_TIMEOUT_S,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("ASR 测试转写超时（provider={} model={}）", provider_name, model)
+            return self._reject_asr(
+                f"识别测试超时：超过 {int(_ASR_TEST_TIMEOUT_S)} 秒未返回结果，请检查网络或稍后重试",
+                "asr_timeout", 502)
+        except SpeechUpstreamError as exc:
+            diag = describe_upstream_error(exc, secrets=secrets)
+            logger.warning("ASR 测试上游拒绝/失败（provider={} status={}）：{}",
+                           provider_name, exc.status, diag)
+            status = exc.status
+            if status == 429:
+                code, prefix = "asr_quota_or_rate", "额度不足、欠费或请求太频繁"
+            elif status in (401, 403):
+                code, prefix = "asr_auth_failed", "API Key 无效或没有权限"
+            elif (status is not None and 400 <= status < 500) or "不支持" in diag or "上限" in diag:
+                code, prefix = "asr_rejected", "音频被识别服务拒绝"
+            else:
+                code, prefix = "asr_failed", "语音识别调用失败"
+            return self._reject_asr(f"{prefix}：{diag}"[:320], code, 502)
+        except Exception as exc:  # noqa: BLE001 — 网络/解析等异常统一脱敏返回
+            diag = describe_upstream_error(exc, secrets=secrets)
+            logger.warning("ASR 测试异常（provider={} type={}）：{}", provider_name,
+                           type(exc).__name__, diag)
+            code = "asr_timeout" if "timeout" in type(exc).__name__.lower() else "asr_failed"
+            prefix = "识别超时" if code == "asr_timeout" else "识别测试失败"
+            return self._reject_asr(f"{prefix}（{provider_name}/{model}）：{diag}"[:320], code, 502)
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 — 关闭失败不影响测试结果
+                    pass
+
+        text_str = str(text or "").strip()
+        if not text_str:
+            return 200, {
+                "text": "",
+                "empty": True,
+                "message": "识别服务已连通，但没有听出有效说话声——请靠近麦克风、正常音量说一段话再试",
+            }
+        logger.info("ASR 识别测试成功（provider={} model={} chars={}）",
+                    provider_name, model, len(text_str))
+        return 200, {"text": text_str, "empty": False}
 
     # ------------------------------------------------------------- overlay 落盘
 

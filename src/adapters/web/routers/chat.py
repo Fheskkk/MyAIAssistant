@@ -299,23 +299,35 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.websocket("/stream/audio")
     async def stream_audio(ws: WebSocket) -> None:
         """WS /stream/audio（上行）：accept 后逐帧校验累积；ASR / 资产存储
-        未装配 → 1013；全局已有上行 → 1008（单路采集，先到者不受影响）。"""
+        未装配 → 1013（reason 带 asr_not_configured / asr_key_missing /
+        asr_config_invalid / asset_store_missing）；全局已有上行 → 1008
+        （reason=uplink_busy，单路采集，先到者不受影响）。可选查询参数
+        on_asr_failure=discard：识别失败/空结果直接丢弃（零落盘零落账零入队），
+        在本连接发 speech_notice 后以 1000 + reason=结果短码关闭。"""
         if not await web._check_ws_token(ws):
             return   #  认证拒绝：4401 已发（deny-before-accept），零采集面
+        discard_asr_failure = (
+            str(ws.query_params.get(ws_contract.ASR_FAILURE_PARAM) or "").strip()
+            == ws_contract.ASR_FAILURE_DISCARD
+        )
         await ws.accept()
         if web._asr_client is None or web._asset_store is None:
+            reason_code, why = web.asr_unavailable_notice()
             await web._uplink_close(ws, _uplink.CLOSE_UNAVAILABLE,
-                                     TIMELINE_SESSION_ID, "语音转写/资产存储未装配")
+                                     TIMELINE_SESSION_ID, why,
+                                     reason_code=reason_code)
             return
         if web._uplink_active:
             await web._uplink_close(ws, _uplink.CLOSE_POLICY,
                                      TIMELINE_SESSION_ID,
-                                     "已有语音上行连接（全局单路），拒绝后者")
+                                     "已有语音上行连接（全局单路），拒绝后者",
+                                     reason_code=ws_contract.CLOSE_REASON_UPLINK_BUSY)
             return
         web._uplink_active = True
         discarded = False
         try:
-            discarded = bool(await web._run_uplink(ws, TIMELINE_SESSION_ID))
+            discarded = bool(await web._run_uplink(
+                ws, TIMELINE_SESSION_ID, discard_asr_failure=discard_asr_failure))
         finally:
             # 先释放全局单路采集名额，再发丢弃通知——overlay 收到即可立即重开上行
             web._uplink_active = False

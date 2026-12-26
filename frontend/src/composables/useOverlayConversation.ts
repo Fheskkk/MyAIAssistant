@@ -50,6 +50,8 @@ export interface OverlayConversation {
   userText: Ref<string>
   /** 当轮 AI 回复文本（chunk 累积；自动 rearm 成功后清空） */
   assistantText: Ref<string>
+  /** 最近一次语音失败/播报提示原因（用户可读的精确说明；手动新开或手动结束可清除） */
+  notice: Ref<string>
   /** 卸载/关闭释放：停止整个连续会话、退订播放通知并摘除 hide 监听 */
   dispose(): void
 }
@@ -59,6 +61,7 @@ export function useOverlayConversation(): OverlayConversation {
   const starting = ref(false)
   const userText = ref('')
   const assistantText = ref('')
+  const notice = ref('')
   /** 手动 stop 标志：区分「再点击收尾」（回 idle）与「VAD ended」（回 thinking） */
   let manualStop = false
   /** 连续会话进行中（手动 start 成功建下行 ↔ stop/rearm 失败） */
@@ -184,6 +187,11 @@ export function useOverlayConversation(): OverlayConversation {
       onAudioDone: (event) => {
         if (isActiveGeneration(gen)) markSpeechDone(event.speechId, event.seq)
       },
+      onSpeechNotice: (event) => {
+        if (!isActiveGeneration(gen)) return
+        // TTS 播报失败是非致命提示：文字回复继续显示，不中断连续会话、不刷屏（服务端每轮至多一条）
+        if (event.kind === 'tts') notice.value = event.message
+      },
     }
   }
 
@@ -210,6 +218,25 @@ export function useOverlayConversation(): OverlayConversation {
     unwatchVoiceSession?.()
     const session = useVoiceSession({
       vad: 'client',
+      discardOnAsrFailure: true,
+      onError: (info) => {
+        if (generation !== gen || voiceSession !== session || disposed || manualStop) return
+        notice.value = info.message
+        if (!active) return
+        if (info.code === 'asr_empty' && !starting.value) {
+          // 没听清说话声：不是故障，提示一句后立即恢复收音（不触发 AI、不落事件）
+          resetTurn()
+          replyDone = true
+          userText.value = ''
+          void rearm(gen)
+          return
+        }
+        if (info.phase === 'asr') {
+          // 识别密钥错/超时/额度等真实故障：停止连续收音避免无限重试，保留原因提示供查看
+          stop()
+        }
+        // info.phase === 'start'：首轮由公共 start() 的 !ok 分支收尾；rearm 由 rearm() 的 !ok 分支收尾
+      },
       onFinal: () => {
         if (manualStop || !active || disposed || generation !== gen || voiceSession !== session) return
         // VAD ended → thinking；正常上行收尾不是连续会话结束
@@ -276,6 +303,7 @@ export function useOverlayConversation(): OverlayConversation {
         return
       }
       if (!ok) {
+        if (!notice.value) notice.value = '语音连接重新启动失败，连续语音已结束，请查看原因后重试。'
         stop()
         return
       }
@@ -300,6 +328,7 @@ export function useOverlayConversation(): OverlayConversation {
       if (disposed || generation !== gen) return
       userText.value = ''
       assistantText.value = ''
+      notice.value = ''
       resetTurn()
       const session = createVoiceSession(gen)
       openDownlink(gen)
@@ -310,9 +339,10 @@ export function useOverlayConversation(): OverlayConversation {
         return
       }
       if (!ok) {
-        // 首轮失败沿用 idle + 视图提示面，并关闭本次下行
+        // 首轮失败沿用 idle + 具体原因提示面，并关闭本次下行
         active = false
         state.value = 'idle'
+        if (!notice.value) notice.value = '语音启动失败，请检查麦克风与服务端语音识别配置。'
         session.dispose()
         closeDownlink()
         clearAudioQueue()
@@ -376,5 +406,5 @@ export function useOverlayConversation(): OverlayConversation {
     removeHiddenListener()
   }
 
-  return { start, stop, state, starting, userText, assistantText, dispose }
+  return { start, stop, state, starting, userText, assistantText, notice, dispose }
 }

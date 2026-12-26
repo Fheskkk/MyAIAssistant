@@ -286,6 +286,7 @@ from yaml import safe_load as _yaml_safe_load
 
 from src.adapters.web import _asr_uplink as _uplink
 from src.adapters.web import _capture
+from src.adapters.web import _speech_errors as _sp_err
 from src.adapters.web import monitor as _monitor
 from src.adapters.web import ws_contract
 from src.adapters.web._speech_queue import SpeechTurnQueue
@@ -457,6 +458,7 @@ _FRAME_KIND_USER_ACTIVITY = ws_contract.FRAME_USER_ACTIVITY
 _FRAME_KIND_ASR_PARTIAL = ws_contract.FRAME_ASR_PARTIAL
 _FRAME_KIND_USER_MESSAGE = ws_contract.FRAME_USER_MESSAGE
 _FRAME_KIND_ASR_DISCARDED = ws_contract.FRAME_ASR_DISCARDED
+_FRAME_KIND_SPEECH_NOTICE = ws_contract.FRAME_SPEECH_NOTICE
 _FRAME_KIND_CONFIRM_REQUEST = ws_contract.FRAME_CONFIRM_REQUEST
 _FRAME_KIND_CONFIRM_RESULT = ws_contract.FRAME_CONFIRM_RESULT
 _FRAME_KIND_TOOL_RESULT = ws_contract.FRAME_TOOL_RESULT
@@ -970,6 +972,13 @@ class WebAdapter:
         # ASR 入站：鸭子面注入（AsrClient 协议），None = 降级缺席——
         # /audio 端点 503 声明式缺席（可选组件降级哲学），/chat 与 TTS 零连坐。
         self._asr_client = asr_client
+        # 语音未装配/播报失败原因提示（装配根 main 写入细分原因；缺省 None 表示未绑定，不弹错误）
+        self._asr_unavailable_code: str | None = None
+        self._asr_unavailable_detail: str = ""
+        self._tts_unavailable_code: str | None = None
+        self._tts_unavailable_detail: str = ""
+        self._tts_notice_turn_keys: set[str] = set()
+        self._tts_notice_tasks: set[asyncio.Task] = set()
         #  实时 ASR 上行参数（AsrParams 鸭子面——stream / max_frame_ms /
         # min_audio_ms；None = 出厂默认）+ 全局单路采集标志（两台设备同时
         # 说话时后者 1008）
@@ -2119,10 +2128,15 @@ class WebAdapter:
             )
             stat["reason"] = "timeout" if isinstance(exc, asyncio.TimeoutError) \
                 else type(exc).__name__
+            code, msg = _sp_err.classify_asr_error(exc, reason=stat["reason"] if stat["reason"] == "timeout" else None)
+            stat["code"] = code
+            stat["message"] = msg
             return _AUDIO_PLACEHOLDER, False
         if not _effective_text(text):
             logger.warning("web 语音转写结果空白/纯标点，降级占位（原件已保全）")
             stat["reason"] = "empty"
+            stat["code"] = _sp_err.ASR_EMPTY
+            stat["message"] = _sp_err.asr_default_message(_sp_err.ASR_EMPTY)
             return _AUDIO_PLACEHOLDER, False
         return str(text).strip(), True
 
@@ -2177,13 +2191,55 @@ class WebAdapter:
     # --------------------------------------------------- 图库图片 caption
 
     async def caption_for_gallery(self, content: bytes, sniffed: str | None):
-        """图库条目入库用的 caption（与知识库图片资料入库同一套护栏）。
+        """图库条目入库用的尽力 caption：拿不到描述不阻断原件与条目入库。
 
-        返回 ``(caption, error_response)``：成功 = (文本, None)，失败 = (None, 响应)。
-        与知识库图片资料入库同一口径：vision 缺席 = 503 声明式缺席；转写失败/空白
-        = 4xx 拒绝入库（知识库口径 ≠ 对话摄取「转写失败≠摄取失败」，重传即可）；
-        护栏命中只在 caption 头部加既有警告行，不阻断。差异只有一处：失败码用
-        A9a 契约里的 `vision_unavailable` / `caption_empty`（图库端点族统一错误码）。
+        返回 ``(caption, error_response)``：``sniffed is None``（非图片）= (None, 415)；
+        其余情况一律 ``error_response=None``——vision 缺席、转写异常/超时、空白或纯
+        标点都返回 ``("", None)``，由入库侧用占位正文落库并标记 ``caption_pending``，
+        用户事后可在图库手动补生成描述。护栏命中只在 caption 头部加既有警告行。
+        """
+        from src.adapters.web.errors import error_response
+
+        if sniffed is None:
+            return None, error_response(
+                "unsupported_media_type",
+                "文件内容不是可识别的图片（png/jpeg/webp/gif）",
+            )
+        text = await self._try_gallery_caption(content, sniffed)
+        if text is None:
+            return "", None
+        if await self._caption_guard_flag(text):
+            from src.common.guardmark import _GUARD_WARNING_MARK
+            text = _GUARD_WARNING_MARK + "\n" + text
+        return text, None
+
+    async def _try_gallery_caption(self, content: bytes, sniffed: str) -> str | None:
+        """尽力调 vision 转写一次：vision 缺席、异常或有效文本为空均返回 None。"""
+        if self._vision_client is None:
+            return None
+        try:
+            caption = await asyncio.wait_for(
+                asyncio.to_thread(self._vision_client.transcribe, content,
+                                  mime=_IMAGE_CONTENT_TYPES[sniffed],
+                                  prompt=_KB_IMAGE_CAPTION_PROMPT),
+                timeout=_IMAGE_TRANSCRIBE_TIMEOUT_S,
+            )
+        except Exception as exc:  # noqa: BLE001 — 转写失败不阻断原件入库
+            logger.warning(
+                "图库 caption 转写未成功（不影响原件入库，可稍后补生成描述）：{!r}", exc,
+            )
+            return None
+        if not _effective_text(caption):
+            logger.warning("图库 caption 空白/纯标点（不影响原件入库，可稍后补生成描述）")
+            return None
+        return str(caption).strip()
+
+    async def regenerate_gallery_caption(self, content: bytes, sniffed: str | None):
+        """手动补生成画面描述（严格口径）：只在本次真拿到有效描述时才算成功。
+
+        与入库解耦后的 ``caption_for_gallery`` 相对：这里是用户显式触发的模型调用，
+        失败要如实告知原因——未装配 vision = 503 ``vision_unavailable``；转写失败/空
+        = 422 ``caption_empty``；非图片 = 415 ``unsupported_media_type``。
         """
         from src.adapters.web.errors import error_response
 
@@ -2195,25 +2251,11 @@ class WebAdapter:
         if self._vision_client is None:
             return None, error_response(
                 "vision_unavailable",
-                "图库图片入库未装配 vision 角色（图片检索依赖画面描述）",
+                "未装配看图模型（vision），请先在设置页配置看图模型后再生成描述",
             )
-        try:
-            caption = await asyncio.wait_for(
-                asyncio.to_thread(self._vision_client.transcribe, content,
-                                  mime=_IMAGE_CONTENT_TYPES[sniffed],
-                                  prompt=_KB_IMAGE_CAPTION_PROMPT),
-                timeout=_IMAGE_TRANSCRIBE_TIMEOUT_S,
-            )
-        except Exception as exc:  # noqa: BLE001 — caption 失败 = 拒绝入库（零残留）
-            logger.warning("图库 caption 转写失败，拒绝入库：{!r}", exc)
-            return None, error_response(
-                "caption_empty",
-                f"画面描述转写失败（{exc.__class__.__name__}），请重试",
-            )
-        if not _effective_text(caption):
-            logger.warning("图库 caption 空白/纯标点，拒绝入库")
-            return None, error_response("caption_empty", "画面描述为空，无法检索")
-        text = str(caption).strip()
+        text = await self._try_gallery_caption(content, sniffed)
+        if text is None:
+            return None, error_response("caption_empty", "画面描述为空或转写失败，请重试")
         if await self._caption_guard_flag(text):
             from src.common.guardmark import _GUARD_WARNING_MARK
             text = _GUARD_WARNING_MARK + "\n" + text
@@ -2304,12 +2346,89 @@ class WebAdapter:
         return _ASR_PARAM_DEFAULTS[name] if value is None else value
 
     @staticmethod
-    async def _uplink_close(ws, code: int, sid: str | None, why: str) -> None:
+    async def _uplink_close(ws, code: int, sid: str | None, why: str, *,
+                            reason_code: str | None = None) -> None:
         logger.bind(session_id=sid).info("web 上行 WS 关闭（{}）：{}", code, why)
         try:
-            await ws.close(code=code)
+            if reason_code:
+                try:
+                    await ws.close(code=code, reason=str(reason_code))
+                except TypeError:
+                    # 窄签名测试替身（close(self, code)）：参数绑定期即抛 TypeError，方法体未执行
+                    await ws.close(code=code)
+            else:
+                await ws.close(code=code)
         except Exception:  # noqa: BLE001 — 对端已断：关闭失败无后果
             pass
+
+    def asr_unavailable_notice(self) -> tuple[str, str]:
+        """上行 /audio 的 ASR 未装配原因 → (稳定 code, 中文说明)。"""
+        if self._asr_client is None:
+            code = self._asr_unavailable_code or _sp_err.ASR_NOT_CONFIGURED
+            if code not in (
+                _sp_err.ASR_NOT_CONFIGURED,
+                _sp_err.ASR_KEY_MISSING,
+                _sp_err.ASR_CONFIG_INVALID,
+            ):
+                code = _sp_err.ASR_NOT_CONFIGURED
+            detail = (self._asr_unavailable_detail or "").strip() \
+                or _sp_err.asr_default_message(code)
+            return code, detail
+        return "asset_store_missing", "服务端资产存储未就绪，暂时无法接收语音"
+
+    async def _send_uplink_speech_notice(self, ws, kind: str, code: str,
+                                         message: str, *, discarded: bool = False) -> None:
+        """向单条上行连接本身发送 speech_notice（仅 discard 模式使用；不广播给其他设备）。"""
+        frame = {
+            "type": _FRAME_KIND_SPEECH_NOTICE,
+            "session_id": TIMELINE_SESSION_ID,
+            "kind": kind,
+            "code": code,
+            "message": message,
+        }
+        if discarded:
+            frame["discarded"] = True
+        try:
+            await ws.send_text(json.dumps(frame, ensure_ascii=False))
+        except Exception:  # noqa: BLE001 — 连接已断时由 close reason 兜底
+            pass
+
+    async def _emit_speech_notice(self, kind: str, code: str, message: str, *,
+                                  sid: str | None = None) -> None:
+        """主下行广播 speech_notice（TTS 播报失败用；帧锁内单帧发送，不拆 audio_chunk 配对）。"""
+        frame = json.dumps({
+            "type": _FRAME_KIND_SPEECH_NOTICE,
+            "session_id": sid if sid is not None else TIMELINE_SESSION_ID,
+            "kind": kind,
+            "code": code,
+            "message": message,
+        }, ensure_ascii=False)
+        try:
+            async with self._frame_lock():
+                for ws in self.hub.connections():
+                    try:
+                        await ws.send_text(frame)
+                    except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
+                        logger.bind(session_id=sid).debug("web speech_notice 推送失败，注销连接：{}", exc)
+                        self.hub.unregister(ws)
+        except Exception as exc:  # noqa: BLE001 — 提示是增强面，绝不连坐对话主干
+            logger.debug("web speech_notice 发送跳过：{}", exc)
+
+    def _tts_notice_once(self, turn_key: str, code: str, message: str,
+                         sid: str | None) -> None:
+        """同一轮（speech_id 或 unavail:sid）最多调度一条 TTS 失败提示；同步去重。"""
+        if turn_key in self._tts_notice_turn_keys:
+            return
+        if len(self._tts_notice_turn_keys) > 512:
+            self._tts_notice_turn_keys.clear()
+        self._tts_notice_turn_keys.add(turn_key)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._emit_speech_notice("tts", code, message, sid=sid))
+        self._tts_notice_tasks.add(task)
+        task.add_done_callback(self._tts_notice_tasks.discard)
 
     async def _emit_asr_partial(self, sid: str, text: str) -> None:
         """asr_partial 下行帧（该会话全部下行连接；零连接即丢——回显不缓冲不入档）。"""
@@ -2361,18 +2480,21 @@ class WebAdapter:
                     logger.bind(session_id=sid).debug("asr_discarded 推送失败，注销连接：{}", exc)
                     self.hub.unregister(conn)
 
-    async def _run_uplink(self, ws, sid: str) -> bool:
+    async def _run_uplink(self, ws, sid: str, *, discard_asr_failure: bool = False) -> bool:
         """上行收帧环：二进制帧校验累积（流式时逐帧喂识别线程）；end / 断连 / 满 60s
         → _finalize_uplink；违规帧 → 放弃本次（零事件零 asset）并以对应码关闭。
 
         返回 True = 本回合被丢弃（自动收尾且转写为空），调用方据此补发
-        asr_discarded 通知（UI 立即重新收音）。"""
+        asr_discarded 通知（UI 立即重新收音）。discard_asr_failure=True（客户端显式
+        参数 on_asr_failure=discard）时，识别失败/空结果由本连接直接收 speech_notice，
+        不广播 asr_discarded，关闭 reason 带结果短码。"""
         asr = self._asr_client
         max_frame_ms = int(self._asr_param("max_frame_ms"))
         min_audio_ms = int(self._asr_param("min_audio_ms"))
         stream_on = bool(self._asr_param("stream")) and \
             callable(getattr(asr, "transcribe_stream", None))
         pcm = bytearray()
+        uplink_ctx: dict = {"ws": ws}
         held: list[bytes] = [] # 流式起步前暂存的帧（达 min_audio_ms 一次补送）
         rate: int | None = None
         worker: _uplink.StreamWorker | None = None
@@ -2427,7 +2549,11 @@ class WebAdapter:
                     except _uplink.UplinkFrameError as exc:
                         if worker is not None:
                             worker.abort()
-                        await self._uplink_close(ws, exc.code, sid, f"非法帧：{exc.reason}")
+                        await self._uplink_close(
+                            ws, exc.code, sid, f"非法帧：{exc.reason}",
+                            reason_code=(ws_contract.CLOSE_REASON_FRAME_TOO_LARGE
+                                         if int(exc.code) == 1009
+                                         else ws_contract.CLOSE_REASON_FRAME_INVALID))
                         return
                     cap = int(_uplink.UPLINK_MAX_AUDIO_S * rate) * 2
                     chunk = chunk[:max(0, cap - len(pcm))]
@@ -2464,8 +2590,10 @@ class WebAdapter:
                         # 丢弃本次录音（零事件零 asset）并以 1003 关闭
                         if worker is not None:
                             worker.abort()
-                        await self._uplink_close(ws, _uplink.CLOSE_UNSUPPORTED, sid,
-                                                 "end 帧必须带 reason（manual|auto）")
+                        await self._uplink_close(
+                            ws, _uplink.CLOSE_UNSUPPORTED, sid,
+                            "end 帧必须带 reason（manual|auto）",
+                            reason_code=ws_contract.CLOSE_REASON_FRAME_INVALID)
                         return False
                     if ctl_type == _UPLINK_TEXT_CANCEL:
                         if worker is not None:
@@ -2480,17 +2608,22 @@ class WebAdapter:
                         continue
                     if worker is not None:
                         worker.abort()
-                    await self._uplink_close(ws, _uplink.CLOSE_UNSUPPORTED, sid,
-                                             "文本帧不在白名单（end/cancel/interrupt）")
+                    await self._uplink_close(
+                        ws, _uplink.CLOSE_UNSUPPORTED, sid,
+                        "文本帧不在白名单（end/cancel/interrupt）",
+                        reason_code=ws_contract.CLOSE_REASON_FRAME_INVALID)
                     return False
             if cancelled:
                 logger.bind(session_id=sid).info("web 上行已取消：丢弃本次录音（零事件零回复）")
                 if not disconnected:
-                    await self._uplink_close(ws, 1000, sid, "识别已取消")
+                    await self._uplink_close(
+                        ws, 1000, sid, "识别已取消",
+                        reason_code=ws_contract.CLOSE_REASON_CANCELLED)
                 return False
             discarded = await self._finalize_uplink(
                 sid, asr, bytes(pcm), rate, worker,
-                min_audio_ms=min_audio_ms, origin=origin)
+                min_audio_ms=min_audio_ms, origin=origin,
+                discard_asr_failure=discard_asr_failure, ctx=uplink_ctx)
         except BaseException:
             if worker is not None:
                 worker.abort()
@@ -2501,21 +2634,31 @@ class WebAdapter:
             if worker is not None and self._uplink_workers.get(sid) is worker:
                 self._uplink_workers.pop(sid, None)
         if not disconnected:
-            await self._uplink_close(ws, 1000, sid, "识别收尾完成")
+            close_reason = uplink_ctx.get("close_reason")
+            await self._uplink_close(
+                ws, 1000, sid,
+                "识别收尾完成（未识别成功，已丢弃并通知原因）" if close_reason else "识别收尾完成",
+                reason_code=str(close_reason) if close_reason else None)
         return discarded
 
     async def _finalize_uplink(self, sid: str, asr, pcm: bytes, rate: int | None,
                                worker, *, min_audio_ms: int,
-                               origin: str = _UPLINK_END_REASON_MANUAL) -> bool:
-        """final 流程（处理序同 /audio：①原件落盘 ②转写 ③落盘入队）。
+                               origin: str = _UPLINK_END_REASON_MANUAL,
+                               discard_asr_failure: bool = False,
+                               ctx: dict | None = None) -> bool:
+        """final 流程。
 
-        降级状态机：流式成功 → mode=stream；流式失败/超时 → 已累积 PCM 走整段
-        transcribe（mode=degraded）；无流式能力或 params.asr.stream=false → 整段
-        （mode=whole）；整段也失败 → "(语音)" 占位（转写失败 ≠ 摄取失败）。
+        默认（旧客户端不传新参数）：①原件落盘 ②转写 ③落盘入队，整段也失败 →
+        "(语音)" 占位；返回 True = 自动收尾且转写为空 → 丢弃本轮、不落 message
+        不入队（WAV 原件与遥测保留）。手动停止的空结果与识别失败走既有占位契约。
 
-        返回 True = 自动收尾（VAD/60s）且转写结果为空 → 放弃本轮：不落 message、
-        不入认知队列（零 AI 回复）；WAV 原件与 ASR 遥测保留。手动停止的空结果
-        与任何来源的识别失败仍走既有占位契约（不吞降级）。"""
+        discard_asr_failure=True（客户端显式声明 on_asr_failure=discard）走
+        _finalize_uplink_discard：识别失败或空结果不保存录音文件、不落 "(语音)"、
+        不入队 AI，直接在本上行连接回 speech_notice 并以 1000 + reason 短码关闭。
+        """
+        if discard_asr_failure:
+            return await self._finalize_uplink_discard(
+                sid, asr, pcm, rate, worker, min_audio_ms=min_audio_ms, ctx=ctx)
         log = logger.bind(session_id=sid)
         audio_ms = _uplink.pcm_ms(len(pcm), rate)
         if not pcm or audio_ms < min_audio_ms:
@@ -2564,6 +2707,79 @@ class WebAdapter:
             return True
         # ③ 先落盘后入队：摄取返回 (event, degraded) 元组；
         # degraded 只表示 spool 降级落盘，落盘/入队顺序与下行帧契约不变。
+        event, _degraded = await self._ingest_audio(text, ast_id)
+        if event is not None:
+            await self._emit_user_message(sid, event, ast_id)
+        return False
+
+    async def _finalize_uplink_discard(self, sid: str, asr, pcm: bytes, rate: int | None,
+                                       worker, *, min_audio_ms: int,
+                                       ctx: dict | None = None) -> bool:
+        """discard 模式收尾：成功才保存原件并落账入队；失败/空结果零落盘零事件零 AI。"""
+        log = logger.bind(session_id=sid)
+        audio_ms = _uplink.pcm_ms(len(pcm), rate)
+        if not pcm or audio_ms < min_audio_ms:
+            if worker is not None:
+                worker.abort()
+            log.info("web 上行录音 {:.0f}ms 不足 {}ms，丢弃（零事件零 asset）", audio_ms, min_audio_ms)
+            return False
+        wav = _pcm16_wav(pcm, rate or 16000)
+        stat: dict = {}
+        t_end = time.monotonic()
+        first_ms: float | None = None
+        if worker is not None:
+            try:
+                final = await worker.finish(_ASR_STREAM_FINAL_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001 — 流式失败回落整段（整段再失败按 discard 处理）
+                log.warning("web 流式识别失败，回落整段转写（未落盘）：{}", type(exc).__name__)
+                mode = "degraded"
+                text, transcribed = await self._transcribe_or_placeholder(
+                    asr, wav, "wav", stat=stat)
+            else:
+                mode = "stream"
+                first_ms = worker.first_partial_ms
+                if _effective_text(final):
+                    text, transcribed = str(final).strip(), True
+                else:
+                    text, transcribed = _AUDIO_PLACEHOLDER, False
+                    stat["reason"] = "empty"
+                    stat["code"] = _sp_err.ASR_EMPTY
+                    stat["message"] = _sp_err.asr_default_message(_sp_err.ASR_EMPTY)
+        else:
+            mode = "whole"
+            text, transcribed = await self._transcribe_or_placeholder(
+                asr, wav, "wav", stat=stat)
+        done_ms = round((time.monotonic() - t_end) * 1000.0, 1)
+        model = _client_label(asr, "stream_model") if mode == "stream" else None
+        base_fields = dict(
+            session_id=sid, speech_id=None, seq=None, kind="asr",
+            provider=_client_label(asr, "provider"),
+            model=model or _client_label(asr, "model"), mode=mode,
+            submit_ms=0.0, first_chunk_ms=first_ms if first_ms is not None else done_ms,
+            done_ms=done_ms, bytes=len(pcm),
+        )
+        if not transcribed:
+            code = str(stat.get("code") or (
+                _sp_err.ASR_EMPTY if stat.get("reason") == "empty" else _sp_err.ASR_FAILED))
+            message = str(stat.get("message") or _sp_err.asr_default_message(code))
+            log.warning(
+                "web 上行识别未成功，按 discard 策略丢弃录音（未落盘、未落事件、未入队；"
+                "audio_ms={:.0f}, code={}, reason={}）",
+                audio_ms, code, stat.get("reason"),
+            )
+            log_speech_call(**base_fields, chars=0, ok=False,
+                            reason=stat.get("reason"), persist_ok=None, persist_ms=None)
+            target_ws = (ctx or {}).get("ws")
+            if target_ws is not None:
+                await self._send_uplink_speech_notice(
+                    target_ws, "asr", code, message, discarded=True)
+            if ctx is not None:
+                ctx["close_reason"] = code
+            return False
+        # 识别成功才落盘原件、落账并通知各端（顺序与 legacy 成功路径一致）
+        ast_id, persist_ok, persist_ms = await self._save_audio_asset(wav, "wav")
+        log_speech_call(**base_fields, chars=len(text), ok=True, reason=None,
+                        persist_ok=persist_ok, persist_ms=persist_ms)
         event, _degraded = await self._ingest_audio(text, ast_id)
         if event is not None:
             await self._emit_user_message(sid, event, ast_id)
@@ -3118,6 +3334,15 @@ class WebAdapter:
     def _speech_feed(self, sid: str | None) -> None:
         """render 累积后切句：就绪句即提交，并重置软 flush 计时器（tts 缺席 = 零动作）。"""
         if self._tts_client is None:
+            # 未绑定语音合成（_tts_unavailable_code 为空）保持静默；绑定却因密钥/配置未装起来时
+            # 每轮提醒一次原因，避免「明明配了却没声音」无从排查。
+            if self._tts_unavailable_code:
+                text = self._speech_text.get(sid, "")
+                if text and text.strip() and self._caps_audio_enabled():
+                    code = str(self._tts_unavailable_code)
+                    message = (self._tts_unavailable_detail or "").strip() \
+                        or _sp_err.TTS_DEFAULT_MESSAGES[_sp_err.TTS_NOT_READY]
+                    self._tts_notice_once(f"unavail:{sid}", code, message, sid)
             return
         text = self._speech_text.get(sid, "")
         split = self._split_sentences(
@@ -3207,13 +3432,20 @@ class WebAdapter:
             log_speech_call(session_id=sid, speech_id=queue.speech_id,
                             kind="tts_cancel", **stat)
 
+        def on_failure(_seq: int, info: dict) -> None:
+            code, message = _sp_err.classify_tts_error(
+                info.get("exc"), reason=info.get("reason"),
+                truncated=bool(info.get("truncated")))
+            self._tts_notice_once(queue.speech_id, code, message, sid)
+
         queue = SpeechTurnQueue(
             max_concurrent=int(self._speech_param("max_concurrent")),
             deliver=deliver, semaphore=self._speech_semaphore(),
             deliver_chunk=deliver_chunk, deliver_stream_end=deliver_stream_end,
             on_record=on_record, on_playback=on_playback, on_late=on_late,
             generation=generation,
-            stream_sample_rate=self._stream_sample_rate())
+            stream_sample_rate=self._stream_sample_rate(),
+            on_failure=on_failure)
         return queue
 
     def _speech_reset(self, sid: str | None) -> SpeechTurnQueue | None:
@@ -3234,6 +3466,9 @@ class WebAdapter:
         if flag is not None and (active is None or active.speech_id != flag):
             self._speech_interrupted.pop(sid, None)
         self._text_interrupted.pop(sid, None)
+        self._tts_notice_turn_keys.discard(f"unavail:{sid}")
+        if queue is not None:
+            self._tts_notice_turn_keys.discard(queue.speech_id)
 
     async def _handle_downlink_text(self, sid: str, text: str) -> bool:
         """下行文本帧控制面：{"type":"interrupt","speech_id"} →
@@ -3410,6 +3645,9 @@ class WebAdapter:
             logger.bind(session_id=sid).warning(
                 "web 音频资产落盘失败（seq={}），跳过该句音频帧（文本与回执不受影响）", seq
             )
+            self._tts_notice_once(
+                speech_id, _sp_err.TTS_STORE_FAILED,
+                _sp_err.TTS_DEFAULT_MESSAGES[_sp_err.TTS_STORE_FAILED], sid)
             return
         self._register_round_media(sid, ast_id, fmt_value, speech_id, seq)
         frame = json.dumps(

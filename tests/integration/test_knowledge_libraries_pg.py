@@ -1142,3 +1142,55 @@ def test_gallery_trash_restore_purge_emit_lifecycle_events_once(env):
     assert purged["doc_id"] == item["doc_id"]
     assert purged["reason"] == "trash_purged"
     assert purged["asset_disposition"] in ("purged", "none")
+
+
+def test_gallery_caption_optional_and_regenerate_in_pg(env):
+    """真实 PG 下验证：无描述先入库、占位不当描述搜出、补描述后切到新版本并重算向量。"""
+    import psycopg
+
+    gallery = env["gallery"]
+    dsn = env["store"].dsn
+    schema = env["schema"]
+
+    item = gallery.ingest_image(
+        "gallery", "nocap.png", PNG + b"nocap", "png", "", note="极光旅行",
+    )
+    doc_id = item["doc_id"]
+    assert item["caption_pending"] is True
+    assert item["caption_preview"] == ""
+    assert gallery.search("gallery", "极光")["count"] == 1
+    assert gallery.search("gallery", "图片")["count"] == 0
+
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'SET search_path TO "{schema}"')
+            cur.execute(
+                "SELECT version FROM knowledge_chunk_vectors WHERE doc_id = %s",
+                (doc_id,))
+            assert {r[0] for r in cur.fetchall()} == {1}
+
+    updated = gallery.set_caption("gallery", doc_id, "绿色极光在雪原上空")
+    assert updated["caption_pending"] is False
+    assert updated["caption_preview"] == "绿色极光在雪原上空"
+    assert updated["note"] == "极光旅行"
+    assert gallery.search("gallery", "极光")["count"] == 1
+    assert gallery.search("gallery", "雪原上空")["count"] == 1
+
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'SET search_path TO "{schema}"')
+            cur.execute(
+                "SELECT MAX(version) FROM knowledge_document_versions WHERE doc_id = %s",
+                (doc_id,))
+            assert cur.fetchone()[0] == 2
+            cur.execute(
+                "SELECT DISTINCT version FROM knowledge_chunks WHERE doc_id = %s "
+                "AND version = (SELECT MAX(version) FROM knowledge_document_versions "
+                "WHERE doc_id = %s)",
+                (doc_id, doc_id))
+            assert [r[0] for r in cur.fetchall()] == [2]
+            cur.execute(
+                "SELECT DISTINCT version FROM knowledge_chunk_vectors WHERE doc_id = %s",
+                (doc_id,))
+            versions = [r[0] for r in cur.fetchall()]
+            assert versions and all(v == 2 for v in versions)

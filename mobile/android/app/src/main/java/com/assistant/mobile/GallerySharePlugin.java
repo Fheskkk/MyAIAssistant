@@ -1,16 +1,23 @@
 package com.assistant.mobile;
 
+import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
 
+import androidx.activity.result.ActivityResult;
+import androidx.activity.result.PickVisualMediaRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.Closeable;
@@ -28,6 +35,8 @@ import java.util.List;
  * - 热启动（singleTask）：onNewIntent → shareReceived 事件；
  * - 单张上限 10MB（与服务端一致），超过的直接跳过并由 Web 层给出原因；
  * - 不申请存储权限（分享 URI 自带读授权），也不在原生层做业务判断。
+ * - 另提供 pickImages()：系统照片选择器（Photo Picker，按「照片 / 相册」多选），
+ *   同样走临时 URI 授权复制到缓存，不申请相册权限；尺寸上限交给 Web 导入队列统一判定。
  */
 @CapacitorPlugin(name = "GalleryShare")
 public class GallerySharePlugin extends Plugin {
@@ -67,6 +76,59 @@ public class GallerySharePlugin extends Plugin {
         }).start();
     }
 
+    /**
+     * 系统照片选择器多选（ActivityResultContracts.PickMultipleVisualMedia 自动按系统版本
+     * 选择 Photo Picker 或回退 SAF，零相册权限）。用户取消 resolve 空数组；无法调起时 reject，
+     * 由 Web 层回退 <input type="file">。
+     */
+    @PluginMethod
+    public void pickImages(final PluginCall call) {
+        ActivityResultContracts.PickMultipleVisualMedia contract =
+                new ActivityResultContracts.PickMultipleVisualMedia(MAX_FILES);
+        PickVisualMediaRequest request =
+                new PickVisualMediaRequest.Builder()
+                        .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
+                        .build();
+        Intent intent = contract.createIntent(getContext(), request);
+        if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .setType("image/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+            call.reject("没有可用的系统图片选择器");
+            return;
+        }
+        startActivityForResult(call, intent, "onImagesPicked");
+    }
+
+    @ActivityCallback
+    private void onImagesPicked(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.resolve(empty());
+            return;
+        }
+        final List<Uri> uris = new ArrayList<>();
+        Intent data = result.getData();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            int count = Math.min(clip.getItemCount(), MAX_FILES);
+            for (int i = 0; i < count; i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null) {
+                    uris.add(uri);
+                }
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        new Thread(() -> call.resolve(collectUris(uris, 0L))).start();
+    }
+
     private boolean isShareIntent(Intent intent) {
         if (intent == null) {
             return false;
@@ -83,7 +145,6 @@ public class GallerySharePlugin extends Plugin {
     }
 
     private JSObject collect(Intent intent) {
-        JSArray files = new JSArray();
         List<Uri> uris = new ArrayList<>();
         try {
             if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
@@ -100,12 +161,17 @@ public class GallerySharePlugin extends Plugin {
         } catch (Exception ignored) {
             // 个别 ROM 的 Intent 结构异常：当作没有图片，交给界面提示
         }
+        return collectUris(uris, MAX_BYTES);
+    }
+
+    private JSObject collectUris(List<Uri> uris, long maxBytes) {
+        JSArray files = new JSArray();
         if (uris.size() > MAX_FILES) {
             uris = uris.subList(0, MAX_FILES);
         }
         int index = 0;
         for (Uri uri : uris) {
-            JSObject entry = copy(uri, index);
+            JSObject entry = copy(uri, index, maxBytes);
             if (entry != null) {
                 files.put(entry);
             }
@@ -116,7 +182,7 @@ public class GallerySharePlugin extends Plugin {
         return result;
     }
 
-    private JSObject copy(Uri uri, int index) {
+    private JSObject copy(Uri uri, int index, long maxBytes) {
         if (uri == null) {
             return null;
         }
@@ -147,7 +213,7 @@ public class GallerySharePlugin extends Plugin {
             int read;
             while ((read = input.read(buffer)) > 0) {
                 total += read;
-                if (total > MAX_BYTES) {
+                if (maxBytes > 0 && total > maxBytes) {
                     closeQuietly(output);
                     output = null;
                     target.delete();
