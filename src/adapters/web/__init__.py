@@ -3200,11 +3200,13 @@ class WebAdapter:
         self, session_id: str | None, *, avatar_id: str, action: str,
         capability_id: str | None = None, fade_ms: int = 300,
     ) -> bool:
-        """下行 avatar_action 帧 → 该会话全部连接；返回是否送达（False = 无连接）。
+        """下行 avatar_action 帧 → 仅发往声明 client_kind='pc-overlay' 的悬浮形象窗连接；
+        返回是否至少送达一条悬浮形象窗连接（False = 无可见形象窗口接收）。
 
-        帧里只有 capability_id，不含任何文件路径（客户端在自己已加载的 descriptor
-        里查，查不到就忽略整帧）；request_id 只用于日志对账。发送失败（断连）
-        注销连接并按未送达返回，不连坐对话主干（形象是增强面）。本轮标记
+        只发给 pc-overlay：聊天主窗（pc）不展示形象，安卓（android）无 Live2D，发给它们只会
+        造成「假送达」。帧里只有 capability_id，不含任何文件路径（客户端在自己已加载的
+        descriptor 里查，查不到就忽略整帧）；request_id 供接收窗口去重与日志对账。发送失败
+        （断连）注销连接并按未送达返回，不连坐对话主干（形象是增强面）。本轮标记
         「模型显式选过形象」——flush 跳过关键词 emotion 帧。
         """
         frame: dict = {
@@ -3218,10 +3220,13 @@ class WebAdapter:
         if action in _AVATAR_ACTIONS_WITH_CAPABILITY and capability_id:
             frame["capability_id"] = capability_id
         self._explicit_avatar_turn.add(session_id)
-        conns = self.hub.connections()
+        conns = [
+            ws for ws in self.hub.connections()
+            if self.hub.meta_of(ws).get("client_kind") == "pc-overlay"
+        ]
         if not conns:
             logger.bind(session_id=session_id).warning(
-                "web 形象动作帧跳过（无活动连接——形象是增强面，不连坐对话主干）："
+                "web 形象动作帧跳过（无悬浮形象窗连接——形象是增强面，不连坐对话主干）："
                 "{} / {}", action, capability_id,
             )
             return False
@@ -3237,10 +3242,11 @@ class WebAdapter:
                         "web 形象动作帧推送失败，跳过（连接已断）：{!r}", exc
                     )
                     self.hub.unregister(ws)
-        logger.bind(session_id=session_id).info(
-            "web 形象动作已下发：avatar={} action={} capability={} request_id={}",
-            avatar_id, action, capability_id, frame["request_id"],
-        )
+        if delivered:
+            logger.bind(session_id=session_id).info(
+                "web 形象动作已下发：avatar={} action={} capability={} request_id={}",
+                avatar_id, action, capability_id, frame["request_id"],
+            )
         return delivered
 
     # ------------------------------------------------- 轮末 emotion 帧

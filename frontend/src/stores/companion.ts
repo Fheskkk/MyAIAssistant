@@ -32,9 +32,13 @@
  * 派生（brand 异步装载后响应式更新——无需二次装载）；空串按 falsy 落下一级。
  * 句读纪律：本文件全分号（与 src/companion/runtime.ts 同件族——语句边界即
  * 扫描边界）。
+ * 桌面端指令投递：avatar_action 由服务端定向发给 pc-overlay 连接；悬浮小窗经
+ * startOverlayCompanionStream 常驻接收（不开语音也可达），emotion 仍广播消费，
+ * avatar_action 在本窗口按 request_id 去重。
  */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { ApiError, apiRequest, authHeaders, currentApiBase, joinUrl, noteUnauthorized } from '../api/client';
+import { StreamConnection } from '../ws/stream';
 import { brand } from './brand';
 import type {
   CompanionDescriptor,
@@ -821,6 +825,8 @@ function driveCompanionState(state: CompanionState): void {
  *   notifyCompanionEmotion（叠加层衰减链宿主）；零 setState——与状态机正交。
  * - onAvatarAction（服务端 avatar_action 帧）：转发 notifyCompanionAvatarAction
  *   （只认 capability_id 查本地 descriptor；查不到/形象不匹配整帧忽略）。
+ *   服务端只把该帧投给 pc-overlay 连接，主窗（pc）正常收不到；悬浮小窗由
+ *   startOverlayCompanionStream 常驻连接直接消费。
  * - onUserActivity（打断确认）：先清 AI 设的表情（用户手点的保留），原回调照旧。
  * 包裹时同步复位 idle（新连接代际 = 新回合上下文；connectStream 重连路径同缝覆盖
  * 切窗复位钉点）。
@@ -841,7 +847,7 @@ export function withCompanionHooks<T extends object>(handlers: T): T {
     onDone?: () => void;
     onStatus?: (status: string) => void;
     onEmotion?: (event: { label: string }) => void;
-    onAvatarAction?: (event: { avatarId?: string; action?: string; capabilityId?: string }) => void;
+    onAvatarAction?: (event: { avatarId?: string; action?: string; capabilityId?: string; requestId?: string }) => void;
     onUserActivity?: (event: { interruptedSpeechId: string | null }) => void;
   };
   const originalUserActivity = original.onUserActivity;
@@ -849,6 +855,7 @@ export function withCompanionHooks<T extends object>(handlers: T): T {
     avatarId?: string;
     action?: string;
     capabilityId?: string;
+    requestId?: string;
   }): void => {
     if (epoch !== hookEpoch || blind) return;
     try {
@@ -1010,6 +1017,9 @@ let aiManagedExpressions: string[] = [];
 let aiExpressionTtlTimer: ReturnType<typeof setTimeout> | null = null;
 /** AI 指令代际：每次新指令/打断推增，异步装载续延据此作废（防旧指令回写） */
 let aiActionRevision = 0;
+/** 本窗口已处理过的 avatar_action request_id（同一条广播被多条本窗连接收到时只执行一次） */
+let handledAvatarRequestIds: string[] = [];
+const HANDLED_REQUEST_IDS_MAX = 64;
 
 function clearAiExpressionTtl(): void {
   if (aiExpressionTtlTimer !== null) {
@@ -1022,6 +1032,7 @@ function clearAiExpressionTtl(): void {
 function resetAiExpressionManagement(): void {
   aiActionRevision += 1;
   aiManagedExpressions = [];
+  handledAvatarRequestIds = [];
   clearAiExpressionTtl();
 }
 
@@ -1118,16 +1129,28 @@ function applyAiExpressionOff(id: string): void {
 }
 
 /**
- * avatar_action 帧消费缝（withCompanionHooks onAvatarAction / overlay 下行转发宿主）。
+ * avatar_action 帧消费缝（overlay 常驻下行连接 / withCompanionHooks onAvatarAction）。
  * 只认 capability_id：在运行时已加载的 descriptor 里查，查不到 / supported:false /
  * 形象 id 与当前形象不一致 / 未知 action → 整帧忽略并记 debug（不断流、不影响对话）。
+ * 带非空 requestId 时在同一窗口内去重（只执行一次）。
  */
 export function notifyCompanionAvatarAction(command: {
   avatarId?: string;
   action?: string;
   capabilityId?: string;
+  requestId?: string;
 }): void {
   if (!command) return;
+  // 窗口内去重：悬浮小窗常驻连接与语音下行连接同属本窗口，同一 request_id 只执行一次
+  // （避免 motion 重复起播）；无 request_id 的直接调用不去重。
+  const requestId = typeof command.requestId === 'string' ? command.requestId : '';
+  if (requestId) {
+    if (handledAvatarRequestIds.includes(requestId)) return;
+    handledAvatarRequestIds.push(requestId);
+    if (handledAvatarRequestIds.length > HANDLED_REQUEST_IDS_MAX) {
+      handledAvatarRequestIds = handledAvatarRequestIds.slice(-HANDLED_REQUEST_IDS_MAX);
+    }
+  }
   if (companionAvailability.value !== 'ready' || !runtimeInstance) {
     return; // 形象缺席静默丢弃（增强面）
   }
@@ -1180,4 +1203,69 @@ export function notifyCompanionAvatarAction(command: {
     return;
   }
   debugAvatarAction('未知 action', action);
+}
+
+// ── overlay 常驻形象指令下行（client_kind='pc-overlay'）──────────────────────
+// 悬浮小窗是桌面端唯一展示形象的窗口。它常驻一条自己的下行连接，不再依赖主窗聊天页
+// 代转，也不要求开启连续语音。handlers 只消费形象帧与打断清 AI 表情，不接 delta/audio/
+// done，不调用 attachQueueEnvelope——小窗不会重复渲染聊天文字，也不会播放双份语音。
+let overlayStream: StreamConnection | null = null;
+let overlayStreamGeneration = 0;
+let stopOverlayStreamEpochWatch: (() => void) | null = null;
+
+function closeOverlayStream(): void {
+  overlayStreamGeneration += 1;
+  overlayStream?.dispose();
+  overlayStream = null;
+}
+
+/**
+ * 启动悬浮小窗常驻形象指令连接（幂等：重复调用不重复建连）。
+ * 连接档案切换时自动重建：watch 用默认异步 flush，确保在 cancelProfileActivity
+ * 同步执行的 closeAllStreams() 清场之后再建新连接，避免新连接被误杀。
+ */
+export function startOverlayCompanionStream(): void {
+  if (stopOverlayStreamEpochWatch) return;
+  const openStream = (): void => {
+    closeOverlayStream();
+    const generation = overlayStreamGeneration;
+    const stream = new StreamConnection({
+      onDelta: () => {}, // 必填占位：聊天正文在本连接忽略，不驱动小窗说话态也不上屏
+      onAvatarAction: (event) => {
+        if (generation !== overlayStreamGeneration) return;
+        try {
+          notifyCompanionAvatarAction(event);
+        } catch {
+          /* 形象增强面静默 */
+        }
+      },
+      onEmotion: (event) => {
+        if (generation !== overlayStreamGeneration) return;
+        try {
+          notifyCompanionEmotion(event.label);
+        } catch {
+          /* 形象增强面静默 */
+        }
+      },
+      onUserActivity: () => {
+        if (generation !== overlayStreamGeneration) return;
+        try {
+          clearCompanionAiExpressions();
+        } catch {
+          /* 形象增强面静默 */
+        }
+      },
+    }, { capture: false, clientKind: 'pc-overlay' });
+    overlayStream = stream;
+    stream.connect();
+  };
+  openStream();
+  stopOverlayStreamEpochWatch = watch(connectionEpoch, openStream);
+}
+
+/** 停止悬浮小窗常驻形象指令连接并注销档案监听（幂等）。 */
+export function stopOverlayCompanionStream(): void {
+  stopOverlayStreamEpochWatch?.();
+  stopOverlayStreamEpochWatch = null;
+  closeOverlayStream();
 }

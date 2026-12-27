@@ -425,11 +425,16 @@ def test_audio_uplink_malformed_text_frame_closes_1003(tmp_path):
 # ---------------------------------------------------------------- 形象动作帧
 
 
-def test_avatar_action_frame_is_broadcast_to_all_connections(tmp_path):
+def test_avatar_action_frame_only_goes_to_overlay_connections(tmp_path):
+    """AI 的形象指令只送到显示形象的悬浮小窗，主窗与手机收不到也不算送达。"""
     adapter = _adapter(tmp_path)
-    first, second = FakeWS(), FakeWS()
-    adapter.hub.register(first)
-    adapter.hub.register(second)
+    overlay_first, overlay_second = FakeWS(), FakeWS()
+    main_pc, android, undeclared = FakeWS(), FakeWS(), FakeWS()
+    adapter.hub.register(overlay_first, client_kind="pc-overlay")
+    adapter.hub.register(overlay_second, client_kind="pc-overlay")
+    adapter.hub.register(main_pc, client_kind="pc")
+    adapter.hub.register(android, client_kind="android")
+    adapter.hub.register(undeclared)
 
     delivered = asyncio.run(adapter.publish_avatar_action(
         SID, avatar_id="hiyori", action="expression_on",
@@ -437,7 +442,7 @@ def test_avatar_action_frame_is_broadcast_to_all_connections(tmp_path):
     ))
 
     assert delivered is True
-    for ws in (first, second):
+    for ws in (overlay_first, overlay_second):
         assert [frame["type"] for frame in ws.sent] == ["avatar_action"]
         frame = ws.sent[0]
         assert frame["session_id"] == SID
@@ -448,12 +453,17 @@ def test_avatar_action_frame_is_broadcast_to_all_connections(tmp_path):
         assert frame["request_id"].startswith("ava_")
         assert "file" not in frame and "model_url" not in frame
         _assert_conforms(ws.sent)
+    # 多条悬浮窗连接收到同一指令时 request_id 一致，接收窗口据此去重
+    assert overlay_first.sent[0]["request_id"] == overlay_second.sent[0]["request_id"]
+    assert main_pc.sent == []
+    assert android.sent == []
+    assert undeclared.sent == []
 
 
 def test_avatar_clear_frame_has_no_capability_id(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(ws)
+    adapter.hub.register(ws, client_kind="pc-overlay")
 
     asyncio.run(adapter.publish_avatar_action(
         SID, avatar_id="hiyori", action="clear_expressions"))
@@ -462,17 +472,27 @@ def test_avatar_clear_frame_has_no_capability_id(tmp_path):
     _assert_conforms(ws.sent)
 
 
-def test_avatar_action_without_connection_reports_false(tmp_path):
+def test_avatar_action_without_overlay_connection_reports_false(tmp_path):
+    """没有悬浮小窗在线（哪怕主窗或手机在线）时如实报未送达，不假报已下发。"""
     adapter = _adapter(tmp_path)
 
     assert asyncio.run(adapter.publish_avatar_action(
         SID, avatar_id="hiyori", action="clear_expressions")) is False
 
+    main_pc, android = FakeWS(), FakeWS()
+    adapter.hub.register(main_pc, client_kind="pc")
+    adapter.hub.register(android, client_kind="android")
+
+    assert asyncio.run(adapter.publish_avatar_action(
+        SID, avatar_id="hiyori", action="clear_expressions")) is False
+    assert main_pc.sent == []
+    assert android.sent == []
+
 
 def test_explicit_avatar_turn_skips_emotion_frame(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(ws)
+    adapter.hub.register(ws, client_kind="pc-overlay")
     adapter._pending_emotion[SID] = "happy"
 
     async def scenario():
@@ -490,7 +510,7 @@ def test_explicit_avatar_turn_skips_emotion_frame(tmp_path):
 def test_explicit_avatar_turn_does_not_leak_to_next_turn(tmp_path):
     adapter = _adapter(tmp_path)
     ws = FakeWS()
-    adapter.hub.register(ws)
+    adapter.hub.register(ws, client_kind="pc-overlay")
 
     async def scenario():
         await adapter.publish_avatar_action(

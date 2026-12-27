@@ -65,6 +65,8 @@ import {
   companionPlayAction,
   companionUnavailableReason,
   companionZoomBy,
+  startOverlayCompanionStream,
+  stopOverlayCompanionStream,
 } from '../stores/companion'
 import {
   publishCompanionPartsSnapshot,
@@ -633,6 +635,8 @@ onMounted(() => {
   // overlay 是独立 webview/独立 store：启动探测一次，令徽标与语音菜单拿到
   // 真实连接态；非 overlay 形态零新增 /config 请求。
   if (overlayMode.value) {
+    // 常驻形象指令通道：不开语音也直接收服务端 avatar_action / emotion（不依赖主窗转发）。
+    startOverlayCompanionStream()
     const stored = readStoredOverlaySize()
     if (stored) setOverlayWindowSize(stored.w, stored.h)
     void probeConnection()
@@ -690,6 +694,7 @@ onBeforeUnmount(() => {
   menuOpen.value = false
   unsubscribePartsCommands?.()
   unsubscribePartsCommands = null
+  stopOverlayCompanionStream()
   overlayVoice.dispose() // 录音中卸载 = stop 收尾 + 下行订阅释放 + hide 监听摘除
 })
 </script>

@@ -11,13 +11,38 @@
  * 运行时模块整体替身（零 WebGL / 零第三方渲染库）；不联网、不读真实连接档案。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 
-const { apiRequestMock, runtimeSpies } = vi.hoisted(() => ({
+const { apiRequestMock, runtimeSpies, streamSpies } = vi.hoisted(() => ({
   apiRequestMock: vi.fn(),
   runtimeSpies: {
     toggleExpression: vi.fn(async () => true),
     playAction: vi.fn(async () => true),
+    setEmotion: vi.fn(),
     active: [] as string[],
+  },
+  streamSpies: {
+    instances: [] as Array<{
+      handlers: Record<string, (...args: any[]) => void>
+      options: Record<string, unknown>
+      connect: ReturnType<typeof vi.fn>
+      dispose: ReturnType<typeof vi.fn>
+    }>,
+  },
+}))
+
+vi.mock('../src/ws/stream', () => ({
+  StreamConnection: class {
+    handlers: Record<string, (...args: any[]) => void>
+    options: Record<string, unknown>
+    connect = vi.fn()
+    dispose = vi.fn()
+
+    constructor(handlers: Record<string, (...args: any[]) => void>, options: Record<string, unknown>) {
+      this.handlers = handlers
+      this.options = options
+      streamSpies.instances.push(this)
+    }
   },
 }))
 
@@ -56,7 +81,9 @@ vi.mock('../src/companion/runtime', () => ({
     setPan(): void {}
     setHiddenParts(): void {}
     setState(): void {}
-    setEmotion(): void {}
+    setEmotion(label: string): void {
+      runtimeSpies.setEmotion(label)
+    }
 
     getCapabilities(): Array<Record<string, unknown>> {
       return this.capabilities
@@ -94,8 +121,11 @@ import {
   disposeCompanion,
   initCompanion,
   notifyCompanionAvatarAction,
+  startOverlayCompanionStream,
+  stopOverlayCompanionStream,
   withCompanionHooks,
 } from '../src/stores/companion'
+import { connectionEpoch } from '../src/stores/connectionEpoch'
 
 const TOOTH = 'expression:vts:tooth'
 const GLASSES = 'expression:vts:glasses'
@@ -139,17 +169,23 @@ function send(action: string, capabilityId: string, avatarId = 'alpha'): void {
 }
 
 beforeEach(async () => {
+  stopOverlayCompanionStream()
+  streamSpies.instances = []
+  connectionEpoch.value = 0
   disposeCompanion()
   apiRequestMock.mockReset()
   runtimeSpies.toggleExpression.mockReset()
   runtimeSpies.toggleExpression.mockResolvedValue(true)
   runtimeSpies.playAction.mockReset()
   runtimeSpies.playAction.mockResolvedValue(true)
+  runtimeSpies.setEmotion.mockReset()
   runtimeSpies.active = []
   await ready()
 })
 
 afterEach(() => {
+  stopOverlayCompanionStream()
+  connectionEpoch.value = 0
   disposeCompanion()
   vi.useRealTimers()
 })
@@ -330,5 +366,89 @@ describe('打断与形象切换', () => {
     send('clear_expressions', '', 'beta')
     await flush()
     expect(runtimeSpies.toggleExpression).not.toHaveBeenCalled()
+  })
+})
+
+describe('同一条指令窗口内去重（requestId）', () => {
+  it('同一 requestId 的 motion 到达两次只播一次；新 requestId 照常播放', async () => {
+    const frame = { avatarId: 'alpha', action: 'motion', capabilityId: WAVE, requestId: 'ava_dup_1' }
+    notifyCompanionAvatarAction(frame)
+    notifyCompanionAvatarAction(frame) // 模拟常驻连接与语音连接先后投递同一帧
+    await flush()
+
+    expect(runtimeSpies.playAction).toHaveBeenCalledTimes(1)
+    expect(runtimeSpies.playAction).toHaveBeenCalledWith(WAVE)
+
+    notifyCompanionAvatarAction({ ...frame, requestId: 'ava_dup_2' })
+    await flush()
+    expect(runtimeSpies.playAction).toHaveBeenCalledTimes(2)
+  })
+
+  it('同一 requestId 的 expression_on 到达两次只开关一次', async () => {
+    const frame = { avatarId: 'alpha', action: 'expression_on', capabilityId: TOOTH, requestId: 'ava_exp_1' }
+    notifyCompanionAvatarAction(frame)
+    notifyCompanionAvatarAction(frame)
+    await flush()
+
+    expect(runtimeSpies.toggleExpression).toHaveBeenCalledTimes(1)
+    expect(runtimeSpies.toggleExpression).toHaveBeenCalledWith(TOOTH, true)
+    expect(runtimeSpies.active).toEqual([TOOTH])
+  })
+})
+
+describe('悬浮小窗常驻形象指令通道', () => {
+  it('不开语音也用自己的 pc-overlay 连接接收并执行表情、情绪与打断清除；关闭后旧帧不再生效', async () => {
+    startOverlayCompanionStream()
+    startOverlayCompanionStream() // 幂等：重复启动不重复建连
+
+    expect(streamSpies.instances).toHaveLength(1)
+    const instance = streamSpies.instances[0]
+    expect(instance.options).toEqual({ capture: false, clientKind: 'pc-overlay' })
+    expect(instance.connect).toHaveBeenCalledTimes(1)
+    // 不接管聊天文字/语音输出：正文到达不触发模型副作用，音频无人消费不会发声
+    expect(instance.handlers.onAudioBinary).toBeUndefined()
+    instance.handlers.onDelta?.('你好')
+    expect(runtimeSpies.toggleExpression).not.toHaveBeenCalled()
+    expect(runtimeSpies.playAction).not.toHaveBeenCalled()
+
+    instance.handlers.onAvatarAction({
+      avatarId: 'alpha', action: 'expression_on', capabilityId: TOOTH, requestId: 'ava_s_1',
+    })
+    await flush()
+    expect(runtimeSpies.active).toContain(TOOTH)
+
+    instance.handlers.onEmotion({ label: 'joy' })
+    expect(runtimeSpies.setEmotion).toHaveBeenCalledWith('joy')
+
+    await companionToggleExpression(GLASSES) // 用户手点：不归 AI 管
+    instance.handlers.onUserActivity({ interruptedSpeechId: 'sp_1' })
+    await flush()
+    expect(runtimeSpies.active).not.toContain(TOOTH)
+    expect(runtimeSpies.active).toContain(GLASSES)
+
+    stopOverlayCompanionStream()
+    expect(instance.dispose).toHaveBeenCalledTimes(1)
+    runtimeSpies.toggleExpression.mockClear()
+    instance.handlers.onAvatarAction({
+      avatarId: 'alpha', action: 'expression_on', capabilityId: TOOTH, requestId: 'ava_s_late',
+    })
+    await flush()
+    expect(runtimeSpies.toggleExpression).not.toHaveBeenCalled()
+  })
+
+  it('切换连接档案后旧连接关闭并按新档案重连', async () => {
+    startOverlayCompanionStream()
+    const first = streamSpies.instances[0]
+    expect(streamSpies.instances).toHaveLength(1)
+
+    connectionEpoch.value += 1
+    await nextTick()
+
+    expect(streamSpies.instances).toHaveLength(2)
+    expect(first.dispose).toHaveBeenCalledTimes(1)
+    const second = streamSpies.instances[1]
+    expect(second).not.toBe(first)
+    expect(second.options).toEqual({ capture: false, clientKind: 'pc-overlay' })
+    expect(second.connect).toHaveBeenCalledTimes(1)
   })
 })
