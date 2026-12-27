@@ -2,7 +2,9 @@
 
 拆成五个各自独立的驱动（A6），每个驱动一个循环、一套日志字段、一份降级：
 
-- `reminders.py`：30-60s 周期扫 IntentionView，到期且未触发的意图声明 reminder
+- `reminders.py`：30-60s 周期扫 IntentionView（待办/日程/目标）与
+  ScheduledTaskView（定时 LLM 任务，006-scheduled-task-decouple，可选，
+  缺席 = 零扫描）两个独立视图源，到期且未触发的条目各自声明 reminder
   （载荷只含 fire_at/text/context/intention_ref），mark_fired 后投信箱；
 - `nightly.py`：03:33 判定窗跑「夜间摄取 → 灵魂演化 → 会话快照」；
 - `soul.py`：每小时按账本消费一次原文（启动即首轮）；
@@ -51,7 +53,8 @@ class Clock:
 
     def __init__(self, storage, queue, intention_view, soul_refiner=None, *,
                  interval: float = _DEFAULT_INTERVAL_SECONDS, now=None,
-                 ingest_runner=None, recall_sync=None) -> None:
+                 ingest_runner=None, recall_sync=None,
+                 scheduled_task_view=None) -> None:
         self._now = now or _default_now
         clamped = min(max(float(interval), _MIN_INTERVAL_SECONDS), _MAX_INTERVAL_SECONDS)
         if clamped != float(interval):
@@ -64,7 +67,8 @@ class Clock:
             storage, interval=clamped, now=self._now,
             ingest_runner=ingest_runner, soul_refiner=soul_refiner)
         self._reminders = ReminderDriver(
-            storage, queue, intention_view, interval=clamped, now=self._now)
+            storage, queue, intention_view, interval=clamped, now=self._now,
+            scheduled_task_view=scheduled_task_view)
         self._drivers: tuple[PeriodicDriver, ...] = (
             self._recall, self._soul, self._nightly, self._reminders)
 

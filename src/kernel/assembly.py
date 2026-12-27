@@ -43,7 +43,7 @@ def soul_operation_service(writer):
 def build_refinement_runtime(*, writer, soul_llm, diary_dir, now_fn, queue=None,
                              intention_view=None, ingest_runner=None,
                              soul_review_llm=None, lookback=None,
-                             diary_access_check=None):
+                             diary_access_check=None, scheduled_task_view=None):
     """灵魂演化运行时装配（只剩灵魂管道）。
 
     返回 SimpleNamespace(soul_refiner, soul_operations, clock)：
@@ -55,7 +55,8 @@ def build_refinement_runtime(*, writer, soul_llm, diary_dir, now_fn, queue=None,
       时才真正门禁日记读取；见 SoulRefiner 文档）；
     - soul_operations：SoulOperations——/soul 只读管理面（装配根注入 web 适配器）；
     - clock：时钟感官，只持 soul_refiner（queue/intention_view/ingest_runner 缺省 =
-      空信箱/不扫视图/不摄取，供手动档与测试使用）。"""
+      空信箱/不扫视图/不摄取，供手动档与测试使用）；scheduled_task_view 缺省 = 到期
+      扫描只覆盖意图半边（006-scheduled-task-decouple，定时任务由装配根显式传入）。"""
     from types import SimpleNamespace
     from src.soul import refine as soul_unit
     from src.soul import operations as soul_operations_unit
@@ -67,5 +68,6 @@ def build_refinement_runtime(*, writer, soul_llm, diary_dir, now_fn, queue=None,
     operations = soul_operations_unit.SoulOperations(writer)
     soul.operations = operations
     clock = clock_unit.Clock(writer, queue if queue is not None else asyncio.Queue(), intention_view,
-        soul, now=now_fn, ingest_runner=ingest_runner)
+        soul, now=now_fn, ingest_runner=ingest_runner,
+        scheduled_task_view=scheduled_task_view)
     return SimpleNamespace(soul_refiner=soul, soul_operations=operations, clock=clock)

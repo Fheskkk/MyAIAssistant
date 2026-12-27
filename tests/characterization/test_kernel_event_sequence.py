@@ -2,8 +2,10 @@
 
 冻结的行为（拆分前后必须逐字一致）：
 - 对话轮：tool_call → tool_result → assistant message；
-- 受限任务执行环（exec_mode=llm）：tool_call → tool_result → message(proactive) →
-  task_decision，幂等键 = (intention_ref, fire_at)；
+- 受限任务执行环（定时 LLM 任务，scheduled_task_created 触发，
+  006-scheduled-task-decouple）：tool_call → tool_result → message(proactive) →
+  task_decision，幂等键 = (intention_ref, fire_at)，字段名延续沿用
+  （定时任务场景下存 task_id）；
 - 直通提醒：message(proactive=True)，session_id=None（系统级会话）；
 - 崩溃恢复：过期未消费提醒原样重入队 + late=True 标注。
 
@@ -20,6 +22,7 @@ from src.common.timeutil import SHANGHAI
 from src.events import new_event, validate_payload
 from src.kernel.kernel import Kernel
 from src.projections.intention_view import IntentionView
+from src.projections.scheduled_task_view import ScheduledTaskView
 from src.storage.reader import iter_events
 from tests._memory_event_store import MemoryEventStore
 
@@ -104,12 +107,14 @@ class ScriptLLM:
         return SimpleNamespace(should_act=self.should_act, reply=self.reply)
 
 
-def _kernel(data_root, writer, chat_llm, *, task_llm=None, view=None):
+def _kernel(data_root, writer, chat_llm, *, task_llm=None, view=None,
+            scheduled_task_view=None):
     storage_tools = FakeTools(writer)
     return Kernel(
         writer, asyncio.Queue(), chat_llm, FakeBuilder(), RecordingRenderer(),
         tools=storage_tools, dialogue_tools=storage_tools,
-        intention_view=view, task_llm=task_llm,
+        intention_view=view, scheduled_task_view=scheduled_task_view,
+        task_llm=task_llm,
     )
 
 
@@ -160,34 +165,39 @@ def test_dialogue_turn_keeps_tool_pair_then_reply(data_root):
 # ---------------------------------------------------------------- 任务执行环
 
 
-def _seed_intention(data_root, *, ref="int_seq", exec_mode="llm", title="喝水提醒"):
+def _seed_scheduled_task(data_root, *, ref="sch_seq", title="喝水提醒"):
+    """定时 LLM 任务用独立事件族（scheduled_task_created），不再借道
+    intention_created + exec_mode=llm（006-scheduled-task-decouple）。"""
     writer = MemoryEventStore(data_root)
-    view = IntentionView(data_root / "intention.json")
+    intention_view = IntentionView(data_root / "intention.json")
+    view = ScheduledTaskView(data_root / "scheduled_tasks.json")
     now = datetime.now(SHANGHAI).replace(microsecond=0)
     fire_at = now - timedelta(minutes=5)
     seed = new_event(
-        "intention_created", None,
-        intention_id=ref, title=title, horizon="today",
-        due_at=fire_at.isoformat(), exec_mode=exec_mode, instruction="提醒我喝水",
+        "scheduled_task_created", None,
+        task_id=ref, title=title,
+        due_at=fire_at.isoformat(), instruction="提醒我喝水",
     )
-    return writer, view, seed, fire_at
+    return writer, intention_view, view, seed, fire_at
 
 
 def test_task_ring_event_sequence_and_idempotency_key(data_root):
     async def scenario():
-        writer, view, seed, fire_at = _seed_intention(data_root)
+        writer, intention_view, view, seed, fire_at = _seed_scheduled_task(data_root)
         await writer.append(seed)
+        intention_view.rebuild(data_root)
         view.rebuild(data_root)
         chat = ScriptLLM([[_delta("不该用这个")]])
         task = ScriptLLM([
             [_call("intention_list", "call_task_seq")],
             [_delta("该喝水了")],
         ])
-        kernel = _kernel(data_root, writer, chat, task_llm=task, view=view)
+        kernel = _kernel(data_root, writer, chat, task_llm=task,
+                         view=intention_view, scheduled_task_view=view)
         reminder = new_event(
             "reminder", None,
             fire_at=fire_at.isoformat(), text="喝水提醒", context="",
-            intention_ref="int_seq",
+            intention_ref="sch_seq",
         )
         await kernel.handle_proactive(reminder)
         return kernel
@@ -196,33 +206,34 @@ def test_task_ring_event_sequence_and_idempotency_key(data_root):
 
     events = list(iter_events(data_root))
     assert [item.type for item in events] == [
-        "intention_created", "tool_call", "tool_result", "message", "task_decision",
+        "scheduled_task_created", "tool_call", "tool_result", "message", "task_decision",
     ]
     message = events[3]
     decision = events[4]
     assert message.payload["proactive"] is True
     assert message.payload["content"] == "该喝水了"
-    assert message.payload["intention_ref"] == "int_seq"
+    assert message.payload["intention_ref"] == "sch_seq"
     assert message.session_id is None
     assert decision.payload["verdict"] == "message"
     assert decision.payload["rounds_used"] == 2
     assert decision.payload["result_ref"] == message.event_id
     assert (decision.payload["intention_ref"], decision.payload["fire_at"]) == (
-        "int_seq", events[0].payload["due_at"],
+        "sch_seq", events[0].payload["due_at"],
     )
 
 
 def test_task_ring_duplicate_trigger_does_not_double_send(data_root):
     async def scenario():
-        writer, view, seed, fire_at = _seed_intention(data_root)
+        writer, intention_view, view, seed, fire_at = _seed_scheduled_task(data_root)
         await writer.append(seed)
+        intention_view.rebuild(data_root)
         view.rebuild(data_root)
         task = ScriptLLM([[_delta("该喝水了")]])
         kernel = _kernel(data_root, writer, ScriptLLM([[_delta("x")]]),
-                         task_llm=task, view=view)
+                         task_llm=task, view=intention_view, scheduled_task_view=view)
         reminder = new_event(
             "reminder", None, fire_at=fire_at.isoformat(), text="喝水提醒",
-            context="", intention_ref="int_seq",
+            context="", intention_ref="sch_seq",
         )
         await kernel.handle_proactive(reminder)
         await kernel.handle_proactive(reminder)

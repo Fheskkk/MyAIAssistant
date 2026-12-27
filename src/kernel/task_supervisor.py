@@ -360,6 +360,11 @@ def build_agent_runner_factory(
             refresh = getattr(kernel, "_refresh_intention_view", None)
             if callable(refresh):
                 refresh()
+            # 定时任务视图同理刷新（006-scheduled-task-decouple；kernel 没有
+            # 这个缝的测试替身 = 跳过，同 _refresh_intention_view 探测口径）。
+            refresh_scheduled = getattr(kernel, "_refresh_scheduled_task_view", None)
+            if callable(refresh_scheduled):
+                refresh_scheduled()
             if call_event is None or result_event is None:
                 return None  # 没有往返可喂：只刷新视图的直接调用
             return feed_shadow(call_event, result_event)  # 协程由 AgentRunner await

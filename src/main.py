@@ -54,6 +54,10 @@ DuplicateEventError，回灌记日志后跳过），回灌成功留操作日志
 Kernel（工具往返后刷新，fired 只按 intention_ref 消费）与 Clock（心跳扫描，
 reminder 只声明 intention_ref）。intention 工具族经 tool-append 模式落账，
 year/month create 与任何 cancel 经确认流 dangerous_op 场景，未确认零落账。
+定时 LLM 任务与"安排"（intention）彻底分离（006-scheduled-task-decouple）：
+ScheduledTaskView 只重放 scheduled_task_* 事件，与 IntentionView 并列独立
+的第二份投影，同样注入 Kernel/Clock，物化缓存各自互不混写；创建/取消走
+scheduled_task_create/cancel 工具，不再经 intention_create 的 exec_mode=llm。
 speech.local.yaml 首启播种接线——
 _seed_speech_local（_seed_soul_defaults 约定同型：只补缺永不覆盖、copy2 零
 插值、OSError 降级日志照常启动）在语音装配前执行；speech 装载（tts/asr 客户端
@@ -96,10 +100,11 @@ conversation_index_source 出可选键。装配失败只降级（工具返回未
       + PgKnowledgeRetriever（PG 知识域）
     → SoulRenderer(data/soul)（辐条①真灵魂；soul/*.md 缺失 = 渲染空降级）
     → ToolExecutor(writer)（工具边界：白名单/8K 截断/tool_result 落盘）
-    → IntentionView(data/intention.json)（启动重放重建投影）
+    → IntentionView(data/intention.json) + ScheduledTaskView(data/scheduled_tasks.json)
+      （启动重放重建两份独立投影）
     → 信箱 asyncio.Queue → ContextBuilder(渲染器, executor, 知识检索器)
-    → Kernel(信箱消费者, tools=executor, intention_view=…) +
-      Clock(信箱声明者, intention_view=…, soul_refiner=…)
+    → Kernel(信箱消费者, tools=executor, intention_view=…, scheduled_task_view=…) +
+      Clock(信箱声明者, intention_view=…, scheduled_task_view=…, soul_refiner=…)
       常驻任务 + 停机哨兵（_supervise）；ASSISTANT_ENABLE_WEB=1 时另起 web 感官。
 
 装配面按单元模块导入后取属性（main → 任意单元是允许的导入方向）。
@@ -136,6 +141,7 @@ from src import knowledge as knowledge_unit
 from src.proactive import config as proactive_config_unit # 主动性编排（出厂关闭）
 from src.proactive import orchestrator as proactive_orchestrator_unit
 from src.projections import intention_view as intention_view_unit
+from src.projections import scheduled_task_view as scheduled_task_view_unit
 from src.llm import rerank as llm_rerank_unit # 标准 Rerank 端点客户端（专用重排模型）
 from src.retrieval import config as retrieval_config_unit # 共享检索配置（重排/embedding 键）
 from src.retrieval import rerank as retrieval_rerank_unit # 重排器（协议精排）
@@ -1555,6 +1561,15 @@ def _build_recall_runtime(settings, embedding_client):
 def _build_intention_view(data_root: Path):
     """构造并重建唯一意图投影 data/intention.json，供 kernel 与 clock 共用。"""
     view = intention_view_unit.IntentionView(data_root / "intention.json")
+    view.rebuild(data_root)
+    return view
+
+
+def _build_scheduled_task_view(data_root: Path):
+    """构造并重建唯一定时任务投影 data/scheduled_tasks.json，供 kernel 与
+    clock 共用（006-scheduled-task-decouple；与 IntentionView 并列独立，
+    互不借用缓存文件）。"""
+    view = scheduled_task_view_unit.ScheduledTaskView(data_root / "scheduled_tasks.json")
     view.rebuild(data_root)
     return view
 
@@ -3312,6 +3327,7 @@ async def _amain() -> None:
     # "read_file/list_files 的实际工具执行边界"注释）：主执行器需要带上
     # LibraryReadGate 访问闸，而它依赖 library_access 与只读 LibraryRegistry。
     intention_view = _build_intention_view(_DATA_ROOT) # 唯一意图投影（kernel 与 clock 共用）
+    scheduled_task_view = _build_scheduled_task_view(_DATA_ROOT) # 唯一定时任务投影（006-scheduled-task-decouple）
     # 启动回灌（防线②补偿半）：spool 非空 → 先于任何常驻任务启动、也先于
     # LLM 栈装配（回灌只依赖 writer——配置面故障不拦数据归位，下次启动重复回灌的
     # 事件被唯一约束拒绝并跳过）经主日志 append 交还档案——回灌完成后才开始消费
@@ -3476,7 +3492,8 @@ async def _amain() -> None:
         lookback=soul_lookback,
         # 'diary' 未授权时灵魂演化不读日记正文（见 SoulRefiner 文档）；
         # library_access 已在上方就绪。
-        diary_access_check=lambda: library_access.is_authorised("diary"))
+        diary_access_check=lambda: library_access.is_authorised("diary"),
+        scheduled_task_view=scheduled_task_view)  # 到期扫描覆盖定时任务半边（006-scheduled-task-decouple）
     pa_cells["soul_refiner"] = refinement_runtime.soul_refiner #  热载换入槽位回填（灵魂管道私有位）
     #  运行时视觉降级标记（进程内，零落盘）：挂入能力判定 ① 层来源钩子
     from src.llm import capabilities as capabilities_unit
@@ -3544,6 +3561,7 @@ async def _amain() -> None:
         tools=executor, # 接力执行模型的实际工具
         dialogue_tools=dialogue_executor, # 主对话工具：接力控制动作 + 账本 + 对话原文回忆 + 知识检索
         intention_view=intention_view, # 唯一意图视图（工具往返后刷新 + fired 消费）
+        scheduled_task_view=scheduled_task_view, # 唯一定时任务视图（006-scheduled-task-decouple）
         guard=guard, # 轮内注入检测（None = 降级放行）
         confirm_flow=confirm_flow, # 高危动作确认流（web /chat interactive_action 经此确认；dangerous_op 由 kernel 注册 intention 执行器接通）
         task_llm=task_client, # 受限任务执行环 LLM（None = 回落对话客户端）
@@ -3833,6 +3851,7 @@ async def _amain() -> None:
             context_builder, None, # 无缺省渲染器（同启动口径：渠道消费者缺席静默丢弃）
             tools=executor, dialogue_tools=dialogue_executor,
             intention_view=intention_view, # 统一意图视图同素材（注入缝）
+            scheduled_task_view=scheduled_task_view, # 统一定时任务视图同素材（注入缝）
             # 护栏/任务执行客户端从活槽位读（热载换入/停用占位后重建不得复活启动期旧端）
             guard=pa_cells.get("guard"), confirm_flow=confirm_flow, # 轮内护栏同素材（注入缝）
             task_llm=pa_cells.get("task_llm"), # 任务执行环客户端同素材（注入缝）
@@ -3857,9 +3876,11 @@ async def _amain() -> None:
         return asyncio.create_task(instance.run(), name="kernel")
 
     def clock_factory(*_mailbox) -> asyncio.Task:
-        """clock 位工厂：共享唯一 IntentionView，提醒只声明 intention_ref。
+        """clock 位工厂：共享唯一 IntentionView 与 ScheduledTaskView，提醒
+        载荷字段名延续沿用 intention_ref（006-scheduled-task-decouple：
+        定时任务场景下存 task_id）。
 
-        时钟由五个独立驱动组成（提醒 / 周日复盘 / 03:33 夜间摄取 / 灵魂演化 /
+        时钟由四个独立驱动组成（提醒 / 03:33 夜间摄取 / 灵魂演化 /
         原文索引同步），`Clock.run()` 为每个驱动起一个命名任务；本工厂只负责注入
         夜间摄取与原文索引同步两个鸭子面并交出组合任务。"""
         clock = refinement_runtime.clock

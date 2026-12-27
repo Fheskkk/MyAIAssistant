@@ -27,6 +27,7 @@ from src.kernel.agent_runner import AgentRunner
 from src.kernel import task_runner as task_runner_unit
 from src.kernel.kernel import Kernel
 from src.projections.intention_view import IntentionView
+from src.projections.scheduled_task_view import ScheduledTaskView
 from tests._memory_event_store import MemoryEventStore
 from src.storage.reader import iter_events
 from src.tools import registry as tools_registry
@@ -107,47 +108,49 @@ def _call(name="intention_list", call_id="call_task", args=None):
     )
 
 
-def _seed_intention(writer, *, ref="int_task_1", title="喝水提醒",
-                    instruction="提醒我喝水", recur=None, max_rounds=None,
-                    due_at=None):
+def _seed_scheduled_task(writer, *, ref="sch_task_1", title="喝水提醒",
+                         instruction="提醒我喝水", recur=None, max_rounds=None,
+                         due_at=None):
     payload = {
-        "intention_id": ref,
+        "task_id": ref,
         "title": title,
-        "horizon": "today",
-        "due_at": due_at,
-        "exec_mode": "llm",
         "instruction": instruction,
+        "due_at": due_at,
     }
     if recur:
         payload["recur"] = recur
     if max_rounds is not None:
         payload["max_rounds"] = max_rounds
-    return new_event("intention_created", None, **payload)
+    return new_event("scheduled_task_created", None, **payload)
 
 
-async def _declare_reminder(tmp_path, **intention):
+async def _declare_reminder(tmp_path, **task):
     root = tmp_path / "data"
     root.mkdir()
     writer = MemoryEventStore(root)
-    view = IntentionView(root / "intention.json")
+    intention_view = IntentionView(root / "intention.json")
+    view = ScheduledTaskView(root / "scheduled_tasks.json")
     now = datetime.now(SHANGHAI).replace(microsecond=0)
     due = now - timedelta(minutes=5)
-    seed = _seed_intention(writer, due_at=due.isoformat(), **intention)
+    seed = _seed_scheduled_task(writer, due_at=due.isoformat(), **task)
     await writer.append(seed)
+    intention_view.rebuild(root)
     view.rebuild(root)
     queue = asyncio.Queue()
-    clock = Clock(writer, queue, view, now=lambda: now)
+    clock = Clock(writer, queue, intention_view, now=lambda: now,
+                  scheduled_task_view=view)
     await clock.tick()
     if clock._soul.task is not None:
         await clock._soul.task
     reminder = queue.get_nowait()
-    return root, writer, view, queue, reminder
+    return root, writer, intention_view, view, queue, reminder
 
 
-def _kernel(writer, queue, llm, view):
+def _kernel(writer, queue, llm, intention_view, scheduled_task_view):
     return Kernel(
         writer, queue, llm, DummyBuilder(), RecordingRenderer(),
-        intention_view=view, task_llm=llm,
+        intention_view=intention_view, scheduled_task_view=scheduled_task_view,
+        task_llm=llm,
     )
 
 
@@ -166,11 +169,11 @@ def _proactive_messages(root):
     ]
 
 
-def _run(tmp_path, llm, **intention):
+def _run(tmp_path, llm, **task):
     async def scenario():
-        root, writer, view, queue, reminder = await _declare_reminder(
-            tmp_path, **intention)
-        kernel = _kernel(writer, queue, llm, view)
+        root, writer, intention_view, view, queue, reminder = await _declare_reminder(
+            tmp_path, **task)
+        kernel = _kernel(writer, queue, llm, intention_view, view)
         await kernel.handle_proactive(reminder)
         return root, reminder, kernel
 
@@ -182,7 +185,7 @@ def _run(tmp_path, llm, **intention):
 
 def test_task_allow_produces_message_and_one_proactive(tmp_path):
     llm = ScriptTaskLLM([[_delta("该喝水了")]])
-    root, reminder, _kernel_obj = _run(tmp_path, llm, ref="int_allow")
+    root, reminder, _kernel_obj = _run(tmp_path, llm, ref="sch_allow")
 
     decision = _decisions(root)
     messages = _proactive_messages(root)
@@ -190,7 +193,7 @@ def test_task_allow_produces_message_and_one_proactive(tmp_path):
     assert len(decision) == 1
     assert decision[0].payload["verdict"] == "message"
     assert decision[0].payload["rounds_used"] == 1
-    assert decision[0].payload["intention_ref"] == "int_allow"
+    assert decision[0].payload["intention_ref"] == "sch_allow"
     assert decision[0].payload["fire_at"] == reminder.payload["fire_at"]
     assert decision[0].payload["model"] == "fake-task"
     assert decision[0].payload["max_rounds"] == task_runner_unit.TASK_BUDGET_DEFAULT
@@ -198,10 +201,10 @@ def test_task_allow_produces_message_and_one_proactive(tmp_path):
     assert isinstance(decision[0].payload["duration_ms"], (int, float))
 
     assert set(reminder.payload) == {"fire_at", "text", "context", "intention_ref"}
-    assert reminder.payload["intention_ref"] == "int_allow"
+    assert reminder.payload["intention_ref"] == "sch_allow"
     assert len(messages) == 1
     assert messages[0].payload["content"] == "该喝水了"
-    assert messages[0].payload["intention_ref"] == "int_allow"
+    assert messages[0].payload["intention_ref"] == "sch_allow"
     assert set(messages[0].payload) == {
         "role", "content", "model", "channel", "proactive", "intention_ref",
     }
@@ -222,7 +225,7 @@ def test_task_allow_produces_message_and_one_proactive(tmp_path):
 
 def test_task_skip_records_reason_without_push(tmp_path):
     llm = ScriptTaskLLM([[_delta("SKIP: 今天已经喝过水")]])
-    root, _reminder, _kernel_obj = _run(tmp_path, llm, ref="int_skip")
+    root, _reminder, _kernel_obj = _run(tmp_path, llm, ref="sch_skip")
 
     decision = _decisions(root)
     assert len(decision) == 1
@@ -238,7 +241,7 @@ def test_task_budget_exhaustion_degrades_after_final_notice(tmp_path):
         [_call(call_id="call_2")],
         [_call(call_id="call_3")],
     ])
-    root, _reminder, _kernel_obj = _run(tmp_path, llm, ref="int_budget", max_rounds=2)
+    root, _reminder, _kernel_obj = _run(tmp_path, llm, ref="sch_budget", max_rounds=2)
 
     calls = [event for event in _events(root) if event.type == "tool_call"]
     decision = _decisions(root)
@@ -257,7 +260,7 @@ def test_task_budget_exhaustion_degrades_after_final_notice(tmp_path):
 
 def test_task_model_failure_degrades_after_retry(tmp_path):
     llm = ScriptTaskLLM([RuntimeError("provider down")])
-    root, _reminder, _kernel_obj = _run(tmp_path, llm, ref="int_fail")
+    root, _reminder, _kernel_obj = _run(tmp_path, llm, ref="sch_fail")
 
     decision = _decisions(root)
     messages = _proactive_messages(root)
@@ -285,7 +288,7 @@ def test_task_dangerous_tool_is_rejected_and_not_executed(tmp_path):
             [_call(name="dangerous_test_write", call_id="call_danger")],
             [_delta("已完成")],
         ])
-        root, _reminder, _kernel_obj = _run(tmp_path, llm, ref="int_danger")
+        root, _reminder, _kernel_obj = _run(tmp_path, llm, ref="sch_danger")
 
         results = [event for event in _events(root) if event.type == "tool_result"]
         assert touched == []
@@ -304,16 +307,16 @@ def test_task_duplicate_trigger_short_circuits(tmp_path):
     ])
 
     async def scenario():
-        root, writer, view, queue, reminder = await _declare_reminder(
-            tmp_path, ref="int_dup")
-        kernel = _kernel(writer, queue, llm, view)
+        root, writer, intention_view, view, queue, reminder = await _declare_reminder(
+            tmp_path, ref="sch_dup")
+        kernel = _kernel(writer, queue, llm, intention_view, view)
         await kernel.handle_proactive(reminder)
         duplicate = new_event(
             "reminder", None,
             fire_at=reminder.payload["fire_at"],
             text=reminder.payload["text"],
             context=reminder.payload["context"],
-            intention_ref="int_dup",
+            intention_ref="sch_dup",
         )
         await kernel.handle_proactive(duplicate)
         return root
@@ -328,16 +331,22 @@ def test_task_duplicate_trigger_short_circuits(tmp_path):
 
 
 def test_task_recur_recomputes_next_fire(tmp_path):
+    """recur 重算走 scheduled_task_rescheduled（不写 intention_updated——
+    定时任务与意图完全独立，006-scheduled-task-decouple）。"""
     llm = ScriptTaskLLM([[_delta("每日提醒")]])
-    root, reminder, _kernel_obj = _run(tmp_path, llm, ref="int_recur", recur="daily")
+    root, reminder, _kernel_obj = _run(tmp_path, llm, ref="sch_recur", recur="daily")
 
-    updated = [
+    rescheduled = [
         event for event in _events(root)
-        if event.type == "intention_updated" and event.payload.get("intention_id") == "int_recur"
+        if event.type == "scheduled_task_rescheduled" and event.payload.get("task_id") == "sch_recur"
     ]
-    assert len(updated) == 1
+    assert rescheduled
+    intention_updated = [
+        event for event in _events(root) if event.type == "intention_updated"
+    ]
+    assert intention_updated == []  # 定时任务重算不污染 intention_updated
     old_fire = datetime.fromisoformat(reminder.payload["fire_at"])
-    new_due = datetime.fromisoformat(updated[0].payload["changes"]["due_at"])
+    new_due = datetime.fromisoformat(rescheduled[0].payload["due_at"])
     assert new_due.date() == (old_fire + timedelta(days=1)).date()
     assert _decisions(root)[0].payload["verdict"] == "message"
 

@@ -1,14 +1,19 @@
-"""kernel/task_ring.py —— 受限任务执行环（reminder exec_mode=llm 的消费体）。
+"""kernel/task_ring.py —— 受限任务执行环（定时 LLM 任务 reminder 的消费体）。
 
-我是：任务环的取数（意图条目）、只读工具白名单执行器（懒建单例）、有界
-AgentRunner 驱动（budget_unit=tool_rounds、persist_reply=False）、终态裁决
-（SKIP/MESSAGE/degraded）、task_decision 落账（幂等键 = (intention_ref, fire_at)）、
-recur 重算（唯一合法重算点）。我不是：是否开口的判定（proactive_ring 一处判定）、
-主动消息落账与广播（ProactivePublisher 唯一出口）、对话轮（kernel）。
+我是：条目取数（意图/定时任务两个视图，entry_source() 判别归属）、只读
+工具白名单执行器（懒建单例）、有界 AgentRunner 驱动（budget_unit=
+tool_rounds、persist_reply=False）、终态裁决（SKIP/MESSAGE/degraded）、
+task_decision 落账（幂等键 = (intention_ref, fire_at)，字段名延续沿用，
+定时任务场景下存 task_id）、recur 重算（两个视图各自独立的合法重算点：
+recalc_due 服务 intention 的 direct 半边，recalc_scheduled_task_due 服务
+定时任务，006-scheduled-task-decouple）。我不是：是否开口的判定
+（proactive_ring 一处判定）、主动消息落账与广播（ProactivePublisher 唯一
+出口）、对话轮（kernel）。
 
 依赖全部构造注入：storage、context builder、主执行器（继承 roots/base/
-access_policy）、发布出口、意图视图取数缝、chat/task LLM 取数缝、视图刷新缝。
-本模块不 import kernel、不读信箱、不扫事件流（恢复扫描归 kernel.recover）。
+access_policy）、发布出口、意图/定时任务视图取数缝、chat/task LLM 取数缝、
+视图刷新缝。本模块不 import kernel、不读信箱、不扫事件流（恢复扫描归
+kernel.recover）。
 """
 
 from __future__ import annotations
@@ -57,7 +62,8 @@ class TaskRing:
 
     def __init__(self, storage, builder, main_tools, publisher,
                  intention_view_getter, chat_llm_getter, task_llm_getter,
-                 refresh_view) -> None:
+                 refresh_view, scheduled_task_view_getter=None,
+                 refresh_scheduled_task_view=None) -> None:
         self._storage = storage
         self._builder = builder
         self._main_tools = main_tools
@@ -66,6 +72,10 @@ class TaskRing:
         self._chat_llm = chat_llm_getter
         self._task_llm = task_llm_getter
         self._refresh_view = refresh_view
+        # 定时 LLM 任务独立视图取数/刷新缝（006-scheduled-task-decouple；
+        # 缺席 = 全部按 intention 半边处理，等价于分离前的行为）。
+        self._scheduled_task_view = scheduled_task_view_getter
+        self._refresh_scheduled_task_view = refresh_scheduled_task_view
         # 自主白名单 ToolExecutor（懒建单例）；(intention_ref, fire_at) 幂等台账。
         self._ring_tools = None
         self._decision_keys: set[tuple[str, str]] = set()
@@ -95,24 +105,54 @@ class TaskRing:
 
     # ------------------------------------------------------------- 取数面
 
-    def entry(self, intention_ref) -> dict | None:
-        """意图条目取数（分道判据：status/exec_mode/recur/instruction/max_rounds）。
-        视图缺席（未接线）= None → 缺省直通档；视图失败降级 +
-        日志（可丢缓存语义）。"""
-        view = self._intention_view()
-        if view is None or not isinstance(intention_ref, str) or not intention_ref:
-            return None
+    @staticmethod
+    def _find_entry(view, ref: str) -> dict | None:
+        """按 id 在视图分组里线性查找（两个视图同一鸭子协议：
+        todo_view()/entries() 返回 {分组: [条目…]}，条目自带 id 键）。"""
         try:
-            grouped = view.todo_view()
+            grouped = view.todo_view() if hasattr(view, "todo_view") else view.entries()
         except Exception as exc:  # noqa: BLE001 — 投影失败面不设限（降级直通档）
-            logger.warning("意图视图读取失败（降级缺省直通档）：{}", exc)
+            logger.warning("视图读取失败（降级缺省直通档）：{}", exc)
             return None
         for group in (grouped or {}).values():
             if not isinstance(group, (list, tuple)):
                 continue
             for item in group:
-                if isinstance(item, dict) and item.get("id") == intention_ref:
+                if isinstance(item, dict) and item.get("id") == ref:
                     return item
+        return None
+
+    def entry(self, intention_ref) -> dict | None:
+        """条目取数（分道判据：status/recur/instruction/max_rounds）。
+        先查定时任务视图，查不到再查意图视图（006-scheduled-task-decouple：
+        两个视图各自是权威，ID 前缀 sch_/int_ 不会撞，顺序只影响极端情况下
+        的查找开销，不影响正确性）。两个视图都缺席（未接线）/查不到 = None
+        → 缺省直通档。"""
+        if not isinstance(intention_ref, str) or not intention_ref:
+            return None
+        scheduled_view = self._scheduled_task_view() if self._scheduled_task_view else None
+        if scheduled_view is not None:
+            found = self._find_entry(scheduled_view, intention_ref)
+            if found is not None:
+                return found
+        view = self._intention_view()
+        if view is None:
+            return None
+        return self._find_entry(view, intention_ref)
+
+    def entry_source(self, intention_ref) -> str | None:
+        """条目归属哪个视图："scheduled_task" / "intention" / None（两个
+        视图都查不到）。供 proactive_ring 分流判据（取代已分离的
+        exec_mode 字段——定时任务条目本身就没有 exec_mode，归属视图即
+        分流依据）。"""
+        if not isinstance(intention_ref, str) or not intention_ref:
+            return None
+        scheduled_view = self._scheduled_task_view() if self._scheduled_task_view else None
+        if scheduled_view is not None and self._find_entry(scheduled_view, intention_ref) is not None:
+            return "scheduled_task"
+        view = self._intention_view()
+        if view is not None and self._find_entry(view, intention_ref) is not None:
+            return "intention"
         return None
 
     def tools(self):
@@ -142,9 +182,12 @@ class TaskRing:
 
     async def run(self, event: Event, entry: dict, intention_ref: str,
                   fire_dt, holiday_tables) -> None:
-        """llm 档任务执行环（接口契约）：受限 agent 循环 → 终态裁决 →
+        """定时 LLM 任务执行环（接口契约）：受限 agent 循环 → 终态裁决 →
         落账（message(proactive) / task_decision）→ 按 recur 重算（唯一合法
-        重算点的 llm 半边）。整体异常走降级链（错误与边界：永不静默）。"""
+        重算点的定时任务半边，写 scheduled_task_rescheduled——调用方
+        （proactive_ring）只在 entry_source() == "scheduled_task" 时才会
+        走到这里，006-scheduled-task-decouple）。整体异常走降级链（错误与
+        边界：永不静默）。"""
         title = str(entry.get("title") or event.payload.get("text") or intention_ref)
         instruction = str(entry.get("instruction") or "")
         max_rounds = task_runner_unit.clamp_max_rounds(entry.get("max_rounds"))
@@ -188,7 +231,7 @@ class TaskRing:
             result_ref=result_event.event_id if result_event is not None else None,
             triggered_at=event.ts, duration_ms=duration_ms,
         )
-        await self.recalc_due(intention_ref, entry, fire_dt, holiday_tables)
+        await self.recalc_scheduled_task_due(intention_ref, entry, fire_dt, holiday_tables)
 
     async def _loop(self, llm, event: Event, title: str, instruction: str,
                     max_rounds: int, fire_dt, holiday_tables) -> dict:
@@ -332,24 +375,43 @@ class TaskRing:
             verdict, rounds_used, fire_at,
         )
 
-    async def recalc_due(self, intention_ref, entry, fire_dt, holiday_tables) -> None:
-        """recur 重算落账（唯一合法重算点——append intention_updated
-        (due_at=下一 occurrence)，零直接改视图文件）。幂等防线：条目 due_at 已
-        晚于本次 fire_at = 已推进（重算重复执行零双推进）；非法规则
-        （创建闸已拦）→ 不重算不猜。"""
-        recur = (entry or {}).get("recur")
-        if not recur or fire_dt is None:
-            return
-        current_due = parse_aware((entry or {}).get("due_at"))
-        if current_due is not None and current_due > fire_dt:
-            return  # 已推进（幂等：视图 due 晚于本次触发 = 重算已完成）
+    @staticmethod
+    def _next_occurrence_or_none(ref: str, recur, fire_dt, holiday_tables):
+        """recur 下一 occurrence（纯计算，两半边共用）；非法规则（创建闸
+        已拦）→ 记警告并返回 None（不重算不猜）。"""
         holidays, workdays = holiday_tables or (frozenset(), frozenset())
         nxt = recurrence_unit.next_occurrence(
             recur, fire_dt, holidays=holidays, workdays=workdays,
         )
         if nxt is None:
             logger.warning("recur 规则非法，重算跳过（不猜不补）：ref={} recur={!r}",
-                           intention_ref, recur)
+                           ref, recur)
+        return nxt
+
+    @staticmethod
+    def _causal_ts(fire_dt: datetime) -> str:
+        """因果单调 ts（两半边共用）：重算是触发事实的直接后继——事件逻辑
+        时刻取 max(墙钟, fire_at)，保证重放序恒落在其修订的条目/提醒之后
+        （视图消费 updated/rescheduled 时条目必已在场，悬空引用不可能因 ts
+        倒挂产生；生产态 fire_at ≤ 墙钟，此取值 ≡ 墙钟，零行为差）。"""
+        now_dt = datetime.now(ZoneInfo("Asia/Shanghai"))
+        ts_dt = fire_dt if fire_dt > now_dt else now_dt
+        return ts_dt.isoformat()
+
+    async def recalc_due(self, intention_ref, entry, fire_dt, holiday_tables) -> None:
+        """意图 recur 重算落账（唯一合法重算点的 intention 半边——append
+        intention_updated(due_at=下一 occurrence)，零直接改视图文件）。幂等
+        防线：条目 due_at 已晚于本次 fire_at = 已推进（重算重复执行零双
+        推进）。定时 LLM 任务的 recur 重算走 recalc_scheduled_task_due
+        （写 scheduled_task_rescheduled，不污染 intention_updated）。"""
+        recur = (entry or {}).get("recur")
+        if not recur or fire_dt is None:
+            return
+        current_due = parse_aware((entry or {}).get("due_at"))
+        if current_due is not None and current_due > fire_dt:
+            return  # 已推进（幂等：视图 due 晚于本次触发 = 重算已完成）
+        nxt = self._next_occurrence_or_none(intention_ref, recur, fire_dt, holiday_tables)
+        if nxt is None:
             return
         base = new_event(
             "intention_updated",
@@ -357,15 +419,9 @@ class TaskRing:
             intention_id=intention_ref,
             changes={"due_at": nxt.isoformat()},
         )
-        # 因果单调 ts（关键决策）：重算是触发事实的直接后继——事件逻辑
-        # 时刻取 max(墙钟, fire_at)，保证重放序恒落在其修订的意图/提醒之后
-        # （视图消费 updated 时条目必已在场，悬空引用不可能因 ts 倒挂产生；
-        # 生产态 fire_at ≤ 墙钟，此取值 ≡ 墙钟，零行为差）。
-        now_dt = datetime.now(ZoneInfo("Asia/Shanghai"))
-        ts_dt = fire_dt if fire_dt > now_dt else now_dt
         updated = Event(
             event_id=base.event_id,
-            ts=ts_dt.isoformat(),
+            ts=self._causal_ts(fire_dt),
             version=base.version,
             type=base.type,
             session_id=base.session_id,
@@ -373,10 +429,47 @@ class TaskRing:
         )
         await self._storage.append(updated)
         logger.bind(event_id=updated.event_id, intention_ref=intention_ref).info(
-            "定时任务重算落账：due_at → {}（recur={}，下一 occurrence）",
+            "意图重算落账：due_at → {}（recur={}，下一 occurrence）",
             nxt.isoformat(), recur,
         )
         self._refresh_view()  # 投影接线：重算即刷新（fired 重武装随之生效）
+
+    async def recalc_scheduled_task_due(self, task_id, entry, fire_dt, holiday_tables) -> None:
+        """定时 LLM 任务 recur 重算落账（唯一合法重算点的定时任务半边——
+        append scheduled_task_rescheduled(due_at=下一 occurrence)，与
+        recalc_due 互相独立，不写 intention_updated、不刷新 IntentionView）。
+        逻辑与 recalc_due 完全对称，只是写入的事件类型与刷新的视图不同
+        （006-scheduled-task-decouple）。"""
+        recur = (entry or {}).get("recur")
+        if not recur or fire_dt is None:
+            return
+        current_due = parse_aware((entry or {}).get("due_at"))
+        if current_due is not None and current_due > fire_dt:
+            return  # 已推进（幂等：视图 due 晚于本次触发 = 重算已完成）
+        nxt = self._next_occurrence_or_none(task_id, recur, fire_dt, holiday_tables)
+        if nxt is None:
+            return
+        base = new_event(
+            "scheduled_task_rescheduled",
+            None,
+            task_id=task_id,
+            due_at=nxt.isoformat(),
+        )
+        rescheduled = Event(
+            event_id=base.event_id,
+            ts=self._causal_ts(fire_dt),
+            version=base.version,
+            type=base.type,
+            session_id=base.session_id,
+            payload=base.payload,
+        )
+        await self._storage.append(rescheduled)
+        logger.bind(event_id=rescheduled.event_id, task_id=task_id).info(
+            "定时任务重算落账：due_at → {}（recur={}，下一 occurrence）",
+            nxt.isoformat(), recur,
+        )
+        if self._refresh_scheduled_task_view is not None:
+            self._refresh_scheduled_task_view()  # 刷新即 fired 重武装生效
 
     # ------------------------------------------------------------- 启动补跑
 

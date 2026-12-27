@@ -154,6 +154,113 @@ def test_reminder_driver_view_failure_only_logs_and_retries(tmp_path):
     assert [event.payload["intention_ref"] for event in driver._storage.events] == ["int_1"]
 
 
+# ----------------------------------------------- 定时任务提醒声明（006-scheduled-task-decouple）
+
+
+class FakeScheduledTaskView:
+    """ScheduledTaskView 替身：entries() + mark_fired（同 IntentionView 鸭子协议，
+    但方法名是 entries() 不是 todo_view()，验证 ReminderDriver 两者都兼容）。"""
+
+    def __init__(self, items):
+        self.items = {item["id"]: dict(item) for item in items}
+
+    def entries(self):
+        return {"open": list(self.items.values())}
+
+    def mark_fired(self, item_id):
+        self.items[item_id]["fired"] = True
+
+
+def _reminder_driver_with_both(tmp_path, intention_view, scheduled_task_view, moment):
+    return ReminderDriver(
+        MemoryStorage(tmp_path), asyncio.Queue(), intention_view,
+        interval=45.0, now=_clock_now(moment),
+        scheduled_task_view=scheduled_task_view)
+
+
+def test_reminder_driver_scans_scheduled_task_view_independently_of_intention_view(tmp_path):
+    """两个视图源各自到期即声明，互不影响（同一轮 tick 两半边都扫）。"""
+    moment = {"now": _moment(12, 0)}
+    intention_view = FakeView([{"id": "int_1", "title": "喝水",
+                               "due_at": _moment(11, 0).isoformat(), "fired": False}])
+    scheduled_view = FakeScheduledTaskView([{"id": "sch_1", "title": "每周复盘",
+                                            "due_at": _moment(11, 30).isoformat(),
+                                            "fired": False}])
+    driver = _reminder_driver_with_both(tmp_path, intention_view, scheduled_view, moment)
+
+    asyncio.run(driver.tick())
+
+    refs = {event.payload["intention_ref"] for event in driver._storage.events}
+    assert refs == {"int_1", "sch_1"}
+    assert intention_view.items["int_1"]["fired"] is True
+    assert scheduled_view.items["sch_1"]["fired"] is True
+
+
+def test_reminder_driver_declares_scheduled_task_context_distinctly(tmp_path):
+    """定时任务的 reminder.context 与 intention 的不同文案（供日志与可读性区分；
+    消费侧不读 context 字段做决策）。"""
+    moment = {"now": _moment(12, 0)}
+    scheduled_view = FakeScheduledTaskView([{"id": "sch_1", "title": "每周复盘",
+                                            "due_at": _moment(11, 0).isoformat(),
+                                            "fired": False}])
+    driver = _reminder_driver_with_both(tmp_path, None, scheduled_view, moment)
+
+    asyncio.run(driver.tick())
+
+    assert driver._storage.events[0].payload["context"] == "定时任务到期"
+
+
+def test_reminder_driver_scheduled_task_half_skips_cancelled_but_not_done(tmp_path):
+    """定时任务没有 done 语义，只有 cancelled 终态（与 intention 的
+    done/cancelled 双终态不同）。"""
+    moment = {"now": _moment(12, 0)}
+    scheduled_view = FakeScheduledTaskView([
+        {"id": "cancelled", "title": "已取消", "due_at": _moment(11, 0).isoformat(),
+         "fired": False, "status": "cancelled"},
+        {"id": "open", "title": "仍在跑", "due_at": _moment(11, 0).isoformat(),
+         "fired": False, "status": "open"},
+    ])
+    driver = _reminder_driver_with_both(tmp_path, None, scheduled_view, moment)
+
+    asyncio.run(driver.tick())
+
+    refs = [event.payload["intention_ref"] for event in driver._storage.events]
+    assert refs == ["open"]
+
+
+def test_reminder_driver_without_scheduled_task_view_only_scans_intentions(tmp_path):
+    """scheduled_task_view 缺席（未装配）= 该半边零扫描，不影响 intention 半边
+    （向后兼容：等价于分离前的行为）。"""
+    moment = {"now": _moment(12, 0)}
+    intention_view = FakeView([{"id": "int_1", "title": "喝水",
+                               "due_at": _moment(11, 0).isoformat(), "fired": False}])
+    driver = _reminder_driver(tmp_path, intention_view, moment)  # 不传 scheduled_task_view
+
+    asyncio.run(driver.tick())
+
+    refs = [event.payload["intention_ref"] for event in driver._storage.events]
+    assert refs == ["int_1"]
+
+
+def test_reminder_driver_dual_views_frequency_control_is_independent(tmp_path):
+    """两个视图的进程内 _declared 护栏各自独立维护，互不串扰（即使两边恰好
+    用了同一个 id 字符串，也不会因为一边已声明就跳过另一边——实际 ID 前缀
+    sch_/int_ 不会撞，这里只验证护栏数据结构本身的隔离）。"""
+    moment = {"now": _moment(12, 0)}
+    intention_view = FakeView([{"id": "same_id", "title": "意图",
+                               "due_at": _moment(11, 0).isoformat(), "fired": False}])
+    scheduled_view = FakeScheduledTaskView([{"id": "same_id", "title": "定时任务",
+                                            "due_at": _moment(11, 0).isoformat(),
+                                            "fired": False}])
+    driver = _reminder_driver_with_both(tmp_path, intention_view, scheduled_view, moment)
+
+    asyncio.run(driver.tick())
+
+    assert len(driver._storage.events) == 2  # 两边各声明一次，互不因同 id 而短路
+    assert driver._declared == {"same_id"}
+    assert driver._declared_tasks == {"same_id"}
+
+
 # ---------------------------------------------------------------- 独立循环与故障隔离
 
 
@@ -264,6 +371,20 @@ def test_clock_composes_four_independent_drivers_with_the_contract_interval(tmp_
     assert all(driver.interval == 45.0 for driver in clock.drivers)
     assert Clock(storage, asyncio.Queue(), None, interval=5).interval == 30.0   # 红线钳制
     assert Clock(storage, asyncio.Queue(), None, interval=120).interval == 60.0
+
+
+def test_clock_passes_scheduled_task_view_through_to_the_reminder_driver(tmp_path):
+    """Clock 的 scheduled_task_view= 构造参数正确透传给内部 ReminderDriver
+    （006-scheduled-task-decouple；缺省 None = 等价于分离前的行为）。"""
+    storage = MemoryStorage(tmp_path)
+    scheduled_view = FakeScheduledTaskView([])
+    clock = Clock(storage, asyncio.Queue(), None, interval=45,
+                  scheduled_task_view=scheduled_view)
+
+    assert clock._reminders._scheduled_task_view is scheduled_view
+
+    clock_without = Clock(storage, asyncio.Queue(), None, interval=45)
+    assert clock_without._reminders._scheduled_task_view is None
 
 
 def test_clock_now_injection_reaches_every_driver(tmp_path):

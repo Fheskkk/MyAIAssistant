@@ -36,6 +36,12 @@ _INTENTION_WRITE_TOOL_NAMES = frozenset({
     "intention_create", "intention_update", "intention_complete", "intention_cancel",
 })
 
+# 会写 scheduled_task_* 事件的直调工具（交付轮写后刷新定时任务视图，与
+# intention 视图各自独立刷新；006-scheduled-task-decouple）。
+_SCHEDULED_TASK_WRITE_TOOL_NAMES = frozenset({
+    "scheduled_task_create", "scheduled_task_cancel",
+})
+
 
 def without_task_ref(event: Event) -> Event:
     """回传视图副本：payload 去掉 task_ref，原事件不动。
@@ -54,7 +60,8 @@ class DeliveryRing:
 
     def __init__(self, storage, builder, dialogue_tools, sink, folded_session, lock,
                  history_view, guard_scan_chunks, guard_scan_tool_result,
-                 llm_getter, service_getter, intention_refresh=None) -> None:
+                 llm_getter, service_getter, intention_refresh=None,
+                 scheduled_task_refresh=None) -> None:
         self._storage = storage
         self._builder = builder
         self._dialogue_tools = dialogue_tools
@@ -68,6 +75,8 @@ class DeliveryRing:
         self._service = service_getter
         # A8：交付轮也能直调意图写工具——写后刷新意图视图（只读工具不刷新）
         self._intention_refresh = intention_refresh
+        # 定时任务写工具同理（006-scheduled-task-decouple；None = 不接线）
+        self._scheduled_task_refresh = scheduled_task_refresh
 
     # --------------------------------------------------------- 领取 / 结算
 
@@ -242,12 +251,18 @@ class DeliveryRing:
             shadow.apply(without_task_ref(call_event))
             shadow.apply(without_task_ref(
                 await self._guard_scan_tool_result(result_event)))
-            if (self._intention_refresh is not None
-                    and call_event.payload.get("tool_name") in _INTENTION_WRITE_TOOL_NAMES):
+            tool_name = call_event.payload.get("tool_name")
+            if self._intention_refresh is not None and tool_name in _INTENTION_WRITE_TOOL_NAMES:
                 try:
                     self._intention_refresh()
                 except Exception as exc:  # noqa: BLE001 — 刷新失败不阻断交付
                     logger.warning("交付轮意图视图刷新失败（降级）：{!r}", exc)
+            if (self._scheduled_task_refresh is not None
+                    and tool_name in _SCHEDULED_TASK_WRITE_TOOL_NAMES):
+                try:
+                    self._scheduled_task_refresh()
+                except Exception as exc:  # noqa: BLE001 — 刷新失败不阻断交付
+                    logger.warning("交付轮定时任务视图刷新失败（降级）：{!r}", exc)
 
         reply_extra = {"task_ref": task_id, "task_state": task.state}
         runner = AgentRunner(

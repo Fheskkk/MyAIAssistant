@@ -208,13 +208,17 @@ class ProactiveConsumer:
     """reminder 消费判定（“是否发、发什么”唯一判定处）。"""
 
     def __init__(self, storage, builder, publisher: ProactivePublisher,
-                 task_ring: TaskRing, intention_view_getter, llm_getter) -> None:
+                 task_ring: TaskRing, intention_view_getter, llm_getter,
+                 scheduled_task_view_getter=None) -> None:
         self._storage = storage
         self._builder = builder
         self._publisher = publisher
         self._task_ring = task_ring
         self._intention_view = intention_view_getter
         self._llm = llm_getter
+        # 定时 LLM 任务独立视图取数缝（006-scheduled-task-decouple；
+        # 缺席 = _mark_fired 对 scheduled_task 来源静默跳过）。
+        self._scheduled_task_view = scheduled_task_view_getter
 
     async def handle(self, event: Event) -> None:
         """reminder 消费闭环（接口契约）：
@@ -224,19 +228,22 @@ class ProactiveConsumer:
         decision.should_act → 通过则 publisher.publish（session_id=None 系统级
         会话，不进用户会话折叠态）+ 全渠广播 → 拒绝则安静。
 
-        消费语义与发不发解耦：无论决定如何，IntentionView 消费侧置位 fired
-        （与 clock 声明侧并集，幂等无害）——同 intention_ref 只发一次。审查失败 =
+        消费语义与发不发解耦：无论决定如何，对应视图消费侧置位 fired
+        （与 clock 声明侧并集，幂等无害）——同 ref 只发一次。审查失败 =
         安静 + 日志（主动消息的失败方向：宁失话不扰人）。late 标注（recover
         补发场景）：审查上下文与消息载荷携带「迟到的提醒」。
 
-        reminder 消费分道：
-        - 终态意图（done/cancelled）的悬空 reminder → 零触发零重算零 decision；
+        reminder 消费分道（归属判据 = TaskRing.entry_source()，006-scheduled-
+        task-decouple：定时任务没有 exec_mode 字段，归属哪个视图即分流依据，
+        不再看字段值）：
+        - 终态条目（intention 的 done/cancelled，定时任务的 cancelled）的
+          悬空 reminder → 零触发零重算零 decision；
         - workday recur 开火日命中 holidays（或周末未调休）→ 日历直达裁决：
-          零 LLM 零推送零 decision + 静默重算；
-        - exec_mode=llm → 受限任务执行环（TaskRing）：task_decision
-          幂等键 (intention_ref, fire_at) 命中即短路；
-        - direct（含 exec_mode 缺省）→ 既有 proactive 链逐字不变，recur 在场时
-          消费后重算。
+          零 LLM 零推送零 decision + 静默重算（两种归属都适用）；
+        - 归属 scheduled_task → 受限任务执行环（TaskRing）：task_decision
+          幂等键 (ref, fire_at) 命中即短路，重算走 recalc_scheduled_task_due；
+        - 归属 intention 或两视图都查不到（direct 提醒的既有形态）→ 既有
+          proactive 链逐字不变，recur 在场时消费后走 recalc_due。
         """
         payload = event.payload
         text = str(payload.get("text") or "")
@@ -245,9 +252,10 @@ class ProactiveConsumer:
         llm = self._llm()
         model = str(getattr(llm, "model", "") or "unknown")
 
-        # 分道前取数（intention 提醒限定；视图缺席 = 缺省直通档）。holiday 两表仅
+        # 分道前取数（提醒限定；两视图都查不到 = 缺省直通档）。holiday 两表仅
         # recur 在场时装载（按次读——覆盖层/出厂默认的装载优先级每次生效）。
         entry = self._task_ring.entry(intention_ref) if intention_ref else None
+        source = self._task_ring.entry_source(intention_ref) if intention_ref else None
         fire_dt = parse_aware(payload.get("fire_at")) if intention_ref else None
         recur = (entry or {}).get("recur")
         holiday_tables = None
@@ -256,33 +264,41 @@ class ProactiveConsumer:
                 getattr(self._storage, "root", None)
             )
         if entry is not None:
-            if entry.get("status") in ("done", "cancelled"):
+            terminal_statuses = (
+                ("cancelled",) if source == "scheduled_task" else ("done", "cancelled")
+            )
+            if entry.get("status") in terminal_statuses:
                 logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                    "终态意图（status={}）的悬空 reminder：零触发零重算零 decision"
-                    "（终态语义延续）", entry.get("status"),
+                    "终态条目（source={} status={}）的悬空 reminder：零触发零重算零"
+                    " decision（终态语义延续）", source, entry.get("status"),
                 )
                 return
             if recur == "workday" and fire_dt is not None and holiday_tables is not None:
                 fire_day = fire_dt.astimezone(ZoneInfo("Asia/Shanghai")).date()
                 if not recurrence_unit.is_workday(fire_day, *holiday_tables):
                     logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                        "workday 意图开火日 {} 非工作日（节假日/周末）：静默跳过"
-                        "（零 LLM 零推送零 decision）并重算到下一 occurrence", fire_day,
+                        "workday 开火日 {}（source={}）非工作日（节假日/周末）："
+                        "静默跳过（零 LLM 零推送零 decision）并重算到下一 occurrence",
+                        fire_day, source,
                     )
-                    await self._task_ring.recalc_due(
-                        intention_ref, entry, fire_dt, holiday_tables)
+                    if source == "scheduled_task":
+                        await self._task_ring.recalc_scheduled_task_due(
+                            intention_ref, entry, fire_dt, holiday_tables)
+                    else:
+                        await self._task_ring.recalc_due(
+                            intention_ref, entry, fire_dt, holiday_tables)
                     return
-            if (entry.get("exec_mode") or "direct") == "llm":
+            if source == "scheduled_task":
                 fire_key = str(payload.get("fire_at") or "")
                 if self._task_ring.has_decision(intention_ref, fire_key):
                     logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                        "task_decision 幂等命中（同 (intention_ref, fire_at) 已裁决）："
+                        "task_decision 幂等命中（同 (ref, fire_at) 已裁决）："
                         "循环不重跑不重推送不重算"
                     )
                     return
                 # 消费侧置位先于执行环（fired 声明/消费并集口径；环内重算刷新
                 # 视图时经重放判别重武装——置位不残留到下一 occurrence）
-                self._mark_fired(intention_ref)
+                self._mark_fired(intention_ref, source)
                 await self._task_ring.run(
                     event, entry, intention_ref, fire_dt, holiday_tables)
                 return
@@ -313,9 +329,10 @@ class ProactiveConsumer:
             logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
                 "主动行为审查拒绝（安静，不落 message 事件）"
             )
-        self._mark_fired(intention_ref)  # 消费侧置位（与声明侧并集）
-        # direct 档（含 exec_mode 缺省）recur 在场 → 消费后重算（唯一合法
-        # 重算点的 direct 半边——纯提醒每日重复；llm 档重算归 TaskRing.run）
+        self._mark_fired(intention_ref, source)  # 消费侧置位（与声明侧并集）
+        # direct 档（归属 intention 或两视图都查不到）recur 在场 → 消费后重算
+        # （唯一合法重算点的 direct 半边——纯提醒每日重复；scheduled_task 归属
+        # 在上面已经 return，不会落到这里，重算归 TaskRing.run）
         if recur and fire_dt is not None:
             await self._task_ring.recalc_due(
                 intention_ref, entry, fire_dt, holiday_tables)
@@ -355,10 +372,18 @@ class ProactiveConsumer:
         logger.bind(event_id=event.event_id).debug("主动行为审查上下文已组装")
         return ctx
 
-    def _mark_fired(self, intention_ref) -> None:
-        """消费侧只更新 IntentionView；失败不阻断提醒消费。"""
-        view = self._intention_view()
-        if view is None or not isinstance(intention_ref, str) or not intention_ref:
+    def _mark_fired(self, intention_ref, source: str | None = None) -> None:
+        """消费侧按归属更新对应视图（intention → IntentionView，
+        scheduled_task → ScheduledTaskView；source=None 或两视图都查不到 =
+        按 intention 视图处理，兼容既有 direct 提醒路径的调用口径不变）。
+        失败不阻断提醒消费。"""
+        if not isinstance(intention_ref, str) or not intention_ref:
+            return
+        if source == "scheduled_task":
+            view = self._scheduled_task_view() if self._scheduled_task_view else None
+        else:
+            view = self._intention_view()
+        if view is None:
             return
         try:
             view.mark_fired(intention_ref)

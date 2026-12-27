@@ -227,7 +227,8 @@ class Kernel:
                  guard=None, confirm_flow=None, intention_view=None,
                  task_llm=None, compressor=None, vision_reject_hook=None,
                  run_store=None, generation_router=None, dialogue_tools=None,
-                 proactive_inbox=None, save_images=None) -> None:
+                 proactive_inbox=None, save_images=None,
+                 scheduled_task_view=None) -> None:
         self._storage = storage
         self._queue = queue
         self._llm = llm
@@ -300,6 +301,10 @@ class Kernel:
         #   intention 高危工具 propose，kernel 探缝可达同一条流）。缺省流零
         #   提案登记时对任何 interactive_action 恒 False——缺席语义观测面等价。
         self._intention_view = intention_view # 统一意图视图（投影接线）
+        # 定时 LLM 任务独立视图（006-scheduled-task-decouple；None = 不接线，
+        # 等价于分离前的行为——TaskRing/ProactiveConsumer 全部按 intention
+        # 半边处理）。
+        self._scheduled_task_view = scheduled_task_view
         self._injected_confirm_flow = confirm_flow
         self._confirm_flow = confirm_flow
         if self._confirm_flow is None:
@@ -381,12 +386,15 @@ class Kernel:
             lambda: self._llm,
             lambda: self._task_llm,
             self._refresh_intention_view,
+            scheduled_task_view_getter=lambda: self._scheduled_task_view,
+            refresh_scheduled_task_view=self._refresh_scheduled_task_view,
         )
         self.proactive = proactive_ring.ProactiveConsumer(
             storage, context_builder,
             self._proactive_publisher, self.task_ring,
             lambda: self._intention_view,
             lambda: self._llm,
+            scheduled_task_view_getter=lambda: self._scheduled_task_view,
         )
         self.delivery = delivery_unit.DeliveryRing(
             storage, context_builder, self._dialogue_tools, self._sink,
@@ -396,6 +404,7 @@ class Kernel:
             lambda: self._llm,
             lambda: self.task_service,
             self._refresh_intention_view,
+            scheduled_task_refresh=self._refresh_scheduled_task_view,
         )
 
     # ------------------------------------------------------------- 注入缝投影
@@ -435,6 +444,16 @@ class Kernel:
     @intention_view.setter
     def intention_view(self, value) -> None:
         self._intention_view = value
+
+    @property
+    def scheduled_task_view(self):
+        """定时 LLM 任务独立视图（投影接线 / fired 消费通道；None = 不接线，
+        006-scheduled-task-decouple）。"""
+        return self._scheduled_task_view
+
+    @scheduled_task_view.setter
+    def scheduled_task_view(self, value) -> None:
+        self._scheduled_task_view = value
 
     @property
     def task_llm(self):
@@ -970,10 +989,14 @@ class Kernel:
             shadow.apply(call_event)
             # 注入检测点②：flag 副本只进回传视图（落盘事件逐字不受影响）
             shadow.apply(await self._guard_scan_tool_result(result_event))
-            # 回忆与知识库工具只读，不产生任何会进待办/意图视图的事件；刷新是两次全量事件流
-            # 重放（同步跑在事件循环上），一轮最多 8 次调用就是 16 次重放，跳过。其余工具照旧。
+            # 回忆与知识库工具只读，不产生任何会进待办/意图/定时任务视图的事件；
+            # 刷新是全量事件流重放（同步跑在事件循环上），一轮最多 8 次调用就是
+            # 16/24 次重放，跳过。其余工具照旧——两个视图各自独立刷新
+            # （006-scheduled-task-decouple：写哪个视图由工具自己决定，这里不
+            # 细分具体改了哪个，统一刷新两者，开销可接受）。
             if call_event.payload.get("tool_name") not in _READ_ONLY_DIRECT_TOOL_NAMES:
                 self._refresh_intention_view()
+                self._refresh_scheduled_task_view()
 
         def on_llm_failure(failure, _ctx):
             self._mark_vision_rejected(event, failure)
@@ -1396,6 +1419,18 @@ class Kernel:
             view.rebuild(Path(self._storage.root))
         except Exception as exc:  # noqa: BLE001 — 可丢投影不阻断对话
             logger.warning("视图刷新失败（降级，下次事件/重启自愈）：{}", exc)
+
+    def _refresh_scheduled_task_view(self) -> None:
+        """工具往返或 recurrence 重算后，全量重建当前 ScheduledTaskView
+        （006-scheduled-task-decouple；独立于 _refresh_intention_view，
+        两个视图各自重建，不互相触发）。"""
+        view = self._scheduled_task_view
+        if view is None:
+            return
+        try:
+            view.rebuild(Path(self._storage.root))
+        except Exception as exc:  # noqa: BLE001 — 可丢投影不阻断对话
+            logger.warning("定时任务视图刷新失败（降级，下次事件/重启自愈）：{}", exc)
 
     @staticmethod
     def _normalize_args(call) -> dict:
