@@ -260,10 +260,6 @@ TOOL_RESULT_MAX_CHARS: int = 8000
 # 时间尺度归一；事件侧白名单防呆位）。
 INTENTION_HORIZONS: frozenset[str] = frozenset({"year", "month", "week", "today"})
 
-# intention 执行档枚举（接口契约字面）：direct=直通档（缺省，
-# 沿 reminder→proactive 既有链）/ llm=受限 agent 循环档。
-EXEC_MODES: frozenset[str] = frozenset({"direct", "llm"})
-
 # recur 重复规则白名单（五形态冻结、编译期正则逐字匹配，非法
 # 拒绝——不做全量 rrule，红线）：daily | workday | weekly:<N>[,<N>...]
 # （N=weekday 0-6）| monthly:<D>（D=1-31）| yearly:<MM-DD>。

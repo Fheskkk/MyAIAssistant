@@ -131,8 +131,8 @@ async def _declare_reminder(tmp_path, **task):
     intention_view = IntentionView(root / "intention.json")
     view = ScheduledTaskView(root / "scheduled_tasks.json")
     now = datetime.now(SHANGHAI).replace(microsecond=0)
-    due = now - timedelta(minutes=5)
-    seed = _seed_scheduled_task(writer, due_at=due.isoformat(), **task)
+    task.setdefault("due_at", (now - timedelta(minutes=5)).isoformat())
+    seed = _seed_scheduled_task(writer, **task)
     await writer.append(seed)
     intention_view.rebuild(root)
     view.rebuild(root)
@@ -349,6 +349,53 @@ def test_task_recur_recomputes_next_fire(tmp_path):
     new_due = datetime.fromisoformat(rescheduled[0].payload["due_at"])
     assert new_due.date() == (old_fire + timedelta(days=1)).date()
     assert _decisions(root)[0].payload["verdict"] == "message"
+
+
+def test_recurring_task_runs_again_at_the_next_occurrence(tmp_path):
+    """重复任务不重启后台，到下一个周期也要照常执行。"""
+    llm = ScriptTaskLLM([[_delta("每日提醒")]])
+
+    async def scenario():
+        root = tmp_path / "data"
+        root.mkdir()
+        writer = MemoryEventStore(root)
+        intention_view = IntentionView(root / "intention.json")
+        view = ScheduledTaskView(root / "scheduled_tasks.json")
+        now = datetime.now(SHANGHAI).replace(microsecond=0)
+        moment = {"now": now}
+        await writer.append(_seed_scheduled_task(
+            writer, ref="sch_repeat", recur="daily",
+            due_at=(now - timedelta(minutes=5)).isoformat()))
+        view.rebuild(root)
+        queue = asyncio.Queue()
+        clock = Clock(writer, queue, intention_view, now=lambda: moment["now"],
+                      scheduled_task_view=view)
+        kernel = _kernel(writer, queue, llm, intention_view, view)
+        for day in range(2):
+            moment["now"] = now + timedelta(days=day)
+            await clock.tick()
+            if clock._soul.task is not None:
+                await clock._soul.task
+            assert not queue.empty(), f"第 {day + 1} 天到点没有触发"
+            await kernel.handle_proactive(queue.get_nowait())
+        return root
+
+    root = asyncio.run(scenario())
+
+    assert len(_decisions(root)) == 2
+    assert len(_proactive_messages(root)) == 2
+
+
+def test_recurring_task_missed_during_downtime_runs_once_then_waits(tmp_path):
+    """停机几天后只补跑一次，下次排到将来，不把错过的每一次都补发给用户。"""
+    llm = ScriptTaskLLM([[_delta("每日提醒")]])
+    long_ago = (datetime.now(SHANGHAI) - timedelta(days=5, minutes=5)).replace(microsecond=0)
+    root, _reminder, _kernel_obj = _run(
+        tmp_path, llm, ref="sch_missed", recur="daily", due_at=long_ago.isoformat())
+
+    moved = [e for e in _events(root) if e.type == "scheduled_task_rescheduled"]
+    assert len(moved) == 1
+    assert datetime.fromisoformat(moved[0].payload["due_at"]) > datetime.now(SHANGHAI)
 
 
 # ------------------------------------------------- AgentRunner 复用（任务模式入口）

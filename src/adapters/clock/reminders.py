@@ -41,8 +41,9 @@ class ReminderDriver(PeriodicDriver):
         self._queue = queue
         self._intention_view = intention_view
         self._scheduled_task_view = scheduled_task_view
-        self._declared: set[str] = set()          # intention 半边的进程内护栏
-        self._declared_tasks: set[str] = set()     # 定时任务半边的进程内护栏（各自独立）
+        # 进程内护栏按 (条目, due_at) 记：due_at 推到下一次或改期后要能再次声明
+        self._declared: set[tuple[str, str]] = set()        # intention 半边
+        self._declared_tasks: set[tuple[str, str]] = set()  # 定时任务半边（各自独立）
         self._wall_high: datetime | None = None    # 墙钟高水位（回拨兜底，两半边共用同一时钟）
 
     async def tick(self) -> None:
@@ -81,7 +82,7 @@ class ReminderDriver(PeriodicDriver):
         for item_id, entry in list(entries.items()):
             if not isinstance(entry, dict) or entry.get("fired"):
                 continue
-            if item_id in self._declared:
+            if (item_id, str(entry.get("due_at"))) in self._declared:
                 continue
             if entry.get("status") in ("done", "cancelled"):
                 continue
@@ -101,7 +102,7 @@ class ReminderDriver(PeriodicDriver):
         for item_id, entry in list(entries.items()):
             if not isinstance(entry, dict) or entry.get("fired"):
                 continue
-            if item_id in self._declared_tasks:
+            if (item_id, str(entry.get("due_at"))) in self._declared_tasks:
                 continue
             if entry.get("status") == "cancelled":
                 continue
@@ -113,7 +114,7 @@ class ReminderDriver(PeriodicDriver):
                 _SCHEDULED_TASK_DUE_CONTEXT,
             )
 
-    async def _declare(self, view, declared: set[str], item_id: str, entry: dict,
+    async def _declare(self, view, declared: set[tuple[str, str]], item_id: str, entry: dict,
                        due: datetime, context: str) -> None:
         """先落 reminder，再置 fired，最后投递 kernel 信箱（两个视图共用
         同一声明流程，只是频控护栏集合与 context 文案按来源区分）。"""
@@ -127,7 +128,7 @@ class ReminderDriver(PeriodicDriver):
             intention_ref=item_id,
         )
         await self._storage.append(reminder)
-        declared.add(item_id)
+        declared.add((item_id, str(entry.get("due_at"))))
         try:
             view.mark_fired(item_id)
         except Exception as exc:  # noqa: BLE001 — 进程内护栏兜底频控

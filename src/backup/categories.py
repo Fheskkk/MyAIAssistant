@@ -174,7 +174,9 @@ CATEGORY_STATE_FILES: dict[str, tuple[str, ...]] = {
 
 # 派生/临时位置：恢复对应类别后清理，由启动对账重建（相对数据根）。
 CATEGORY_DERIVED_CLEANUP: dict[str, tuple[str, ...]] = {
-    "conversation": ("intention.json", "data/state/session_snapshot.json"),
+    "conversation": (
+        "intention.json", "scheduled_tasks.json", "data/state/session_snapshot.json",
+    ),
     "knowledge": ("knowledge", "thumbnails"),
     "notes": ("notes_tmp",),
     "soul": (),
@@ -199,7 +201,7 @@ DATA_ROOT_ALLOWED_ENTRIES = frozenset({
     # 派生/临时/日志/运行时
     "knowledge_tmp", "notes_tmp", "thumbnails", "logs", "data",
     # 单文件
-    "intention.json", "accounting.db", "accounting.db-journal",
+    "intention.json", "scheduled_tasks.json", "accounting.db", "accounting.db-journal",
     "accounting.db-wal", "accounting.db-shm",
     "server_identity.json", "server_identity.lock",
     "restore-complete.json",

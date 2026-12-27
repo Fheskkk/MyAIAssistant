@@ -154,6 +154,25 @@ def test_reminder_driver_view_failure_only_logs_and_retries(tmp_path):
     assert [event.payload["intention_ref"] for event in driver._storage.events] == ["int_1"]
 
 
+def test_reminder_driver_declares_again_after_due_time_moves(tmp_path):
+    """重复提醒推到下一次、或用户改期后，到点要再次提醒（不靠重启后台）。"""
+    moment = {"now": _moment(12, 0)}
+    view = FakeView([{"id": "int_1", "title": "喝水",
+                      "due_at": _moment(11, 0).isoformat(), "fired": False}])
+    driver = _reminder_driver(tmp_path, view, moment)
+
+    async def scenario():
+        await driver.tick()
+        view.items["int_1"].update(due_at=_moment(11, 0, day=14).isoformat(), fired=False)
+        moment["now"] = _moment(12, 0, day=14)
+        await driver.tick()
+
+    asyncio.run(scenario())
+
+    assert [event.payload["fire_at"] for event in driver._storage.events] == [
+        _moment(11, 0).isoformat(), _moment(11, 0, day=14).isoformat()]
+
+
 # ----------------------------------------------- 定时任务提醒声明（006-scheduled-task-decouple）
 
 
@@ -257,8 +276,6 @@ def test_reminder_driver_dual_views_frequency_control_is_independent(tmp_path):
     asyncio.run(driver.tick())
 
     assert len(driver._storage.events) == 2  # 两边各声明一次，互不因同 id 而短路
-    assert driver._declared == {"same_id"}
-    assert driver._declared_tasks == {"same_id"}
 
 
 # ---------------------------------------------------------------- 独立循环与故障隔离

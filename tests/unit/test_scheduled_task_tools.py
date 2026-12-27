@@ -9,7 +9,7 @@ import asyncio
 
 import pytest
 
-from src.events import Event
+from src.events import Event, new_event
 from src.tools import builtin
 from src.tools.registry import ToolExecutor
 
@@ -270,6 +270,43 @@ def test_list_shows_created_and_cancelled_tasks(tmp_path, monkeypatch):
     assert result["ok"] is True
     assert "每周复盘" in result["result"] and "[已取消]" in result["result"]
     assert "每日提醒" in result["result"]
+
+
+def test_list_tells_when_each_task_runs_next(tmp_path, monkeypatch):
+    """用户问“下次什么时候跑”时，列表里要有下次时间和重复规则（推到下一次后跟着变）。"""
+    executor, storage = _executor(tmp_path)
+    _wire_iter_events_to_memory(monkeypatch, storage)
+    _call(executor, "scheduled_task_create", {
+        "title": "每周复盘", "instruction": "复盘",
+        "due_at": "2026-12-28T20:00:00+08:00", "recur": "weekly:0",
+    })
+    task_id = _created_events(storage, "scheduled_task_created")[0].payload["task_id"]
+    storage.events.append(new_event(
+        "scheduled_task_rescheduled", None,
+        task_id=task_id, due_at="2027-01-04T20:00:00+08:00"))
+
+    result = _call(executor, "scheduled_task_list", {})
+
+    assert "2027-01-04T20:00:00+08:00" in result["result"]
+    assert "weekly:0" in result["result"]
+
+
+def test_list_marks_a_finished_one_time_task_as_done(tmp_path, monkeypatch):
+    """只跑一次的任务跑过后，不能还显示成“下次运行”，免得用户以为会再跑。"""
+    executor, storage = _executor(tmp_path)
+    _wire_iter_events_to_memory(monkeypatch, storage)
+    _call(executor, "scheduled_task_create", {
+        "title": "一次性总结", "instruction": "总结",
+        "due_at": "2026-12-21T09:00:00+08:00",
+    })
+    task_id = _created_events(storage, "scheduled_task_created")[0].payload["task_id"]
+    storage.events.append(new_event(
+        "task_decision", None, intention_ref=task_id, verdict="message", rounds_used=1))
+
+    result = _call(executor, "scheduled_task_list", {})
+
+    assert "[已运行]" in result["result"]
+    assert "下次运行" not in result["result"]
 
 
 def test_list_filters_by_query(tmp_path, monkeypatch):

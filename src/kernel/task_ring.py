@@ -377,12 +377,17 @@ class TaskRing:
 
     @staticmethod
     def _next_occurrence_or_none(ref: str, recur, fire_dt, holiday_tables):
-        """recur 下一 occurrence（纯计算，两半边共用）；非法规则（创建闸
-        已拦）→ 记警告并返回 None（不重算不猜）。"""
+        """下一次触发时刻（两半边共用）：停机错过的不逐个补跑，直接推到将来；
+        非法规则（创建闸已拦）→ 记警告并返回 None（不重算不猜）。"""
         holidays, workdays = holiday_tables or (frozenset(), frozenset())
+        now_dt = datetime.now(ZoneInfo("Asia/Shanghai"))
         nxt = recurrence_unit.next_occurrence(
             recur, fire_dt, holidays=holidays, workdays=workdays,
         )
+        while nxt is not None and nxt <= now_dt:
+            nxt = recurrence_unit.next_occurrence(
+                recur, nxt, holidays=holidays, workdays=workdays,
+            )
         if nxt is None:
             logger.warning("recur 规则非法，重算跳过（不猜不补）：ref={} recur={!r}",
                            ref, recur)

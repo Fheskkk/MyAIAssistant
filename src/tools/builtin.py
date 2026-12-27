@@ -546,7 +546,21 @@ def _scheduled_task_t0_entries(root: Path) -> dict[str, dict]:
         if kind == "scheduled_task_created":
             tid = payload.get("task_id")
             if isinstance(tid, str) and tid:
-                entries[tid] = {"title": payload.get("title"), "status": "open"}
+                entries[tid] = {
+                    "title": payload.get("title"), "status": "open",
+                    "due_at": payload.get("due_at"), "recur": payload.get("recur"),
+                    "ran": False,
+                }
+        elif kind == "scheduled_task_rescheduled":
+            tid = payload.get("task_id")
+            entry = entries.get(tid) if isinstance(tid, str) else None
+            if entry is not None:
+                entry["due_at"] = payload.get("due_at")
+        elif kind == "task_decision":
+            ref = payload.get("intention_ref")
+            entry = entries.get(ref) if isinstance(ref, str) else None
+            if entry is not None:
+                entry["ran"] = True
         elif kind == "scheduled_task_cancelled":
             tid = payload.get("task_id")
             entry = entries.get(tid) if isinstance(tid, str) else None
@@ -576,9 +590,14 @@ def scheduled_task_list(query: str = "") -> str:
         title = str(entry.get("title") or "")
         if query and query not in title:
             continue
-        status = entry.get("status") or "open"
-        mark = "[已取消] " if status == "cancelled" else ""
-        lines.append(f"- {mark}{title} [{tid}]")
+        recur = entry.get("recur")
+        if entry.get("status") == "cancelled":
+            lines.append(f"- [已取消] {title} [{tid}]")
+        elif not recur and entry.get("ran"):
+            lines.append(f"- [已运行] {title} [{tid}] 运行时间：{entry.get('due_at')}")
+        else:
+            rule = f"重复：{recur}" if recur else "只运行一次"
+            lines.append(f"- {title} [{tid}] 下次运行：{entry.get('due_at')}（{rule}）")
     if not lines:
         return "（暂无定时任务）"
     return "\n".join(lines)

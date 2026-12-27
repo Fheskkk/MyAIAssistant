@@ -44,7 +44,7 @@ append tool_call 事件（半条）→ tools.execute → append tool_result → 
 A5 分层（kernel 只留对话轮与工具环）：任务执行环、结果交付、提醒消费
 已拆成独立模块，由 main 装配根显式构造注入的依赖在本类内组合（无全局、无
 运行时自装）：
-- `src/kernel/task_ring.py`：reminder exec_mode=llm 的受限执行环、只读白名单
+- `src/kernel/task_ring.py`：定时 LLM 任务的受限执行环、只读白名单
   执行器、task_decision 幂等台账、recur 重算、迟到提醒判定；
 - `src/kernel/delivery.py`：后台任务结果领取/注入/结算与沉默交付轮；
 - `src/kernel/proactive_ring.py`：提醒消费判定（ProactiveConsumer）与
@@ -112,7 +112,7 @@ src.tools.registry 模块取 ToolExecutor（白名单边 kernel→projections/
 tools）。
 
 受限任务执行环（实现归 src/kernel/task_ring.py；以下为冻结的行为口径）：
-reminder 消费分道（ProactiveConsumer——direct 沿既有链零改动；exec_mode=llm
+reminder 消费分道（ProactiveConsumer——意图提醒沿既有链；定时 LLM 任务走
 **受限 agent 循环**：复用 agent_runner.AgentRunner（budget_unit=
 tool_rounds 独立预算、persist_reply=False 不落 chat 轮），系统提示词代码常量
 冻结（task_runner 模块）、只读工具白名单（基础只读 + 知识家族，与主对话同源；
