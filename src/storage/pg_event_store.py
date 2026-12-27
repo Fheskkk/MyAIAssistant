@@ -22,7 +22,7 @@ from src.storage.errors import DuplicateEventError
 _DEFAULT_DSN = "postgresql://assistant:assistant@127.0.0.1:55432/assistant"
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
-_OUTBOX_TYPES = frozenset({"interactive_action", "command", "reminder", "review_due"})
+_OUTBOX_TYPES = frozenset({"interactive_action", "command", "reminder"})
 # 数据型（幂等）迁移：旧备份在空表上 apply_migrations 时已记入 schema_migrations，
 # 但 COPY 回灌的是迁移前数据；恢复后需按备份版本决定重放一次把旧数据归一。
 _DATA_MIGRATIONS = (

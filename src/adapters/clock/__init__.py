@@ -4,7 +4,6 @@
 
 - `reminders.py`：30-60s 周期扫 IntentionView，到期且未触发的意图声明 reminder
   （载荷只含 fire_at/text/context/intention_ref），mark_fired 后投信箱；
-- `review.py`：周日 20:00 判定窗声明 review_due(period="week")；
 - `nightly.py`：03:33 判定窗跑「夜间摄取 → 灵魂演化 → 会话快照」；
 - `soul.py`：每小时按账本消费一次原文（启动即首轮）；
 - `recall.py`：每个周期在工作线程里追平对话原文索引（不重入、不堆积）。
@@ -27,7 +26,6 @@ from src.adapters.clock.base import PeriodicDriver
 from src.adapters.clock.nightly import NightlyDriver
 from src.adapters.clock.recall import RecallSyncDriver
 from src.adapters.clock.reminders import ReminderDriver
-from src.adapters.clock.review import ReviewDriver
 from src.adapters.clock.soul import SoulDriver, soul_or_noop, soul_refine_paused
 from src.common.timeutil import SHANGHAI
 
@@ -47,7 +45,7 @@ def _default_now():
 class Clock:
     """时钟感官：五个独立驱动的组合根（构造参数与拆分前一致）。
 
-    驱动顺序固定：原文索引同步 → 灵魂演化 → 夜间摄取 → 周日复盘 → 到期提醒
+    驱动顺序固定：原文索引同步 → 灵魂演化 → 夜间摄取 → 到期提醒
     （`tick()` 手动面按此顺序各跑一次；生产由各驱动的独立循环驱动）。
     """
 
@@ -65,11 +63,10 @@ class Clock:
         self._nightly = NightlyDriver(
             storage, interval=clamped, now=self._now,
             ingest_runner=ingest_runner, soul_refiner=soul_refiner)
-        self._review = ReviewDriver(storage, queue, interval=clamped, now=self._now)
         self._reminders = ReminderDriver(
             storage, queue, intention_view, interval=clamped, now=self._now)
         self._drivers: tuple[PeriodicDriver, ...] = (
-            self._recall, self._soul, self._nightly, self._review, self._reminders)
+            self._recall, self._soul, self._nightly, self._reminders)
 
     @property
     def interval(self) -> float:
@@ -154,7 +151,6 @@ __all__ = [
     "Clock",
     "PeriodicDriver",
     "ReminderDriver",
-    "ReviewDriver",
     "NightlyDriver",
     "SoulDriver",
     "RecallSyncDriver",

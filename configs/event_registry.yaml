@@ -50,8 +50,6 @@ events:
     payload:
       required: [role, content, channel]
       # intention_ref：intention 提醒触发的 proactive 消息携带（提醒消费的事实承载）。
-      # review（值域 {weekly}）：review_due 消费（复用主动链路）落账的 proactive 周报
-      # 携带；周报没有 intention_ref（review_due 无条目归属）。
       # asset_kind（值域 {image}，必携 assets；缺省 = 语音消息）。
       # decision_ref：主动性编排投递的 proactive 消息携带（→ 放行的 proactive_decision
       # 事件 event_id；候选 candidate_ref 在该决策行上）。
@@ -59,7 +57,7 @@ events:
       # 失败兜底回复的标记）。
       # incomplete：assistant 回复被停止或流中断、但已展示
       # 非空文本时按「未完成回复」落账，值恒为 true（缺省 = 完整）。
-      optional: [model, assets, asset_kind, message_id, proactive, intention_ref, review, late, late_note, action_ref, decision_ref, task_ref, task_state, system_notice, execution_failed, incomplete]
+      optional: [model, assets, asset_kind, message_id, proactive, intention_ref, late, late_note, action_ref, decision_ref, task_ref, task_state, system_notice, execution_failed, incomplete]
     # 复合写者：adapters=对话感官摄取（web 用户入站）；
     # kernel=assistant 回复/错误兜底/proactive（含主动链路认知 ask）；
     # soul=夜间提炼环内认知 ask（in-memory 视图不落 T0，调用点属实
@@ -192,14 +190,6 @@ events:
       optional: []
     producer: tools   # 唯一写者：intention_cancel 工具（高危面——经确认流 dangerous_op 场景，未确认零落账；确认后执行器落账）
     side_effects: [intention_view]  # 状态机 open→cancelled（条目保留可见，永不物理删除）；退出提醒集合
-    idempotency_key: content_hash
-
-  review_due:
-    payload:
-      required: [period] # period ∈ {week}（消费面扩展时同仓同提交加行）
-      optional: []
-    producer: adapters # 唯一写者：clock 周期评审（每周日 20:00 判定窗内声明，只声明不执行；kernel 消费）
-    side_effects: [review_refine] # 触发周期复盘（kernel 复用主动链路消费，周报落账为 proactive 消息）
     idempotency_key: content_hash
 
   #  一行（定时自动化）：llm 档定时任务的执行裁决留痕面

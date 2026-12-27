@@ -1082,7 +1082,7 @@ def test_in_flight_question_stays_in_context_across_many_large_recall_results(
 def _clock(recall_sync=None):
     from src.adapters.clock import Clock
 
-    # 12:00 不在夜间/周报判定窗；intention_view 缺席 = 提醒驱动零动作。
+    # 12:00 不在夜间判定窗；intention_view 缺席 = 提醒驱动零动作。
     # 原文索引同步是独立驱动，本组用例只关心它的 tick 行为。
     return Clock(
         SimpleNamespace(root="/nonexistent/recall-clock"), asyncio.Queue(), None,

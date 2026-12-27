@@ -1,7 +1,7 @@
-"""时钟拆分后的驱动集合：提醒声明、周日复盘、独立循环与故障隔离、Clock 组合面。
+"""时钟拆分后的驱动集合：提醒声明、独立循环与故障隔离、Clock 组合面。
 
 覆盖 A6 验收口径：每个驱动独立启停/独立日志/独立降级；一个驱动失败或变慢不影响
-其他；提醒与复盘的触发时刻、幂等与补偿语义与拆分前一致（只用合成事件与内存替身）。
+其他；提醒的触发时刻、幂等与补偿语义与拆分前一致（只用合成事件与内存替身）。
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from src.adapters.clock import (
     Clock,
     PeriodicDriver,
     ReminderDriver,
-    ReviewDriver,
 )
 from src.common.timeutil import SHANGHAI
 from src.events import Event, new_event
@@ -155,68 +154,6 @@ def test_reminder_driver_view_failure_only_logs_and_retries(tmp_path):
     assert [event.payload["intention_ref"] for event in driver._storage.events] == ["int_1"]
 
 
-# ---------------------------------------------------------------- 周日复盘
-
-
-def _review_driver(tmp_path, moment):
-    storage = MemoryStorage(tmp_path)
-    queue = asyncio.Queue()
-    driver = ReviewDriver(storage, queue, interval=45.0, now=_clock_now(moment))
-    return driver, storage, queue
-
-
-def test_review_driver_declares_weekly_once_per_sunday(tmp_path):
-    moment = {"now": _moment(20, 0, day=13)}  # 2026-12-13 是周日
-    driver, storage, queue = _review_driver(tmp_path, moment)
-
-    async def scenario():
-        await driver.tick()
-        await driver.tick()  # 同周日第二轮不重复声明
-        moment["now"] = _moment(20, 0, day=14)  # 周一 20:00：不在判定窗
-        await driver.tick()
-        moment["now"] = _moment(20, 0, day=20)  # 下一个周日：重新武装
-        await driver.tick()
-
-    asyncio.run(scenario())
-
-    assert [event.type for event in storage.events] == ["review_due", "review_due"]
-    assert all(event.payload["period"] == "week" for event in storage.events)
-    assert queue.qsize() == 2
-
-
-def test_review_driver_ignores_other_minutes_on_sunday(tmp_path):
-    moment = {"now": _moment(19, 59, day=13)}
-    driver, storage, _queue = _review_driver(tmp_path, moment)
-
-    async def scenario():
-        await driver.tick()
-        moment["now"] = _moment(20, 1, day=13)
-        await driver.tick()
-
-    asyncio.run(scenario())
-
-    assert storage.events == []
-
-
-def test_review_driver_falls_back_to_the_t0_scan_after_a_restart(tmp_path, monkeypatch):
-    """进程内周标记丢失（重启）后，T0 里本周已有 review_due 即不重声明。"""
-    moment = {"now": _moment(20, 0, day=13)}
-    driver, storage, queue = _review_driver(tmp_path, moment)
-
-    declared = new_event("review_due", None, period="week")
-    this_week = Event(
-        event_id=declared.event_id, ts=_moment(10, 0, day=13).isoformat(),
-        version=declared.version, type=declared.type,
-        session_id=declared.session_id, payload=declared.payload)
-
-    monkeypatch.setattr("src.adapters.clock.review.iter_events", lambda _root: iter([this_week]))
-
-    asyncio.run(driver.tick())
-
-    assert storage.events == [] and queue.qsize() == 0
-    assert driver._review_sunday == moment["now"].date()  # 补标记：本周边界内不再扫 T0
-
-
 # ---------------------------------------------------------------- 独立循环与故障隔离
 
 
@@ -317,12 +254,12 @@ def test_a_slow_driver_does_not_block_the_reminder_declarations(tmp_path):
 # ---------------------------------------------------------------- Clock 组合面
 
 
-def test_clock_composes_five_independent_drivers_with_the_contract_interval(tmp_path):
+def test_clock_composes_four_independent_drivers_with_the_contract_interval(tmp_path):
     storage = MemoryStorage(tmp_path)
     clock = Clock(storage, asyncio.Queue(), None, interval=45)
 
     assert [driver.name for driver in clock.drivers] == [
-        "clock.recall", "clock.soul", "clock.nightly", "clock.review", "clock.reminders"]
+        "clock.recall", "clock.soul", "clock.nightly", "clock.reminders"]
     assert clock.interval == 45.0
     assert all(driver.interval == 45.0 for driver in clock.drivers)
     assert Clock(storage, asyncio.Queue(), None, interval=5).interval == 30.0   # 红线钳制
@@ -334,7 +271,7 @@ def test_clock_now_injection_reaches_every_driver(tmp_path):
     moment = {"now": _moment(12, 0)}
     clock.now = _clock_now(moment)
 
-    assert [driver.now() for driver in clock.drivers] == [moment["now"]] * 5
+    assert [driver.now() for driver in clock.drivers] == [moment["now"]] * 4
 
 
 def test_clock_tick_drives_each_driver_once_in_order(tmp_path, monkeypatch):
@@ -376,8 +313,7 @@ def test_clock_run_starts_and_stops_one_task_per_driver(tmp_path):
     names, leftover = asyncio.run(scenario())
 
     assert names == sorted([
-        "clock.recall", "clock.soul", "clock.nightly",
-        "clock.review", "clock.reminders"])
+        "clock.recall", "clock.soul", "clock.nightly", "clock.reminders"])
     assert leftover == []  # 停机：驱动任务全部收尾，不留孤儿
 
 

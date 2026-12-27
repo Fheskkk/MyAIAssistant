@@ -41,13 +41,13 @@ append tool_call 事件（半条）→ tools.execute → append tool_result → 
 全量重放刷新 IntentionView；只读的对话原文回忆与知识库检索往返跳过刷新。
 刷新失败只记日志，不中断对话。
 
-A5 分层（kernel 只留对话轮与工具环）：任务执行环、结果交付、提醒/周报消费
+A5 分层（kernel 只留对话轮与工具环）：任务执行环、结果交付、提醒消费
 已拆成独立模块，由 main 装配根显式构造注入的依赖在本类内组合（无全局、无
 运行时自装）：
 - `src/kernel/task_ring.py`：reminder exec_mode=llm 的受限执行环、只读白名单
   执行器、task_decision 幂等台账、recur 重算、迟到提醒判定；
 - `src/kernel/delivery.py`：后台任务结果领取/注入/结算与沉默交付轮；
-- `src/kernel/proactive_ring.py`：提醒/周报消费判定（ProactiveConsumer）与
+- `src/kernel/proactive_ring.py`：提醒消费判定（ProactiveConsumer）与
   主动消息唯一出口（ProactivePublisher）；
 - `src/kernel/channel_sink.py`：渲染注册表、本轮锚点账、集中回执。
 本类保留的入口只是分派与兼容缝：handle_proactive / deliver_proactive /
@@ -364,7 +364,7 @@ class Kernel:
         self._execution_refs: dict[str, str] = {}
 
         # ---------------------------------------------------------- A5 拆层
-        # 任务执行 / 结果交付 / 提醒周报消费从 kernel 拆成独立模块（kernel 只留
+        # 任务执行 / 结果交付 / 提醒消费从 kernel 拆成独立模块（kernel 只留
         # 对话轮与工具环）。三层共享同一批已注入依赖：storage、context builder、
         # 工具执行器、渠道交付面与意图视图取数缝——没有全局、没有运行时自装。
         # 主动开口唯一出口 = ProactivePublisher：直通提醒、任务执行环、主动性
@@ -656,9 +656,8 @@ class Kernel:
             # assistant 回复照常落账同会话）。
             await self._run_turn(self._action_as_message(event))
             return
-        if event.type in ("reminder", "review_due"):
-            # 主动行为闭环（与用户轮并发； review_due 周期复盘同链路
-            # 消费——复用 handle_proactive 审查管道，不开第二条主动消息管道）
+        if event.type == "reminder":
+            # 主动行为闭环（与用户轮并发）
             await self.handle_proactive(event)
             return
         logger.bind(session_id=event.session_id, event_id=event.event_id).info(
@@ -747,7 +746,7 @@ class Kernel:
     # ----------------------------------------------------- 主动行为消费闭环
 
     async def handle_proactive(self, event: Event) -> None:
-        """reminder / review_due 消费入口（委托 ProactiveConsumer）。
+        """reminder 消费入口（委托 ProactiveConsumer）。
 
         “该不该发、发什么”的判定与主动消息落账的唯一出口都在
         src.kernel.proactive_ring（consumer 判定 → publisher 落账/广播）；

@@ -1,21 +1,20 @@
-"""kernel/proactive_ring.py —— 主动开口的唯一出口与提醒/周报消费。
+"""kernel/proactive_ring.py —— 主动开口的唯一出口与提醒消费。
 
 分层（A5）：
 - `ProactivePublisher`：**唯一**的主动消息落账面——append message(proactive=True)、
   置锚点（None = 系统级会话）、折入 proactive 折叠态、全渠广播与逐渠道回执。
   直通提醒、任务执行环、主动性编排三个生产者都只经这里开口；
-- `ProactiveConsumer`：reminder / review_due 的消费判定（与用户轮同一条循环，
+- `ProactiveConsumer`：reminder 的消费判定（与用户轮同一条循环，
   不同 worker 并发、不取全局回合锁）——该不该发、发什么在这里一处决定，
   通过则交给 Publisher。
 
-clock 只声明事实（reminder / review_due 事件），不触达渲染与广播；本模块不读
+clock 只声明事实（reminder 事件），不触达渲染与广播；本模块不读
 信箱、不扫事件流、不 import 任何具体渠道实现。依赖全部构造注入。
 """
 
 from __future__ import annotations
 
 import inspect
-from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -36,21 +35,6 @@ _PROACTIVE_REVIEW_DIRECTIVE = (
     '- 应当告知 → 输出 {"should_act": true, "reply": "<要主动发送的一句话>"}\n'
     "只输出 JSON 对象，不要输出其他任何文字。"
 )
-
-# 周期复盘审查指令（review_due 消费复用 handle_proactive 链路，
-# 不开第二条主动消息管道——审查契约与 reminder 同型，仅指令面换复盘语境）
-_WEEKLY_REVIEW_DIRECTIVE = (
-    "【周期复盘审查】当前消息是每周复盘触发（review_due，period=week，非用户"
-    "发言）。系统段已附本周意图复盘素材（完成率/目标进度/下周建议素材）。请"
-    "审查是否应主动发送本周周报：\n"
-    '- 不该发送（无素材、素材空洞、不值得打扰）→ 输出 {"should_act": false}\n'
-    '- 应当发送 → 输出 {"should_act": true, "reply": "<周报：完成率+下周建议>"}\n'
-    "只输出 JSON 对象，不要输出其他任何文字。"
-)
-
-# review_due 消费的 ask 文本（复盘触发的当前消息语义——RAG query 与审查上下文
-# 的 user 轮载体；period 固定 week，值域见 events.REVIEW_PERIODS）
-_WEEKLY_REVIEW_ASK = "（周期复盘触发：本周检视，请基于本周意图素材生成周报）"
 
 # 迟到标注（字面措辞；recover 重入队的 reminder 携 late=True，
 # 消费侧据此在审查上下文与消息载荷带标注）
@@ -221,7 +205,7 @@ class ProactivePublisher:
 
 
 class ProactiveConsumer:
-    """reminder / review_due 消费判定（“是否发、发什么”唯一判定处）。"""
+    """reminder 消费判定（“是否发、发什么”唯一判定处）。"""
 
     def __init__(self, storage, builder, publisher: ProactivePublisher,
                  task_ring: TaskRing, intention_view_getter, llm_getter) -> None:
@@ -245,11 +229,6 @@ class ProactiveConsumer:
         安静 + 日志（主动消息的失败方向：宁失话不扰人）。late 标注（recover
         补发场景）：审查上下文与消息载荷携带「迟到的提醒」。
 
-        review_due 周期复盘同链路消费——复盘上下文组装（本周 intention
-        完成率/目标进度/下周建议素材，来自 IntentionView 三视图）→ llm.review
-        审查该不该发 → 通过则 message(proactive=True, review="weekly") 落账 +
-        全渠渲染推送；拒绝安静。review_due 无条目归属，周报载荷不带 intention_ref。
-
         reminder 消费分道：
         - 终态意图（done/cancelled）的悬空 reminder → 零触发零重算零 decision；
         - workday recur 开火日命中 holidays（或周末未调休）→ 日历直达裁决：
@@ -260,8 +239,7 @@ class ProactiveConsumer:
           消费后重算。
         """
         payload = event.payload
-        is_review = event.type == "review_due"  # 周期复盘（period=week）
-        text = _WEEKLY_REVIEW_ASK if is_review else str(payload.get("text") or "")
+        text = str(payload.get("text") or "")
         intention_ref = payload.get("intention_ref")
         late = bool(payload.get("late"))
         llm = self._llm()
@@ -277,7 +255,7 @@ class ProactiveConsumer:
             holiday_tables = holidays_unit.load_holiday_tables(
                 getattr(self._storage, "root", None)
             )
-        if entry is not None and not is_review:
+        if entry is not None:
             if entry.get("status") in ("done", "cancelled"):
                 logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
                     "终态意图（status={}）的悬空 reminder：零触发零重算零 decision"
@@ -312,7 +290,7 @@ class ProactiveConsumer:
         should_act, reply = False, ""
         try:
             decision = await llm.review(
-                self._review_context(event, text, late, review=is_review)
+                self._review_context(event, text, late)
             )
             should_act, reply = decision.should_act, decision.reply
         except Exception as exc:  # noqa: BLE001 — 审查失败面不设限（安静 + 日志）
@@ -323,18 +301,13 @@ class ProactiveConsumer:
             content = reply
             if late and not content.startswith(_LATE_MARK):
                 content = f"{_LATE_MARK}：{content}"  # 迟到标注可达（content 通道）
-            extra: dict = {}
-            if is_review:
-                extra["review"] = "weekly"
-            else:
-                extra["intention_ref"] = intention_ref
+            extra: dict = {"intention_ref": intention_ref}
             if late:  # 迟到标注第二落点（payload 通道，同语义交 消费）
                 extra["late"] = True
                 extra["late_note"] = _LATE_MARK
             await self._publisher.publish(content, model=model, extra=extra)
             logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
-                "主动消息已推送（proactive，session={}）：{}",
-                "None/weekly" if is_review else "None", content,
+                "主动消息已推送（proactive，session=None）：{}", content,
             )
         else:
             logger.bind(event_id=event.event_id, intention_ref=intention_ref).info(
@@ -360,15 +333,9 @@ class ProactiveConsumer:
         )
         return event
 
-    def _review_context(self, event: Event, text: str, late: bool,
-                        *, review: bool = False):
+    def _review_context(self, event: Event, text: str, late: bool):
         """审查上下文组装：提醒原文为当前消息（RAG query）+ 系统级会话折叠态
-        （跨提醒连续）+ 审查指令（system 段尾追加，与 agent_runner.TOOL_CAP_HINT 同落点）。
-
-         review 面：review_due 消费时 ctx.system 先附复盘素材
-        （IntentionView 三视图——本周完成率/目标进度/下周建议素材，投影是唯一
-        数据源），再附周期复盘审查指令（当刻视图快照语义：素材组装一次性读
-        投影，接受分钟级陈旧， 错误边界）。"""
+        （跨提醒连续）+ 审查指令（system 段尾追加，与 agent_runner.TOOL_CAP_HINT 同落点）。"""
         ask = new_event("message", None, role="user", content=text, channel="web")
         # 主动审查不是用户轮：显式禁止主动消息回流注入（即使与用户轮并发）
         build = self._builder.build
@@ -381,65 +348,12 @@ class ProactiveConsumer:
             accepts = False
         ctx = (build(self._publisher.fold, ask, with_proactive=False)
                if accepts else build(self._publisher.fold, ask))
-        if review:
-            material = self._weekly_review_material()
-            if material:
-                ctx.system = f"{ctx.system}\n\n{material}"
-            directive = _WEEKLY_REVIEW_DIRECTIVE
-        else:
-            directive = _PROACTIVE_REVIEW_DIRECTIVE
+        directive = _PROACTIVE_REVIEW_DIRECTIVE
         if late:
             directive = f"{directive}\n{_LATE_REVIEW_NOTE}"  # 迟到标注（审查上下文通道）
         ctx.system = f"{ctx.system}\n\n{directive}"
         logger.bind(event_id=event.event_id).debug("主动行为审查上下文已组装")
         return ctx
-
-    def _weekly_review_material(self) -> str:
-        """复盘素材组装（来自 IntentionView 三视图——投影是
-        唯一数据源）：本周完成率（week horizon 条目 done/(done+open)）+ 目标
-        进度（goal_tree 聚合）+ 下周建议素材（开放条目 title + 当日日程）。
-        投影缺席（未接线）= 空素材（审查指令仍在，素材空洞由审查面裁量）；
-        投影失败降级 + 日志（素材是审查输入不是主路，消费不中断）。"""
-        view = self._intention_view()
-        if view is None:
-            return ""
-        try:
-            lines: list[str] = ["【本周意图复盘素材】"]
-            groups = view.todo_view()
-            week_done = [e for e in groups.get("done") or []
-                         if e.get("horizon") == "week"]
-            week_open = [e for e in groups.get("open") or []
-                         if e.get("horizon") == "week"]
-            total = len(week_done) + len(week_open)
-            if total:
-                rate = len(week_done) / total
-                lines.append(
-                    f"- 本周完成率：{rate:.2f}（{len(week_done)}/{total}）"
-                )
-            if week_done:
-                lines.append("- 本周已完成：" + "；".join(
-                    str(e.get("title") or e.get("id") or "")
-                    for e in week_done))
-            if week_open:
-                lines.append("- 开放中（下周建议素材）：" + "；".join(
-                    str(e.get("title") or e.get("id") or "")
-                    for e in week_open))
-            tree = view.goal_tree()
-            roots = [node for node in tree.values() if not node.get("parent_id")]
-            if roots:
-                lines.append("- 目标树进度：" + "；".join(
-                    f"{node.get('title') or node.get('id')}（{node.get('progress', 0):.0%}）"
-                    for node in roots))
-            today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-            schedule = view.schedule_view(today)
-            if schedule:
-                lines.append("- 今日日程：" + "；".join(
-                    str(e.get("title") or e.get("id") or "")
-                    for e in schedule))
-            return "\n".join(lines)
-        except Exception as exc:  # noqa: BLE001 — 投影失败面不设限（素材降级）
-            logger.warning("复盘素材组装失败（降级为空素材，审查面裁量）：{}", exc)
-            return ""
 
     def _mark_fired(self, intention_ref) -> None:
         """消费侧只更新 IntentionView；失败不阻断提醒消费。"""

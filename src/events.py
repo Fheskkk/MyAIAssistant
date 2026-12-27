@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 # session_started 是历史渠道来源声明（单时间线下没有任何第一方生产者；
 # 保留类型只为历史行读取容忍）；会话结束已随临时资料作用域一并下线（无写入者、
 # 无消费者，历史 session_ended 行读侧按未知事件前向容忍跳过）；intention 事件族四类型把待办/日程/长短期目标
-# 归一为同一实体的三种时间尺度；review_due 是周期评审类型（clock 声明，kernel 消费）。
+# 归一为同一实体的三种时间尺度。
 # configs/event_registry.yaml 与本集合保持一致。
 EVENT_TYPES: frozenset[str] = frozenset(
     {
@@ -38,7 +38,6 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "intention_updated",
         "intention_completed",
         "intention_cancelled",
-        "review_due",
         # （定时自动化）：llm 档定时任务的执行裁决留痕面
         # （MESSAGE 本体照常落 message(proactive)，本事件只记元数据；幂等键
         # = (intention_ref, fire_at)）。
@@ -240,9 +239,6 @@ TOOL_RESULT_MAX_CHARS: int = 8000
 # 时间尺度归一；事件侧白名单防呆位）。
 INTENTION_HORIZONS: frozenset[str] = frozenset({"year", "month", "week", "today"})
 
-# review_due 的 period 枚举（字面 period ∈ {week}；消费面扩展时同仓同提交加行）。
-REVIEW_PERIODS: frozenset[str] = frozenset({"week"})
-
 # intention 执行档枚举（接口契约字面）：direct=直通档（缺省，
 # 沿 reminder→proactive 既有链）/ llm=受限 agent 循环档。
 EXEC_MODES: frozenset[str] = frozenset({"direct", "llm"})
@@ -290,7 +286,6 @@ _CONSTRUCT_VALIDATED: frozenset[str] = frozenset({
     "intention_updated",
     "intention_completed",
     "intention_cancelled",
-    "review_due",
     # task_decision 的 verdict 值域 / skip 条件必填（reason）在构造侧
     # 生效（错误尽早暴露，intention 族同款防呆位）。
     "task_decision",
@@ -316,14 +311,12 @@ _REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     # 来源声明的最小事实：session_started 必携渠道（历史行字段）；单时间线下
     # 无第一方生产者，保留类型只供历史事件读取容忍。
     "session_started": ("channel",),
-    # intention 事件族与 review_due。取消用追加 intention_cancelled 事件表达，条目
-    # 永不物理删除（守卫）；horizon ∈ {year,month,week,today} 三种时间尺度归一；
-    # review_due period 当前只有 week。
+    # intention 事件族。取消用追加 intention_cancelled 事件表达，条目
+    # 永不物理删除（守卫）；horizon ∈ {year,month,week,today} 三种时间尺度归一。
     "intention_created": ("intention_id", "title", "horizon"),
     "intention_updated": ("intention_id", "changes"),
     "intention_completed": ("intention_id",),
     "intention_cancelled": ("intention_id", "reason"),
-    "review_due": ("period",),
     #  一行（接口契约字面序）：llm 档执行裁决的最小留痕——
     # 指向哪个意图、什么裁决、用了几轮；fire_at/reason/summary 为可选键
     # （幂等键 = (intention_ref, fire_at)，skip 必带 reason 见约束列）。
@@ -539,13 +532,6 @@ def validate_payload(type: str, payload: dict) -> None:
                     "task_decision verdict=skip 必带 reason（条件必填——"
                     "跳过理由可回溯， 接口契约）"
                 )
-    elif type == "review_due":
-        # 周期评审约束列：period 白名单（当前只有 week）；clock 声明，kernel 消费。
-        period = payload["period"]
-        if not isinstance(period, str) or period not in REVIEW_PERIODS:
-            raise ValueError(
-                f"review_due period 非法: {period!r}（合法: {sorted(REVIEW_PERIODS)}）"
-            )
     elif type == "companion_emotion":
         # 情绪信号源约束列。
         # ① label 六族白名单（大小写敏感精确匹配——"JOY"/"joy " 均出族拒绝）；
