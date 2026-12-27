@@ -27,7 +27,6 @@ const api = vi.hoisted(() => ({
   deleteGalleryAlbum: vi.fn(),
   createGalleryTag: vi.fn(),
   deleteGalleryTag: vi.fn(),
-  generateGalleryItemCaption: vi.fn(),
 }))
 
 const sharePicker = vi.hoisted(() => ({
@@ -127,7 +126,7 @@ beforeEach(() => {
     items: [
       {
         doc_id: 'd1', asset_id: 'a1', filename: 'one.png', album_name: '旅行',
-        caption_preview: '日落下的海面', tags: [{ name: '海' }],
+        note: '日落下的海面', tags: [{ name: '海' }],
       },
       { doc_id: 'd2', asset_id: 'a2', filename: 'two.png' },
     ],
@@ -184,7 +183,9 @@ describe('GalleryView', () => {
     await flush()
 
     expect(host.querySelector('.detail-sheet')).toBeTruthy()
-    expect(host.querySelector('.detail-sheet')?.textContent).toContain('画面描述')
+    const detailText = host.querySelector('.detail-sheet')?.textContent || ''
+    expect(detailText).toContain('备注（用于搜索）')
+    expect(detailText).not.toContain('画面描述')
   })
 
   it('「未整理」是服务端筛选入口：传 unfiled=true、回到第一页，空态提示筛选无结果', async () => {
@@ -338,32 +339,42 @@ describe('GalleryView', () => {
   })
 })
 
-describe('画面描述补生成与相册选图来源', () => {
-  it('详情里无描述照片显示待生成提示，点「生成画面描述」成功后展示新描述', async () => {
+describe('备注编辑与相册选图来源', () => {
+  it('详情只展示可编辑备注，超过 2000 字的长备注可完整输入并保存', async () => {
+    const longNote = '朵朵第一次看雪'.repeat(350) // 2100 字，超过旧 2000 上限
     api.listGalleryItems.mockResolvedValue({
       items: [{
         doc_id: 'd9', asset_id: 'a9', filename: 'p.png',
-        caption_preview: '', caption_pending: true, tags: [],
+        note: longNote, tags: [],
       }],
       next_cursor: null,
       count: 1,
     })
-    api.generateGalleryItemCaption.mockResolvedValue({
+    api.updateGalleryItem.mockResolvedValue({
       doc_id: 'd9', asset_id: 'a9', filename: 'p.png',
-      caption_preview: '傍晚的海滩', caption_pending: false, tags: [],
+      note: longNote + '结尾', tags: [],
     })
     const host = mount()
     await flush()
 
     ;(host.querySelector('.gallery-card') as HTMLElement).click()
     await flush()
-    expect(host.textContent).toContain('暂未生成画面描述')
+    expect(host.textContent).not.toContain('画面描述')
+    expect(host.querySelector('[data-testid="gallery-detail-gen-caption"]')).toBeNull()
 
-    ;(host.querySelector('[data-testid="gallery-detail-gen-caption"]') as HTMLButtonElement).click()
+    const textarea = host.querySelector('.detail-sheet textarea') as HTMLTextAreaElement
+    expect(textarea.maxLength).toBe(50000)
+    expect(textarea.value).toBe(longNote)
+
+    textarea.value = longNote + '结尾'
+    textarea.dispatchEvent(new Event('input'))
+    const saveBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.detail-actions button'))
+      .find((btn) => btn.textContent?.trim() === '保存') as HTMLButtonElement
+    saveBtn.click()
     await flush()
 
-    expect(api.generateGalleryItemCaption).toHaveBeenCalledWith('d9')
-    expect(host.querySelector('.detail-caption')?.textContent).toContain('傍晚的海滩')
+    expect(api.updateGalleryItem).toHaveBeenCalledWith(
+      'd9', expect.objectContaining({ note: longNote + '结尾' }))
   })
 
   describe('从相册选择入口', () => {

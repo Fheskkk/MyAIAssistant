@@ -1,10 +1,10 @@
 """knowledge/gallery/service.py ——图库条目的业务面（A9a）。
 
-我是：图片进图库（caption 作为正文 → 切块 → 文档 + 侧表）、备注/相册/标签编辑、
+我是：图片进图库（备注 ``note`` 作为唯一正文 → 切块 → 文档 + 侧表）、备注/相册/标签编辑、
 文本检索、存储占用、相册与标签 CRUD；最近删除（删除/列表/恢复/清空）委托给
 统一回收站 ``knowledge.trash.TrashService``（与普通资料、自建库共用一套机制）。
-我不是：caption 生成（vision 在 adapters）、库类型与删除保护（`catalog.service`）、
-检索器（`knowledge.retrieve_pg`）。
+我不是：看图模型转写（图库不再生成画面描述；对话图片转写在 adapters）、
+库类型与删除保护（`catalog.service`）、检索器（`knowledge.retrieve_pg`）。
 
 产品默认：
 - 一张图**只属于一个相册**，标签多对多；删相册只把图放回「未整理」；
@@ -23,12 +23,15 @@ from loguru import logger
 
 from src.common.cursor import decode_cursor, encode_cursor
 from src.common.library import DIARY_LIBRARY_ID
-from src.knowledge.chunking import chunk_doc
-from src.knowledge.config import TRASH_RETENTION_DAYS
+from src.knowledge.chunking import chunk_section
+from src.knowledge.config import (
+    CHUNK_HARD_MAX_CHARS,
+    CHUNK_TARGET_CHARS,
+    TRASH_RETENTION_DAYS,
+)
 from src.knowledge.documents import document_id
 from src.knowledge.gallery.store import (
     MATCH_RANK_BY_FIELD,
-    NO_CAPTION_PLACEHOLDER,
     GalleryStore,
     new_id,
     normalize_names,
@@ -44,9 +47,9 @@ from src.knowledge.lifecycle_events import (
 )
 from src.knowledge.trash import TrashError
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
-from src.storage.file_parser import ParsedDoc
 
 _IMAGE_LIBRARY_TYPES = ("image", "mixed")
+NOTE_MAX_CHARS = 50_000  # 备注（即检索正文）字符上限；PG 列为 TEXT，不存截断副本
 
 
 class GalleryError(Exception):
@@ -79,7 +82,9 @@ class GalleryService:
                  asset_referenced=None,
                  retention_days: int = TRASH_RETENTION_DAYS, events=None,
                  thumbnail_cache: ThumbnailCache | None = None,
-                 thumbnail_max_edge: int = THUMBNAIL_MAX_EDGE) -> None:
+                 thumbnail_max_edge: int = THUMBNAIL_MAX_EDGE,
+                 chunk_target_chars: int = CHUNK_TARGET_CHARS,
+                 chunk_hard_max_chars: int = CHUNK_HARD_MAX_CHARS) -> None:
         self._store = store
         self._libraries = library_service
         self._writes = writes if writes is not None else KnowledgeWrites(
@@ -90,6 +95,9 @@ class GalleryService:
         self._asset_referenced = asset_referenced
         self._retention_days = int(retention_days)
         self._events = events
+        self._chunk_target_chars = max(1, int(chunk_target_chars))
+        self._chunk_hard_max_chars = max(
+            self._chunk_target_chars, int(chunk_hard_max_chars))
         if thumbnail_cache is None and asset_store is not None:
             data_root = getattr(asset_store, "root", None)
             if data_root is not None:
@@ -187,15 +195,26 @@ class GalleryService:
         except GalleryError:
             return None
 
+    def _validate_note_and_album(self, library_id: str, note, album_id) -> tuple[str, str | None]:
+        """备注与相册前置校验（在原件落盘/建条目前早失败，不留孤儿资产）。"""
+        clean_note = str(note or "").strip()
+        if len(clean_note) > NOTE_MAX_CHARS:
+            raise GalleryError(
+                "invalid_note", 400, f"备注最多 {NOTE_MAX_CHARS} 个字符")
+        album = str(album_id).strip() if album_id not in (None, "") else None
+        if album and self._store.get_album(library_id, album) is None:
+            raise GalleryError("invalid_album", 400, f"相册不存在：{album}")
+        return clean_note, album
+
     def ingest_image(self, library_id: str, filename: str, data: bytes, ext: str,
-                     caption: str, *, title: str | None = None, note: str = "",
+                     *, title: str | None = None, note: str = "",
                      album_id: str | None = None, tags=None,
                      width: int | None = None, height: int | None = None,
                      source: str = "upload") -> dict:
-        """上传图片入图库：原件落资产目录（不复制字节到 PG），caption 当正文（可空后补）。
+        """上传图片入图库：原件落资产目录（不复制字节到 PG），备注 note 当正文切块索引。
 
         同库同内容在最近删除里时先自动恢复（返回原条目 + ``duplicate=True``）；
-        当前已在图库才报 409 ``item_exists``。
+        当前已在图库才报 409 ``item_exists``。不调用看图模型。
         """
         row = self._row(library_id)
         key = str(row["library_id"])
@@ -204,6 +223,7 @@ class GalleryService:
             raise GalleryError("empty_file", 400, "图片内容为空")
         if self._asset_store is None:
             raise GalleryError("asset_store_missing", 503, "资产存储未装配")
+        clean_note, album = self._validate_note_and_album(key, note, album_id)
         restored = self._restore_trashed_by_sha(
             key, hashlib.sha256(payload).hexdigest())
         if restored is not None:
@@ -214,14 +234,14 @@ class GalleryService:
             raise GalleryError(
                 "storage_failed", 503, f"原件存储失败：{exc.__class__.__name__}") from exc
         item = self._persist_image(
-            key, filename, payload, ext, caption, asset_id=asset_id,
-            title=title, note=note, album_id=album_id, tags=tags,
+            key, filename, payload, ext, asset_id=asset_id,
+            title=title, note=clean_note, album_id=album, tags=tags,
             width=width, height=height, source=source,
         )
         return {**item, "duplicate": False}
 
     def reference_asset(self, library_id: str, asset_id: str, data: bytes, ext: str,
-                        caption: str, *, title: str | None = None, note: str = "",
+                        *, title: str | None = None, note: str = "",
                         album_id: str | None = None, tags=None,
                         width: int | None = None, height: int | None = None,
                         source: str = "chat_favorite") -> dict:
@@ -235,6 +255,7 @@ class GalleryService:
             raise GalleryError("asset_store_missing", 503, "资产存储未装配")
         if self._asset_store.find(asset) is None:
             raise GalleryError("asset_not_found", 404, f"资产不存在：{asset}")
+        clean_note, album = self._validate_note_and_album(key, note, album_id)
         payload = bytes(data or b"")
         restored = (
             self._restore_trashed_by_sha(key, hashlib.sha256(payload).hexdigest())
@@ -244,19 +265,55 @@ class GalleryService:
             return {**restored, "duplicate": True}
         filename = str(title or "").strip() or f"{asset}.{ext}"
         item = self._persist_image(
-            key, filename, payload, ext, caption, asset_id=asset,
-            title=title, note=note, album_id=album_id, tags=tags,
+            key, filename, payload, ext, asset_id=asset,
+            title=title, note=clean_note, album_id=album, tags=tags,
             width=width, height=height, source=source,
         )
         return {**item, "duplicate": False}
 
+    def _note_chunks(self, note: str) -> list[str]:
+        """备注正文 → 检索切片（纯规则，不加标题前缀；空备注 0 切片）。"""
+        text = str(note or "").strip()
+        if not text:
+            return []
+        pieces = chunk_section(
+            "", text, self._chunk_target_chars, self._chunk_hard_max_chars)
+        return [piece.strip() for piece in pieces if str(piece or "").strip()]
+
+    def _write_note_body_tx(self, conn, *, doc_id: str, library_id: str,
+                           title: str, filename: str, asset_id,
+                           note: str, initial: bool = False) -> int:
+        """在同一事务内写入备注正文版本、重写当前切片并清除全部旧向量。"""
+        clean = str(note or "").strip()
+        chunks = self._note_chunks(clean)
+        if initial:
+            self._writes.insert_version(conn, doc_id, 1, clean, len(chunks))
+            version = 1
+        else:
+            version = self._writes.append_version(conn, doc_id, clean, len(chunks))
+        if chunks:
+            self._writes.write_chunks(conn, doc_id, version, [
+                ChunkRow(seq=seq, text=chunk, metadata={
+                    "chunk_index": seq,
+                    "filename": filename,
+                    "title": title or "",
+                    "source": "gallery",
+                    "modality": "image",
+                    "library_id": library_id,
+                    "asset_id": asset_id,
+                })
+                for seq, chunk in enumerate(chunks)
+            ])
+        if not initial:
+            self._writes.delete_vectors(conn, doc_id)
+        return version
+
     def _persist_image(self, library_id: str, filename: str, data: bytes, ext: str,
-                       caption: str, *, asset_id: str, title: str | None, note: str,
+                       *, asset_id: str, title: str | None, note: str,
                        album_id: str | None, tags, width: int | None,
                        height: int | None, source: str) -> dict:
-        # 解耦口径：原件与条目先落库；没有画面描述时用占位正文保结构完整，
-        # 由读面映射为 caption_preview="" + caption_pending=True，事后可补生成。
-        text = str(caption or "").strip() or NO_CAPTION_PLACEHOLDER
+        # 备注即正文：无备注时写空正文、0 切片、0 向量；原件与条目照常落库。
+        clean_note = str(note or "").strip()
         if album_id:
             if self._store.get_album(library_id, album_id) is None:
                 raise GalleryError("invalid_album", 400, f"相册不存在：{album_id}")
@@ -267,8 +324,7 @@ class GalleryService:
         doc_id = document_id(digest, library_id)
         name = str(filename or "").strip() or "未命名图片"
         stem = str(title or "").strip() or name.rsplit(".", 1)[0] or "未命名图片"
-        parsed = ParsedDoc(text=text, title=stem, sections=[(stem, text)])
-        chunks = chunk_doc(parsed) or [text]
+        chunks = self._note_chunks(clean_note)
 
         header = DocumentHeader(
             doc_id=doc_id, filename=name, size=len(data), sha256=digest,
@@ -285,29 +341,17 @@ class GalleryService:
                                 "item_exists", 409,
                                 "这张图已在图库里（同库相同文件只收一次）",
                                 doc_id=doc_id)
-                        # 同内容文档已在该库但不是图库条目（早期上传/直接建的行）：
-                        # 复用正文与切片，只补图库侧表，不重写版本（避免主键冲突）。
                     self._writes.set_modality(conn, doc_id, "image")
-                    if inserted:
-                        self._writes.insert_version(conn, doc_id, 1, text, len(chunks))
-                        self._writes.write_chunks(conn, doc_id, 1, [
-                            ChunkRow(seq=seq, text=chunk, metadata={
-                                "chunk_index": seq,
-                                "filename": name,
-                                "title": stem,
-                                "source": "gallery",
-                                "modality": "image",
-                                "library_id": library_id,
-                                "asset_id": asset_id,
-                            })
-                            for seq, chunk in enumerate(chunks)
-                        ])
                     self._store.insert_item(
                         conn, doc_id=doc_id, library_id=library_id,
-                        asset_id=asset_id, title=stem, note=str(note or ""),
+                        asset_id=asset_id, title=stem, note=clean_note,
                         width=width, height=height, source=source,
                         album_id=album_id,
                     )
+                    self._write_note_body_tx(
+                        conn, doc_id=doc_id, library_id=library_id,
+                        title=stem, filename=name, asset_id=asset_id,
+                        note=clean_note, initial=bool(inserted))
                     self._store.set_item_tags(conn, doc_id, tag_ids)
         except GalleryError:
             raise
@@ -326,7 +370,8 @@ class GalleryService:
             filename=PurePosixPath(str(name).replace("\\", "/")).name or name,
             chunk_count=len(chunks), asset_id=asset_id,
         )
-        self._trigger_reindex(library_id)
+        if chunks:
+            self._trigger_reindex(library_id)
         logger.info("图库条目已入库：{}（库 {}，{} 片）", doc_id, library_id, len(chunks))
         return self.get_item(library_id, doc_id)
 
@@ -383,7 +428,7 @@ class GalleryService:
     def search(self, library_id: str, query: str, *, limit: int = 20,
                cursor: str | None = None, album_id: str | None = None,
                tag: str | None = None, unfiled: bool = False) -> dict:
-        """文本检索（按相关度排序、游标分页）：备注 / 标题 / 文件名 / 标签 / 画面描述。"""
+        """文本检索（按相关度排序、游标分页）：标题 / 标签 / 备注 / 文件名。"""
         text = str(query or "").strip()
         if not text:
             raise GalleryError("invalid_query", 400, "搜索关键词不能为空")
@@ -399,7 +444,7 @@ class GalleryService:
         next_cursor = None
         if len(items) > size and page:
             last = page[-1]
-            rank = MATCH_RANK_BY_FIELD.get(str(last.get("match") or ""), 5)
+            rank = MATCH_RANK_BY_FIELD.get(str(last.get("match") or ""), 4)
             next_cursor = _encode_search_cursor(
                 rank, last.get("created_at"), str(last.get("doc_id") or ""))
         return {
@@ -426,10 +471,12 @@ class GalleryService:
         if "title" in payload:
             title = str(payload.get("title") or "").strip()
             fields["title"] = title[:200]
-        if "note" in payload:
+        note_in = "note" in payload
+        if note_in:
             note = str(payload.get("note") or "").strip()
-            if len(note) > 2000:
-                raise GalleryError("invalid_note", 400, "备注最多 2000 个字符")
+            if len(note) > NOTE_MAX_CHARS:
+                raise GalleryError(
+                    "invalid_note", 400, f"备注最多 {NOTE_MAX_CHARS} 个字符")
             fields["note"] = note
         if "album_id" in payload:
             album = payload.get("album_id")
@@ -440,66 +487,281 @@ class GalleryService:
         tags = None
         if "tags" in payload:
             tags = self._store.resolve_tags(key, normalize_names(payload.get("tags")))
+        note_changed = note_in and str(fields["note"]) != str(current.get("note") or "")
         try:
-            with self._store._connect() as conn:  # noqa: SLF001
+            with self._store._connect() as conn:  # noqa: SLF001 — 同包内的连接面
                 with conn.transaction():
                     if fields:
-                        self._store.update_item(key, doc_id, fields)
+                        self._store.update_item(key, doc_id, fields, conn=conn)
                     if tags is not None:
                         self._store.set_item_tags(
                             conn, doc_id, [tag["tag_id"] for tag in tags])
+                    meta_row = self._row_meta_tx(conn, key, doc_id)
+                    if note_changed and meta_row is not None:
+                        self._write_note_body_tx(
+                            conn, doc_id=doc_id, library_id=key,
+                            title=meta_row[1], filename=meta_row[3],
+                            asset_id=meta_row[2], note=meta_row[0])
+                    elif "title" in fields and meta_row is not None:
+                        self._sync_title_metadata_tx(
+                            conn, doc_id=doc_id, library_id=key,
+                            title=meta_row[1], filename=meta_row[3],
+                            asset_id=meta_row[2])
         except GalleryError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise GalleryError(
                 "pg_failed", 503, f"图库条目更新失败：{exc.__class__.__name__}") from exc
+        if note_changed:
+            self._trigger_reindex(key)
         return self.get_item(key, doc_id)
 
-    def set_caption(self, library_id: str, doc_id: str, caption: str) -> dict:
-        """补写画面描述正文：追加新版本 → 重写切片 → 清旧向量（同事务）→ 触发补嵌。
+    @staticmethod
+    def _row_meta_tx(conn, library_id: str, doc_id: str) -> tuple | None:
+        row = conn.execute(
+            "SELECT i.note, i.title, i.asset_id, d.filename "
+            "FROM knowledge_gallery_items i "
+            "JOIN knowledge_documents d ON d.doc_id = i.doc_id "
+            "WHERE i.library_id = %s AND i.doc_id = %s",
+            (str(library_id), str(doc_id)),
+        ).fetchone()
+        if row is None:
+            return None
+        return (
+            str(row[0] or ""), str(row[1] or ""), row[2], str(row[3] or ""),
+        )
 
-        与日记正文更新同一套版本机制（检索按最新 version 取切片）；title/note/相册/
-        标签均保持原值不动。空描述或占位符拒绝写入（调用方补生成面已先校验）。
+    def _sync_title_metadata_tx(self, conn, *, doc_id: str, library_id: str,
+                                title: str, filename: str, asset_id) -> None:
+        """只改标题时原位更新当前版本切片与向量的元数据（不重算文字向量）。"""
+        rows = conn.execute(
+            "SELECT seq FROM knowledge_chunks WHERE doc_id = %s AND version = "
+            "(SELECT MAX(version) FROM knowledge_document_versions WHERE doc_id = %s) "
+            "ORDER BY seq",
+            (str(doc_id), str(doc_id)),
+        ).fetchall()
+        version = self._latest_version(conn, doc_id)
+        for (seq,) in rows:
+            seq_int = int(seq)
+            self._writes.update_chunk_metadata(
+                conn, doc_id=str(doc_id), version=version,
+                seq=seq_int,
+                metadata={
+                    "chunk_index": seq_int,
+                    "filename": filename,
+                    "title": title or "",
+                    "source": "gallery",
+                    "modality": "image",
+                    "library_id": library_id,
+                    "asset_id": asset_id,
+                },
+                library_id=library_id, filename=filename)
+
+    @staticmethod
+    def _latest_version(conn, doc_id: str) -> int:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) FROM knowledge_document_versions "
+            "WHERE doc_id = %s",
+            (str(doc_id),),
+        ).fetchone()
+        return int(row[0] or 0)
+
+    def set_note(self, library_id: str, doc_id: str, note: str, *,
+                 mode: str = "replace", only_if_empty: bool = False) -> tuple[dict, bool]:
+        """写/追加/清空备注并同步正文索引（同事务删旧向量，提交后尽力补嵌）。
+
+        返回 ``(条目, 是否实际写入)``。``only_if_empty=True`` 且已有非空备注时跳过不改。
         """
+        if mode not in ("replace", "append"):
+            raise GalleryError(
+                "invalid_note", 400, "备注修改方式只能是 replace（替换）或 append（追加）")
         row = self._row(library_id)
         key = str(row["library_id"])
-        current = self._store.get_item(key, doc_id)
-        if current is None:
-            raise GalleryError("item_not_found", 404, f"图库条目不存在：{doc_id}")
-        text = str(caption or "").strip()
-        if not text or text == NO_CAPTION_PLACEHOLDER:
-            raise GalleryError("caption_empty", 422, "画面描述为空，未写入")
-        stem = str(current.get("title") or "").strip() or "未命名图片"
-        name = str(current.get("filename") or "未命名图片")
-        parsed = ParsedDoc(text=text, title=stem, sections=[(stem, text)])
-        chunks = chunk_doc(parsed) or [text]
-        doc_key = str(current["doc_id"])
+        doc_key = str(doc_id)
+        addition = str(note or "").strip()
+        if mode == "append" and len(addition) > NOTE_MAX_CHARS:
+            raise GalleryError(
+                "invalid_note", 400, f"备注最多 {NOTE_MAX_CHARS} 个字符")
+        wrote = False
         try:
             with self._store._connect() as conn:  # noqa: SLF001 — 同包内的连接面
                 with conn.transaction():
-                    new_version = self._writes.append_version(
-                        conn, doc_key, text, len(chunks))
-                    self._writes.write_chunks(conn, doc_key, new_version, [
-                        ChunkRow(seq=seq, text=chunk, metadata={
-                            "chunk_index": seq,
-                            "filename": name,
-                            "title": stem,
-                            "source": "gallery",
-                            "modality": "image",
-                            "library_id": key,
-                            "asset_id": current.get("asset_id"),
-                        })
-                        for seq, chunk in enumerate(chunks)
-                    ])
-                    self._writes.delete_vectors(conn, doc_key)
+                    locked = conn.execute(
+                        "SELECT i.note FROM knowledge_gallery_items i "
+                        "JOIN knowledge_documents d ON d.doc_id = i.doc_id "
+                        "WHERE i.library_id = %s AND i.doc_id = %s "
+                        "AND i.deleted_at IS NULL AND d.status <> 'deleted' "
+                        "FOR UPDATE OF i",
+                        (key, doc_key),
+                    ).fetchone()
+                    if locked is None:
+                        raise GalleryError(
+                            "item_not_found", 404, f"图库条目不存在：{doc_key}")
+                    old_note = str(locked[0] or "")
+                    if only_if_empty and old_note.strip():
+                        target = None
+                    elif mode == "replace":
+                        target = addition
+                    else:
+                        if not addition:
+                            target = old_note
+                        elif old_note.strip():
+                            target = f"{old_note.strip()}\n\n{addition}"
+                        else:
+                            target = addition
+                    if target is not None and len(target) > NOTE_MAX_CHARS:
+                        raise GalleryError(
+                            "invalid_note", 400,
+                            f"备注最多 {NOTE_MAX_CHARS} 个字符")
+                    if target is not None and target != old_note:
+                        self._store.update_item(
+                            key, doc_key, {"note": target}, conn=conn)
+                        meta_row = self._row_meta_tx(conn, key, doc_key)
+                        if meta_row is not None:
+                            self._write_note_body_tx(
+                                conn, doc_id=doc_key, library_id=key,
+                                title=meta_row[1], filename=meta_row[3],
+                                asset_id=meta_row[2], note=meta_row[0])
+                        wrote = True
         except GalleryError:
             raise
         except Exception as exc:  # noqa: BLE001
-            logger.warning("图库画面描述写入失败（{}）：{!r}", doc_key, exc)
+            logger.warning("图库备注写入失败（{}）：{!r}", doc_key, exc.__class__.__name__)
             raise GalleryError(
-                "pg_failed", 503, f"画面描述写入失败：{exc.__class__.__name__}") from exc
-        self._trigger_reindex(key)
-        return self.get_item(key, doc_key)
+                "pg_failed", 503, f"备注写入失败：{exc.__class__.__name__}") from exc
+        if wrote:
+            self._trigger_reindex(key)
+        return self.get_item(key, doc_key), wrote
+
+    # ------------------------------------------------------------- AI 图库备注支撑
+
+    def list_for_ai(self, *, authorised_ids, library_id: str | None = None,
+                    album_id: str | None = None, tag: str | None = None,
+                    query: str | None = None, has_note: bool | None = None,
+                    limit: int = 20, cursor: str | None = None) -> dict:
+        """给 AI 列表工具用的跨库列表（只在 ``authorised_ids`` 范围内；未授权显式库拒绝）。
+
+        ``has_note`` = True 只看已有备注、False 只看还没写备注的、None 不限。
+        分页用 ``(created_at, doc_id)`` 键集游标，返回 ``items/next_cursor/total``。
+        """
+        allowed = {str(x) for x in (authorised_ids or ()) if str(x or "").strip()}
+        requested = str(library_id or "").strip() or None
+        if requested is not None and requested not in allowed:
+            raise GalleryError(
+                "forbidden", 403,
+                f"知识库 {requested} 未开启 AI 访问，AI 不能列出其中照片")
+        scope = [requested] if requested is not None else sorted(allowed)
+        if not scope:
+            return {"items": [], "next_cursor": None, "count": 0, "total": 0}
+        size = max(1, min(int(limit or 20), 50))
+        before = decode_cursor(cursor) if cursor else None
+        if cursor and before is None:
+            raise GalleryError("invalid_parameter", 400, "cursor 无效，请从第一页重新查询")
+        album = str(album_id).strip() if album_id not in (None, "") else None
+        rows = self._store.list_items_in_libraries(
+            scope, album_id=album, tag=tag, query=query, has_note=has_note,
+            limit=size + 1, before=before)
+        total = self._store.count_items_in_libraries(
+            scope, album_id=album, tag=tag, query=query, has_note=has_note)
+        page = rows[:size]
+        next_cursor = (
+            encode_cursor(page[-1]["created_at"], page[-1]["doc_id"])
+            if len(rows) > size and page else None
+        )
+        return {"items": page, "next_cursor": next_cursor, "count": len(page),
+                "total": total}
+
+    def resolve_note_target_for_ai(self, *, authorised_ids, doc_id: str | None = None,
+                                   asset_id: str | None = None,
+                                   library_id: str | None = None) -> dict:
+        """定位图库已有条目并校验库已授权 AI 访问（只读在架条目；绝不自动新增图库条目）。
+
+        抛出的 ``GalleryError.code`` 供工具层翻译：``forbidden`` = 未授权；``item_not_found``
+        = 图库无此图或不在授权图库；``conflict`` = 同一 asset_id 多库需指定；``invalid_parameter``
+        = 参数缺失或不匹配。
+        """
+        allowed = {str(x) for x in (authorised_ids or ()) if str(x or "").strip()}
+        req_lib = str(library_id or "").strip() or None
+        doc_key = str(doc_id or "").strip()
+        asset_key = str(asset_id or "").strip()
+        if req_lib is not None and req_lib not in allowed:
+            raise GalleryError(
+                "forbidden", 403,
+                "目标图库未开启 AI 访问，AI 不能修改备注（可在电脑端「记忆 → 知识库」开启）")
+        if doc_key:
+            item = self._store.item_by_doc(doc_key)
+            if item is None:
+                raise GalleryError(
+                    "item_not_found", 404,
+                    f"图库里没有在架条目 {doc_key}（可能不存在或已在最近删除中）")
+            if str(item.get("library_id")) not in allowed:
+                raise GalleryError(
+                    "forbidden", 403,
+                    "这张图所在的图库未开启 AI 访问，AI 不能修改备注（可在电脑端「记忆 → 知识库」开启）")
+            if req_lib is not None and str(item.get("library_id")) != req_lib:
+                raise GalleryError(
+                    "library_mismatch", 409,
+                    f"该 doc_id 属于图库 {item.get('library_id')}，不属于指定的 {req_lib}")
+            return item
+        if not asset_key:
+            raise GalleryError(
+                "invalid_parameter", 400, "请提供 doc_id 或 asset_id 中的一个来定位照片")
+        candidates = self._store.items_by_asset(asset_key)
+        matched = [c for c in candidates if str(c.get("library_id")) in allowed]
+        if req_lib is not None:
+            matched = [c for c in matched if str(c.get("library_id")) == req_lib]
+        if not matched:
+            raise GalleryError(
+                "item_not_found", 404,
+                "这张图不在已开启 AI 访问的图库中（可能尚未存入图库，或图库未开启 AI 访问）。"
+                "AI 只给图库里已有的照片写备注，不会自动新增图片。")
+        if len(matched) > 1:
+            brief = "、".join(
+                f"{c['doc_id']}(库 {c['library_id']})" for c in matched[:10])
+            raise GalleryError(
+                "conflict", 409,
+                f"这张原图在多个已授权图库中有条目（{brief}），请改用其中一个 doc_id 明确指定后再写")
+        return matched[0]
+
+    def reconcile_note_index(self) -> dict:
+        """启动对齐：把旧版本正文与当前备注不一致的在架条目统一重建为备注正文。
+
+        幂等：对齐后最新版本 text == note 且切片齐全，后续启动查询为 0 条空操作。
+        单条失败只回滚该条并记告警（不记备注正文），不阻断服务启动。
+        """
+        mismatches = self._store.list_note_index_mismatches()
+        rebuilt = 0
+        failed = 0
+        rebuild_libraries: set[str] = set()
+        for item in mismatches:
+            doc_id = str(item.get("doc_id") or "")
+            library_id = str(item.get("library_id") or "")
+            note = str(item.get("note") or "").strip()
+            try:
+                with self._store._connect() as conn:  # noqa: SLF001 — 同包内连接面
+                    with conn.transaction():
+                        self._write_note_body_tx(
+                            conn, doc_id=doc_id, library_id=library_id,
+                            title=str(item.get("title") or ""),
+                            filename=str(item.get("filename") or ""),
+                            asset_id=item.get("asset_id"), note=note)
+            except Exception as exc:  # noqa: BLE001 — 单条失败不阻断启动，下次启动重试
+                failed += 1
+                logger.warning(
+                    "图库备注索引对齐失败（{}）：{!r}", doc_id, exc.__class__.__name__)
+                continue
+            rebuilt += 1
+            rebuild_libraries.add(library_id)
+        for library_id in sorted(rebuild_libraries):
+            self._trigger_reindex(library_id)
+        logger.info(
+            "图库备注索引对齐完成：检查 {} 条，重建 {} 条，失败 {} 条",
+            len(mismatches), rebuilt, failed)
+        return {
+            "checked": len(mismatches),
+            "rebuilt": rebuilt,
+            "failed": failed,
+        }
 
     def _require_trash(self):
         if self._trash is None:
@@ -850,9 +1112,9 @@ def _decode_search_cursor(cursor) -> tuple[int, str, str] | None:
     if not rank_text.isdigit() or len(rank_text) > 2:
         return None
     rank = int(rank_text)
-    if not 1 <= rank <= 5:  # 合法编码只产出 1..5（rank 6 是不可达哨兵，不接受）
+    if not 1 <= rank <= 4:  # 合法编码只产出 1..4（rank 5 是不可达哨兵，不接受）
         return None
     return rank, ts, doc_id.strip()
 
 
-__all__ = ["GalleryError", "GalleryService", "TRASH_RETENTION_DAYS"]
+__all__ = ["GalleryError", "GalleryService", "NOTE_MAX_CHARS", "TRASH_RETENTION_DAYS"]

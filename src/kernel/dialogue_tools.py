@@ -19,6 +19,7 @@ from src.tools import (
     accounting_tools,
     avatar_tools,
     builtin as tools_builtin,
+    gallery_tools,
     imagegen,
     imagelook,
     notes_tools,
@@ -41,6 +42,7 @@ DIRECT_TOOL_NAMES = (
     | tools_builtin.FILE_READ_TOOL_NAMES
     | tools_builtin.BUDGET_TOOL_NAMES
     | notes_tools.NOTES_TOOL_NAMES
+    | gallery_tools.GALLERY_TOOL_NAMES
     | frozenset({imagelook.TOOL_NAME, screencap.TOOL_NAME})
     | frozenset(avatar_tools.TOOL_NAMES)
     | frozenset({imagegen.TOOL_NAME})
@@ -56,6 +58,7 @@ READ_ONLY_DIRECT_TOOL_NAMES = (
     | tools_builtin.FILE_READ_TOOL_NAMES
     | tools_builtin.BUDGET_TOOL_NAMES
     | notes_tools.NOTES_TOOL_NAMES
+    | gallery_tools.GALLERY_READ_TOOL_NAMES
     | frozenset({"intention_list", imagelook.TOOL_NAME, screencap.TOOL_NAME})
     | frozenset(avatar_tools.TOOL_NAMES)
     | frozenset({imagegen.TOOL_NAME})

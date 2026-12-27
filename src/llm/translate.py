@@ -379,6 +379,7 @@ def translate(ctx) -> list[dict]:
             # ——无此面 ctx 不加警告行）。
             text = _GUARD_WARNING_MARK + "\n" + text
         parts = _image_parts(getattr(ctx, "current_parts", None))
+        text = text + _current_image_asset_line(payload)
         messages.append(
             {
                 "role": _history_role(payload.get("role") or "user"),
@@ -387,6 +388,19 @@ def translate(ctx) -> list[dict]:
             }
         )
     return messages
+
+
+def _current_image_asset_line(payload: dict) -> str:
+    """当轮图片消息给模型附一行只读 asset_id 提示（不写回事件正文；便于 look_image/图库工具定位）。"""
+    if payload.get("asset_kind") != "image":
+        return ""
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        return ""
+    ids = [str(item) for item in assets if str(item or "").strip()]
+    if not ids:
+        return ""
+    return "\n（图片 asset_id：" + "、".join(ids) + "）"
 
 
 def _image_parts(raw_parts) -> list[dict]:

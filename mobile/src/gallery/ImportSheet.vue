@@ -110,7 +110,7 @@ function pickCamera(): void {
           <button class="ghost-btn" type="button" @click="pickCamera">拍照</button>
         </div>
         <p class="sheet-hint">
-          图片会存入服务器图库，自动生成画面描述用于搜索（每次最多选 100 张）；不会自动出现在对话里。
+          图片会存入服务器图库（每次最多选 100 张）；不会自动出现在对话里。导入后可写备注，或在对话里让 AI 帮你写备注方便以后查找。
         </p>
         <p v-if="pickHint" class="sheet-warn" role="status" data-testid="gallery-pick-hint">
           {{ pickHint }}

@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/stores/settings', () => ({ settings: mocks.settings }))
 
 import { loadAssetUrl, loadGalleryThumbUrl, resetAssetCache } from '../src/api/assets'
-import { generateGalleryItemCaption, listGalleryItems, searchGalleryItems } from '../src/api/gallery'
+import { listGalleryItems, searchGalleryItems, updateGalleryItem } from '../src/api/gallery'
 
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
@@ -43,18 +43,20 @@ beforeEach(() => {
 })
 
 describe('图库条目与搜索参数', () => {
-  it('补生成画面描述走 POST .../items/{doc_id}/caption 端点', async () => {
+  it('修改备注走 PATCH .../items/{doc_id} 并完整提交长备注文本', async () => {
+    const longNote = '朵朵在公园'.repeat(600) // 3000 字，超过旧的 2000 字限制
     fetchMock.mockResolvedValue(jsonResponse({
-      doc_id: 'kdoc_1', asset_id: 'a1', caption_preview: '海边日落', caption_pending: false,
+      doc_id: 'kdoc_1', asset_id: 'a1', note: longNote,
     }))
 
-    const item = await generateGalleryItemCaption('kdoc_1')
+    const item = await updateGalleryItem('kdoc_1', { note: longNote })
 
     const { url, init } = lastCall()
-    expect(url.pathname).toBe('/knowledge/libraries/gallery/items/kdoc_1/caption')
-    expect(init.method).toBe('POST')
-    expect(item.caption_preview).toBe('海边日落')
-    expect(item.caption_pending).toBe(false)
+    expect(url.pathname).toBe('/knowledge/libraries/gallery/items/kdoc_1')
+    expect(init.method).toBe('PATCH')
+    expect(String(init.body)).toContain('朵朵在公园')
+    expect(item.note).toBe(longNote)
+    expect('caption_preview' in item).toBe(false)
   })
   it('未整理筛选序列化为 unfiled=1，且不带 album_id', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ items: [], next_cursor: null, count: 0 }))

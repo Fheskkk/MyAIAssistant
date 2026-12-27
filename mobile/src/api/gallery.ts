@@ -33,9 +33,6 @@ export interface GalleryItem {
   filename?: string | null
   size?: number
   status?: string
-  caption_preview?: string
-  /** 画面描述是否待生成（上传解耦后服务端返回；无描述但已生成完成时为 false）。 */
-  caption_pending?: boolean
   tags?: GalleryTagRef[]
   url?: string | null
   /** 最近删除列表额外给出的到期时刻。 */
@@ -192,20 +189,8 @@ export function updateGalleryItem(
 }
 
 /**
- * 手动补生成画面描述：服务端重读原件调 vision 生成并补向量。
- * 成功 200 返回更新后的条目；未配看图模型 503 vision_unavailable，转写失败 422 caption_empty。
- */
-export function generateGalleryItemCaption(
-  docId: string,
-  libraryId = GALLERY_LIBRARY,
-): Promise<GalleryItem> {
-  return apiRequest<GalleryItem>(
-    'POST', `${libraryPath(libraryId)}/items/${encodeURIComponent(docId)}/caption`)
-}
-
-/**
  * 图片入库：multipart（file + 可选标题/备注/相册/标签）。
- * 服务端做画面描述（caption）与文本索引；音视频返回 415 `unsupported_media`。
+ * 原件与备注直接入库，备注作检索正文；音视频返回 415 `unsupported_media`。
  */
 export function uploadGalleryImage(
   file: File,

@@ -55,13 +55,12 @@
 | POST | `/knowledge/libraries/{library_id}/index/rebuild` | POST rebuild：只重建该库到它的有效向量空间（202 + 作业）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/index/jobs/{job_id}` | Library Index Job | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items` | GET items：条目列表（unfiled=true 只看无相册；与 album_id 互斥）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/items` | POST items：引用已有资产入图库（对话「收藏」，不复制字节）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/items` | POST items：引用已有资产入图库（对话「收藏」，不复制字节），备注作正文。 | 200, 401, 404, 422, 500 |
 | POST | `/knowledge/libraries/{library_id}/items/batch` | POST batch：批量删除/恢复/加标签/去标签/改相册（逐条报告失败）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/images` | POST images：上传图片入图库（caption 当正文 → 切块 → 可检索）。 | 200, 401, 404, 422, 500 |
+| POST | `/knowledge/libraries/{library_id}/images` | POST images：上传图片入图库（备注 note 当正文 → 切块 → 可检索；不调看图模型）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Detail | 200, 401, 404, 422, 500 |
 | PATCH | `/knowledge/libraries/{library_id}/items/{doc_id}` | Library Item Update | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/libraries/{library_id}/items/{doc_id}` | DELETE 条目：进「最近删除」（保留 N 天，`knowledge.trash.retention_days` 默认 30，可恢复）。 | 200, 401, 404, 422, 500 |
-| POST | `/knowledge/libraries/{library_id}/items/{doc_id}/caption` | POST caption：用户手动为图库条目补生成画面描述（重读原件转写 → 更新正文并补嵌）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/items/{doc_id}/thumbnail` | 缩略图：服务端切图并缓存（最长边 480px，不放大）；超大像素/损坏/不支持格式回退原图。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/search` | GET search：图库文本检索（相关度排序、游标分页；不做以图搜图）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}/storage` | GET storage：存储占用（在架/最近删除/按相册/未整理）。 | 200, 401, 404, 422, 500 |

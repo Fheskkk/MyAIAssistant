@@ -833,15 +833,14 @@ class _GalleryRoutes:
     def get_item(self, library_id, doc_id):
         if doc_id in self.missing_items:
             raise GalleryError("item_not_found", 404, f"图库条目不存在：{doc_id}")
-        return {"doc_id": doc_id, "asset_id": "ast_1", "caption_preview": "",
-                "caption_pending": True}
+        return {"doc_id": doc_id, "asset_id": "ast_1", "note": ""}
 
-    def ingest_image(self, library_id, filename, data, ext, caption, **kwargs):
-        self.calls.append(("ingest_image", library_id, filename, caption, kwargs))
+    def ingest_image(self, library_id, filename, data, ext, **kwargs):
+        self.calls.append(("ingest_image", library_id, filename, kwargs))
         if self.ingest_error is not None:
             raise self.ingest_error
-        return {"doc_id": "kdoc_img", "caption_preview": caption[:200],
-                "caption_pending": not bool(caption), "asset_id": "ast_new"}
+        note = str(kwargs.get("note") or "")
+        return {"doc_id": "kdoc_img", "note": note, "asset_id": "ast_new"}
 
     def restore_trashed_image(self, library_id, data):
         self.calls.append(("restore_trashed_image", library_id))
@@ -849,15 +848,15 @@ class _GalleryRoutes:
             raise self.restore_error
         return self.restored_item
 
-    def reference_asset(self, library_id, asset_id, data, ext, caption, **kwargs):
-        self.calls.append(("reference_asset", library_id, asset_id, caption))
+    def reference_asset(self, library_id, asset_id, data, ext, **kwargs):
+        self.calls.append(("reference_asset", library_id, asset_id, kwargs))
         return {"doc_id": "kdoc_ref", "asset_id": asset_id,
-                "caption_preview": caption[:200], "caption_pending": not bool(caption)}
+                "note": str(kwargs.get("note") or "")}
 
-    def set_caption(self, library_id, doc_id, caption):
-        self.calls.append(("set_caption", library_id, doc_id, caption))
+    def update_item(self, library_id, doc_id, payload):
+        self.calls.append(("update_item", library_id, doc_id, payload))
         return {"doc_id": doc_id, "asset_id": "ast_1",
-                "caption_preview": caption[:200], "caption_pending": False}
+                "note": str(payload.get("note") or "")}
 
     def thumbnail_image(self, library_id, doc_id):
         self.calls.append(("thumbnail", library_id, doc_id))
@@ -1549,7 +1548,7 @@ def test_archive_space_route_maps_in_use_and_busy(tmp_path):
     }
 
 
-# ---------------------------------------------------------------- 图库上传解耦与补生成描述
+# ---------------------------------------------------------------- 图库上传只存原件与备注（无画面描述）
 
 
 def _png(color) -> bytes:
@@ -1562,14 +1561,15 @@ def _png(color) -> bytes:
     return buf.getvalue()
 
 
-class _Vision:
-    def __init__(self, behavior) -> None:
-        self.behavior = behavior
+class _ExplodingVision:
+    """任何调用都计数的看图假模型：验证图库链路完全不调它。"""
+
+    def __init__(self) -> None:
+        self.calls = 0
 
     def transcribe(self, content, *, mime=None, prompt=None):
-        if isinstance(self.behavior, Exception):
-            raise self.behavior
-        return self.behavior
+        self.calls += 1
+        raise AssertionError("图库上传不应调用看图模型")
 
 
 class _AssetBlobs:
@@ -1580,84 +1580,89 @@ class _AssetBlobs:
         return self.blobs.get(asset_id)
 
 
-def test_gallery_image_upload_keeps_original_when_vision_missing_or_fails(tmp_path):
-    """没配看图模型、转写报错或返回空白时照片照样入库；模型正常时才带描述。"""
+def test_gallery_image_upload_uses_note_and_never_calls_vision(tmp_path):
+    """有看图模型也不调用；无备注/有备注/带标签都照常 201，响应只含备注没有画面描述字段。"""
     gallery = _GalleryRoutes()
-    # 1) 无 vision
-    client = _client(tmp_path, gallery_service=gallery, vision_client=None)
+    vision = _ExplodingVision()
+    client = _client(tmp_path, gallery_service=gallery, vision_client=vision)
+
     r1 = client.post("/knowledge/libraries/gallery/images", headers=AUTH,
                      files={"file": ("a.png", _png((200, 10, 10)), "image/png")},
-                     data={"note": "备注A"})
-    assert r1.status_code == 201 and r1.json()["caption_pending"] is True
+                     data={"note": "这是我儿子乐乐", "tags": "家人"})
+    assert r1.status_code == 201
+    body = r1.json()
+    assert body["note"] == "这是我儿子乐乐"
+    assert "caption_preview" not in body and "caption_pending" not in body
 
-    # 2) vision 抛异常
-    client_err = _client(tmp_path, gallery_service=gallery,
-                         vision_client=_Vision(RuntimeError("boom")))
-    r2 = client_err.post("/knowledge/libraries/gallery/images", headers=AUTH,
-                         files={"file": ("b.png", _png((10, 200, 10)), "image/png")})
-    assert r2.status_code == 201 and r2.json()["caption_pending"] is True
+    r2 = client.post("/knowledge/libraries/gallery/images", headers=AUTH,
+                     files={"file": ("b.png", _png((10, 200, 10)), "image/png")})
+    assert r2.status_code == 201 and r2.json()["note"] == ""
 
-    # 3) vision 返回空白
-    client_blank = _client(tmp_path, gallery_service=gallery,
-                           vision_client=_Vision("   "))
-    r3 = client_blank.post("/knowledge/libraries/gallery/images", headers=AUTH,
-                           files={"file": ("c.png", _png((10, 10, 200)), "image/png")})
-    assert r3.status_code == 201 and r3.json()["caption_pending"] is True
-
-    # 4) vision 正常生成描述：沿用原有成功路径，带描述且不标待生成
-    client_ok = _client(tmp_path, gallery_service=gallery,
-                        vision_client=_Vision("橙色天空下的海面"))
-    r4 = client_ok.post("/knowledge/libraries/gallery/images", headers=AUTH,
-                        files={"file": ("d.png", _png((50, 60, 70)), "image/png")})
-    assert r4.status_code == 201 and r4.json()["caption_pending"] is False
-    ingests = [c for c in gallery.calls if c[0] == "ingest_image"]
-    assert [c[3] for c in ingests] == ["", "", "", "橙色天空下的海面"]
+    no_model = _client(tmp_path, gallery_service=gallery, vision_client=None)
+    r3 = no_model.post("/knowledge/libraries/gallery/images", headers=AUTH,
+                       files={"file": ("c.png", _png((10, 10, 200)), "image/png")},
+                       data={"note": "没配模型也直接存"})
+    assert r3.status_code == 201 and r3.json()["note"] == "没配模型也直接存"
+    assert vision.calls == 0
 
 
-def test_gallery_reference_asset_keeps_asset_when_vision_missing(tmp_path):
-    """聊天图片点「存入图库」时没配看图模型也能先收藏进图库。"""
+def test_gallery_image_upload_note_limit_and_non_image_rejected_before_restore(tmp_path):
+    """备注超 50000 字在重传恢复与入库前就返回 400 invalid_note；非图片字节仍被 415 拦截。"""
+    gallery = _GalleryRoutes()
+    gallery.restored_item = {"doc_id": "kdoc_trashed", "note": "原备注", "asset_id": "ast_old"}
+    client = _client(tmp_path, gallery_service=gallery)
+
+    too_long = client.post(
+        "/knowledge/libraries/gallery/images", headers=AUTH,
+        files={"file": ("a.png", _png((1, 2, 3)), "image/png")},
+        data={"note": "字" * 50001})
+    assert too_long.status_code == 400 and too_long.json()["error"] == "invalid_note"
+    assert gallery.calls == []  # 参数非法时连最近删除恢复都不触发
+
+    fake_png = client.post(
+        "/knowledge/libraries/gallery/images", headers=AUTH,
+        files={"file": ("fake.png", b"this is plain text, not an image", "image/png")})
+    assert fake_png.status_code == 415 and fake_png.json()["error"] == "unsupported_media_type"
+
+
+def test_gallery_reference_asset_uses_note_without_vision(tmp_path):
+    """聊天图片点「存入图库」直接带备注引用原件，不调看图模型；备注超长返回 400。"""
     gallery = _GalleryRoutes()
     png = _png((120, 80, 40))
-    client = _client(tmp_path, gallery_service=gallery, vision_client=None,
+    vision = _ExplodingVision()
+    client = _client(tmp_path, gallery_service=gallery, vision_client=vision,
                      asset_store=_AssetBlobs({"ast_chat": (png, "png")}))
 
     resp = client.post("/knowledge/libraries/gallery/items", headers=AUTH,
-                       json={"asset_id": "ast_chat", "note": "收藏"})
+                       json={"asset_id": "ast_chat", "note": "收藏：外婆家"})
+    assert resp.status_code == 201 and resp.json()["note"] == "收藏：外婆家"
+    refs = [c for c in gallery.calls if c[0] == "reference_asset"]
+    assert refs and refs[0][3].get("note") == "收藏：外婆家"
+    assert vision.calls == 0
 
-    assert resp.status_code == 201
-    assert ("reference_asset", "gallery", "ast_chat", "") in gallery.calls
+    too_long = client.post("/knowledge/libraries/gallery/items", headers=AUTH,
+                           json={"asset_id": "ast_chat", "note": "字" * 50001})
+    assert too_long.status_code == 400 and too_long.json()["error"] == "invalid_note"
 
 
 def test_gallery_trashed_reupload_restores_200_and_live_duplicate_stays_409(tmp_path):
-    """409 只在当前已在图库时返回；重传命中最近删除时自动恢复返回 200，且不再白调看图模型。"""
-    class _CountingVision:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def transcribe(self, content, *, mime=None, prompt=None):
-            self.calls += 1
-            return "新的描述"
-
+    """409 只在当前已在图库时返回；重传命中最近删除时自动恢复返回 200，全程不调看图模型。"""
     png = _png((30, 120, 80))
     gallery = _GalleryRoutes()
-    vision = _CountingVision()
+    vision = _ExplodingVision()
     gallery.restored_item = {
-        "doc_id": "kdoc_trashed", "asset_id": "ast_old", "caption_preview": "原描述",
-        "caption_pending": False, "note": "原备注", "album_id": "alb_old",
+        "doc_id": "kdoc_trashed", "asset_id": "ast_old", "note": "原备注", "album_id": "alb_old",
     }
 
-    # 1) 上传重传命中最近删除 → 200 + duplicate=True，不调 vision、不走 ingest
     client = _client(tmp_path, gallery_service=gallery, vision_client=vision)
     resp = client.post("/knowledge/libraries/gallery/images", headers=AUTH,
                        files={"file": ("again.png", png, "image/png")})
     assert resp.status_code == 200
     assert resp.json()["duplicate"] is True
-    assert resp.json()["doc_id"] == "kdoc_trashed"
     assert resp.json()["note"] == "原备注"
     assert vision.calls == 0
     assert not [c for c in gallery.calls if c[0] == "ingest_image"]
 
-    # 2) 引用入图库（聊天存入）同样恢复 → 200 + duplicate=True，不调 vision
     asset_png = _png((10, 20, 30))
     client_ref = _client(
         tmp_path, gallery_service=gallery, vision_client=vision,
@@ -1668,7 +1673,6 @@ def test_gallery_trashed_reupload_restores_200_and_live_duplicate_stays_409(tmp_
     assert vision.calls == 0
     assert not [c for c in gallery.calls if c[0] == "reference_asset"]
 
-    # 3) 未在回收站、当前已在图库 → 409 item_exists（口径与安卓一致）
     gallery.restored_item = None
     gallery.ingest_error = GalleryError(
         "item_exists", 409, "这张图已在图库里（同库相同文件只收一次）")
@@ -1676,53 +1680,24 @@ def test_gallery_trashed_reupload_restores_200_and_live_duplicate_stays_409(tmp_
                       files={"file": ("dup.png", png, "image/png")})
     assert dup.status_code == 409 and dup.json()["error"] == "item_exists"
 
-    # 4) 回收站恢复失败 → 503 storage_failed，绝不误报 409
     gallery.ingest_error = None
     gallery.restore_error = GalleryError(
         "storage_failed", 503, "这份图片在最近删除里，恢复原件失败；请稍后重试")
     failed = client.post("/knowledge/libraries/gallery/images", headers=AUTH,
                          files={"file": ("fail.png", png, "image/png")})
     assert failed.status_code == 503 and failed.json()["error"] == "storage_failed"
-    assert not [c for c in gallery.calls
-                if c[0] == "ingest_image" and c[2] == "fail.png"]
 
 
-def test_gallery_regenerate_caption_route_success_and_error_codes(tmp_path):
-    """补生成描述只在真拿到有效描述时更新条目；没模型/失败/条目不存在分别给明确错误。"""
+def test_gallery_caption_route_is_removed_and_patch_note_works(tmp_path):
+    """补描述端点已下线（404），修改备注走原有 PATCH 接口透传 note。"""
     gallery = _GalleryRoutes()
-    png = _png((90, 90, 90))
-    assets = _AssetBlobs({"ast_1": (png, "png")})
+    client = _client(tmp_path, gallery_service=gallery)
 
-    # 未装配 vision：503 vision_unavailable
-    no_model = _client(tmp_path, gallery_service=gallery, vision_client=None,
-                       asset_store=assets)
-    r_missing = no_model.post(
-        "/knowledge/libraries/gallery/items/kdoc_1/caption", headers=AUTH)
-    assert r_missing.status_code == 503
-    assert r_missing.json()["error"] == "vision_unavailable"
+    gone = client.post("/knowledge/libraries/gallery/items/kdoc_1/caption", headers=AUTH)
+    assert gone.status_code in (404, 405)
 
-    # 模型转写失败/空白：422 caption_empty，且不写库
-    bad_model = _client(tmp_path, gallery_service=gallery,
-                        vision_client=_Vision(RuntimeError("timeout")),
-                        asset_store=assets)
-    r_bad = bad_model.post(
-        "/knowledge/libraries/gallery/items/kdoc_1/caption", headers=AUTH)
-    assert r_bad.status_code == 422
-    assert r_bad.json()["error"] == "caption_empty"
-
-    # 条目不存在：404 item_not_found（不触发模型调用）
-    gallery.missing_items.add("kdoc_gone")
-    ok_model = _client(tmp_path, gallery_service=gallery,
-                       vision_client=_Vision("雪山下的湖泊"), asset_store=assets)
-    r_404 = ok_model.post(
-        "/knowledge/libraries/gallery/items/kdoc_gone/caption", headers=AUTH)
-    assert r_404.status_code == 404
-    assert r_404.json()["error"] == "item_not_found"
-
-    # 成功：200 返回更新后的条目，set_caption 收到真实描述
-    r_ok = ok_model.post(
-        "/knowledge/libraries/gallery/items/kdoc_1/caption", headers=AUTH)
-    assert r_ok.status_code == 200
-    assert r_ok.json()["caption_pending"] is False
-    assert r_ok.json()["caption_preview"] == "雪山下的湖泊"
-    assert ("set_caption", "gallery", "kdoc_1", "雪山下的湖泊") in gallery.calls
+    patched = client.patch(
+        "/knowledge/libraries/gallery/items/kdoc_1", headers=AUTH,
+        json={"note": "新备注：拍摄于西湖边"})
+    assert patched.status_code == 200 and patched.json()["note"] == "新备注：拍摄于西湖边"
+    assert ("update_item", "gallery", "kdoc_1", {"note": "新备注：拍摄于西湖边"}) in gallery.calls

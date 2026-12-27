@@ -36,7 +36,6 @@ vi.mock('../src/api/knowledge', async () => {
     batchGalleryItems: vi.fn(),
     uploadGalleryImage: vi.fn(),
     updateGalleryItem: vi.fn(),
-    generateGalleryItemCaption: vi.fn(),
     createAlbum: vi.fn(),
     renameAlbum: vi.fn(),
     deleteAlbum: vi.fn(),
@@ -64,7 +63,6 @@ const ITEM: GalleryItem = {
   filename: 'sea.jpg',
   created_at: '2026-12-01T10:00:00Z',
   tags: [{ tag_id: 'tag_one', name: '风景' }, { tag_id: 'tag_two', name: '夏天' }],
-  caption_preview: '一片黄昏下的海面',
 }
 
 const SECOND_ITEM: GalleryItem = {
@@ -646,46 +644,28 @@ describe('图库主界面', () => {
       .toContain('回到「未整理」')
   })
 
-  it('无画面描述的照片详情显示待生成提示，点按钮补生成后展示新描述', async () => {
-    seed({
-      items: [
-        { ...ITEM, caption_preview: '', caption_pending: true },
-        SECOND_ITEM,
-      ],
-    })
-    api.generateGalleryItemCaption.mockResolvedValue({
-      ...ITEM, caption_preview: '补写：清晨的海', caption_pending: false,
-    })
+  it('详情只展示可编辑备注，不出现画面描述区块或生成按钮', async () => {
+    const longNote = '长备注'.repeat(1000) // 3000 字，超过旧的 2000 字上限
+    seed({ items: [{ ...ITEM, note: longNote }, SECOND_ITEM] })
+    api.updateGalleryItem.mockResolvedValue({ ...ITEM, note: '新备注：我和女儿在海边' })
     const { host } = mount()
     await flush()
 
     ;(host.querySelector('.gallery-thumb') as HTMLElement).click()
     await flush()
-    expect(host.textContent).toContain('暂未生成画面描述')
+    expect(host.textContent).not.toContain('画面描述')
+    expect(host.querySelector('.gallery-detail-caption')).toBeNull()
+    expect(host.querySelector('[data-testid="gallery-detail-gen-caption"]')).toBeNull()
 
-    ;(host.querySelector('[data-testid="gallery-detail-gen-caption"]') as HTMLButtonElement).click()
+    const note = host.querySelector('[data-testid="gallery-detail-note"]') as HTMLTextAreaElement
+    expect(Number(note.getAttribute('maxlength'))).toBeGreaterThanOrEqual(3000)
+    expect(note.value).toBe(longNote)
+
+    note.value = '新备注：我和女儿在海边'
+    note.dispatchEvent(new Event('input'))
+    ;(host.querySelector('[data-testid="gallery-detail-save"]') as HTMLButtonElement).click()
     await flush()
-
-    expect(api.generateGalleryItemCaption).toHaveBeenCalledWith('gallery', 'kdoc_a')
-    expect(host.querySelector('.gallery-detail-caption')?.textContent).toContain('补写：清晨的海')
-  })
-
-  it('批量补生成画面描述在首张失败时停止并如实提示原因', async () => {
-    seed({
-      items: [
-        { ...ITEM, caption_preview: '', caption_pending: true },
-        { ...SECOND_ITEM, caption_preview: '', caption_pending: true },
-      ],
-    })
-    api.generateGalleryItemCaption.mockRejectedValue(new Error('未装配看图模型，请先配置'))
-    const { host } = mount()
-    await flush()
-
-    ;(host.querySelector('[data-testid="gallery-gen-missing-captions"]') as HTMLButtonElement).click()
-    await flush()
-
-    expect(api.generateGalleryItemCaption).toHaveBeenCalledTimes(1)
-    expect(host.textContent).toContain('已生成 0/2 张')
-    expect(host.textContent).toContain('未装配看图模型')
+    expect(api.updateGalleryItem).toHaveBeenCalledWith(
+      'gallery', 'kdoc_a', expect.objectContaining({ note: '新备注：我和女儿在海边' }))
   })
 })

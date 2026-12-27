@@ -26,7 +26,6 @@ const api = vi.hoisted(() => ({
   deleteGalleryAlbum: vi.fn(),
   createGalleryTag: vi.fn(),
   deleteGalleryTag: vi.fn(),
-  generateGalleryItemCaption: vi.fn(),
 }))
 
 vi.mock('../src/api/gallery', () => ({ GALLERY_LIBRARY: 'gallery', ...api }))
@@ -44,9 +43,8 @@ import {
   describeError,
   enqueueFiles,
   gallery,
-  generateCaptionForItem,
-  generateMissingCaptions,
-refreshAll,
+  saveItem,
+  refreshAll,
   loadMore,
   retryImport,
   runBatch,
@@ -310,41 +308,38 @@ describe('未整理筛选与搜索分页', () => {
   })
 })
 
-describe('画面描述补生成', () => {
-  it('批量补描述只处理待生成照片，遇到失败立即停止，已生成的保留', async () => {
+describe('备注编辑', () => {
+  it('保存备注后同步更新列表中对应条目，不残留任何画面描述字段', async () => {
     gallery.items = [
-      { doc_id: 'p1', asset_id: 'a1', filename: '1.png', caption_pending: true, caption_preview: '' },
-      { doc_id: 'p2', asset_id: 'a2', filename: '2.png', caption_pending: true, caption_preview: '' },
-      { doc_id: 'p3', asset_id: 'a3', filename: '3.png', caption_pending: true, caption_preview: '' },
-      { doc_id: 'ok', asset_id: 'a4', filename: '4.png', caption_pending: false, caption_preview: '已有' },
+      { doc_id: 'p1', asset_id: 'a1', filename: '1.png', note: '旧备注' },
+      { doc_id: 'p2', asset_id: 'a2', filename: '2.png', note: '别的图' },
     ]
-    api.generateGalleryItemCaption
-      .mockResolvedValueOnce({ doc_id: 'p1', asset_id: 'a1', caption_pending: false, caption_preview: '日落' })
-      .mockRejectedValueOnce(new ApiError(
-        'http', 503, '图片理解能力未装配', 'vision_unavailable',
-        '未装配看图模型（vision），请先在设置页配置看图模型后再生成描述'))
+    const longNote = '这是我姐姐小时候在故宫拍的照片，背后穿红衣的是她同学。'.repeat(100)
+    api.updateGalleryItem.mockResolvedValueOnce({
+      doc_id: 'p1', asset_id: 'a1', filename: '1.png', note: longNote,
+    })
 
-    const result = await generateMissingCaptions()
+    const result = await saveItem('p1', { note: longNote })
 
-    expect(result.ok).toBe(false)
-    expect(result.done).toBe(1)
-    expect(result.total).toBe(3)
-    expect(result.error).toContain('未装配看图模型')
-    expect(api.generateGalleryItemCaption).toHaveBeenCalledTimes(2)
-    expect(gallery.items.find((item) => item.doc_id === 'p1')?.caption_preview).toBe('日落')
-    expect(gallery.items.find((item) => item.doc_id === 'p3')?.caption_pending).toBe(true)
+    expect(result.ok).toBe(true)
+    expect(api.updateGalleryItem).toHaveBeenCalledWith('p1', { note: longNote })
+    expect(gallery.items[0].note).toBe(longNote)
+    expect('caption_preview' in gallery.items[0]).toBe(false)
+    expect('caption_pending' in gallery.items[0]).toBe(false)
+    expect(gallery.items[1].note).toBe('别的图')
   })
 
-  it('单张补生成失败时不改动原条目，把错误原因交给界面', async () => {
+  it('备注保存失败时不改动原条目，把后端原因交给界面', async () => {
     gallery.items = [
-      { doc_id: 'p1', asset_id: 'a1', filename: '1.png', caption_pending: true, caption_preview: '' },
+      { doc_id: 'p1', asset_id: 'a1', filename: '1.png', note: '保留我' },
     ]
-    api.generateGalleryItemCaption.mockRejectedValueOnce(new Error('转写超时'))
+    api.updateGalleryItem.mockRejectedValueOnce(
+      new ApiError('http', 400, '备注不合法', 'invalid_note', '备注最多 50000 个字符'))
 
-    const result = await generateCaptionForItem('p1')
+    const result = await saveItem('p1', { note: '字'.repeat(50001) })
 
     expect(result.ok).toBe(false)
-    expect(result.error).toContain('转写超时')
-    expect(gallery.items[0].caption_pending).toBe(true)
+    expect(result.error).toContain('50000')
+    expect(gallery.items[0].note).toBe('保留我')
   })
 })
