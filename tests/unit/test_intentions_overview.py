@@ -187,21 +187,41 @@ def test_entry_payload_exposes_only_whitelisted_fields(tmp_path, monkeypatch):
     events = [
         _created("int_a", "2026-12-20T08:00:00+08:00", title="买牛奶",
                  horizon="today", due_at="2026-12-21T18:00:00+08:00",
-                 due_text="今天下班", recur="daily",
-                 exec_mode="llm", instruction="给用户写一段提醒",
-                 max_rounds=3, parent_id=None),
+                 due_text="今天下班", recur="daily", parent_id=None),
     ]
     response, _, _ = _get_overview(tmp_path, monkeypatch, events)
     row = response.json()["sections"]["today"][0]
+    # exec_mode 已随定时任务分离出去（006-scheduled-task-decouple）：
+    # intention_create 不再写它，本投影也不再返回这个键。
     assert set(row) == {
         "id", "title", "status", "horizon", "due_at", "due_text", "recur",
-        "exec_mode", "fired", "parent_id", "created_ts",
+        "fired", "parent_id", "created_ts",
     }
     assert row["recur"] == "daily"
-    assert row["exec_mode"] == "llm"
     assert row["fired"] is False
     assert row["parent_id"] is None
     assert row["created_ts"] == "2026-12-20T08:00:00+08:00"
+
+
+def test_scheduled_task_events_do_not_leak_into_the_overview(tmp_path, monkeypatch):
+    """定时任务（scheduled_task_created）不是 intention_* 事件，不会被本
+    投影重放进任何分区（006-scheduled-task-decouple：两个实体完全独立的
+    存储，不是靠字段过滤实现隔离，而是压根不读这类事件）。"""
+    events = [
+        _created("int_a", "2026-12-21T08:00:00+08:00", title="买牛奶",
+                 horizon="today", due_at="2026-12-21T18:00:00+08:00"),
+        _event("scheduled_task_created", "2026-12-20T08:00:00+08:00",
+               task_id="sch_1", title="每周复盘", instruction="复盘",
+               due_at="2026-12-28T20:00:00+08:00"),
+    ]
+    response, _, _ = _get_overview(tmp_path, monkeypatch, events)
+    body = response.json()
+    all_ids = (
+        _ids(body["sections"]["today"]) + _ids(body["sections"]["upcoming"])
+        + _ids(body["sections"]["done"])
+    )
+    assert "sch_1" not in all_ids
+    assert all_ids == ["int_a"]
 
 
 def test_fired_open_entry_stays_in_today(tmp_path, monkeypatch):

@@ -3,11 +3,14 @@
 唯一事件源是 intention_created/updated/completed/cancelled；提醒触发留痕只消费
 reminder.intention_ref。intention.json 是可删除、可从 T0 全量重建的唯一视图缓存。
 
+本投影只服务待办/日程/目标（"安排"板块）；定时 LLM 任务是完全独立的实体
+（006-scheduled-task-decouple），走 projections/scheduled_task_view.py，不
+写 intention_* 事件，不出现在本投影任何渲染面。
+
 状态机为 open → done | cancelled 单向，终态先到先得并保留条目；updated 只消费
 已知字段，未知字段忽略。created_ts 取事件 ts，保证同一事件前缀的重放结果确定。
 due_at 变更会重新武装 fired；reminder 采用两遍扫描， fired 不依赖流内先后，悬空
-intention_ref 丢弃并记录日志。recur/exec_mode/instruction/max_rounds 供 kernel 的
-提醒分道与受限任务执行环使用。
+intention_ref 丢弃并记录日志。recur 供 kernel 的 direct 提醒 recur 重算分道使用。
 
 渲染面：
 - todo_view()：{open/done/cancelled/fired: [entry…]}，fired 是覆盖组；
@@ -38,15 +41,16 @@ _INTENTION_UPDATED = "intention_updated"
 _INTENTION_TERMINAL = ("intention_completed", "intention_cancelled")
 
 # updated changes 的已知字段白名单（只加不改演进规则：未知字段容忍忽略）。
-# 四可选键进视图——kernel 消费分道按条目取 exec_mode/recur/
-# instruction/max_rounds；due_at 变更另有重武装语义（_consume_updated）。
-_KNOWN_CHANGE_FIELDS = ("title", "horizon", "due_at", "parent_id", "due_text",
-                        "recur", "exec_mode", "instruction", "max_rounds")
+# recur 进视图——kernel 消费分道按条目取 recur 做 direct 提醒重算判据；
+# due_at 变更另有重武装语义（_consume_updated）。exec_mode/instruction/
+# max_rounds 已随 scheduled_task_create 分离出去（006-scheduled-task-decouple），
+# intention_create 不再写它们；历史事件可能仍带这三键，本投影不再读取
+# （未知字段读侧容忍，只加不改，不抹历史事件本身）。
+_KNOWN_CHANGE_FIELDS = ("title", "horizon", "due_at", "parent_id", "due_text", "recur")
 
-# created 的意图面可选键（recur/exec_mode/instruction/max_rounds，
-# None 省略序列化——payload 缺席即缺省直通档，视图零感知）
-_CREATED_OPTIONAL_FIELDS = ("due_at", "parent_id", "due_text",
-                            "recur", "exec_mode", "instruction", "max_rounds")
+# created 的意图面可选键（recur，None 省略序列化——payload 缺席即缺省
+# 直通档，视图零感知）
+_CREATED_OPTIONAL_FIELDS = ("due_at", "parent_id", "due_text", "recur")
 
 # 日程视图的 horizon 出圈（month/year 不进日程面）
 _SCHEDULE_HORIZONS = frozenset({"today", "week"})
@@ -132,8 +136,9 @@ def _optional_str(value: object) -> str | None:
 def _overview_snapshot(item_id: str, entry: dict) -> dict:
     """总览单条目：只回客户端可见字段白名单。
 
-    instruction/max_rounds/cancel_reason 不返回——只读页面不需要，返回等于把
-    内部提示词面暴露给客户端。due_at/created_ts 一律归一成 +08:00 ISO 串。
+    cancel_reason 不返回——只读页面不需要。exec_mode 已随定时任务分离
+    不再出现在本投影条目里（006-scheduled-task-decouple），本函数不再
+    返回该键。due_at/created_ts 一律归一成 +08:00 ISO 串。
     """
     created = entry.get("created_ts")
     return {
@@ -144,7 +149,6 @@ def _overview_snapshot(item_id: str, entry: dict) -> dict:
         "due_at": _iso_shanghai(entry.get("due_at")),
         "due_text": _optional_str(entry.get("due_text")),
         "recur": _optional_str(entry.get("recur")),
-        "exec_mode": _optional_str(entry.get("exec_mode")),
         "fired": bool(entry.get("fired")),
         "parent_id": _optional_str(entry.get("parent_id")),
         "created_ts": _iso_shanghai(created) or str(created or ""),
@@ -310,6 +314,11 @@ class IntentionView:
 
         两遍扫描会重算 updated 的 fired 重武装，因此 fire_at 早于当前 due_at 的
         提醒属于历史 occurrence，不再把当前 occurrence 标成已触发。
+
+        同一个 reminder 事件源被本投影和 ScheduledTaskView 共享
+        （006-scheduled-task-decouple）：ref 是 sch_ 前缀时属于定时任务触发，
+        不是本投影的悬空引用，静默忽略（不记警告噪音——两个投影各自只关心
+        自己的那一半）；其余查不到的 ref 才是真正的悬空引用。
         """
         payload = event.payload
         ref = payload.get("intention_ref")
@@ -317,10 +326,11 @@ class IntentionView:
             return
         entry = entries.get(ref)
         if entry is None:
-            logger.warning(
-                "intention 视图：reminder 悬空引用丢弃（intention_ref={!r}，不造幻影）",
-                ref,
-            )
+            if not ref.startswith("sch_"):
+                logger.warning(
+                    "intention 视图：reminder 悬空引用丢弃（intention_ref={!r}，"
+                    "不造幻影）", ref,
+                )
             return
         fire = _parse_iso(payload.get("fire_at"))
         due = _parse_iso(entry.get("due_at"))

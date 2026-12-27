@@ -27,8 +27,6 @@ export interface IntentionItem {
   due_text: string | null
   /** 重复规则原文；无则 null。 */
   recur: string | null
-  /** `llm` = 到点由任务执行环产出内容；null/direct = 普通提醒。 */
-  exec_mode: string | null
   /** 本次 occurrence 是否已触发过提醒（不是终态）。 */
   fired: boolean
   parent_id: string | null
@@ -80,7 +78,6 @@ function normalizeItem(value: unknown): IntentionItem | null {
     due_at: textField(row.due_at),
     due_text: textField(row.due_text),
     recur: textField(row.recur),
-    exec_mode: textField(row.exec_mode),
     fired: row.fired === true,
     parent_id: textField(row.parent_id),
     created_ts: typeof row.created_ts === 'string' ? row.created_ts : '',

@@ -132,13 +132,16 @@ function statusClass(item: IntentionItem): string {
   return item.fired ? 'intention-status--fired' : 'intention-status--open'
 }
 
-/** 来源列：计划层级 + 由已有字段派生的「重复」「定时任务」标记，不新增接口字段。 */
+/**
+ * 来源列：计划层级 + 由已有字段派生的「重复」标记，不新增接口字段。
+ * 定时 LLM 任务是独立于"安排"的实体（006-scheduled-task-decouple），不会
+ * 出现在这个总览接口里，这里不再派生"定时任务"标记。
+ */
 function sourceLabel(item: IntentionItem): string {
   const parts: string[] = []
   const horizon = HORIZON_LABELS[item.horizon] ?? (item.horizon || '')
   if (horizon) parts.push(horizon)
   if (item.recur) parts.push('重复')
-  if (item.exec_mode === 'llm') parts.push('定时任务')
   return parts.join(' · ') || '—'
 }
 

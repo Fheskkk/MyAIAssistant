@@ -58,7 +58,6 @@ interface FixtureItem {
   due_at: string | null
   due_text: string | null
   recur: string | null
-  exec_mode: string | null
   fired: boolean
   parent_id: string | null
   created_ts: string
@@ -83,7 +82,6 @@ function item(id: string, title: string, overrides: Partial<FixtureItem> = {}): 
     due_at: null,
     due_text: null,
     recur: null,
-    exec_mode: null,
     fired: false,
     parent_id: null,
     created_ts: '2026-12-21T08:00:00+08:00',
@@ -107,7 +105,6 @@ function overviewPayload(): FixtureOverview {
           horizon: 'week',
           due_at: '2026-12-21T20:30:00+08:00',
           recur: 'daily',
-          exec_mode: 'llm',
           fired: true,
         }),
         item('int_report', '写周报', { horizon: 'today' }),
@@ -259,7 +256,7 @@ describe('IntentionsView 只读覆盖层', () => {
 
     expect(sectionRows(host, 'today').map(rowTexts)).toEqual([
       { time: '18:00', title: '买牛奶', status: '待办', source: '今日' },
-      { time: '20:30', title: '读一章书', status: '已提醒', source: '本周 · 重复 · 定时任务' },
+      { time: '20:30', title: '读一章书', status: '已提醒', source: '本周 · 重复' },
       { time: '—', title: '写周报', status: '待办', source: '今日' },
     ])
     expect(sectionRows(host, 'upcoming').map(rowTexts)).toEqual([
