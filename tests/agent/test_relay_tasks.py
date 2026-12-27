@@ -900,9 +900,11 @@ def test_main_dialogue_whitelist_is_exactly_the_pinned_literal_set():
         "accounting_get_stats", "accounting_add_transaction",
         "conversation_search", "conversation_read",
         "knowledge_libraries", "knowledge_search", "knowledge_read",
-        # A8：意图五件 + 只读文件两件 + 预算延期一件（写与高危边界不变）
+        # A8：意图五件 + 定时任务三件 + 只读文件两件 + 预算延期一件
+        # （写与高危边界不变；定时任务与意图是独立实体，006-scheduled-task-decouple）
         "intention_create", "intention_update", "intention_complete",
         "intention_cancel", "intention_list",
+        "scheduled_task_create", "scheduled_task_cancel", "scheduled_task_list",
         "read_file", "list_files", "request_tool_extension",
         # AI 文档区（笔记）：主对话十件（写与清空回收站只发生在主对话）
         "notes_list", "notes_read", "notes_search", "notes_write", "notes_mkdir",

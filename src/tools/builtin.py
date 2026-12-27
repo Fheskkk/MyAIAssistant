@@ -1,20 +1,29 @@
 """tools/builtin.py ——内置工具实现。
 
-包含 intention 工具族五件、read_file/list_files、web_search、claude_code，以及
-知识库目录（knowledge_libraries）与知识检索/续读（knowledge_search / knowledge_read）。
+包含 intention 工具族五件、定时 LLM 任务工具族三件、read_file/list_files、
+web_search、claude_code，以及知识库目录（knowledge_libraries）与知识检索/
+续读（knowledge_search / knowledge_read）。
 
 我是：注册进 REGISTRY 的工具实现本体——描述与实现同文件（防漂移：@tool 装饰点与实现语法同文件）。我不是：注册表与执行边界（registry.py——
 白名单判定、8K 截断、异常降级、tool_result 落盘都在边界，工具本体只管干活）。
 
-数据面纪律：工具只 append 自身领域事件，不直接写文件。intention 工具族经
-ToolExecutor 注入的 writer（事件存储）落账，写边界校验与哈希链全量生效；
-read_file/list_files 只读。
+数据面纪律：工具只 append 自身领域事件，不直接写文件。intention / 定时任务
+两个工具族各自经 ToolExecutor 注入的 writer（事件存储）落账，写边界校验与
+哈希链全量生效；read_file/list_files 只读。
 
 intention_create/update/complete/cancel/list 执行即 append intention_* 领域事件。
 today/week 的 create 与 complete/update 直接执行；year/month 的 create 与任何
 cancel 经确认流 dangerous_op 场景，未确认不落账。intention_create 的
 intention_id 由 _prepare_intention_create 在 tool_call 落盘前注入 args，
-工具消费注入值，不重复生成。
+工具消费注入值，不重复生成。intention_create 不再接受 exec_mode/instruction/
+max_rounds——"安排"（待办/日程/目标）与"定时 LLM 任务"是两个完全独立的实体
+（006-scheduled-task-decouple），不共用存储，定时任务改走下面这族。
+
+scheduled_task_create/cancel/list 执行即 append scheduled_task_* 领域事件，
+task_id 前缀 sch_，与 intention_id 的 int_ 并列、互不借用。create 不走确认
+流（技术性自动化开关，不是放弃长期承诺）；cancel 同理直接执行（与
+intention_cancel 的高危面不同）。task_id 由 _prepare_scheduled_task_create
+在 tool_call 落盘前注入 args，同 intention 族机制。
 
 白名单：read_file/list_files 先经 registry.path_within_whitelist 判定物理根（ToolExecutor
 装配时经 bind() 注入解析后的根），再经 registry.resolve_gated_path/list_gated_files
@@ -42,13 +51,13 @@ from loguru import logger
 
 from src.common.timeutil import normalize_due_ts
 from src.events import (
-    EXEC_MODES,
     INTENTION_HORIZONS,
     TOOL_RESULT_MAX_CHARS,
     is_unknown_event,
     is_valid_recurrence,
     new_event,
     new_intention_id,
+    new_scheduled_task_id,
 )
 from src.storage import extension as _extension
 from src.storage.reader import iter_events
@@ -180,15 +189,9 @@ _INTENTION_SCENE = "dangerous_op"
 
 class IntentionRejected(Exception):
     """intention 工具的入参契约拒绝（horizon 非法 / due_at 不可解析 / changes
-    形态非法 / 校验闸：recur 非法形态、exec_mode 值域外、llm 档缺
-    instruction、instruction 超长）。以专用类型与普通执行失败分型——
+    形态非法 / recur 非法形态）。以专用类型与普通执行失败分型——
     executor 降级为 ok=false 的 tool_result
     （错误提示回到模型 → 补全重试），循环不中断。"""
-
-
-# instruction 任务原文上限（错误与边界「>2K chars 创建时截断
-# 拒绝（提示缩写任务原文）」）：2K = 2000 chars，超限只拒不截
-_INSTRUCTION_MAX_CHARS = 2000
 
 
 def _prepare_intention_create(args: dict) -> dict:
@@ -294,12 +297,11 @@ def _intention_t0_entries(root: Path) -> dict[str, dict]:
     "月度目标拆成本周行动）；recur（重复规则，可选，五选一：daily=每天 / "
     "workday=每个工作日（节假日跳过）/ weekly:<N,…>=每周指定星期（0=周一…6=周日，"
     "如 weekly:1,3,5）/ monthly:<D>=每月某日（如 monthly:31，月尾自动钳到月末）/ "
-    "yearly:<MM-DD>=每年某日）；exec_mode（执行档，可选：direct=到点直接提醒"
-    "（缺省）/ llm=到点由任务执行环自主判断并产出内容）；instruction（任务原文，"
-    "exec_mode=llm 时必填——用户原话，执行环按它判断与产出）；max_rounds（执行环"
-    "轮次预算，可选 int，由你按任务复杂度自估，机械钳制 [2,16]，缺省 8）。"
+    "yearly:<MM-DD>=每年某日）。"
     "权限规则：today/week 直接创建生效；month/year 属长周期承诺，会先生成待用户"
-    "确认的提案（proposal_id），用户确认后才真正生效。",
+    "确认的提案（proposal_id），用户确认后才真正生效。"
+    "这是事项管理工具，只负责记录与提醒；需要到点自动生成内容、自主判断该不该"
+    "通知的定时任务请用 scheduled_task_create，不要把这类需求塞进这里。",
     {
         "type": "object",
         "properties": {
@@ -309,9 +311,6 @@ def _intention_t0_entries(root: Path) -> dict[str, dict]:
             "due_at": {"type": "string"},
             "parent_id": {"type": "string"},
             "recur": {"type": "string"},
-            "exec_mode": {"type": "string", "enum": ["direct", "llm"]},
-            "instruction": {"type": "string"},
-            "max_rounds": {"type": "integer"},
         },
         "required": ["title", "horizon"],
     },
@@ -320,10 +319,7 @@ def _intention_t0_entries(root: Path) -> dict[str, dict]:
 async def intention_create(title: str, horizon: str, due_at: str | None = None,
                            parent_id: str | None = None,
                            intention_id: str | None = None,
-                           recur: str | None = None,
-                           exec_mode: str | None = None,
-                           instruction: str | None = None,
-                           max_rounds: int | None = None) -> str:
+                           recur: str | None = None) -> str:
     """创建意图（全环：tool_call 半条（prepare 预注入 int_ ID）→ 本体
     append intention_created → tool_result 配对）。
 
@@ -333,10 +329,13 @@ async def intention_create(title: str, horizon: str, due_at: str | None = None,
     payload，确认后由执行器原样落账）。
 
      校验闸（工具层落点——事件层只加不改保持读侧容忍）：
-    recur 五形态白名单逐字匹配（非法拒绝，结果指名 recur）；exec_mode 值域
-    EXEC_MODES；exec_mode=llm 必带 instruction（任务原文，缺即拒，指名
-    instruction）；instruction >2K chars 截断拒绝（提示缩写）。拒绝一律
-    IntentionRejected → ok=false + 零 intention_created 落账。"""
+    recur 五形态白名单逐字匹配（非法拒绝，结果指名 recur）。拒绝一律
+    IntentionRejected → ok=false + 零 intention_created 落账。
+
+    本工具不再接受 exec_mode/instruction/max_rounds（定时 LLM 任务已分离
+    到 scheduled_task_create，见 006-scheduled-task-decouple：待办/日程/
+    目标与定时任务是完全独立的两个实体，不共用存储，这样"安排"总览页
+    （GET /intentions/overview）才不会被定时任务污染）。"""
     if horizon not in INTENTION_HORIZONS:
         raise IntentionRejected(
             f"horizon 非法：{horizon!r}（四选一：year/month/week/today）"
@@ -351,27 +350,6 @@ async def intention_create(title: str, horizon: str, due_at: str | None = None,
             f"recur 非法：{recur!r}（白名单五形态：daily / workday / "
             "weekly:<N,…>（N=0-6）/ monthly:<D>（1-31）/ yearly:<MM-DD>）"
         )
-    if exec_mode is not None and exec_mode not in EXEC_MODES:
-        raise IntentionRejected(
-            f"exec_mode 非法：{exec_mode!r}（值域 EXEC_MODES：direct / llm）"
-        )
-    if exec_mode == "llm" and not (isinstance(instruction, str) and instruction.strip()):
-        raise IntentionRejected(
-            "exec_mode=llm 必带 instruction（任务原文——执行环按它判断与产出，"
-            "缺 instruction 的 llm 档无法执行；请补 instruction 或改用 direct 档）"
-        )
-    if isinstance(instruction, str) and len(instruction) > _INSTRUCTION_MAX_CHARS:
-        raise IntentionRejected(
-            f"instruction 超长（{len(instruction)} > {_INSTRUCTION_MAX_CHARS} chars）："
-            "创建时截断拒绝——请缩写任务原文后重试"
-        )
-    if max_rounds is not None and (
-        isinstance(max_rounds, bool) or not isinstance(max_rounds, int)
-    ):
-        raise IntentionRejected(
-            f"max_rounds 必须是 int（执行环轮次预算，机械钳制 [2,16] 缺省 8），"
-            f"收到：{max_rounds!r}"
-        )
     iid = intention_id if isinstance(intention_id, str) and intention_id.startswith("int_") \
         else new_intention_id()
     payload: dict = {"intention_id": iid, "title": title, "horizon": horizon}
@@ -379,15 +357,8 @@ async def intention_create(title: str, horizon: str, due_at: str | None = None,
         payload["due_at"] = normalize_due_ts(due_at) or due_at
     if parent_id:
         payload["parent_id"] = parent_id  # 写入侧不校验（append-only 不拒事实）
-    #  四可选键透传（非 None 才进 payload——None 省略序列化由事件层承担）
     if recur is not None:
         payload["recur"] = recur
-    if exec_mode is not None:
-        payload["exec_mode"] = exec_mode
-    if instruction is not None:
-        payload["instruction"] = instruction
-    if max_rounds is not None:
-        payload["max_rounds"] = max_rounds
     if horizon in _HIGH_RISK_HORIZONS:
         return await _propose_intention_event("intention_created", payload, "目标")
     await _append_intention_event("intention_created", payload)
@@ -396,9 +367,221 @@ async def intention_create(title: str, horizon: str, due_at: str | None = None,
         line += f"（截止：{payload['due_at']}）"
     if recur:
         line += f"（重复：{recur}）"
-    if exec_mode == "llm":
-        line += "（定时任务执行环：到点自主判断并产出）"
     return line
+
+
+# ===================================================== 定时 LLM 任务工具族
+#
+# 与 intention 工具族完全独立的实体（006-scheduled-task-decouple）：定时
+# 任务不写 intention_* 事件，不出现在"安排"总览页、今日上下文注入或周复盘
+# 素材里——它是到点由任务执行环自主判断该不该产出内容、产出什么的自动化，
+# 不是用户要查看管理的事项。task_id 前缀 sch_，与意图 int_ 并列不互通。
+
+# 定时任务 instruction 任务原文上限（与 intention 族曾用的 2K 字符上限
+# 同口径，机制延续——超限只拒不截，提示缩写任务原文）。
+_SCHEDULED_TASK_INSTRUCTION_MAX_CHARS = 2000
+
+
+def _prepare_scheduled_task_create(args: dict) -> dict:
+    """task_id 边界注入（同型：tool_call args 主通道，半条落盘前）——
+    工具本体不生成 ID、只消费注入值。due_at 合法时写回 ISO 归一化形态；
+    非法值原样保留，由工具本体拒绝。"""
+    tid = args.get("task_id")
+    if not (isinstance(tid, str) and tid.startswith("sch_")):
+        args["task_id"] = new_scheduled_task_id()
+    if args.get("due_at") is not None:
+        normalized = normalize_due_ts(args.get("due_at"))
+        if normalized is not None:
+            args["due_at"] = normalized
+    return args
+
+
+class ScheduledTaskRejected(Exception):
+    """定时任务工具的入参契约拒绝（title/instruction 为空、due_at 不可解析、
+    recur 非法形态、instruction 超长、max_rounds 类型非法）。以专用类型与
+    普通执行失败分型——executor 降级为 ok=false 的 tool_result（错误提示
+    回到模型 → 补全重试），循环不中断。"""
+
+
+async def _append_scheduled_task_event(kind: str, payload: dict) -> None:
+    """定时任务领域事件落账（tool-append 模式：经装配注入的 writer，写边界
+    校验/哈希链全量生效）。writer 未接入 = 说明文案路径（调用方兜底）。"""
+    writer = _RUNTIME.get("writer")
+    if writer is None:
+        raise ScheduledTaskRejected("（定时任务落账未接入：执行边界未注入写入口）")
+    await writer.append(new_event(kind, None, **payload))
+
+
+@tool(
+    "scheduled_task_create",
+    "创建一条定时 LLM 任务：到点由受限任务执行环自主判断该不该产出内容、"
+    "产出什么，不是简单提醒。参数：title（任务简述，必填，用于日志与降级"
+    "通告定位）；instruction（任务原文，必填——你和用户商量好的任务说明，"
+    "执行环按它判断与产出，≤2000 字）；due_at（首次触发时刻，必填，ISO 8601 "
+    "绝对时间的本地时区形态）；recur（重复规则，可选，五选一：daily=每天 / "
+    "workday=每个工作日（节假日跳过）/ weekly:<N,…>=每周指定星期（0=周一…6=周日，"
+    "如 weekly:6）/ monthly:<D>=每月某日 / yearly:<MM-DD>=每年某日；不填则只"
+    "触发一次）；max_rounds（执行环轮次预算，可选 int，按任务复杂度自估，"
+    "机械钳制 [2,16]，缺省 8）。"
+    "这是自动化工具：创建前请先和用户确认清楚要不要定期做这件事、多久一次、"
+    "内容方向，不要替用户擅自决定。建好后可用 scheduled_task_cancel 取消、"
+    "scheduled_task_list 查看。",
+    {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"},
+            "instruction": {"type": "string"},
+            "due_at": {"type": "string"},
+            "recur": {"type": "string"},
+            "max_rounds": {"type": "integer"},
+        },
+        "required": ["title", "instruction", "due_at"],
+    },
+    prepare=_prepare_scheduled_task_create,
+)
+async def scheduled_task_create(title: str, instruction: str, due_at: str,
+                                task_id: str | None = None,
+                                recur: str | None = None,
+                                max_rounds: int | None = None) -> str:
+    """创建定时任务（全环：tool_call 半条（prepare 预注入 sch_ ID）→ 本体
+    append scheduled_task_created → tool_result 配对）。
+
+    校验闸（工具层落点——事件层只加不改保持读侧容忍）：title/instruction
+    非空；due_at 必须可解析；recur 五形态白名单（非法拒绝）；instruction
+    >2K chars 截断拒绝（提示缩写）；max_rounds 类型非法拒绝。拒绝一律
+    ScheduledTaskRejected → ok=false + 零事件落账。不走确认流（技术性自动化
+    开关，不是放弃长期承诺的高危操作，同 intention_create 的 today/week
+    半边直接生效）。"""
+    if not (isinstance(title, str) and title.strip()):
+        raise ScheduledTaskRejected(f"title 必须是非空字符串，收到：{title!r}")
+    if not (isinstance(instruction, str) and instruction.strip()):
+        raise ScheduledTaskRejected(
+            "instruction 必须是非空字符串（任务原文——执行环按它判断与产出），"
+            f"收到：{instruction!r}"
+        )
+    if len(instruction) > _SCHEDULED_TASK_INSTRUCTION_MAX_CHARS:
+        raise ScheduledTaskRejected(
+            f"instruction 超长（{len(instruction)} > "
+            f"{_SCHEDULED_TASK_INSTRUCTION_MAX_CHARS} chars）："
+            "创建时截断拒绝——请缩写任务原文后重试"
+        )
+    normalized_due = normalize_due_ts(due_at)
+    if normalized_due is None:
+        raise ScheduledTaskRejected(
+            "due_at 不合法：必须是可解析的 ISO 8601 绝对时间（本地时区，如 "
+            f"2026-09-03T08:00:00），收到：{due_at!r}"
+        )
+    if recur is not None and not is_valid_recurrence(recur):
+        raise ScheduledTaskRejected(
+            f"recur 非法：{recur!r}（白名单五形态：daily / workday / "
+            "weekly:<N,…>（N=0-6）/ monthly:<D>（1-31）/ yearly:<MM-DD>）"
+        )
+    if max_rounds is not None and (
+        isinstance(max_rounds, bool) or not isinstance(max_rounds, int)
+    ):
+        raise ScheduledTaskRejected(
+            f"max_rounds 必须是 int（执行环轮次预算，机械钳制 [2,16] 缺省 8），"
+            f"收到：{max_rounds!r}"
+        )
+    tid = task_id if isinstance(task_id, str) and task_id.startswith("sch_") \
+        else new_scheduled_task_id()
+    payload: dict = {
+        "task_id": tid, "title": title, "instruction": instruction,
+        "due_at": normalized_due,
+    }
+    if recur is not None:
+        payload["recur"] = recur
+    if max_rounds is not None:
+        payload["max_rounds"] = max_rounds
+    await _append_scheduled_task_event("scheduled_task_created", payload)
+    line = f"已创建定时任务 {tid}：{title}（首次触发：{normalized_due}）"
+    if recur:
+        line += f"（重复：{recur}）"
+    return line
+
+
+@tool(
+    "scheduled_task_cancel",
+    "取消一条定时 LLM 任务（任务保留可见但不再触发，永不物理删除）。"
+    "参数：task_id（任务 ID，必填，sch_ 前缀）；reason（取消原因，必填——"
+    "随事件留痕可追溯）。",
+    {
+        "type": "object",
+        "properties": {
+            "task_id": {"type": "string"},
+            "reason": {"type": "string"},
+        },
+        "required": ["task_id", "reason"],
+    },
+)
+async def scheduled_task_cancel(task_id: str, reason: str) -> str:
+    """取消定时任务（直接执行，不走确认流——技术性自动化开关，影响面小，
+    与 intention_cancel 的高危长期目标取消不同，不需要用户二次确认）。"""
+    if not (isinstance(task_id, str) and task_id.startswith("sch_")):
+        return f"scheduled_task_cancel 只适用于 sch_ 前缀的定时任务（收到：{task_id!r}）。"
+    if not (isinstance(reason, str) and reason.strip()):
+        raise ScheduledTaskRejected(f"reason 必须是非空字符串，收到：{reason!r}")
+    root = _RUNTIME.get("root")
+    if root is None:
+        return "（定时任务存储未接入，无法定位目标，未做任何修改）"
+    if task_id not in _scheduled_task_t0_entries(Path(root)):
+        return f"未找到定时任务 {task_id}，未做任何修改（可用 scheduled_task_list 查看现有条目）。"
+    await _append_scheduled_task_event(
+        "scheduled_task_cancelled", {"task_id": task_id, "reason": str(reason)}
+    )
+    return f"已取消定时任务：{task_id}"
+
+
+def _scheduled_task_t0_entries(root: Path) -> dict[str, dict]:
+    """重放当前 scheduled_task_* 事件，供 scheduled_task_list 与取消前存在
+    性校验使用（与 intention 族的 _intention_t0_entries 同构，互不借用）。"""
+    entries: dict[str, dict] = {}
+    seen: set[str] = set()
+    for event in iter_events(root):
+        if is_unknown_event(event) or event.event_id in seen:
+            continue
+        seen.add(event.event_id)
+        kind = event.type
+        payload = event.payload
+        if kind == "scheduled_task_created":
+            tid = payload.get("task_id")
+            if isinstance(tid, str) and tid:
+                entries[tid] = {"title": payload.get("title"), "status": "open"}
+        elif kind == "scheduled_task_cancelled":
+            tid = payload.get("task_id")
+            entry = entries.get(tid) if isinstance(tid, str) else None
+            if entry is not None and entry["status"] == "open":
+                entry["status"] = "cancelled"
+    return entries
+
+
+@tool(
+    "scheduled_task_list",
+    "列出当前所有定时 LLM 任务（含 ID / 状态 / 下一次触发时刻）。参数："
+    "query（过滤关键词，可选——只列标题含该词的条目）。",
+    {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+    },
+)
+def scheduled_task_list(query: str = "") -> str:
+    """列定时任务：只重放当前 scheduled_task_* 事件，与 ScheduledTaskView
+    使用同一真值源。"""
+    root = _RUNTIME.get("root")
+    if root is None:
+        return "（定时任务存储未接入，暂无条目可列）"
+    entries = _scheduled_task_t0_entries(Path(root))
+    lines: list[str] = []
+    for tid, entry in entries.items():
+        title = str(entry.get("title") or "")
+        if query and query not in title:
+            continue
+        status = entry.get("status") or "open"
+        mark = "[已取消] " if status == "cancelled" else ""
+        lines.append(f"- {mark}{title} [{tid}]")
+    if not lines:
+        return "（暂无定时任务）"
+    return "\n".join(lines)
 
 
 @tool(
@@ -787,6 +970,12 @@ KNOWLEDGE_TOOL_NAMES = families.KNOWLEDGE_TOOL_NAMES
 INTENTION_TOOL_NAMES = frozenset({
     "intention_create", "intention_update", "intention_complete",
     "intention_cancel", "intention_list",
+})
+# 定时 LLM 任务三件：create/cancel 直接落账（不经确认流，技术性自动化
+# 开关），list 只读；与 INTENTION_TOOL_NAMES 并列独立常量（互不借用，
+# 006-scheduled-task-decouple）。
+SCHEDULED_TASK_TOOL_NAMES = frozenset({
+    "scheduled_task_create", "scheduled_task_cancel", "scheduled_task_list",
 })
 FILE_READ_TOOL_NAMES = frozenset({"read_file", "list_files"})
 BUDGET_TOOL_NAMES = frozenset({"request_tool_extension"})

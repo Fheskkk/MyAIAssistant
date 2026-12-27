@@ -1452,6 +1452,7 @@ def _dialogue_tool_whitelist() -> frozenset[str]:
         *recall_tools.RECALL_TOOL_NAMES,
         *tools_builtin.KNOWLEDGE_TOOL_NAMES,
         *tools_builtin.INTENTION_TOOL_NAMES,
+        *tools_builtin.SCHEDULED_TASK_TOOL_NAMES,
         *tools_builtin.FILE_READ_TOOL_NAMES,
         *tools_builtin.BUDGET_TOOL_NAMES,
         # AI 文档区（笔记）：主对话可读可写（写是它自己的领域，用户只读）

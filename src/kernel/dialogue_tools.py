@@ -5,10 +5,12 @@
 漏掉一个工具，该工具一执行本轮就收尾，结果无人读取，用户得不到回答。
 
 A8 起直调集合分两层：
-- 只读直调：对话原文、知识检索/续读、意图列表、只读文件、预算延期、看图/看屏、
-  形象表情/动作、生图——执行后不刷新待办视图；
-- 写直调：账本写入与意图 create/update/complete/cancel——写事件后刷新意图视图。
-  其中 month/year create 与任何 cancel 的工具内部仍走确认流，未确认零落账。
+- 只读直调：对话原文、知识检索/续读、意图列表、定时任务列表、只读文件、
+  预算延期、看图/看屏、形象表情/动作、生图——执行后不刷新待办视图；
+- 写直调：账本写入、意图 create/update/complete/cancel、定时任务
+  create/cancel——写事件后刷新对应视图。其中 month/year create 与任何
+  intention cancel 的工具内部仍走确认流，未确认零落账；定时任务
+  create/cancel 不走确认流（技术性自动化开关，006-scheduled-task-decouple）。
 
 本模块只做常量聚合（导入工具包即读其工具名），零业务逻辑、零状态。
 """
@@ -39,6 +41,7 @@ DIRECT_TOOL_NAMES = (
     | recall_tools.RECALL_TOOL_NAMES
     | tools_builtin.KNOWLEDGE_TOOL_NAMES
     | tools_builtin.INTENTION_TOOL_NAMES
+    | tools_builtin.SCHEDULED_TASK_TOOL_NAMES
     | tools_builtin.FILE_READ_TOOL_NAMES
     | tools_builtin.BUDGET_TOOL_NAMES
     | notes_tools.NOTES_TOOL_NAMES
@@ -59,7 +62,10 @@ READ_ONLY_DIRECT_TOOL_NAMES = (
     | tools_builtin.BUDGET_TOOL_NAMES
     | notes_tools.NOTES_TOOL_NAMES
     | gallery_tools.GALLERY_READ_TOOL_NAMES
-    | frozenset({"intention_list", imagelook.TOOL_NAME, screencap.TOOL_NAME})
+    | frozenset({
+        "intention_list", "scheduled_task_list",
+        imagelook.TOOL_NAME, screencap.TOOL_NAME,
+    })
     | frozenset(avatar_tools.TOOL_NAMES)
     | frozenset({imagegen.TOOL_NAME})
 )

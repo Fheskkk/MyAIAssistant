@@ -156,10 +156,12 @@ events:
   intention_created:
     payload:
       required: [intention_id, title, horizon]   # horizon ∈ {year,month,week,today}（事件侧白名单）
-      #  四可选键（只加不改）：recur=重复规则白名单五形态 /
-      # exec_mode=执行档 direct|llm / instruction=任务原文（llm 档必带，工具层
-      # 校验闸）/ max_rounds=执行环轮次预算（消费侧机械钳 [2,16] 缺省 8）。
-      optional: [due_at, parent_id, due_text, recur, exec_mode, instruction, max_rounds]
+      # 三可选键（只加不改）：due_at=截止时刻 / parent_id=目标分解链父项 /
+      # due_text=自由文本截止描述。recur=重复规则白名单五形态（direct 提醒
+      # 半边仍用）。exec_mode/instruction/max_rounds 已随 scheduled_task_create
+      # 分离出去（006-scheduled-task-decouple），intention_create 不再写它们
+      # ——历史事件可能仍带这三键，读侧按未知字段容忍（只加不改，不抹历史）。
+      optional: [due_at, parent_id, due_text, recur]
     producer: tools   # 唯一写者：intention_create 工具（today/week 直接落账；year/month 经确认流 dangerous_op 执行器落账——执行器闭包归 kernel，落账通道仍是工具域提案的 tool-append 模式）
     side_effects: [intention_view]  # IntentionView 投影（待办/日程/目标树三视图渲染源）
     idempotency_key: content_hash
@@ -169,9 +171,10 @@ events:
       required: [intention_id, changes]   # changes = 变更字段集 dict（未知字段读侧容忍，只加不改）
       optional: []
     # 复合写者（追加 kernel）：tools=intention_update 工具（低风险直接
-    # 执行；目标存在性校验在工具侧前置）；kernel=定时任务 recur 重算落账
-    # （「唯一合法重算点」——消费终态后 append due_at 下一 occurrence，
-    # 因果单调 ts 保证重放序落在其修订的意图之后）。
+    # 执行；目标存在性校验在工具侧前置）；kernel=direct 半边的 recur 重算
+    # 落账（「唯一合法重算点」的 direct 半边——消费终态后 append due_at 下一
+    # occurrence，因果单调 ts 保证重放序落在其修订的意图之后）。定时任务的
+    # recur 重算半边已分离到 scheduled_task_rescheduled（006-scheduled-task-decouple）。
     producer: "tools | kernel"
     side_effects: [intention_view]
     idempotency_key: content_hash
