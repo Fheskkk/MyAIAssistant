@@ -2359,7 +2359,9 @@ class WebAdapter:
     @staticmethod
     async def _uplink_close(ws, code: int, sid: str | None, why: str, *,
                             reason_code: str | None = None) -> None:
-        logger.bind(session_id=sid).info("web 上行 WS 关闭（{}）：{}", code, why)
+        logger.bind(session_id=sid, voice_event="uplink_close",
+                    close_code=code, reason_code=reason_code).info(
+            "web 上行 WS 关闭（{}）：{}", code, why)
         try:
             if reason_code:
                 try:
@@ -2515,6 +2517,12 @@ class WebAdapter:
         # 或服务端 60s / provider 先行 final（空转写时丢弃）
         origin = _UPLINK_END_REASON_MANUAL
         recv_task: asyncio.Future | None = None
+        logger.bind(session_id=sid, voice_event="uplink_open",
+                    discard_asr_failure=bool(discard_asr_failure),
+                    asr_provider=_client_label(asr, "provider"),
+                    asr_model=_client_label(asr, "model")).info(
+            "web 上行开始（discard={}，provider={}）",
+            bool(discard_asr_failure), _client_label(asr, "provider"))
 
         async def on_partial(text: str) -> None:
             await self._emit_asr_partial(sid, text)
@@ -2551,6 +2559,16 @@ class WebAdapter:
                 kind = msg.get("type")
                 if kind == "websocket.disconnect":
                     disconnected = True
+                    dc_code = msg.get("code")
+                    dc_reason_raw = str(msg.get("reason") or "")[:64]
+                    # 关闭 reason 仅保留 ASCII 短标识字符，避免正文/控制字符/密钥片段进日志
+                    dc_reason = re.sub(r"[^A-Za-z0-9_.-]", "_", dc_reason_raw)
+                    logger.bind(session_id=sid, voice_event="uplink_disconnect",
+                                close_code=dc_code if isinstance(dc_code, int) else None,
+                                close_reason=dc_reason or None,
+                                audio_ms=round(_uplink.pcm_ms(len(pcm), rate or 16000))).info(
+                        "web 上行客户端断开（code={}，reason={}，audio_ms={:.0f}）",
+                        dc_code, dc_reason, _uplink.pcm_ms(len(pcm), rate or 16000))
                     break
                 data = msg.get("bytes")
                 if data is not None:
@@ -2714,7 +2732,8 @@ class WebAdapter:
                         persist_ok=persist_ok, persist_ms=persist_ms)
         if (origin == _UPLINK_END_REASON_AUTO and not transcribed
                 and stat.get("reason") == "empty"):
-            log.info("web 上行自动收尾且转写为空，丢弃本轮（零事件零回复）")
+            log.bind(voice_event="asr_auto_empty", code=_sp_err.ASR_EMPTY).info(
+                "web 上行自动收尾且转写为空，丢弃本轮（零事件零回复）")
             return True
         # ③ 先落盘后入队：摄取返回 (event, degraded) 元组；
         # degraded 只表示 spool 降级落盘，落盘/入队顺序与下行帧契约不变。
@@ -2732,7 +2751,9 @@ class WebAdapter:
         if not pcm or audio_ms < min_audio_ms:
             if worker is not None:
                 worker.abort()
-            log.info("web 上行录音 {:.0f}ms 不足 {}ms，丢弃（零事件零 asset）", audio_ms, min_audio_ms)
+            log.bind(voice_event="asr_discarded", code="audio_too_short",
+                     audio_ms=round(audio_ms)).info(
+                "web 上行录音 {:.0f}ms 不足 {}ms，丢弃（零事件零 asset）", audio_ms, min_audio_ms)
             return False
         wav = _pcm16_wav(pcm, rate or 16000)
         stat: dict = {}
@@ -2773,7 +2794,8 @@ class WebAdapter:
             code = str(stat.get("code") or (
                 _sp_err.ASR_EMPTY if stat.get("reason") == "empty" else _sp_err.ASR_FAILED))
             message = str(stat.get("message") or _sp_err.asr_default_message(code))
-            log.warning(
+            log.bind(voice_event="asr_discarded", code=code,
+                     audio_ms=round(audio_ms), bytes=len(pcm)).warning(
                 "web 上行识别未成功，按 discard 策略丢弃录音（未落盘、未落事件、未入队；"
                 "audio_ms={:.0f}, code={}, reason={}）",
                 audio_ms, code, stat.get("reason"),

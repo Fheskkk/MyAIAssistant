@@ -313,11 +313,17 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     async def speech_params_view() -> JSONResponse:
         """GET /config/speech/params（端点族）：params.tts 合并
         视图（出厂默认 ⊕ tracked ⊕ overlay）——白名单默认键恒在场（缺席
-        回出厂默认）。桥缺席 = 503。"""
+        回出厂默认）；加法键 params.asr 为 params.asr 合并只读视图（供客户端读取 VAD 参数）。
+        桥缺席 = 503。"""
         sa = web._speech_admin
         if sa is None:
             return error_response("speech_admin_disabled")
-        return JSONResponse({"params": {"tts": sa.view_params()}})
+        return JSONResponse({
+            "params": {
+                "tts": sa.view_params(),
+                "asr": sa.view_asr_params() if callable(getattr(sa, "view_asr_params", None)) else None,
+            },
+        })
 
     @app.put("/config/speech/params")
     async def speech_params_set(payload: dict | None = None) -> JSONResponse:

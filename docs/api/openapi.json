@@ -5102,7 +5102,7 @@
     },
     "/config/speech/params": {
       "get": {
-        "description": "GET /config/speech/params（端点族）：params.tts 合并\n视图（出厂默认 ⊕ tracked ⊕ overlay）——白名单默认键恒在场（缺席\n回出厂默认）。桥缺席 = 503。",
+        "description": "GET /config/speech/params（端点族）：params.tts 合并\n视图（出厂默认 ⊕ tracked ⊕ overlay）——白名单默认键恒在场（缺席\n回出厂默认）；加法键 params.asr 为 params.asr 合并只读视图（供客户端读取 VAD 参数）。\n桥缺席 = 503。",
         "operationId": "speech_params_view_config_speech_params_get",
         "responses": {
           "200": {

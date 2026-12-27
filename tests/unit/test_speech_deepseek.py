@@ -193,6 +193,25 @@ def test_deepseek_asr_posts_wav_and_returns_text():
     assert not callable(getattr(client, "transcribe_segments", None))
 
 
+def test_speech_admin_view_asr_params_merges_defaults_tracked_and_overlay(tmp_path):
+    """view_asr_params 合并出厂默认、tracked 与覆盖层 params.asr，未覆盖键保留默认。"""
+    tracked = tmp_path / "speech.yaml"
+    tracked.write_text(yaml.safe_dump({
+        "config_version": 1, "providers": {}, "roles": {},
+        "params": {"asr": {"vad_threshold_db": -35, "vad_silence_ms": 1200}},
+    }), encoding="utf-8")
+    overlay = tmp_path / "speech.local.yaml"
+    overlay.write_text(yaml.safe_dump({
+        "params": {"asr": {"vad_silence_ms": 1500}},
+    }), encoding="utf-8")
+    bridge = speech_admin.SpeechAdminBridge(overlay, tracked_path=tracked)
+
+    merged = bridge.view_asr_params()
+    assert merged["vad_threshold_db"] == -35
+    assert merged["vad_silence_ms"] == 1500
+    assert merged["vad_min_speech_ms"] == 200
+
+
 def test_deepseek_asr_rejects_bad_format_and_large_audio_without_network():
     calls = []
     transport = httpx.MockTransport(

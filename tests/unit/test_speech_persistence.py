@@ -271,6 +271,51 @@ def test_discard_uplink_empty_is_reported_without_fake_message(tmp_path):
     assert store.saved == [] and storage.events == [] and queue.empty()
 
 
+def _real_deepseek_asr(text: str):
+    import httpx
+
+    from src.speech.providers import DeepseekAsrClient
+
+    transport = httpx.MockTransport(
+        lambda _req: httpx.Response(200, json={"request_id": "r", "text": text}))
+    return DeepseekAsrClient(
+        base_url="https://api.deepseek.com", api_key="synthetic-test-key",
+        model="asr", transport=transport)
+
+
+def test_deepseek_client_empty_uplink_discard_reports_asr_empty(tmp_path):
+    """真实 DeepSeek 客户端遇到静音返回空文本时，连续对话收到「没听清」（asr_empty）而不是故障挂断。"""
+    store = FakeAssetStore()
+    adapter, queue, storage = _asr_adapter(
+        tmp_path, _real_deepseek_asr("   "), store)
+    ws = _RecordingUplinkWS(_uplink_messages())
+
+    asyncio.run(adapter._run_uplink(ws, "timeline", discard_asr_failure=True))
+
+    notices = [f for f in ws.sent if f.get("type") == "speech_notice"]
+    assert [n.get("code") for n in notices] == ["asr_empty"], (
+        f"DeepSeek 空转写应按没听清上报，实得 {ws.sent}")
+    assert ws.close_code == 1000 and ws.close_reason == "asr_empty"
+    assert store.saved == [] and storage.events == [] and queue.empty()
+
+
+def test_deepseek_client_legacy_auto_empty_silence_not_ingested_as_placeholder(tmp_path):
+    """未开 discard 的旧客户端遇 60s 静音自动收尾：按契约保留原件但不落 (语音) 占位、不误触发 AI。"""
+    store = FakeAssetStore()
+    adapter, queue, storage = _asr_adapter(
+        tmp_path, _real_deepseek_asr(""), store)
+    msgs = _uplink_messages()
+    msgs[-1] = {"type": "websocket.receive", "text": json.dumps({"type": "end", "reason": "auto"})}
+    ws = _RecordingUplinkWS(msgs)
+
+    discarded = asyncio.run(adapter._run_uplink(ws, "timeline"))
+
+    assert discarded is True, "自动收尾空转写应标记为已丢弃，让路由补发 asr_discarded"
+    assert len(store.saved) == 1, "legacy 默认模式按保全契约保留 WAV 原件"
+    assert storage.events == [] and queue.empty(), (
+        "静音自动收尾不得落 (语音) 占位消息或触发 AI 回复")
+
+
 def test_discard_uplink_success_saves_and_ingests_normally(tmp_path):
     store = FakeAssetStore()
     adapter, queue, storage = _asr_adapter(tmp_path, _ScriptedASR(text="今晚吃什么"), store)
@@ -333,6 +378,24 @@ def test_http_audio_discard_mode_returns_specific_errors_and_saves_nothing(tmp_p
     )
     assert ok_resp.status_code == 200 and ok_resp.json()["content"] == "测试通过"
     assert len(ok_store.saved) == 1 and ok_storage.events[-1].payload["content"] == "测试通过"
+
+
+def test_get_speech_params_returns_asr_block_alongside_tts(tmp_path):
+    """客户端经 GET /config/speech/params 能同时读到 tts 与 asr 合并参数。"""
+    from fastapi.testclient import TestClient
+
+    bridge = SimpleNamespace(
+        view_params=lambda: {"voice": "stella", "format": "wav"},
+        view_asr_params=lambda: {"vad_threshold_db": -38, "vad_silence_ms": 1200},
+    )
+    adapter = WebAdapter(
+        FakeStorage(tmp_path), asyncio.Queue(), asset_store=FakeAssetStore(),
+        speech_admin=bridge)
+    resp = TestClient(adapter.app).get("/config/speech/params")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["params"]["asr"]["vad_threshold_db"] == -38
+    assert resp.json()["params"]["tts"]["format"] == "wav"
 
 
 def test_http_audio_unavailable_discard_distinguishes_key_missing_from_unbound(tmp_path):

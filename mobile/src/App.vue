@@ -235,14 +235,23 @@ function applyLaunchRoute(route: Tab, openRecord = false): void {
   tab.value = route
 }
 
-/** App 退到后台（或页面不可见）才挂断：切页签不断线。 */
-function stopCallOnBackground(): void {
-  if (call.state.value !== 'idle') call.stop()
+/** App 退到后台（或页面不可见）只闭麦保活不挂断；回到前台恢复收音，切页签不断线。 */
+function pauseCallMicOnBackground(): void {
+  call.setMicPaused(true)
 }
 
 function onVisibilityChange(): void {
-  if (document.visibilityState === 'visible') void onAppActive()
-  else stopCallOnBackground()
+  if (document.visibilityState === 'visible') {
+    call.setMicPaused(false)
+    void onAppActive()
+  } else {
+    pauseCallMicOnBackground()
+  }
+}
+
+function onPageExit(): void {
+  // 客户端页面退出/卸载：结束通话并丢弃未说完的半句
+  call.stop()
 }
 
 onMounted(() => {
@@ -265,12 +274,17 @@ onMounted(() => {
     removeShareListener = dispose
   })
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('pagehide', onPageExit)
   disposeKeyboard = watchKeyboard((open) => {
     keyboardOpen.value = open
   })
   CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-    if (isActive) void onAppActive()
-    else stopCallOnBackground()
+    if (isActive) {
+      call.setMicPaused(false)
+      void onAppActive()
+    } else {
+      pauseCallMicOnBackground()
+    }
   })
     .then((handle) => {
       appStateListener = handle
@@ -282,6 +296,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('pagehide', onPageExit)
   disposeKeyboard?.()
   disposeKeyboard = null
   void appStateListener?.remove()

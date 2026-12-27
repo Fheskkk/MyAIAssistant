@@ -9,7 +9,7 @@
  */
 
 import { ref, type Ref } from 'vue'
-import { joinUrl } from '../api/client'
+import { apiRequest, joinUrl } from '../api/client'
 import { settings } from '../stores/settings'
 import { useAudioCapture, type AudioCapture } from './capture'
 import { VadGate, type VadState } from './vad'
@@ -32,12 +32,17 @@ export interface CallSessionOptions {
   onIgnored?: () => void
   /** 连接失败（录音中或旧模式）；连续通话应结束，避免快速重连刷屏。 */
   onFailure?: (message: string) => void
-  /** discard 模式结果通知：soft=true 表示「没听清」（可继续聆听），soft=false 表示真实故障/被拒（应结束或停止重试）。 */
-  onNotice?: (message: string, soft: boolean) => void
+  /** discard 模式结果通知：soft=true 表示「没听清」（可继续聆听），soft=false 表示失败/被拒；
+   *  连续模式下第 3 参数附带稳定 code 供调用方区分软/硬故障（非连续模式保持 2 参数调用）。 */
+  onNotice?: (message: string, soft: boolean, code?: string) => void
   /** 显式开启 on_asr_failure=discard（默认 false 保持旧语义） */
   discardOnAsrFailure?: boolean
   captureFactory?: (options: { sampleRate: number; onFrame: (pcm: Int16Array) => void }) => AudioCapture
   wsFactory?: (url: string) => WebSocket
+  /** 连续通话门控：未检测到开口前不建上行、不发静音帧；60s 上限只作用于已开口语音段。 */
+  continuous?: boolean
+  /** 可选 VAD 参数覆盖（缺省读取 params.asr，读取失败回退出厂默认） */
+  vadParams?: { thresholdDb?: number; silenceMs?: number; minSpeechMs?: number }
 }
 
 const TARGET_SAMPLE_RATE = 16000
@@ -52,6 +57,7 @@ const NO_FINAL_CLOSE_CODES = [1003, 1008, 1009, 1013]
 const VAD_THRESHOLD_DB = -40
 const VAD_SILENCE_MS = 1000
 const VAD_MIN_SPEECH_MS = 200
+const PRE_ROLL_MS = 300
 
 export function packUplinkFrame(pcm: Int16Array, sampleRate: number): ArrayBuffer {
   const buffer = new ArrayBuffer(HEADER_BYTES + pcm.length * 2)
@@ -117,11 +123,30 @@ export function useCallSession(options: CallSessionOptions): CallSession {
   let pendingStopReason: CallStopReason | null = null
   /** 已进入建连/采集的最新启动代次；用于区分“取消”与“新一轮启动”。 */
   let latestStartRun = 0
+  const gated = options.continuous === true
   /** discard 模式专用状态 */
   let outcomeReported = false
   let cancelledLocally = false
   let waitingFinal = false
   let serverNotice: { code: string; message: string } | null = null
+  /** 连续门控专用状态 */
+  let preRoll: Int16Array[] = []
+  let segActive = false
+  let segPending: Int16Array[] = []
+  let segEnding = false
+  let segEndSent = false
+  let segEndReason: 'manual' | 'auto' = 'auto'
+  let vadThresholdDb = VAD_THRESHOLD_DB
+  let vadSilenceMs = VAD_SILENCE_MS
+  let vadMinSpeechMs = VAD_MIN_SPEECH_MS
+
+  function segReset(): void {
+    preRoll = []
+    segActive = false
+    segPending = []
+    segEnding = false
+    segEndSent = false
+  }
 
   function clearLimit(): void {
     if (limitTimer !== null) {
@@ -140,11 +165,12 @@ export function useCallSession(options: CallSessionOptions): CallSession {
     options.onFinal?.()
   }
 
-  function notifyOutcome(message: string, soft: boolean): void {
+  function notifyOutcome(message: string, soft: boolean, code?: string): void {
     if (outcomeReported || cancelledLocally || disposed) return
     outcomeReported = true
     if (options.onNotice) {
-      options.onNotice(message, soft)
+      if (code !== undefined) options.onNotice(message, soft, code)
+      else options.onNotice(message, soft)
     } else if (soft) {
       options.onIgnored?.()
     } else {
@@ -152,7 +178,190 @@ export function useCallSession(options: CallSessionOptions): CallSession {
     }
   }
 
+  function preRollLimit(frameLen: number): number {
+    const frameMs = (frameLen * 1000) / (capture?.sampleRate.value || rate)
+    return Math.max(1, Math.ceil(PRE_ROLL_MS / Math.max(1, frameMs)))
+  }
+
+  function flushSegment(): void {
+    const current = socket
+    if (!current || current.readyState !== WebSocket.OPEN || !segActive) return
+    const batch = segPending
+    segPending = []
+    for (const frame of batch) {
+      try {
+        current.send(packUplinkFrame(frame, rate))
+        sentSamples += frame.length
+      } catch {
+        return
+      }
+    }
+    if (segEnding && !segEndSent) {
+      segEndSent = true
+      try {
+        current.send(JSON.stringify({ type: 'end', reason: segEndReason }))
+      } catch { /* 断连由 close 收尾 */ }
+    }
+  }
+
+  function armFinalWaitTimer(): void {
+    limitTimer = setTimeout(() => {
+      if (!waitingFinal) return
+      waitingFinal = false
+      const s = socket
+      socket = null
+      detach(s)
+      try { s?.close(1000, 'end wait timeout') } catch { /* 已断 */ }
+      state.value = 'idle'
+      notifyOutcome('等待服务端识别结果超时，请检查网络后再试', false, 'asr_timeout')
+    }, DISCARD_WAIT_FINAL_MS)
+  }
+
+  async function openSegmentSocket(run: number): Promise<void> {
+    let current: WebSocket
+    try {
+      const factory = options.wsFactory ?? ((url: string) => new WebSocket(url))
+      current = factory(uplinkUrl(!!options.discardOnAsrFailure))
+      socket = current
+      current.binaryType = 'arraybuffer'
+    } catch {
+      handleSegmentOpenFailure({ code: 'voice_ws_unreachable', message: '无法建立语音连接，请检查服务器地址是否正确' }, run)
+      return
+    }
+    const opened = await waitOpen(current, OPEN_TIMEOUT_MS)
+    const isCurrent = socket === current
+    if (!opened.ok || current.readyState !== WebSocket.OPEN || disposed
+      || cancelledLocally || !isCurrent || generation !== run) {
+      detach(current)
+      if (current.readyState <= WebSocket.OPEN) {
+        try { current.close(1000, 'open failed') } catch { /* 已关闭 */ }
+      }
+      if (isCurrent) socket = null
+      if (disposed || cancelledLocally || !isCurrent || generation !== run) return
+      if (opened.closeCode === 4401) {
+        handleSegmentOpenFailure({ code: 'unauthorized', message: '访问令牌无效或已过期，请在设置里更新访问令牌' }, run)
+      } else {
+        const info = await probeHttpConnectFailure()
+        handleSegmentOpenFailure(info, run)
+      }
+      return
+    }
+    current.addEventListener('close', onServerClose)
+    current.addEventListener('message', onMessage)
+    flushSegment()
+  }
+
+  function handleSegmentOpenFailure(info: { code: string; message: string }, run: number): void {
+    if (disposed || cancelledLocally || generation !== run) return
+    clearLimit()
+    waitingFinal = false
+    segReset()
+    state.value = 'idle'
+    const oldCapture = capture
+    capture = null
+    void oldCapture?.stop()
+    notifyOutcome(info.message, false, info.code)
+  }
+
+  async function loadVadParams(run: number): Promise<void> {
+    if (options.vadParams) {
+      vadThresholdDb = options.vadParams.thresholdDb ?? VAD_THRESHOLD_DB
+      vadSilenceMs = options.vadParams.silenceMs ?? VAD_SILENCE_MS
+      vadMinSpeechMs = options.vadParams.minSpeechMs ?? VAD_MIN_SPEECH_MS
+      return
+    }
+    try {
+      const data = await apiRequest<unknown>('GET', 'config/speech/params', undefined, { timeoutMs: 1500 })
+      if (generation !== run || disposed || state.value !== 'recording') return
+      const asr = (data as { params?: { asr?: unknown } } | null)?.params?.asr
+      if (!asr || typeof asr !== 'object') return
+      const rec = asr as Record<string, unknown>
+      if (typeof rec.vad_threshold_db === 'number' && Number.isFinite(rec.vad_threshold_db)) vadThresholdDb = rec.vad_threshold_db
+      if (typeof rec.vad_silence_ms === 'number' && Number.isFinite(rec.vad_silence_ms)) vadSilenceMs = rec.vad_silence_ms
+      if (typeof rec.vad_min_speech_ms === 'number' && Number.isFinite(rec.vad_min_speech_ms)) vadMinSpeechMs = rec.vad_min_speech_ms
+    } catch { /* 读取失败沿用默认 */ }
+  }
+
+  function sendGatedFrame(pcm: Int16Array): void {
+    if (state.value !== 'recording' || segEnding) return
+    if (!gate && pcm.length) {
+      gate = new VadGate({
+        thresholdDb: vadThresholdDb,
+        silenceMs: vadSilenceMs,
+        minSpeechMs: vadMinSpeechMs,
+        frameMs: pcm.length * 1000 / rate,
+      })
+    }
+    const verdict: VadState | undefined = gate?.push(pcm)
+    if (!segActive) {
+      if (verdict !== 'started') {
+        preRoll.push(pcm)
+        if (preRoll.length > preRollLimit(pcm.length)) preRoll.shift()
+        return
+      }
+      segActive = true
+      segEnding = false
+      segEndSent = false
+      segEndReason = 'manual'
+      sentSamples = 0
+      segPending = [...preRoll, pcm]
+      preRoll = []
+      limitTimer = setTimeout(() => void stopGated('timeout'), MAX_DURATION_MS)
+      void openSegmentSocket(generation)
+      return
+    }
+    segPending.push(pcm)
+    flushSegment()
+    if (verdict === 'ended') void stopGated('vad')
+  }
+
+  async function stopGated(reason: CallStopReason): Promise<void> {
+    if (reason === 'cancel') {
+      cancelledLocally = true
+      waitingFinal = false
+      clearLimit()
+      segReset()
+      gate = null
+      generation += 1
+      state.value = 'idle'
+      const oldCapture = capture
+      capture = null
+      const current = socket
+      socket = null
+      detach(current)
+      if (current && current.readyState <= WebSocket.OPEN) {
+        try {
+          if (current.readyState === WebSocket.OPEN) current.send(JSON.stringify({ type: 'cancel' }))
+          current.close(1000, 'call cancelled')
+        } catch { /* 已关闭 */ }
+      }
+      stopCompletion = oldCapture?.stop() ?? Promise.resolve()
+      return stopCompletion
+    }
+    if (state.value !== 'recording') return stopCompletion
+    clearLimit()
+    const oldCapture = capture
+    capture = null
+    await oldCapture?.stop()
+    if (!segActive) {
+      state.value = 'idle'
+      segReset()
+      gate = null
+      return
+    }
+    segEnding = true
+    segEndReason = reason === 'manual' ? 'manual' : 'auto'
+    waitingFinal = true
+    state.value = 'transcribing'
+    armFinalWaitTimer()
+    flushSegment()
+  }
+
   function sendFrame(pcm: Int16Array): void {
+    if (gated) {
+      sendGatedFrame(pcm)
+      return
+    }
     const current = socket
     if (!current || current.readyState !== WebSocket.OPEN || state.value !== 'recording') return
     try {
@@ -207,6 +416,7 @@ export function useCallSession(options: CallSessionOptions): CallSession {
     waitingFinal = false
     state.value = 'idle'
     clearLimit()
+    segReset()
     const oldCapture = capture
     capture = null
     void oldCapture?.stop()
@@ -219,12 +429,12 @@ export function useCallSession(options: CallSessionOptions): CallSession {
       if (serverNotice || ASR_DISCARD_CODES.has(reason)) {
         const codeKey = serverNotice?.code || reason
         const info = discardInfo(codeKey, serverNotice?.message)
-        notifyOutcome(info.message, codeKey === 'asr_empty')
+        notifyOutcome(info.message, codeKey === 'asr_empty', gated ? codeKey : undefined)
         return
       }
       if (NO_FINAL_CLOSE_CODES.includes(code)) {
         const info = closeFailureInfo(code, reason)
-        notifyOutcome(info.message, false)
+        notifyOutcome(info.message, false, gated ? info.code : undefined)
         return
       }
       if (!sentEnough()) {
@@ -264,12 +474,48 @@ export function useCallSession(options: CallSessionOptions): CallSession {
     return false
   }
 
+  async function startGated(): Promise<boolean> {
+    const run = ++generation
+    latestStartRun = run
+    sentSamples = 0
+    gate = null
+    finalNotified = false
+    outcomeReported = false
+    cancelledLocally = false
+    waitingFinal = false
+    serverNotice = null
+    segReset()
+    state.value = 'recording'
+    const makeCapture = options.captureFactory ?? useAudioCapture
+    const cap = makeCapture({ sampleRate: TARGET_SAMPLE_RATE, onFrame: sendFrame })
+    capture = cap
+    try {
+      await cap.start()
+    } catch (err) {
+      if (generation === run && !cancelledLocally && !disposed) {
+        const mic = micFailureMessage(err)
+        state.value = 'idle'
+        capture = null
+        void cap.stop()
+        notifyOutcome(mic.message, false, mic.code)
+      }
+      return false
+    }
+    rate = cap.sampleRate.value || TARGET_SAMPLE_RATE
+    if (disposed || generation !== run || capture !== cap || state.value !== 'recording') {
+      return false
+    }
+    void loadVadParams(run)
+    return true
+  }
+
   async function start(): Promise<boolean> {
     if (disposed || state.value !== 'idle') return false
     // 登记等待代次：等待释放期间收到 cancel 会推进 generation，start 必须放弃。
     const waitingGeneration = generation
     await stopCompletion
     if (disposed || state.value !== 'idle' || generation !== waitingGeneration) return false
+    if (gated) return startGated()
     const run = ++generation
     latestStartRun = run
     state.value = 'connecting'
@@ -456,6 +702,9 @@ export function useCallSession(options: CallSessionOptions): CallSession {
   }
 
   function stop(reason: CallStopReason = 'manual'): Promise<void> {
+    if (gated) {
+      return stopGated(reason)
+    }
     if (!options.discardOnAsrFailure) {
       if (state.value !== 'recording') {
         if (reason === 'cancel') {

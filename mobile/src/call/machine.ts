@@ -19,7 +19,7 @@ export interface CallDependencies {
     onFinal: () => void
     onIgnored: () => void
     onFailure: (message: string) => void
-    onNotice?: (message: string, soft: boolean) => void
+    onNotice?: (message: string, soft: boolean, code?: string) => void
   }) => CallSession
   createDownlink: (handlers: StreamHandlers) => {
     connect(): void
@@ -43,9 +43,26 @@ export interface CallMachine {
   interrupted: Ref<boolean>
   start(): Promise<void>
   stop(): void
+  /** 后台/不可见时闭麦保活（true），回到前台恢复收音（false）；不结束通话 */
+  setMicPaused(paused: boolean): void
   interrupt(): Promise<void>
   dispose(): void
 }
+
+/** 可自动恢复的软故障白名单（其余含未带 code 的旧式故障通知默认停止并展示原因） */
+const SOFT_RETRY_CODES = new Set([
+  'asr_timeout',
+  'asr_unreachable',
+  'asr_failed',
+  'asr_rejected',
+  'asr_quota_or_rate',
+  'uplink_busy',
+  'mic_busy',
+  'server_unreachable',
+  'voice_ws_unreachable',
+])
+const RETRY_MIN_MS = 1000
+const RETRY_MAX_MS = 10000
 
 export function createCallMachine(dependencies: CallDependencies): CallMachine {
   const state = ref<CallState>('idle')
@@ -65,6 +82,9 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
   let replyDone = false
   let pendingAudio = 0
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
+  let micPaused = false
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryDelayMs = RETRY_MIN_MS
 
   function publish(): void {
     dependencies.onSnapshot?.({
@@ -94,6 +114,13 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     }, 350)
   }
 
+  function clearRetryTimer(): void {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+  }
+
   function resetTurn(): void {
     replyOpen = false
     replyDone = false
@@ -105,7 +132,7 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
 
   function maybeRearm(run: number): void {
     if (
-      !isCurrent(run) || starting || rearming || !replyOpen || !replyDone ||
+      !isCurrent(run) || starting || rearming || micPaused || !replyOpen || !replyDone ||
       pendingAudio > 0 || dependencies.player.isPlaying()
     ) return
     // 有音频的轮次由播放队列自然排空触发续听；无音频或播放彻底失败时，
@@ -113,18 +140,44 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     void rearm(run)
   }
 
+  function scheduleRearmRetry(run: number): void {
+    if (!isCurrent(run) || retryTimer !== null) return
+    replyOpen = true
+    replyDone = true
+    pendingAudio = 0
+    if (state.value !== 'listening') setState('listening')
+    const delay = retryDelayMs
+    retryDelayMs = Math.min(RETRY_MAX_MS, retryDelayMs * 2)
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      if (!isCurrent(run) || micPaused) return
+      rearming = false
+      void rearm(run)
+    }, delay)
+  }
+
   async function rearm(run: number): Promise<void> {
-    if (rearming || !isCurrent(run) || !replyDone) return
+    if (rearming || !isCurrent(run) || !replyDone || micPaused) return
     rearming = true
     try {
+      clearRetryTimer()
       await sessionStop
-      if (!isCurrent(run)) return
+      if (!isCurrent(run) || micPaused) return
+      if (session && session.state.value !== 'idle') {
+        sessionStop = session.stop('cancel') ?? Promise.resolve()
+        await sessionStop
+      }
+      if (!isCurrent(run) || micPaused) return
       resetTurn()
       const ok = await session?.start()
-      if (!ok || !isCurrent(run)) {
-        if (isCurrent(run)) fail('麦克风重新启动失败，通话已结束')
+      if (!ok || !isCurrent(run) || micPaused) {
+        // 已收到显式软码并排入重试（retryTimer 已登记）时交软重试处理；未带码失败保持原停止语义
+        if (isCurrent(run) && !micPaused && retryTimer === null) {
+          fail('麦克风重新启动失败，通话已结束')
+        }
         return
       }
+      retryDelayMs = RETRY_MIN_MS
       setState('listening')
     } finally {
       rearming = false
@@ -223,6 +276,9 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
     error.value = ''
     notice.value = ''
     interrupted.value = false
+    clearRetryTimer()
+    retryDelayMs = RETRY_MIN_MS
+    micPaused = false
     const run = ++generation
     setState('connecting')
     dependencies.player.unlock()
@@ -258,11 +314,12 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
         onFailure: (message) => {
           if (isCurrent(run)) fail(message)
         },
-        onNotice: (message, soft) => {
+        onNotice: (message, soft, code) => {
           if (!isCurrent(run)) return
           if (soft) {
             if (starting) return
-            // 没听清说话声：服务端已丢弃本段（无 AI 回复），温和提示后立即恢复聆听
+            // 没听清说话声：服务端已丢弃本段（无 AI 回复），温和提示后恢复聆听
+            retryDelayMs = RETRY_MIN_MS
             notice.value = message
             replyOpen = true
             replyDone = true
@@ -271,14 +328,22 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
             void rearm(run)
             return
           }
-          // 密钥错/超时/额度/被拒等真实故障：结束通话并显示具体原因，不无限重试
-          fail(message)
+          if (!code || !SOFT_RETRY_CODES.has(code)) {
+            // 硬故障或未登记的故障：停止通话并显示具体原因
+            fail(message)
+            return
+          }
+          // 软故障（超时/网络/限流/占线等）：提示原因并自动恢复聆听，不挂断、不重发旧音频
+          notice.value = message
+          scheduleRearmRetry(run)
         },
       })
       downlink.connect()
       const ok = await session.start()
       if (!ok || !isCurrent(run)) {
-        if (isCurrent(run)) fail('无法启动麦克风或语音连接')
+        if (isCurrent(run) && retryTimer === null) {
+          fail('无法启动麦克风或语音连接')
+        }
         return
       }
       setState('listening')
@@ -295,6 +360,8 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
   }
 
   function stop(): void {
+    clearRetryTimer()
+    micPaused = false
     if (!active && state.value === 'idle') return
     generation += 1
     active = false
@@ -340,8 +407,35 @@ export function createCallMachine(dependencies: CallDependencies): CallMachine {
   }
 
   dependencies.player.onIdle(() => {
-    if (active && replyOpen && replyDone) maybeRearm(generation)
+    if (active && !micPaused && replyOpen && replyDone) maybeRearm(generation)
   })
 
-  return { state, userText, assistantText, error, notice, interrupted, start, stop, interrupt, dispose }
+  function setMicPaused(paused: boolean): void {
+    if (micPaused === paused) return
+    micPaused = paused
+    if (paused) {
+      clearRetryTimer()
+      if (session && session.state.value !== 'idle') {
+        sessionStop = session.stop('cancel') ?? Promise.resolve()
+      }
+      return
+    }
+    if (!active) return
+    if (dependencies.player.isPlaying() || state.value === 'speaking') {
+      maybeRearm(generation)
+      return
+    }
+    if (session?.state.value === 'idle' && !rearming) {
+      replyOpen = true
+      replyDone = true
+      void rearm(generation)
+    } else {
+      maybeRearm(generation)
+    }
+  }
+
+  return {
+    state, userText, assistantText, error, notice, interrupted,
+    start, stop, setMicPaused, interrupt, dispose,
+  }
 }

@@ -1737,8 +1737,10 @@ class DeepseekAsrClient:
         except ValueError as exc:
             raise SpeechUpstreamError("ASR 转写", "响应非 JSON") from exc
         text = payload.get("text") if isinstance(payload, dict) else None
-        if not isinstance(text, str) or not text.strip():
-            raise RuntimeError(f"DeepSeek 转写结果为空（model={self.model}）")
+        if not isinstance(text, str):
+            raise SpeechUpstreamError("ASR 转写", "上游响应 text 字段缺失或类型非法")
+        # 空文本按「没听到说话声」返回空串（与其他 ASR 客户端口径一致）：
+        # 由上层统一归类为 asr_empty，不抛异常误入 asr_failed。
         return text
 
 

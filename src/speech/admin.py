@@ -70,6 +70,7 @@ from src.common import config_io as _config_io
 from src.common import config_version as _config_version
 from src.common import runtime_secrets as _runtime_secrets
 from src.speech.providers import (
+    AsrParams,
     SpeechConfigError,
     SpeechUpstreamError,
     TtsParams,
@@ -347,6 +348,27 @@ class SpeechAdminBridge:
         overlay, overlay_ok = self._overlay_doc()
         return self._merged_params(overlay if overlay_ok else {},
                                    self._tracked_doc())
+
+    def _merged_asr_params(self, overlay: dict, tracked: dict) -> dict:
+        """params.asr 三层合并只读视图（出厂默认 ⊕ tracked ⊕ overlay，与
+        _merged_params 同构；未知键不暴露）。"""
+        merged = {f.name: getattr(AsrParams, f.name) for f in fields(AsrParams)}
+        keys = {f.name for f in fields(AsrParams)}
+        for doc in (tracked, overlay):
+            params = doc.get("params") if isinstance(doc, dict) else None
+            asr = params.get("asr") if isinstance(params, dict) else None
+            if isinstance(asr, dict):
+                merged.update({
+                    str(k): v for k, v in asr.items()
+                    if str(k) in keys
+                })
+        return merged
+
+    def view_asr_params(self) -> dict:
+        """params.asr 合并视图（供客户端读取 VAD 参数；与 merged_document 热载结构解耦）。"""
+        overlay, overlay_ok = self._overlay_doc()
+        return self._merged_asr_params(overlay if overlay_ok else {},
+                                       self._tracked_doc())
 
     def _api_key_set(self, entry: dict) -> bool:
         """环境引用或运行时引用是否实际可取；损坏/缺席均显示未设置。"""

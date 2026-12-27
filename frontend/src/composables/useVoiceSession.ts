@@ -53,6 +53,12 @@ export interface VoiceSessionFailure {
   phase: 'start' | 'asr'
 }
 
+export interface VadParamsInput {
+  thresholdDb?: number
+  silenceMs?: number
+  minSpeechMs?: number
+}
+
 export interface VoiceSessionOptions {
   onPartial?: (text: string) => void
   onFinal?: () => void
@@ -64,6 +70,11 @@ export interface VoiceSessionOptions {
   vad?: VadMode
   /**VAD 判定开口（'started'）回调——在播与否都触发 */
   onSpeechStarted?: () => void
+  /** 连续对话模式（仅 vad='client' 时启用本地门控）：未检测到开口前不建上行、不发静音帧；
+   *  开口后带预滚缓冲建上行，静音收尾与 60s 上限只作用于已开口段。缺省 false = 原行为逐字不变。 */
+  continuous?: boolean
+  /** VAD 阈值参数（缺省回退出厂镜像常量；服务端 params.asr 视图由调用方注入） */
+  vadParams?: VadParamsInput
 }
 
 /** 采集目标采样率（服务端白名单 16000/48000） */
@@ -86,6 +97,8 @@ const NO_FINAL_CLOSE_CODES = [1003, 1008, 1009, 1013]
 const VAD_THRESHOLD_DB = -40
 const VAD_SILENCE_MS = 1000
 const VAD_MIN_SPEECH_MS = 200
+/** 连续模式开口前预滚保留毫秒：防止把第一个音节的开头吞掉 */
+const PRE_ROLL_MS = 300
 /** provider 模式兜底：静音达 vad_silence_ms × 此倍数仍未被上游断句 → 前端 end */
 const VAD_PROVIDER_FALLBACK_FACTOR = 3
 /** 在播期阈值抬高量（回声缓解；vad_playback_bias_db，常量非配置） */
@@ -137,8 +150,17 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
   /** 本次已发出的采样数（判定是否达 MIN_AUDIO_MS） */
   let sentSamples = 0
   const vadMode: VadMode = opts.vad ?? 'client'
+  /** 连续模式且客户端 VAD：未开口不建上行 */
+  const gated = opts.continuous === true && vadMode === 'client'
   /** 本次识别的 VAD 门（首帧按实际帧长建；off 恒 null） */
   let gate: VadGate | null = null
+  /** 连续门控：开口前预滚环形缓冲、当前语音段状态 */
+  let preRoll: Int16Array[] = []
+  let segActive = false
+  let segPending: Int16Array[] = []
+  let segEnding = false
+  let segEndSent = false
+  let segEndReason: 'manual' | 'auto' = 'auto'
   /** 本段收音内失败只回调一次 onError；cancelledLocally 屏蔽手动 stop 收尾触发的关闭 */
   let errorNotified = false
   let cancelledLocally = false
@@ -156,9 +178,9 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
     if (!gate) {
       const factor = vadMode === 'provider' ? VAD_PROVIDER_FALLBACK_FACTOR : 1
       gate = new VadGate({
-        thresholdDb: VAD_THRESHOLD_DB,
-        silenceMs: VAD_SILENCE_MS * factor,
-        minSpeechMs: VAD_MIN_SPEECH_MS,
+        thresholdDb: opts.vadParams?.thresholdDb ?? VAD_THRESHOLD_DB,
+        silenceMs: (opts.vadParams?.silenceMs ?? VAD_SILENCE_MS) * factor,
+        minSpeechMs: opts.vadParams?.minSpeechMs ?? VAD_MIN_SPEECH_MS,
         frameMs: (pcm.length * 1000) / (capture?.sampleRate.value || rate),
       })
     }
@@ -192,7 +214,178 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
     return (sentSamples * 1000) / rate >= MIN_AUDIO_MS
   }
 
+  function resetSegment(): void {
+    preRoll = []
+    segActive = false
+    segPending = []
+    segEnding = false
+    segEndSent = false
+  }
+
+  function preRollLimit(frameLen: number): number {
+    const frameMs = (frameLen * 1000) / (capture?.sampleRate.value || rate)
+    return Math.max(1, Math.ceil(PRE_ROLL_MS / Math.max(1, frameMs)))
+  }
+
+  function armFinalWaitTimer(): void {
+    limitTimer = setTimeout(() => {
+      if (!waitingFinal) return
+      waitingFinal = false
+      const current = ws
+      detach(current)
+      ws = null
+      state.value = 'idle'
+      reportError('asr_timeout', '等待服务端识别结果超时，请检查网络后重试。', 'asr')
+    }, DISCARD_WAIT_FINAL_TIMEOUT_MS)
+  }
+
+  function flushSegment(): void {
+    const socket = ws
+    if (!socket || socket.readyState !== WebSocket.OPEN || !segActive) return
+    const batch = segPending
+    segPending = []
+    for (const frame of batch) {
+      try {
+        socket.send(packUplinkFrame(frame, rate))
+        sentSamples += frame.length
+      } catch {
+        return
+      }
+    }
+    if (segEnding && !segEndSent) {
+      segEndSent = true
+      try {
+        socket.send(JSON.stringify({ type: 'end', reason: segEndReason }))
+        state.value = 'transcribing'
+        waitingFinal = true
+      } catch {
+        /* 发送失败由 close 事件收尾 */
+      }
+    }
+  }
+
+  async function openSegmentSocket(run: number): Promise<void> {
+    let uplinkUrl: string
+    try {
+      uplinkUrl = buildUplinkUrl()
+    } catch {
+      uplinkUrl = ''
+    }
+    if (!uplinkUrl) {
+      if (!disposed && !cancelledLocally && run === lifecycleEpoch) {
+        state.value = 'idle'
+        resetSegment()
+        const cap = capture
+        capture = null
+        void cap?.stop()
+        reportError('server_unreachable', '尚未配置服务器地址，请先在「设置 → 连接」里配置后端地址。', 'start')
+      }
+      return
+    }
+    let socket: WebSocket
+    try {
+      socket = new WebSocket(uplinkUrl)
+    } catch {
+      if (state.value !== 'idle' && !cancelledLocally && run === lifecycleEpoch) {
+        state.value = 'idle'
+        resetSegment()
+        const cap = capture
+        capture = null
+        void cap?.stop()
+        reportError('voice_ws_unreachable', '实时语音连接未能创建，请检查服务器地址。', 'start')
+      }
+      return
+    }
+    ws = socket
+    try {
+      socket.binaryType = 'arraybuffer'
+    } catch {
+      /* 替身容忍 */
+    }
+    const opened = await waitOpen(socket, OPEN_TIMEOUT_MS)
+    const isCurrent = ws === socket
+    if (!opened.ok || socket.readyState !== WebSocket.OPEN || disposed
+      || cancelledLocally || !isCurrent || run !== lifecycleEpoch) {
+      detach(socket)
+      try { if (socket.readyState <= WebSocket.OPEN) socket.close(1000, 'open failed') } catch { /* 已断 */ }
+      if (isCurrent) ws = null
+      if (disposed || cancelledLocally || !isCurrent || run !== lifecycleEpoch) return
+      if (state.value !== 'idle') {
+        state.value = 'idle'
+        resetSegment()
+        const cap = capture
+        capture = null
+        void cap?.stop()
+        if (opened.closeCode === 4401) {
+          reportError('unauthorized', '访问令牌无效或已过期：请在「设置 → 连接」里检查访问令牌。', 'start')
+        } else {
+          const probed = await probeVoiceHttpFailure()
+          if (!disposed && !cancelledLocally && run === lifecycleEpoch) {
+            reportError(probed.code, probed.message, 'start')
+          }
+        }
+      }
+      return
+    }
+    socket.addEventListener('close', onServerClose)
+    socket.addEventListener('message', onUplinkMessage)
+    flushSegment()
+  }
+
+  function sendGatedFrame(pcm: Int16Array): void {
+    if (state.value !== 'recording' || segEnding) return
+    const g = ensureGate(pcm)
+    const verdict: VadState | undefined = g?.push(pcm, isPlaying() ? PLAYBACK_BIAS_DB : 0)
+    if (verdict === 'started') onVadStarted()
+    if (!segActive) {
+      if (verdict !== 'started') {
+        preRoll.push(pcm)
+        if (preRoll.length > preRollLimit(pcm.length)) preRoll.shift()
+        return
+      }
+      // 检测到开口：连同预滚音频一起开始本段上行（纯沉默永远不会走到这里）
+      segActive = true
+      segEnding = false
+      segEndSent = false
+      segEndReason = 'manual'
+      sentSamples = 0
+      segPending = [...preRoll, pcm]
+      preRoll = []
+      limitTimer = setTimeout(() => void stopSegment('timeout'), MAX_DURATION_MS)
+      void openSegmentSocket(lifecycleEpoch)
+      return
+    }
+    segPending.push(pcm)
+    flushSegment()
+    if (verdict === 'ended') void stopSegment('vad')
+  }
+
+  async function stopSegment(reason: VoiceSessionStopReason): Promise<void> {
+    if (!gated || state.value !== 'recording') return
+    clearLimit()
+    const cap = capture
+    capture = null
+    await cap?.stop()
+    if (!segActive) {
+      // 从未开口的纯沉默段：本地直接丢弃，不建立上行、不触发识别
+      state.value = 'idle'
+      resetSegment()
+      gate = null
+      return
+    }
+    segEnding = true
+    segEndReason = reason === 'manual' ? 'manual' : 'auto'
+    waitingFinal = true
+    state.value = 'transcribing'
+    armFinalWaitTimer()
+    flushSegment()
+  }
+
   function sendFrame(pcm: Int16Array): void {
+    if (gated) {
+      sendGatedFrame(pcm)
+      return
+    }
     const socket = ws
     if (!socket || socket.readyState !== WebSocket.OPEN || state.value !== 'recording') return
     try {
@@ -241,6 +434,7 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
   function onServerClose(ev?: CloseEvent): void {
     if (state.value !== 'recording' && !waitingFinal) return
     waitingFinal = false
+    resetSegment()
     detach(ws)
     ws = null
     clearLimit()
@@ -306,18 +500,56 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
     if (cap) void cap.stop()
     sentSamples = 0
     gate = null
+    resetSegment()
     state.value = 'idle'
   }
 
   const unregisterProfileReset = registerProfileResetHandler(abortForProfileSwitch)
 
+  function buildUplinkUrl(): string {
+    const baseWs = toWsUrl(currentApiBase(), 'stream/audio')
+    const u = new URL(baseWs)
+    const token = readStoredApiToken()
+    if (token) u.searchParams.set('token', token)
+    if (opts.discardOnAsrFailure) u.searchParams.set('on_asr_failure', 'discard')
+    return token || opts.discardOnAsrFailure ? u.href : baseWs
+  }
+
+  /** 连续模式本地监听：只开麦克风跑本地 VAD，未开口不建上行连接 */
+  async function startGated(): Promise<boolean> {
+    const run = ++lifecycleEpoch
+    state.value = 'recording'
+    resetSegment()
+    sentSamples = 0
+    const cap = useAudioCapture({ sampleRate: TARGET_SAMPLE_RATE, onFrame: sendFrame })
+    capture = cap
+    try {
+      await cap.start()
+    } catch (e) {
+      console.debug('[voice-session] 采集启动失败', e)
+      const mic = classifyMicFailure(e)
+      reportError(mic.code, mic.message, 'start')
+      return abortStart()
+    }
+    rate = cap.sampleRate.value
+    if (!ALLOWED_RATES.includes(rate) || disposed || capture !== cap
+      || run !== lifecycleEpoch || state.value !== 'recording') {
+      if (!ALLOWED_RATES.includes(rate) && !cancelledLocally && !disposed) {
+        reportError('mic_failed', '麦克风采集采样率不受支持，无法启动语音。', 'start')
+      }
+      return abortStart()
+    }
+    return true
+  }
+
   /** 开始一次实时识别；false = 流式不可用（调用方回落整段路径） */
   async function start(): Promise<boolean> {
     if (disposed || state.value !== 'idle') return false
-    const run = ++lifecycleEpoch
     errorNotified = false
     cancelledLocally = false
     lastServerFailure = null
+    if (gated) return startGated()
+    const run = ++lifecycleEpoch
     state.value = 'connecting'
     sentSamples = 0
     gate = null
@@ -326,12 +558,7 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
     // on_asr_failure=discard（URLSearchParams 编码，禁裸字符串拼接）。
     let uplinkUrl: string
     try {
-      const baseWs = toWsUrl(currentApiBase(), 'stream/audio')
-      const u = new URL(baseWs)
-      const token = readStoredApiToken()
-      if (token) u.searchParams.set('token', token)
-      if (opts.discardOnAsrFailure) u.searchParams.set('on_asr_failure', 'discard')
-      uplinkUrl = token || opts.discardOnAsrFailure ? u.href : baseWs
+      uplinkUrl = buildUplinkUrl()
     } catch {
       // 未配置档案 = 声明式离线，不隐式回落同源。
       reportError('server_unreachable', '尚未配置服务器地址，请先在「设置 → 连接」里配置后端地址。', 'start')
@@ -394,6 +621,10 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
    *  识别成功服务端落账后正常关闭 → onFinal；识别失败/空结果服务端发原因丢弃并关闭 →
    *  onError（不触发 onFinal，不进入无回复的思考态）。 */
   async function stop(reason: VoiceSessionStopReason = 'manual'): Promise<void> {
+    if (gated) {
+      await stopSegment(reason)
+      return
+    }
     if (state.value !== 'recording') return
     clearLimit()
     const cap = capture
@@ -449,8 +680,42 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
     if (ended && sentEnough()) opts.onFinal?.()
   }
 
-  /** 卸载：录音中即按 stop 收尾（服务端断连亦视同 end，不留半开连接） */
+  /** 取消本次录音并丢弃未收尾音频：发 cancel 帧后关闭（服务端丢弃不触发 AI），绝不回调 onFinal/onError。
+   *  用于用户主动结束连续会话、窗口隐藏闭麦暂停、客户端退出/卸载。 */
+  async function cancel(): Promise<void> {
+    cancelledLocally = true
+    waitingFinal = false
+    clearLimit()
+    resetSegment()
+    gate = null
+    lifecycleEpoch += 1
+    state.value = 'idle'
+    const cap = capture
+    capture = null
+    const socket = ws
+    detach(socket)
+    ws = null
+    if (socket && socket.readyState <= WebSocket.OPEN) {
+      try {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'cancel' }))
+        }
+        socket.close(1000, 'cancel')
+      } catch {
+        /* 已断 */
+      }
+    }
+    await cap?.stop()
+  }
+
+  /** 卸载：连续模式取消丢弃未收尾段；默认模式沿用录音中按 stop 收尾（服务端断连亦视同 end） */
   function dispose(): void {
+    if (gated) {
+      void cancel()
+      disposed = true
+      unregisterProfileReset()
+      return
+    }
     disposed = true // 建连中：start 续延见 disposed 即放弃
     cancelledLocally = true
     if (state.value === 'recording') {
@@ -468,7 +733,7 @@ export function useVoiceSession(opts: VoiceSessionOptions) {
     unregisterProfileReset()
   }
 
-  return { start, stop, dispose, state }
+  return { start, stop, cancel, dispose, state }
 }
 
 export type VoiceSession = ReturnType<typeof useVoiceSession>

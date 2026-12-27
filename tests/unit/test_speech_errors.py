@@ -55,6 +55,16 @@ def test_asr_timeout_and_empty_are_distinguished_from_service_errors():
     assert code_net == "asr_unreachable"
 
 
+def test_asr_wrapped_connect_error_in_diagnostic_maps_to_unreachable():
+    """客户端把 ConnectError 包装成通用上游异常类后，连接失败仍应归「连不上识别服务」而非笼统 asr_failed。"""
+    from src.speech.providers import SpeechUpstreamError
+
+    exc = SpeechUpstreamError(
+        "ASR 转写", "ConnectError: [Errno 111] Connection refused")
+    code, _message = se.classify_asr_error(exc)
+    assert code == "asr_unreachable", f"包装后的连接失败应归 asr_unreachable，实得 {code}"
+
+
 @pytest.mark.parametrize("status,expected", [
     (401, "tts_auth_failed"),
     (429, "tts_quota_or_rate"),

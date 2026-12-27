@@ -140,6 +140,7 @@ def classify_asr_error(exc: object = None, *, reason: str | None = None) -> tupl
         reason == "timeout"
         or isinstance(exc, (asyncio.TimeoutError, TimeoutError))
         or "timeout" in tname
+        or "timeout" in low
         or "timed out" in low
     ):
         return ASR_TIMEOUT, _ASR_DEFAULT_MESSAGES[ASR_TIMEOUT]
@@ -155,7 +156,17 @@ def classify_asr_error(exc: object = None, *, reason: str | None = None) -> tupl
     ):
         msg = _join_detail("语音识别失败：音频未被接受", detail) if detail else _ASR_DEFAULT_MESSAGES[ASR_REJECTED]
         return ASR_REJECTED, msg
-    if "connect" in tname or "network" in tname or "connection" in tname:
+    # 客户端常把 httpx.ConnectError 包装成 SpeechUpstreamError（类名丢失，
+    # 连接异常类名/描述在 diagnostic 里），故同时检查脱敏诊断文本。
+    if (
+        "connect" in tname or "network" in tname or "connection" in tname
+        or any(k in low for k in (
+            "connecterror", "connection refused", "connection error",
+            "connect error", "network is unreachable", "no route to host",
+            "name or service not known", "temporary failure in name resolution",
+            "failed to establish a new connection",
+        ))
+    ):
         return ASR_UNREACHABLE, _ASR_DEFAULT_MESSAGES[ASR_UNREACHABLE]
     msg = _join_detail("语音识别失败", detail) if detail else _ASR_DEFAULT_MESSAGES[ASR_FAILED]
     return ASR_FAILED, msg
