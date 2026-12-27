@@ -534,3 +534,72 @@ def test_unavailable_cause_and_reload_hook_publish_precise_reason(tmp_path, monk
     assert fake_web._asr_unavailable_code == "asr_key_missing", (
         f"热载后 _asr_unavailable_code 未同步更新，实得 {fake_web._asr_unavailable_code!r}"
     )
+
+
+def test_speech_hot_reload_keeps_asr_params_and_applies_edits(monkeypatch, tmp_path):
+    """在设置页保存语音参数触发热更新后，配置里的 ASR 参数不被重置，手改 ASR 参数后保存也无需重启即生效。"""
+    from types import SimpleNamespace
+
+    from src import main
+
+    monkeypatch.setattr(main, "_LOCAL_CONFIG_DIR", tmp_path)
+    tracked = tmp_path / "speech.yaml"
+    tracked.write_text(yaml.safe_dump({
+        "config_version": 1,
+        "providers": {"dashscope": {
+            "base_url": "https://dashscope.test/api/v1",
+            "api_key": "speech-test-key",
+        }},
+        "roles": {"tts": "dashscope/cosyvoice-v2", "asr": "dashscope/paraformer-v2"},
+        "params": {
+            "tts": {"voice": "longxiaochun"},
+            "asr": {"stream": False, "min_audio_ms": 300,
+                    "vad": "provider", "vad_silence_ms": 1600},
+        },
+    }), encoding="utf-8")
+    overlay = tmp_path / "speech.local.yaml"
+    overlay.write_text(yaml.safe_dump({
+        "config_version": 1, "providers": {}, "roles": {},
+        "params": {"asr": {"vad_silence_ms": 1500}},
+    }), encoding="utf-8")
+    web = SimpleNamespace(_tts_client=None, _asr_client=None, _speech_params=None,
+                          _asr_params=speech_providers.AsrParams())
+    cells = {"web": web, "bridge": None}
+    bridge = speech_admin.SpeechAdminBridge(
+        overlay, tracked_path=tracked,
+        reload_hook=main._sa_reload_hook(cells), environ={},
+        secrets_path=tmp_path / "secrets.local.yaml",
+    )
+    cells["bridge"] = bridge
+
+    try:
+        # 用户在桌面设置里改 TTS 音色保存 → 触发语音热重载
+        status, body = bridge.set_params({"voice": "longwan"})
+        assert status == 200, f"保存 TTS 参数失败：{body}"
+
+        assert web._asr_params.stream is False, f"热载后 asr.stream 被改：{web._asr_params}"
+        assert web._asr_params.min_audio_ms == 300, f"热载后 min_audio_ms 丢失：{web._asr_params}"
+        assert web._asr_params.vad == "provider", f"热载后 asr.vad 被改：{web._asr_params}"
+        assert web._asr_params.vad_silence_ms == 1500, (
+            f"覆盖层 vad_silence_ms=1500 未保留（实得 {web._asr_params.vad_silence_ms}，{web._asr_params}）"
+        )
+        assert web._asr_params.vad_min_speech_ms == 200  # 未覆盖键仍为出厂默认
+        assert web._asr_client.vad == "provider", f"重建 ASR 客户端 vad 被重置：{web._asr_client.vad}"
+        assert web._asr_client.vad_silence_ms == 1500
+
+        # 手改覆盖层 params.asr 后再在设置页保存一次 → 热载即生效
+        overlay.write_text(yaml.safe_dump({
+            "config_version": 1, "providers": {}, "roles": {},
+            "params": {"asr": {"vad_silence_ms": 1500, "min_audio_ms": 350}},
+        }), encoding="utf-8")
+        status, body = bridge.set_params({"voice": "longxiaochun"})
+        assert status == 200, f"第二次保存 TTS 参数失败：{body}"
+        assert web._asr_params.min_audio_ms == 350, (
+            f"手改 min_audio_ms=350 热载后未生效：{web._asr_params}"
+        )
+        assert web._asr_client.vad_silence_ms == 1500
+    finally:
+        for client in (web._tts_client, web._asr_client):
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()

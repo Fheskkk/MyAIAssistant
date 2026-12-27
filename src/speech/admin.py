@@ -269,8 +269,8 @@ class SpeechAdminBridge:
     def merged_document(self) -> dict:
         """tracked ⊕ 覆盖层合并装载视图（装配根热载钩子的消费面；与视图面同源
         合并语义）：providers 逐条合并（影删剔除）、roles 逐键合并（local >
-        tracked）、params.tts 三层合并（出厂默认 ⊕ tracked ⊕ overlay）。坏档
-        降级该层为 tracked/空表（查询面不炸）。"""
+        tracked）、params.tts 与 params.asr 三层合并（出厂默认 ⊕ tracked ⊕
+        overlay）。坏档降级该层为 tracked/空表（查询面不炸）。"""
         self._ensure_supported_versions()
         overlay, overlay_ok = self._overlay_doc()
         tracked = self._tracked_doc()
@@ -288,8 +288,11 @@ class SpeechAdminBridge:
                 if isinstance(k, str) and isinstance(v, str)
             })
         doc["roles"] = roles
-        doc["params"] = {"tts": self._merged_params(
-            overlay if overlay_ok else {}, tracked)}
+        merged_overlay = overlay if overlay_ok else {}
+        doc["params"] = {
+            "tts": self._merged_params(merged_overlay, tracked),
+            "asr": self._merged_asr_params(merged_overlay, tracked),
+        }
         return doc
 
     # ------------------------------------------------------------- 视图面
@@ -365,7 +368,8 @@ class SpeechAdminBridge:
         return merged
 
     def view_asr_params(self) -> dict:
-        """params.asr 合并视图（供客户端读取 VAD 参数；与 merged_document 热载结构解耦）。"""
+        """params.asr 合并视图（供客户端读取 VAD 参数；与 merged_document 的
+        params.asr 同一合并口径）。"""
         overlay, overlay_ok = self._overlay_doc()
         return self._merged_asr_params(overlay if overlay_ok else {},
                                        self._tracked_doc())

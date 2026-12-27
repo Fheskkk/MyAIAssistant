@@ -2288,9 +2288,10 @@ def _sa_build_role_client(role: str, doc: dict, registry: dict):
     """语音角色客户端重建（热载缝， 构造期展开）：合并视图
     绑定解析 → ${} 引用经 speech.providers._require_env_key 展开（展开后值达
     构造面——假端判据同源；复用既有原语防漂移）→ 注册表取类构造（tts 带
-    params.tts 三键，asr 零参数面）。roles.{role} 缺席 / provider 悬空或影删 /
+    params.tts 键，asr 带 params.asr 的 vad/vad_silence_ms 构造参数，与启动
+    build_asr_client 同口径）。roles.{role} 缺席 / provider 悬空或影删 /
     注册表缺类 = None（降级语义，重启同态）；SpeechConfigError（密钥引用变量
-    缺席）原样上抛由 reload 钩子收敛（降级 None + 点名变量，不折 500）。"""
+    缺席或参数非法）原样上抛由 reload 钩子收敛（降级 None + 点名变量，不折 500）。"""
     from src.speech import providers as speech_providers
 
     roles = doc.get("roles")
@@ -2348,6 +2349,22 @@ def _sa_build_role_client(role: str, doc: dict, registry: dict):
             if key in streaming and (accepted is None or key in accepted):
                 kwargs[key] = streaming[key]
         return cls(**kwargs)
+    if role == "asr":
+        params = doc.get("params")
+        asr = params.get("asr") if isinstance(params, dict) else None
+        asr_params = speech_providers._parse_asr_params(asr)  # noqa: SLF001 — 装载面同源校验
+        kwargs = dict(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            vad=asr_params.vad,
+            vad_silence_ms=asr_params.vad_silence_ms,
+        )
+        accepted = _ctor_params(cls)
+        return cls(**{
+            k: v for k, v in kwargs.items()
+            if accepted is None or k in accepted
+        })
     return cls(base_url=base_url, api_key=api_key, model=model)
 
 
@@ -2463,9 +2480,10 @@ def _sa_swap_client(web, role: str, client) -> bool:
 
 
 def _sa_swap_speech_params(web, doc: dict) -> None:
-    """句级流式四键随热载换入：合并视图 params.tts 经装载面同源校验
+    """语音运行参数随热载换入：合并视图 params.tts 经装载面同源校验
     （parse_streaming_params）→ TtsParams 换入 web._speech_params（下一句生效）；
-    坏值 = 保留旧参数 + 日志（盘面已落，重启时装载面同样拒绝）。"""
+    params.asr 经 _parse_asr_params 校验 → AsrParams 换入 web._asr_params
+    （下次上行生效）；坏值 = 保留对应旧参数 + 日志（盘面已落，重启时装载面同样拒绝）。"""
     from src.speech import providers as speech_providers # 模块名导入（装配根口径）
 
     params = doc.get("params")
@@ -2476,6 +2494,11 @@ def _sa_swap_speech_params(web, doc: dict) -> None:
             **speech_providers.parse_streaming_params(tts))
     except speech_providers.SpeechConfigError as exc:
         logger.warning("语音管理热载：句级流式参数非法，保留旧参数：{}", exc)
+    asr = params.get("asr") if isinstance(params, dict) else None
+    try:
+        web._asr_params = speech_providers._parse_asr_params(asr)  # noqa: SLF001 — 装配根换入缝（装载面同源校验）
+    except speech_providers.SpeechConfigError as exc:
+        logger.warning("语音管理热载：ASR 上行参数非法，保留旧参数：{}", exc)
 
 
 def _sa_reload_hook(sa_cells: dict):
