@@ -192,10 +192,43 @@ events:
     side_effects: [intention_view]  # 状态机 open→cancelled（条目保留可见，永不物理删除）；退出提醒集合
     idempotency_key: content_hash
 
+  # 定时 LLM 任务事件族三行（与 intention 完全独立的实体——“安排”板块只管
+  # 事项管理与展示，定时任务不写 intention_* 事件，不出现在 IntentionView
+  # 的任何渲染面）。task_id 前缀 sch_（与 intention_id 的 int_ 并列、互不
+  # 借用）。当前阶段：事件类型与校验已就绪，写者/消费者接线见后续提交。
+  scheduled_task_created:
+    payload:
+      required: [task_id, title, instruction, due_at]   # due_at = 首次触发时刻（ISO 8601）
+      # recur=重复规则白名单五形态（is_valid_recurrence 同一真值源，与
+      # intention 的 recur 校验共用正则但各自声明）；max_rounds=执行环轮次
+      # 预算（消费侧机械钳 [2,16] 缺省 8，同 intention 族 llm 档先例）。
+      optional: [recur, max_rounds]
+    producer: tools   # 唯一写者：scheduled_task_create 工具
+    side_effects: [scheduled_task_view]  # ScheduledTaskView 投影（定时任务专属读模型，不并入 IntentionView）
+    idempotency_key: content_hash
+
+  scheduled_task_rescheduled:
+    payload:
+      required: [task_id, due_at]   # due_at = 下一次触发时刻（recur 重算结果）
+      optional: []
+    producer: kernel   # 唯一写者：定时任务 recur 重算（ScheduledTaskView 唯一合法重算点，与 intention_updated 的 recur 重算半边并列独立）
+    side_effects: [scheduled_task_view]
+    idempotency_key: content_hash
+
+  scheduled_task_cancelled:
+    payload:
+      required: [task_id, reason]
+      optional: []
+    producer: tools   # 唯一写者：scheduled_task_cancel 工具
+    side_effects: [scheduled_task_view]  # 状态机 open→cancelled（条目保留可见，永不物理删除，同 intention_cancelled 守卫）
+    idempotency_key: content_hash
+
   #  一行（定时自动化）：llm 档定时任务的执行裁决留痕面
   # （MESSAGE 本体照常落 message(proactive)，本事件只记元数据——「上周三为什么
   # 没叫我」的可回溯依据 + 夜间提炼输入）。skip 必带 reason（构造侧条件必填）；
-  # fire_at/summary 可选（触发事实 / MESSAGE·degraded 摘要）。
+  # fire_at/summary 可选（触发事实 / MESSAGE·degraded 摘要）。intention_ref
+  # 前缀 int_（intention 提醒）或 sch_（定时 LLM 任务，scheduled_task_* 事件族
+  # 接线后）——字段名延续沿用，不按来源拆分两套必填键。
   task_decision:
     payload:
       required: [intention_ref, verdict, rounds_used]   # verdict ∈ {skip,message,degraded}（事件侧白名单）

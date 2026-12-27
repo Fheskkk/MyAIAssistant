@@ -38,9 +38,19 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "intention_updated",
         "intention_completed",
         "intention_cancelled",
+        # 定时 LLM 任务事件族（与 intention 彻底分离的独立实体——“安排”板块
+        # 只管事项管理与展示，定时任务的创建/改期/取消走这三个类型，不写
+        # intention_* 事件，因而不出现在 IntentionView 的任何渲染面）：
+        # scheduled_task_created=创建（title/instruction/due_at 必填，recur/
+        # max_rounds 可选）；scheduled_task_rescheduled=recur 重算推进 due_at
+        # （ScheduledTaskView 唯一合法重算点）；scheduled_task_cancelled=
+        # 用户/AI 取消（终态，任务永不物理删除）。
+        "scheduled_task_created",
+        "scheduled_task_rescheduled",
+        "scheduled_task_cancelled",
         # （定时自动化）：llm 档定时任务的执行裁决留痕面
         # （MESSAGE 本体照常落 message(proactive)，本事件只记元数据；幂等键
-        # = (intention_ref, fire_at)）。
+        # = (schedule_ref, fire_at)）。
         "task_decision",
         # （首棒）：形象模块的情绪信号源——回复落定后由
         # 规则词典粗分类的留痕事实（label 六族白名单 + reply_event_id 指回
@@ -175,6 +185,12 @@ def new_task_id() -> str:
     return _prefixed_id("tsk_")
 
 
+def new_scheduled_task_id() -> str:
+    """定时 LLM 任务 ID：`sch_` 前缀（与意图 `int_`/后台任务 `tsk_` 并列的
+    独立实体——不沿用 int_，避免"这个 ID 到底是意图还是任务"的持续歧义）。"""
+    return _prefixed_id("sch_")
+
+
 def _now_iso() -> str:
     """ISO 8601 北京时区字符串（固定 Asia/Shanghai，不依赖系统 TZ/代理/容器环境）。"""
     return datetime.now(ZoneInfo("Asia/Shanghai")).isoformat()
@@ -201,6 +217,11 @@ def new_event(type: str, session_id: str | None, /, **payload) -> Event:
         # 四可选键（recur/exec_mode/instruction/max_rounds）显式 None = 未提供，
         # 键不进 payload（缺省行为 = 直通档）。
         for optional in ("recur", "exec_mode", "instruction", "max_rounds"):
+            if payload.get(optional) is None:
+                payload.pop(optional, None)
+    if type == "scheduled_task_created":
+        # 同款 None 省略（recur/max_rounds 两可选键）。
+        for optional in ("recur", "max_rounds"):
             if payload.get(optional) is None:
                 payload.pop(optional, None)
     if type in _CONSTRUCT_VALIDATED:
@@ -286,6 +307,11 @@ _CONSTRUCT_VALIDATED: frozenset[str] = frozenset({
     "intention_updated",
     "intention_completed",
     "intention_cancelled",
+    # 定时 LLM 任务事件族：task_id 前缀 sch_ 校验、创建必填形态、recur 白名单
+    # 在构造侧生效（与 intention 族同款防呆位，但独立校验分支，互不借用）。
+    "scheduled_task_created",
+    "scheduled_task_rescheduled",
+    "scheduled_task_cancelled",
     # task_decision 的 verdict 值域 / skip 条件必填（reason）在构造侧
     # 生效（错误尽早暴露，intention 族同款防呆位）。
     "task_decision",
@@ -317,6 +343,15 @@ _REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "intention_updated": ("intention_id", "changes"),
     "intention_completed": ("intention_id",),
     "intention_cancelled": ("intention_id", "reason"),
+    # 定时 LLM 任务事件族：与 intention 完全独立的实体，task_id 前缀 sch_。
+    # created 必填 title/instruction/due_at（首次触发时刻）；recur/max_rounds
+    # 为可选键（可选键集校验在 validate_payload 的分支函数里做）。
+    # rescheduled 是 ScheduledTaskView 唯一合法重算点（仿 intention_updated
+    # 的 recur 重算半边，但写独立事件类型，不污染 intention 视图）。
+    # cancelled 终态（条目永不物理删除，同 intention_cancelled 守卫）。
+    "scheduled_task_created": ("task_id", "title", "instruction", "due_at"),
+    "scheduled_task_rescheduled": ("task_id", "due_at"),
+    "scheduled_task_cancelled": ("task_id", "reason"),
     #  一行（接口契约字面序）：llm 档执行裁决的最小留痕——
     # 指向哪个意图、什么裁决、用了几轮；fire_at/reason/summary 为可选键
     # （幂等键 = (intention_ref, fire_at)，skip 必带 reason 见约束列）。
@@ -502,17 +537,20 @@ def validate_payload(type: str, payload: dict) -> None:
                 f"intention_updated changes 必须是变更字段集 dict，"
                 f"实际: {payload['changes']!r}"
             )
+    elif type in ("scheduled_task_created", "scheduled_task_rescheduled",
+                  "scheduled_task_cancelled"):
+        _validate_scheduled_task(type, payload)
     elif type == "task_decision":
         # task_decision 约束列（接口契约）。
-        # ① intention_ref 前缀 int_ 校验（自描述防呆延续；
-        #   引用完整 = 指向存在意图，归 全量扫描）。
+        # ① intention_ref 前缀 int_（intention 提醒）或 sch_（定时 LLM 任务）
+        #   校验（自描述防呆延续；引用完整 = 指向存在条目，归 全量扫描）。
         # ② verdict 值域白名单；③ rounds_used 机械计数 int（bool 拒绝——
         #   bool 是 int 子类的防呆）；④ skip 必带 reason（条件必填——
         #   「上周三为什么没叫我」的可回溯面）。
         ref = payload["intention_ref"]
-        if not isinstance(ref, str) or not ref.startswith("int_"):
+        if not isinstance(ref, str) or not ref.startswith(("int_", "sch_")):
             raise ValueError(
-                f"task_decision intention_ref 必须以 int_ 前缀: {ref!r}"
+                f"task_decision intention_ref 必须以 int_ 或 sch_ 前缀: {ref!r}"
                 "（自描述防呆；引用完整性归 全量扫描）"
             )
         verdict = payload["verdict"]
@@ -614,6 +652,74 @@ def validate_payload(type: str, payload: dict) -> None:
             raise ValueError(
                 f"file_reassigned to_library 必须是非空字符串或 null: "
                 f"{to_library!r}"
+            )
+
+
+def _validate_scheduled_task(type: str, payload: dict) -> None:
+    """定时 LLM 任务事件族约束列（与 intention 族并列、互不借用校验）。
+
+    ① task_id 前缀 sch_ 校验（自描述防呆，同 int_/tsk_ 先例）；
+    ② created：title/instruction 非空字符串，due_at 合法 ISO 8601，recur
+       在场时白名单五形态，max_rounds 在场时必须是 int（bool 拒绝）；
+    ③ rescheduled：due_at 合法 ISO 8601（ScheduledTaskView 唯一合法重算点，
+       同 intention_updated 的 recur 重算半边）；
+    ④ cancelled：reason 非空字符串（终态凭证，条目永不物理删除）。
+    """
+    task_id = payload["task_id"]
+    if not isinstance(task_id, str) or not task_id.startswith("sch_"):
+        raise ValueError(
+            f"{type} task_id 必须以 sch_ 前缀: {task_id!r}"
+        )
+    if type == "scheduled_task_created":
+        for key in ("title", "instruction"):
+            value = payload[key]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"scheduled_task_created {key} 必须是非空字符串: {value!r}"
+                )
+        due_at = payload["due_at"]
+        if not isinstance(due_at, str):
+            raise ValueError(
+                f"scheduled_task_created due_at 必须是 ISO 8601 字符串: {due_at!r}"
+            )
+        try:
+            datetime.fromisoformat(due_at)
+        except ValueError:
+            raise ValueError(
+                f"scheduled_task_created due_at 不是合法 ISO 8601: {due_at!r}"
+            ) from None
+        if "recur" in payload and payload["recur"] is not None \
+                and not is_valid_recurrence(payload["recur"]):
+            raise ValueError(
+                f"scheduled_task_created recur 非法: {payload['recur']!r}"
+                "（白名单五形态：daily / workday / weekly:<N,…>（N=0-6）/ "
+                "monthly:<D>（1-31）/ yearly:<MM-DD>）"
+            )
+        if "max_rounds" in payload and payload["max_rounds"] is not None and (
+            isinstance(payload["max_rounds"], bool)
+            or not isinstance(payload["max_rounds"], int)
+        ):
+            raise ValueError(
+                f"scheduled_task_created max_rounds 必须是 int: "
+                f"{payload['max_rounds']!r}"
+            )
+    elif type == "scheduled_task_rescheduled":
+        due_at = payload["due_at"]
+        if not isinstance(due_at, str):
+            raise ValueError(
+                f"scheduled_task_rescheduled due_at 必须是 ISO 8601 字符串: {due_at!r}"
+            )
+        try:
+            datetime.fromisoformat(due_at)
+        except ValueError:
+            raise ValueError(
+                f"scheduled_task_rescheduled due_at 不是合法 ISO 8601: {due_at!r}"
+            ) from None
+    elif type == "scheduled_task_cancelled":
+        reason = payload["reason"]
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(
+                f"scheduled_task_cancelled reason 必须是非空字符串: {reason!r}"
             )
 
 
