@@ -129,6 +129,10 @@ SYSTEM_DIRECTIVES = (
     "你自己有一块笔记区（用户只能看、不能改），可用 notes_list / notes_read / notes_search / "
     "notes_write / notes_mkdir / notes_move / notes_delete / notes_restore 管理"
     "（另可用 notes_trash_list 查看回收站、notes_trash_empty 清空回收站），只写 Markdown。"
+    "查看图库照片列表、找出还没写备注的照片、给图库里已有的照片写或改备注时，直接调用 "
+    "gallery_list 与 gallery_update_note（只处理已开启「AI 访问」的图库，只能写给图库已有的照片），"
+    "不必派发后台任务；写备注只写用户明确告知或确认的信息，不要编造人物身份等用户在意的内容，"
+    "需要核对画面细节可用 look_image 查看该图 asset_id，工具确认成功前不得声称备注已写好。"
 )
 
 # 星期名（datetime.weekday()：周一 = 0）

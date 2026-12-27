@@ -145,6 +145,7 @@ from src.storage.errors import DuplicateEventError
 from src.storage import state_store as state_store_unit
 from src.storage import extension as extension_unit
 from src.tools import builtin as tools_builtin # noqa: F401 — import 即注册内置工具
+from src.tools import gallery_tools as tools_gallery # 图库备注工具（import 即注册；仅主对话直调）
 from src.tools import mcp_bridge as tools_mcp_bridge # MCP 通用桥
 from src.tools import notes_tools as tools_notes # AI 文档区（笔记）工具（import 即注册）
 from src.tools import registry as tools_registry
@@ -1455,6 +1456,8 @@ def _dialogue_tool_whitelist() -> frozenset[str]:
         *tools_builtin.BUDGET_TOOL_NAMES,
         # AI 文档区（笔记）：主对话可读可写（写是它自己的领域，用户只读）
         *notes_tools.NOTES_TOOL_NAMES,
+        # 图库备注：主对话直调（列图只读 + 写备注；任务体白名单不含、任务执行器 blocked）
+        *tools_gallery.GALLERY_TOOL_NAMES,
         # 看图/看屏：能力在场时注册进 REGISTRY，模型可直接调用
         imagelook.TOOL_NAME, screencap.TOOL_NAME,
         # 形象表情/动作：当前激活形象带对应能力时才注册，模型可直接调用
@@ -3410,6 +3413,8 @@ async def _amain() -> None:
             # 任务体只读笔记：写/建/移/删/恢复与清空回收站一律不给派发任务
             # （无人盯着用户可见区域，清空回收站不可逆）
             *(tools_notes.NOTES_TOOL_NAMES - tools_notes.NOTES_READ_TOOL_NAMES),
+            # 图库工具只给主对话：任务体既不暴露也不执行
+            *tools_gallery.GALLERY_TOOL_NAMES,
         },
         access_policy=read_gate,
     ) # 实际任务工具执行边界（对话控制动作硬隔离）
@@ -3612,8 +3617,10 @@ async def _amain() -> None:
             events=lifecycle_events,  # 库生命周期事件落账
         )
         logger.info("知识库实体初始化：{}", library_service.ensure_ready())
+        chunk_cfg = knowledge_unit.load_knowledge_config()
+        gallery_store = GalleryStore(knowledge_store.dsn, schema=knowledge_store.schema)
         gallery_service = GalleryService(
-            GalleryStore(knowledge_store.dsn, schema=knowledge_store.schema),
+            gallery_store,
             library_service,
             asset_store=asset_store,  # 原件只存 asset_id 引用，不复制字节
             reindex=lambda library_id: knowledge_retriever.reindex(
@@ -3621,6 +3628,8 @@ async def _amain() -> None:
             asset_referenced=knowledge_store.asset_referenced,
             trash_service=trash_service,  # 图库最近删除走统一回收站
             events=lifecycle_events,  # 图库条目生命周期事件落账
+            chunk_target_chars=chunk_cfg.chunk_target_chars,
+            chunk_hard_max_chars=chunk_cfg.chunk_hard_max_chars,
         )
         # 启动时清理已到期的最近删除条目并跑一次只读对账；失败只告警，不影响启动。
         try:
@@ -3637,11 +3646,30 @@ async def _amain() -> None:
                     len(startup_report.get("unsafe_paths") or []))
         except Exception as exc:  # noqa: BLE001 — 维护失败不影响启动
             logger.warning("启动时知识回收站维护失败（不影响启动）：{!r}", exc)
+        # 备注唯一正文对齐（幂等）：把旧版本正文/caption 与 note 不一致的条目重建为备注
+        # 索引并清旧向量后补嵌；失败只告警，不阻断启动（下次启动会重试未对齐项）。
+        try:
+            gallery_service.reconcile_note_index()
+        except Exception as exc:  # noqa: BLE001 — 对齐失败不影响启动
+            logger.warning("图库备注索引启动对齐失败（不影响启动）：{!r}", exc)
+        _gallery_store_for_tools = gallery_store
     except Exception as exc:  # noqa: BLE001 — 实体面缺席不拦启动
         logger.warning("知识库实体面装配失败（A9a 端点按 503 缺席）：{!r}", exc)
         library_service = None
         gallery_service = None
         trash_service = None
+        _gallery_store_for_tools = None
+    # 图库备注 AI 工具与 look_image 图库授权守卫：只在库已开启 AI 访问时生效（未开启一律拒绝）。
+    tools_gallery.bind(service=gallery_service, access=library_access)
+    try:
+        from src.tools import imagelook as tools_imagelook
+
+        tools_imagelook.bind_gallery_ref_checker(
+            tools_imagelook.gallery_asset_ref_checker(
+                _gallery_store_for_tools, library_access))
+    except Exception as exc:  # noqa: BLE001 — 守卫注入失败则仅对话引用图片可看
+        logger.warning("look_image 图库守卫绑定失败（图库资产暂不可经 look_image 查看）：{!r}", exc)
+        tools_imagelook.bind_gallery_ref_checker(None)
     # knowledge_libraries 工具后端：库实体面缺席时也让槽位有明确降级文案
     # （只列 ai_access=true 的库，授权口径仍在 LibraryAccess）。
     extension_unit.set_knowledge_libraries_backend(

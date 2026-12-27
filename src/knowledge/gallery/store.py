@@ -2,10 +2,9 @@
 
 我是：``knowledge_gallery_items`` / ``_albums`` / ``_tags`` / ``_item_tags`` 四张表
 与图库相关 ``knowledge_documents`` 状态位的唯一 SQL 落点。
-我不是：caption 生成（adapters 的 vision 面）、切块与向量（``knowledge.writes``）、
-库类型判决（``catalog.service``）。
+我不是：看图转写、切块与向量（``knowledge.writes``）、库类型判决（``catalog.service``）。
 
-图库条目 = ``knowledge_documents`` 行（``modality='image'``，正文是 caption）
+图库条目 = ``knowledge_documents`` 行（``modality='image'``，正文是备注 ``note``）
 + 本模块的 1:1 侧表；原件只存 ``asset_id`` 引用，不复制字节。
 """
 
@@ -42,22 +41,12 @@ def normalize_names(values) -> list[str]:
             out.append(text)
     return out
 
-# 未生成画面描述时的占位正文（与对话图片转写降级占位同源文案）：对外 caption 一律
-# 视为空串，避免把占位词本身暴露成「描述」或让搜索「图片」误命中全部待生成条目。
-NO_CAPTION_PLACEHOLDER = "（图片）"
-
-_CAPTION_TEXT = (
-    "COALESCE((SELECT CASE WHEN btrim(v.text) = '" + NO_CAPTION_PLACEHOLDER
-    + "' THEN '' ELSE v.text END FROM knowledge_document_versions v "
-    "WHERE v.doc_id = i.doc_id ORDER BY v.version DESC LIMIT 1), '')"
-)
-
-_ITEM_COLUMNS = f"""
+# 图库条目的检索正文即备注（i.note）；画面描述（caption）链路已下线（2026-12-27）。
+_ITEM_COLUMNS = """
     i.doc_id, i.library_id, i.asset_id, i.album_id, a.name AS album_name,
     i.title, i.note, i.width, i.height, i.source, i.deleted_at,
     i.created_at, i.updated_at,
-    d.filename, d.size, d.sha256, d.status,
-    {_CAPTION_TEXT} AS caption
+    d.filename, d.size, d.sha256, d.status
 """
 
 _ITEM_FROM = """
@@ -68,13 +57,13 @@ _ITEM_FROM = """
 
 _ITEM_SELECT = f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM}"
 
-# 搜索相关度：命中字段优先级 标题 > 标签 > 备注 > 画面描述 > 文件名（数字越小越靠前）。
+# 搜索相关度：命中字段优先级 标题 > 标签 > 备注 > 文件名（数字越小越靠前）。
 # 与 match_rank() 保持同一顺序；改优先级时两处一起改。
 MATCH_FIELD_BY_RANK = {
-    1: "title", 2: "tag", 3: "note", 4: "caption", 5: "file",
+    1: "title", 2: "tag", 3: "note", 4: "file",
 }
 MATCH_RANK_BY_FIELD = {
-    "title": 1, "tag": 2, "note": 3, "caption": 4, "file": 5,
+    "title": 1, "tag": 2, "note": 3, "file": 4,
 }
 
 # LIKE/ILIKE 字面量转义：用字符 ``!`` 作 ESCAPE，用户输入里的 % _ \ 都按字面匹配
@@ -98,15 +87,14 @@ _SEARCH_RANK_SQL = f"""CASE
                      WHERE it.doc_id = i.doc_id
                        AND t.name ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}') THEN 2
         WHEN i.note ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 3
-        WHEN {_CAPTION_TEXT} ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 4
-        WHEN d.filename ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 5
-        ELSE 6
+        WHEN d.filename ILIKE %(like)s ESCAPE '{_LIKE_ESCAPE}' THEN 4
+        ELSE 5
     END"""
 
 _ITEM_KEYS = (
     "doc_id", "library_id", "asset_id", "album_id", "album_name", "title", "note",
     "width", "height", "source", "deleted_at", "created_at", "updated_at",
-    "filename", "size", "sha256", "status", "caption",
+    "filename", "size", "sha256", "status",
 )
 
 
@@ -116,10 +104,9 @@ def _match_text(value) -> str:
 
 
 def match_rank(item: dict, needle: str) -> int | None:
-    """命中字段优先级（1..5）；无命中返回 ``None``。与 SQL ``_SEARCH_RANK_SQL`` 同序。
+    """命中字段优先级（1..4）；无命中返回 ``None``。与 SQL ``_SEARCH_RANK_SQL`` 同序。
 
-    供测试替身使用（生产排序在 SQL 里完成）。caption 优先取完整 ``caption`` 字段
-    （测试数据），没有时退回 API 形状的 ``caption_preview``；SQL 侧始终匹配完整 caption。
+    供测试替身使用（生产排序在 SQL 里完成）：标题 > 标签 > 备注 > 文件名。
     """
     text = _match_text(needle)
     if not text:
@@ -132,13 +119,8 @@ def match_rank(item: dict, needle: str) -> int | None:
             return 2
     if text in _match_text(item.get("note")):
         return 3
-    caption = item.get("caption")
-    if caption is None:
-        caption = item.get("caption_preview")
-    if text in _match_text(caption):
-        return 4
     if text in _match_text(item.get("filename")):
-        return 5
+        return 4
     return None
 
 
@@ -150,9 +132,6 @@ def _item(row, tags=None) -> dict:
     item = dict(zip(_ITEM_KEYS, row))
     for key in ("deleted_at", "created_at", "updated_at"):
         item[key] = _iso(item.get(key))
-    caption = str(item.pop("caption") or "")
-    item["caption_preview"] = caption[:200]
-    item["caption_pending"] = not bool(caption.strip())
     item["modality"] = "image"
     item["url"] = f"/assets/{item['asset_id']}" if item.get("asset_id") else None
     item["tags"] = list(tags or [])
@@ -425,12 +404,144 @@ class GalleryStore:
             tags = self._tags_for(conn, [str(doc_id)]).get(str(doc_id), [])
         return _item(row, tags)
 
-    def item_by_doc(self, doc_id: str) -> dict | None:
+    def item_by_doc(self, doc_id: str, *,
+                    include_deleted: bool = False) -> dict | None:
+        """按全局唯一的 ``doc_id`` 定位图库条目（默认只在架条目；调用方负责库授权判定）。"""
+        sql = _ITEM_SELECT + " WHERE i.doc_id = %s"
+        if not include_deleted:
+            sql += " AND i.deleted_at IS NULL AND d.status <> 'deleted'"
+        with self._connect() as conn:
+            row = conn.execute(sql, (str(doc_id),)).fetchone()
+            if row is None:
+                return None
+            tags = self._tags_for(conn, [str(doc_id)]).get(str(doc_id), [])
+        return _item(row, tags)
+
+    def items_by_asset(self, asset_id: str, *,
+                       include_deleted: bool = False) -> list[dict]:
+        """按原图 ``asset_id`` 查图库条目（默认只在架条目，按入库时间倒序）。"""
+        sql = _ITEM_SELECT + " WHERE i.asset_id = %s"
+        if not include_deleted:
+            sql += " AND i.deleted_at IS NULL AND d.status <> 'deleted'"
+        sql += " ORDER BY i.created_at DESC, i.doc_id DESC"
+        with self._connect() as conn:
+            rows = conn.execute(sql, (str(asset_id),)).fetchall()
+            tag_map = self._tags_for(conn, [str(r[0]) for r in rows]) if rows else {}
+        return [_item(row, tag_map.get(str(row[0]), [])) for row in rows]
+
+    @staticmethod
+    def _library_items_filter(*, library_ids, album_id=None, tag=None,
+                              query=None, has_note=None) -> tuple[list[str], dict]:
+        ids = sorted({str(item) for item in library_ids or [] if str(item or "").strip()})
+        clauses = ["i.library_id = ANY(%(libs)s)", "i.deleted_at IS NULL",
+                   "d.status <> 'deleted'"]
+        params: dict = {"libs": ids}
+        if album_id:
+            clauses.append("i.album_id = %(album)s")
+            params["album"] = str(album_id)
+        if tag:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it "
+                "JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id "
+                "WHERE it.doc_id = i.doc_id AND t.name = %(tag)s)")
+            params["tag"] = str(tag)
+        if has_note is True:
+            clauses.append("btrim(i.note) <> ''")
+        elif has_note is False:
+            clauses.append("btrim(i.note) = ''")
+        text = str(query or "").strip()
+        if text:
+            esc = _LIKE_ESCAPE
+            clauses.append(
+                f"(i.note ILIKE %(like)s ESCAPE '{esc}' "
+                f"OR i.title ILIKE %(like)s ESCAPE '{esc}' "
+                f"OR d.filename ILIKE %(like)s ESCAPE '{esc}' "
+                "OR EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it "
+                "           JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id "
+                "           WHERE it.doc_id = i.doc_id "
+                f"             AND t.name ILIKE %(like)s ESCAPE '{esc}'))")
+            params["like"] = _like_pattern(text)
+        return clauses, params
+
+    def list_items_in_libraries(self, library_ids, *,
+                                album_id: str | None = None, tag: str | None = None,
+                                query: str | None = None,
+                                has_note: bool | None = None,
+                                limit: int = 50, before=None) -> list[dict]:
+        """在指定库集合内列出在架图库条目（供 AI 列表工具；排序/游标同 ``list_items``）。"""
+        clauses, params = self._library_items_filter(
+            library_ids=library_ids, album_id=album_id, tag=tag,
+            query=query, has_note=has_note)
+        if not params["libs"]:
+            return []
+        if before:
+            clauses.append("(i.created_at, i.doc_id) < (%(bts)s, %(bid)s)")
+            params["bts"], params["bid"] = before
+        params["limit"] = max(1, min(int(limit), _MAX_FETCH_LIMIT))
+        with self._connect() as conn:
+            rows = conn.execute(
+                _ITEM_SELECT + " WHERE " + " AND ".join(clauses)
+                + " ORDER BY i.created_at DESC, i.doc_id DESC LIMIT %(limit)s",
+                params,
+            ).fetchall()
+            tag_map = self._tags_for(conn, [str(row[0]) for row in rows]) if rows else {}
+        return [_item(row, tag_map.get(str(row[0]), [])) for row in rows]
+
+    def count_items_in_libraries(self, library_ids, *,
+                                 album_id: str | None = None, tag: str | None = None,
+                                 query: str | None = None,
+                                 has_note: bool | None = None) -> int:
+        """与 ``list_items_in_libraries`` 同过滤条件的在架条目总数（供 AI 列表汇报命中总数）。"""
+        clauses, params = self._library_items_filter(
+            library_ids=library_ids, album_id=album_id, tag=tag,
+            query=query, has_note=has_note)
+        if not params["libs"]:
+            return 0
         with self._connect() as conn:
             row = conn.execute(
-                _ITEM_SELECT + " WHERE i.doc_id = %s", (str(doc_id),)
+                f"SELECT count(*) FROM {_ITEM_FROM} WHERE " + " AND ".join(clauses),
+                params,
             ).fetchone()
-        return _item(row) if row is not None else None
+        return int(row[0] or 0) if row is not None else 0
+
+    def list_note_index_mismatches(self) -> list[dict]:
+        """在架图库中「最新版本正文 != 当前备注」或「非空备注缺切片」的条目（启动对齐用）。"""
+        sql = """
+            SELECT i.doc_id, i.library_id, i.note, i.title, i.asset_id, d.filename
+            FROM knowledge_gallery_items i
+            JOIN knowledge_documents d ON d.doc_id = i.doc_id
+            LEFT JOIN LATERAL (
+                SELECT v.version, v.text
+                FROM knowledge_document_versions v
+                WHERE v.doc_id = i.doc_id
+                ORDER BY v.version DESC LIMIT 1
+            ) v ON true
+            WHERE i.deleted_at IS NULL AND d.status = 'ready'
+              AND NOT EXISTS (
+                  SELECT 1 FROM knowledge_trash_items t WHERE t.doc_id = i.doc_id
+              )
+              AND (
+                  v.version IS NULL
+                  OR v.text IS DISTINCT FROM i.note
+                  OR (
+                      btrim(i.note) <> '' AND (
+                          SELECT count(*) FROM knowledge_chunks c
+                          WHERE c.doc_id = i.doc_id AND c.version = v.version
+                      ) = 0
+                  )
+              )
+            ORDER BY i.library_id, i.doc_id
+        """
+        with self._connect() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [
+            {
+                "doc_id": str(row[0]), "library_id": str(row[1]),
+                "note": str(row[2] or ""), "title": str(row[3] or ""),
+                "asset_id": str(row[4] or ""), "filename": str(row[5] or ""),
+            }
+            for row in rows
+        ]
 
     @staticmethod
     def _filters(library_id: str, *, album_id: str | None = None,
@@ -473,8 +584,7 @@ class GalleryStore:
                 "OR EXISTS (SELECT 1 FROM knowledge_gallery_item_tags it "
                 "           JOIN knowledge_gallery_tags t ON t.tag_id = it.tag_id "
                 "           WHERE it.doc_id = i.doc_id "
-                f"             AND t.name ILIKE %(like)s ESCAPE '{esc}') "
-                f"OR {_CAPTION_TEXT} ILIKE %(like)s ESCAPE '{esc}')")
+                f"             AND t.name ILIKE %(like)s ESCAPE '{esc}'))")
             params["like"] = _like_pattern(text)
         return clauses, params
 
@@ -509,7 +619,7 @@ class GalleryStore:
                      limit: int = 50, before=None) -> tuple[list[dict], int]:
         """按相关度排序的搜索页：``(当前页条目, 命中总数)``。
 
-        相关度 = 命中字段优先级（1 标题 / 2 标签 / 3 备注 / 4 画面描述 / 5 文件名），
+        相关度 = 命中字段优先级（1 标题 / 2 标签 / 3 备注 / 4 文件名），
         同分按 ``created_at DESC, doc_id DESC``；``before=(rank, ts, doc_id)`` 是上一页
         末尾的完整排序键，翻页不重不漏。每条结果带 ``match`` 字段（实际命中字段）。
         """
@@ -544,8 +654,8 @@ class GalleryStore:
         items = []
         for row in rows:
             item = _item(row, tag_map.get(str(row[0]), []))
-            rank = int(row[len(_ITEM_KEYS)]) if len(row) > len(_ITEM_KEYS) else 6
-            # rank 1..5 一一对应命中字段；6 仅是不可达的兜底（WHERE 至少命中一项）
+            rank = int(row[len(_ITEM_KEYS)]) if len(row) > len(_ITEM_KEYS) else 5
+            # rank 1..4 一一对应命中字段；5 仅是不可达的兜底（WHERE 至少命中一项）
             item["match"] = MATCH_FIELD_BY_RANK.get(rank, "file")
             items.append(item)
         return items, total
@@ -569,23 +679,33 @@ class GalleryStore:
                 {"tag_id": str(tag_id), "name": str(name)})
         return out
 
-    def update_item(self, library_id: str, doc_id: str, fields: dict) -> None:
+    def update_item(self, library_id: str, doc_id: str, fields: dict, *,
+                    conn=None) -> None:
+        """更新条目侧表字段；传入 ``conn`` 时加入调用方事务，不另开连接提交。"""
         if not fields:
             return
+        if conn is not None:
+            self._update_item_on_conn(conn, library_id, doc_id, fields)
+            return
+        with self._connect() as own_conn:
+            with own_conn.transaction():
+                self._update_item_on_conn(own_conn, library_id, doc_id, fields)
+
+    @staticmethod
+    def _update_item_on_conn(conn, library_id: str, doc_id: str, fields: dict) -> None:
         assignments = [f"{key} = %s" for key in fields]
         assignments.append("updated_at = now()")
         params = list(fields.values()) + [str(library_id), str(doc_id)]
-        with self._connect() as conn:
+        conn.execute(
+            f"UPDATE knowledge_gallery_items SET {', '.join(assignments)} "
+            "WHERE library_id = %s AND doc_id = %s",
+            tuple(params),
+        )
+        if "title" in fields:
             conn.execute(
-                f"UPDATE knowledge_gallery_items SET {', '.join(assignments)} "
-                "WHERE library_id = %s AND doc_id = %s",
-                tuple(params),
+                "UPDATE knowledge_documents SET filename = %s WHERE doc_id = %s",
+                (fields["title"] or "未命名图片", str(doc_id)),
             )
-            if "title" in fields:
-                conn.execute(
-                    "UPDATE knowledge_documents SET filename = %s WHERE doc_id = %s",
-                    (fields["title"] or "未命名图片", str(doc_id)),
-                )
 
     # ------------------------------------------------------------- 统计
 

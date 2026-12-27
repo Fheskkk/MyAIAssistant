@@ -144,6 +144,7 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "asset_store_missing": ErrorSpec(503, "资产存储未装配"),
     "asset_not_found": ErrorSpec(404, "资产不存在"),
     "vision_unavailable": ErrorSpec(503, "图片理解能力未装配"),
+    # 已退役（2026-12-27 图库移除画面描述后无代码路径产出）；保留登记仅为历史兼容，不复用语义。
     "caption_empty": ErrorSpec(422, "画面描述为空，无法检索"),
     "unsupported_media_type": ErrorSpec(415, "不支持该文件类型"),
     "library_access_unavailable": ErrorSpec(503, "知识库 AI 访问授权不可用"),

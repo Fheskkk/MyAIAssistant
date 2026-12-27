@@ -25,7 +25,10 @@ _MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 _OUTBOX_TYPES = frozenset({"interactive_action", "command", "reminder", "review_due"})
 # 数据型（幂等）迁移：旧备份在空表上 apply_migrations 时已记入 schema_migrations，
 # 但 COPY 回灌的是迁移前数据；恢复后需按备份版本决定重放一次把旧数据归一。
-_DATA_MIGRATIONS = ("021_knowledge_session_scope_merge.sql",)
+_DATA_MIGRATIONS = (
+    "021_knowledge_session_scope_merge.sql",
+    "023_gallery_note_body.sql",
+)
 
 
 def postgres_config(environ=None) -> tuple[str, str] | None:

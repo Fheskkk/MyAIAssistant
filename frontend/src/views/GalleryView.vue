@@ -4,8 +4,8 @@
  *
  * 只消费图库端点（`src/api/knowledge.ts`）：
  * - 列表按相册 / 未整理 / 标签过滤，服务端游标分页；有关键词时走 `.../search`
- *   （相关度排序 + 游标分页 + total），关键词覆盖备注、标签、标题/文件名与画面描述。
- * - 上传 = `POST .../images`（服务端做画面描述 + 文本索引；音视频 415 拦截）。
+ *   （相关度排序 + 游标分页 + total），关键词覆盖标题、标签、备注与文件名。
+ * - 上传 = `POST .../images`（原件与备注入库，备注文字进索引；音视频 415 拦截）。
  * - 删除 = 进统一「最近删除」（原件挪进 data/knowledge_trash/gallery/，保留期内可恢复），
  *   清空或到期才永久删除原件并释放空间。
  * - 批量：加相册 / 加标签 / 删除（逐条报告失败，界面区分「全部失败」与「部分失败」）。
@@ -22,7 +22,6 @@ import {
   deleteGalleryItem,
   deleteTag,
   galleryStorage,
-  generateGalleryItemCaption,
   listAlbums,
   listGalleryItems,
   listLibraries,
@@ -117,8 +116,8 @@ const currentAlbumName = computed(() => {
 })
 const galleryAiText = computed(() =>
   aiAccess.value
-    ? 'AI 可以检索图库（备注、标签与画面描述都会被模型看到）'
-    : 'AI 访问已关闭：模型检索不到图库（可在「记忆 → 知识库」里显式开启）')
+    ? 'AI 可以读取图库并为照片写备注（可在对话里让 AI 帮忙写备注）'
+    : 'AI 访问已关闭：AI 看不到也不能修改图库备注（可在「记忆 → 知识库」里开启）')
 
 function formatBytes(bytes: number | null | undefined): string {
   const value = Number(bytes || 0)
@@ -369,7 +368,7 @@ function isDuplicateUploadError(error: unknown): boolean {
   return error.status === 409 || String(error.body?.error || '') === 'item_exists'
 }
 
-/** 多选上传：逐张调用（服务端逐张做画面描述）；失败逐条列出，重复单独计数。 */
+/** 多选上传：逐张调用（原件与备注直接入库）；失败逐条列出，重复单独计数。 */
 async function onFilesPicked(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
@@ -581,58 +580,6 @@ function openDetail(item: GalleryItem): void {
 function closeDetail(): void {
   detailItem.value = null
   detailError.value = ''
-}
-
-const captionDetailBusy = ref(false)
-const captionBatchBusy = ref(false)
-const captionBatchMsg = ref('')
-const pendingCaptionItems = computed(() =>
-  items.value.filter((entry) => entry.caption_pending === true))
-
-function replaceLoadedItem(updated: GalleryItem): void {
-  items.value = items.value.map((entry) =>
-    (entry.doc_id === updated.doc_id ? updated : entry))
-}
-
-async function generateDetailCaption(): Promise<void> {
-  const item = detailItem.value
-  if (!item || captionDetailBusy.value) return
-  captionDetailBusy.value = true
-  detailError.value = ''
-  try {
-    const updated = await generateGalleryItemCaption(
-      item.library_id || GALLERY_LIBRARY, item.doc_id)
-    detailItem.value = updated
-    replaceLoadedItem(updated)
-    notice.value = '画面描述已生成'
-  } catch (err) {
-    detailError.value = describeError(err)
-  } finally {
-    captionDetailBusy.value = false
-  }
-}
-
-async function generateMissingCaptions(): Promise<void> {
-  if (captionBatchBusy.value) return
-  const targets = pendingCaptionItems.value.map((entry) => entry)
-  captionBatchBusy.value = true
-  captionBatchMsg.value = ''
-  let done = 0
-  try {
-    for (const target of targets) {
-      // 逐张补生成；第一张失败即中止（如未配识图模型时首张即 503，不连刷请求）。
-      const updated = await generateGalleryItemCaption(
-        target.library_id || GALLERY_LIBRARY, target.doc_id)
-      replaceLoadedItem(updated)
-      done += 1
-    }
-    notice.value = `已为 ${done} 张缺描述照片生成画面描述`
-    captionBatchMsg.value = ''
-  } catch (err) {
-    captionBatchMsg.value = `已生成 ${done}/${targets.length} 张；后续未生成原因：${describeError(err)}`
-  } finally {
-    captionBatchBusy.value = false
-  }
 }
 
 async function saveDetail(): Promise<void> {
@@ -1008,17 +955,6 @@ onMounted(() => {
 
         <ErrorBanner v-if="errorText" :message="errorText" />
         <div v-if="notice" class="gallery-notice" data-testid="gallery-notice">{{ notice }}</div>
-        <div v-if="pendingCaptionItems.length" class="gallery-notice" data-testid="gallery-caption-batch-bar">
-          <span>列表中有 {{ pendingCaptionItems.length }} 张照片暂未生成画面描述。</span>
-          <button
-            type="button"
-            class="btn-sm"
-            :disabled="captionBatchBusy"
-            data-testid="gallery-gen-missing-captions"
-            @click="generateMissingCaptions"
-          >{{ captionBatchBusy ? '正在生成…' : '补生成画面描述' }}</button>
-        </div>
-        <ErrorBanner v-if="captionBatchMsg" :message="captionBatchMsg" />
         <ul v-if="partialFailures.length" class="gallery-failures" data-testid="gallery-partial-failures">
           <li v-for="(reason, index) in partialFailures" :key="index">{{ reason }}</li>
         </ul>
@@ -1205,11 +1141,13 @@ onMounted(() => {
               <input v-model="detailTitle" class="gallery-input" data-testid="gallery-detail-title" />
             </label>
             <label class="gallery-field">
-              <span>备注（会被 AI 与搜索看到）</span>
+              <span>备注（用于搜索；也可以在对话里告诉 AI 这张图的意义，让 AI 帮你填）</span>
               <textarea
                 v-model="detailNote"
                 class="gallery-input"
-                rows="4"
+                rows="5"
+                maxlength="50000"
+                placeholder="记下这张照片对你重要的信息，例如人名、时间、为什么保存"
                 data-testid="gallery-detail-note"
               ></textarea>
             </label>
@@ -1226,20 +1164,6 @@ onMounted(() => {
               <span>标签（逗号分隔，可多选）</span>
               <input v-model="detailTags" class="gallery-input" data-testid="gallery-detail-tags" />
             </label>
-            <div v-if="detailItem.caption_preview || detailItem.caption_pending" class="gallery-detail-caption">
-              <div class="gallery-detail-caption-title">画面描述（AI 生成，用于检索）</div>
-              <p v-if="detailItem.caption_preview">{{ detailItem.caption_preview }}</p>
-              <template v-else>
-                <p>暂未生成画面描述，可先用标题、标签、备注、文件名搜索。</p>
-                <button
-                  type="button"
-                  class="btn-sm"
-                  :disabled="captionDetailBusy"
-                  data-testid="gallery-detail-gen-caption"
-                  @click="generateDetailCaption"
-                >{{ captionDetailBusy ? '正在生成…' : '生成画面描述' }}</button>
-              </template>
-            </div>
             <div class="gallery-detail-meta">
               <span>{{ detailItem.width }}×{{ detailItem.height }}</span>
               <span>{{ formatBytes(detailItem.size) }}</span>
@@ -1840,23 +1764,6 @@ onMounted(() => {
   background: var(--input-bg);
   color: var(--text);
   font-size: 12px;
-}
-.gallery-detail-caption {
-  font-size: 11px;
-  color: var(--text-dim);
-  border: 1px solid var(--border-soft);
-  border-radius: 6px;
-  padding: 8px;
-}
-.gallery-detail-caption-title {
-  color: var(--text);
-  margin-bottom: 4px;
-}
-.gallery-detail-caption p {
-  margin: 0;
-  line-height: 1.7;
-  max-height: 120px;
-  overflow: auto;
 }
 .gallery-detail-meta {
   display: flex;

@@ -2,8 +2,8 @@
 
 我是：协议转换层——解析请求、调用注入的 `LibraryService` / `GalleryService` /
 统一回收站 `TrashService`，把结果映射成 HTTP 形状。我不是：业务实现（保护位、
-最近删除、回收目录搬运、索引重建都在知识域服务里；caption 与图片魔数嗅探在
-适配器的图片支路）。
+最近删除、回收目录搬运、索引重建都在知识域服务里；图片魔数嗅探在适配器图片支路）。
+图库图片入库只存原件与备注（``note``），不调用看图模型生成画面描述。
 
 契约要点：
 - 资料入口统一为 `/knowledge/files*`，不提供旧 `/files` 族或按库资料
@@ -32,6 +32,7 @@ from src.adapters.web.errors import error_response
 from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
 from src.knowledge.catalog import LibraryError, LibraryService
 from src.knowledge.gallery import GalleryError, GalleryService
+from src.knowledge.gallery.service import NOTE_MAX_CHARS
 from src.knowledge.trash import TrashError
 
 _IMAGE_TYPES = ("image", "mixed")
@@ -249,7 +250,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     @app.post("/knowledge/libraries/{library_id}/items")
     async def library_item_reference(library_id: str,
                                      payload: dict | None = None) -> JSONResponse:
-        """POST items：引用已有资产入图库（对话「收藏」，不复制字节）。
+        """POST items：引用已有资产入图库（对话「收藏」，不复制字节），备注作正文。
 
         状态码与重传恢复口径同 `POST .../images`：新建 201；重传恢复最近删除条目 200
         （`duplicate: true`）；当前已在图库 409 `item_exists`。
@@ -261,6 +262,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         asset_id = str(body.get("asset_id") or "").strip()
         if not asset_id:
             return error_response("invalid_asset", "asset_id 必填")
+        note = str(body.get("note") or "").strip()
+        if len(note) > NOTE_MAX_CHARS:
+            return error_response(
+                "invalid_note", f"备注最多 {NOTE_MAX_CHARS} 个字符")
         store = getattr(web, "_asset_store", None)
         if store is None:
             return error_response("asset_store_missing", "资产存储未装配")
@@ -275,24 +280,20 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         sniffed = sniff_image_ext(data)
         if sniffed is None:
-            _caption, failure = await web.caption_for_gallery(data, sniffed)
-            if failure is not None:
-                return failure
+            return error_response(
+                "unsupported_media_type", "文件内容不是可识别的图片（png/jpeg/webp/gif）")
         restored = await _restore_or_error_response(gallery, library_id, data)
         if isinstance(restored, JSONResponse):
             return restored
         if restored is not None:
             return JSONResponse({**restored, "duplicate": True}, status_code=200)
-        caption, failure = await web.caption_for_gallery(data, sniffed)
-        if failure is not None:
-            return failure
         from src.adapters.web import _image_dimensions
 
         dims = _image_dimensions(data, sniffed)
         try:
             item = await _call(
-                gallery.reference_asset, library_id, asset_id, data, ext, caption,
-                title=body.get("title"), note=str(body.get("note") or ""),
+                gallery.reference_asset, library_id, asset_id, data, ext,
+                title=body.get("title"), note=note,
                 album_id=body.get("album_id"), tags=body.get("tags"),
                 width=dims[0] if dims else None, height=dims[1] if dims else None)
         except GalleryError as exc:
@@ -309,7 +310,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                                    note: str = Form(default=""),
                                    album_id: str = Form(default=""),
                                    tags: str = Form(default="")) -> JSONResponse:
-        """POST images：上传图片入图库（caption 当正文 → 切块 → 可检索）。
+        """POST images：上传图片入图库（备注 note 当正文 → 切块 → 可检索；不调看图模型）。
 
         409 ``item_exists`` 只在条目当前已在图库时返回；同库同内容在最近删除里时
         先自动恢复并返回 200（``duplicate: true``），保留原相册/标签/标题/备注。
@@ -322,6 +323,10 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         content = await file.read(_MAX_IMAGE_BYTES + 1)
         if len(content) > _MAX_IMAGE_BYTES:
             return error_response("file_too_large", "图片超过上传上限 10MB")
+        clean_note = str(note or "").strip()
+        if len(clean_note) > NOTE_MAX_CHARS:
+            return error_response(
+                "invalid_note", f"备注最多 {NOTE_MAX_CHARS} 个字符")
         filename = str(file.filename or "")
         denied = _media_response(filename, content)
         if denied is not None:
@@ -330,24 +335,20 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         sniffed = sniff_image_ext(content)
         if sniffed is None:
-            _caption, failure = await web.caption_for_gallery(content, sniffed)
-            if failure is not None:
-                return failure
+            return error_response(
+                "unsupported_media_type", "文件内容不是可识别的图片（png/jpeg/webp/gif）")
         restored = await _restore_or_error_response(gallery, library_id, content)
         if isinstance(restored, JSONResponse):
             return restored
         if restored is not None:
             return JSONResponse({**restored, "duplicate": True}, status_code=200)
-        caption, failure = await web.caption_for_gallery(content, sniffed)
-        if failure is not None:
-            return failure
         from src.adapters.web import _image_dimensions
 
         dims = _image_dimensions(content, sniffed)
         try:
             item = await _call(
-                gallery.ingest_image, library_id, filename, content, sniffed or "png",
-                caption, title=title or None, note=note,
+                gallery.ingest_image, library_id, filename, content, sniffed,
+                title=title or None, note=clean_note,
                 album_id=album_id or None, tags=tags,
                 width=dims[0] if dims else None, height=dims[1] if dims else None)
         except GalleryError as exc:
@@ -384,45 +385,6 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("图库条目更新失败（{}）：{!r}", doc_id, exc)
             return error_response("pg_failed", "图库条目更新失败")
-
-    @app.post("/knowledge/libraries/{library_id}/items/{doc_id}/caption")
-    async def library_item_generate_caption(library_id: str,
-                                            doc_id: str) -> JSONResponse:
-        """POST caption：用户手动为图库条目补生成画面描述（重读原件转写 → 更新正文并补嵌）。"""
-        gallery = _gallery(web)
-        if gallery is None:
-            return _absent("图库面")
-        store = getattr(web, "_asset_store", None)
-        if store is None:
-            return error_response("asset_store_missing", "资产存储未装配")
-        try:
-            item = await _call(gallery.get_item, library_id, doc_id)
-        except GalleryError as exc:
-            return _error(exc)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("图库条目读取失败（{}）：{!r}", doc_id, exc)
-            return error_response("pg_failed", "图库条目读取失败")
-        asset_id = str(item.get("asset_id") or "").strip()
-        if not asset_id:
-            return error_response("asset_not_found", "图库条目缺少原件资产")
-        loaded = await _call(store.load, asset_id)
-        if loaded is None:
-            return error_response("asset_not_found", f"原件资产不存在：{asset_id}")
-        data, _ext = loaded
-        from src.storage.assets import sniff_image_ext
-
-        sniffed = sniff_image_ext(data)
-        caption, failure = await web.regenerate_gallery_caption(data, sniffed)
-        if failure is not None:
-            return failure
-        try:
-            updated = await _call(gallery.set_caption, library_id, doc_id, caption)
-        except GalleryError as exc:
-            return _error(exc)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("图库画面描述写入失败（{}）：{!r}", doc_id, exc)
-            return error_response("pg_failed", "画面描述写入失败")
-        return JSONResponse(updated)
 
     @app.delete("/knowledge/libraries/{library_id}/items/{doc_id}")
     async def library_item_delete(library_id: str, doc_id: str) -> JSONResponse:

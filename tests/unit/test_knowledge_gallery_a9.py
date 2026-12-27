@@ -50,8 +50,11 @@ def _ts_key(value) -> float:
 
 
 class _Conn:
-    def __init__(self) -> None:
+    def __init__(self, store=None) -> None:
         self.calls: list[str] = []
+        self._store = store
+        self._one = None
+        self._all: list = []
 
     def __enter__(self):
         return self
@@ -60,14 +63,42 @@ class _Conn:
         return False
 
     def execute(self, sql, params=()):
-        self.calls.append(" ".join(str(sql).split()))
+        flat = " ".join(str(sql).split())
+        self.calls.append(flat)
+        self._one = None
+        self._all = []
+        store = self._store
+        if store is None:
+            return self
+        if "FOR UPDATE OF i" in flat:
+            lib, doc_id = str(params[0]), str(params[1])
+            item = store.items.get(doc_id)
+            if (item is not None and item.get("library_id") == lib
+                    and item.get("status") != "deleted" and not item.get("deleted_at")):
+                self._one = (str(item.get("note") or ""),)
+        elif flat.startswith("SELECT i.note, i.title, i.asset_id, d.filename"):
+            lib, doc_id = str(params[0]), str(params[1])
+            item = store.items.get(doc_id)
+            if item is not None and item.get("library_id") == lib:
+                self._one = (
+                    str(item.get("note") or ""), str(item.get("title") or ""),
+                    item.get("asset_id"), str(item.get("filename") or ""))
+        elif flat.startswith("SELECT seq FROM knowledge_chunks"):
+            doc_id = str(params[0])
+            latest, _text = store.latest_version(doc_id)
+            seqs = [row["seq"] for row in store.chunks.get((doc_id, latest), [])]
+            self._all = [(seq,) for seq in seqs]
+        elif flat.startswith("SELECT COALESCE(MAX(version), 0)"):
+            doc_id = str(params[0])
+            latest, _text = store.latest_version(doc_id)
+            self._one = (latest,)
         return self
 
     def fetchone(self):
-        return None
+        return self._one
 
     def fetchall(self):
-        return []
+        return list(self._all)
 
     @contextlib.contextmanager
     def transaction(self):
@@ -75,12 +106,13 @@ class _Conn:
 
 
 class _Writes:
-    """四表写入替身：只记录调用顺序（真实 SQL 在 test_knowledge_writes.py）。"""
+    """文档/切片/向量写入替身：在内存 store 上模拟版本、切片与向量表联动。"""
 
     def __init__(self, store=None) -> None:
         self.calls: list = []
         self.store = store
         self.versions: dict[str, int] = {}
+        self.vectors: dict[str, list[dict]] = {}
 
     def insert_upload_document(self, conn, header):
         self.calls.append(("insert_upload_document", header))
@@ -92,37 +124,86 @@ class _Writes:
         self.calls.append(("set_modality", doc_id, modality))
 
     def insert_version(self, conn, doc_id, version, text, chunk_count):
-        from src.knowledge.gallery.store import NO_CAPTION_PLACEHOLDER
-
         self.calls.append(("insert_version", doc_id, version, chunk_count))
         self.versions[doc_id] = version
         if self.store is not None:
-            self.store.captions[doc_id] = text
-            if doc_id in self.store.items:
-                clean = "" if text.strip() == NO_CAPTION_PLACEHOLDER else text
-                self.store.items[doc_id]["caption_preview"] = clean[:200]
+            self.store.versions.setdefault(doc_id, {})[version] = text
+            self.store.chunks[(doc_id, version)] = []
 
     def append_version(self, conn, doc_id, text, chunk_count):
         version = int(self.versions.get(doc_id, 0)) + 1
         self.versions[doc_id] = version
-        self.calls.append(("append_version", doc_id, version, text))
+        self.calls.append(("append_version", doc_id, version))
         if self.store is not None:
-            self.store.captions[doc_id] = text
-            if doc_id in self.store.items:
-                self.store.items[doc_id]["caption_preview"] = text[:200]
+            self.store.versions.setdefault(doc_id, {})[version] = text
+            self.store.chunks[(doc_id, version)] = []
         return version
 
     def write_chunks(self, conn, doc_id, version, rows, *, upsert=False):
-        self.calls.append(("write_chunks", doc_id, len(rows)))
+        self.calls.append(("write_chunks", doc_id, version, len(rows)))
+        if self.store is not None:
+            self.store.chunks[(doc_id, version)] = [
+                {"seq": row.seq, "text": row.text, "metadata": dict(row.metadata)}
+                for row in rows
+            ]
+
+    def update_chunk_metadata(self, conn, *, doc_id, version, seq, metadata,
+                              library_id, filename):
+        self.calls.append(("update_chunk_metadata", doc_id, version, seq))
+        if self.store is None:
+            return
+        for row in self.store.chunks.get((doc_id, version), []):
+            if row["seq"] == seq:
+                row["metadata"] = dict(metadata)
+        for vec in self.vectors.get(doc_id, []):
+            if vec["version"] == version and vec["seq"] == seq:
+                vec["metadata"] = {
+                    **dict(metadata), "doc_id": doc_id, "version": version,
+                    "seq": seq, "chunk_index": seq, "library_id": library_id,
+                    "filename": filename,
+                }
 
     def delete_vectors(self, conn, doc_id, *, version=None):
         self.calls.append(("delete_vectors", doc_id))
+        if version is None:
+            self.vectors.pop(doc_id, None)
+        else:
+            kept = [v for v in self.vectors.get(doc_id, []) if v["version"] != version]
+            self.vectors[doc_id] = kept
+
+    def simulate_reindex(self, library_id: str) -> None:
+        """模拟补嵌：只为当前版本里还没有向量的切片写向量（向量 text = 切片文字）。"""
+        if self.store is None:
+            return
+        for doc_id, item in self.store.items.items():
+            if item.get("library_id") != library_id or item.get("status") == "deleted":
+                continue
+            version, _text = self.store.latest_version(doc_id)
+            existing_keys = {
+                (v["version"], v["seq"]) for v in self.vectors.get(doc_id, [])
+            }
+            bucket = self.vectors.setdefault(doc_id, [])
+            for chunk in self.store.chunks.get((doc_id, version), []):
+                key = (version, chunk["seq"])
+                if key in existing_keys:
+                    continue
+                meta = {
+                    **dict(chunk["metadata"]), "doc_id": doc_id,
+                    "library_id": library_id, "version": version,
+                    "chunk_index": chunk["seq"],
+                }
+                bucket.append({
+                    "version": version, "seq": chunk["seq"],
+                    "text": chunk["text"], "metadata": meta,
+                })
 
     def delete_documents(self, conn, doc_ids):
         self.calls.append(("delete_documents", tuple(doc_ids)))
         if self.store is not None:  # 文档行删除 → 图库条目级联消失
             for doc_id in doc_ids:
                 self.store.items.pop(doc_id, None)
+                self.store.versions.pop(doc_id, None)
+                self.vectors.pop(doc_id, None)
 
 
 class _AssetStore:
@@ -157,15 +238,24 @@ class _GalleryStore:
     def __init__(self) -> None:
         self.items: dict[str, dict] = {}
         self.sha_by_doc: dict[str, str] = {}
-        self.captions: dict[str, str] = {}
+        self.versions: dict[str, dict[int, str]] = {}
+        self.chunks: dict[tuple[str, int], list[dict]] = {}
         self.albums: dict[str, dict] = {}
         self.tags: dict[str, dict] = {}
         self.item_tags: dict[str, list[str]] = {}
         self.calls: list = []
-        self.conn = _Conn()
+        self.conn = _Conn(self)
+        self.writes = None  # 由 _service 注入 _Writes 以便对齐/补嵌模拟访问向量
 
     def _connect(self):
         return self.conn
+
+    def latest_version(self, doc_id: str) -> tuple[int, str]:
+        table = self.versions.get(doc_id) or {}
+        if not table:
+            return 0, ""
+        latest = max(table)
+        return latest, table[latest]
 
     # 相册
     def get_album(self, library_id, album_id):
@@ -240,18 +330,15 @@ class _GalleryStore:
 
     # 条目
     def insert_item(self, conn, **kwargs):
-        from src.knowledge.gallery.store import NO_CAPTION_PLACEHOLDER
-
-        initial = self.captions.get(kwargs["doc_id"], "")
-        preview = "" if initial.strip() == NO_CAPTION_PLACEHOLDER else initial[:200]
         self.items[kwargs["doc_id"]] = {
             **kwargs,
+            "note": str(kwargs.get("note") or ""),
             "deleted_at": None,
             "modality": "image",
             "created_at": "2026-12-18T00:00:00Z",
             "updated_at": "2026-12-18T00:00:00Z",
             "filename": kwargs["title"] or "IMG.png",
-            "size": 3, "sha256": "x", "status": "ready", "caption_preview": preview,
+            "size": 3, "sha256": "x", "status": "ready",
         }
 
     def set_item_tags(self, conn, doc_id, tag_ids):
@@ -264,6 +351,82 @@ class _GalleryStore:
         if item.get("status") == "deleted" and not include_deleted:
             return None
         return self._view(item)
+
+    def item_by_doc(self, doc_id, *, include_deleted=False):
+        for item in self.items.values():
+            if item["doc_id"] == doc_id:
+                if item.get("status") == "deleted" and not include_deleted:
+                    return None
+                return self._view(item)
+        return None
+
+    def items_by_asset(self, asset_id, *, include_deleted=False):
+        out = [
+            self._view(item) for item in self.items.values()
+            if item.get("asset_id") == asset_id
+            and (include_deleted or item.get("status") != "deleted")
+        ]
+        out.sort(key=lambda v: (_ts_key(v["created_at"]), v["doc_id"]), reverse=True)
+        return out
+
+    def _filter_in_libraries(self, library_ids, *, album_id=None, tag=None,
+                             query=None, has_note=None):
+        allowed = {str(x) for x in library_ids}
+        rows = []
+        for item in self.items.values():
+            if item.get("library_id") not in allowed or item.get("status") == "deleted":
+                continue
+            if album_id and item.get("album_id") != album_id:
+                continue
+            view = self._view(item)
+            if tag and not any(t["name"] == tag for t in view["tags"]):
+                continue
+            note = str(item.get("note") or "").strip()
+            if has_note is True and not note:
+                continue
+            if has_note is False and note:
+                continue
+            if query and match_rank(view, query) is None:
+                continue
+            rows.append(view)
+        rows.sort(key=lambda v: v["doc_id"], reverse=True)
+        rows.sort(key=lambda v: _ts_key(v["created_at"]), reverse=True)
+        return rows
+
+    def list_items_in_libraries(self, library_ids, *, album_id=None, tag=None,
+                                query=None, has_note=None, limit=50, before=None):
+        rows = self._filter_in_libraries(
+            library_ids, album_id=album_id, tag=tag, query=query, has_note=has_note)
+        if before:
+            bkey = (_ts_key(before[0]), str(before[1]))
+            rows = [
+                v for v in rows
+                if (_ts_key(v["created_at"]), v["doc_id"]) < bkey
+            ]
+        return rows[:max(1, min(int(limit), 201))]
+
+    def count_items_in_libraries(self, library_ids, *, album_id=None, tag=None,
+                                 query=None, has_note=None):
+        return len(self._filter_in_libraries(
+            library_ids, album_id=album_id, tag=tag, query=query, has_note=has_note))
+
+    def list_note_index_mismatches(self):
+        out = []
+        for doc_id, item in self.items.items():
+            if item.get("status") == "deleted" or item.get("deleted_at"):
+                continue
+            latest, text = self.latest_version(doc_id)
+            note = str(item.get("note") or "")
+            current_chunks = self.chunks.get((doc_id, latest), [])
+            if (latest == 0 or text != note
+                    or (note.strip() and not current_chunks)):
+                out.append({
+                    "doc_id": doc_id, "library_id": item["library_id"],
+                    "note": note, "title": item.get("title") or "",
+                    "asset_id": item.get("asset_id"),
+                    "filename": item.get("filename") or "",
+                })
+        return out
 
     def find_doc_by_sha(self, library_id, sha256):
         for doc_id, item in self.items.items():
@@ -350,16 +513,13 @@ class _GalleryStore:
             for tid in self.item_tags.get(item["doc_id"], []) if tid in self.tags
         ]
         view["modality"] = "image"
-        if "caption" in view:
-            view["caption_preview"] = str(item.get("caption") or "")[:200]
-        else:
-            view.setdefault("caption_preview", "")
-        view["caption_pending"] = not bool(str(view["caption_preview"] or "").strip())
         view["url"] = f"/assets/{item['asset_id']}"
         return view
 
-    def update_item(self, library_id, doc_id, fields):
+    def update_item(self, library_id, doc_id, fields, *, conn=None):
         self.items[doc_id].update(fields)
+        if "title" in fields:
+            self.items[doc_id]["filename"] = fields["title"] or "未命名图片"
 
     def soft_delete(self, conn, library_id, doc_id):
         item = self.items.get(doc_id)
@@ -526,15 +686,20 @@ class _Trash:
 
 
 def _service(*, type_="image", assets=None, writes=None, reindex=None,
-             missing=(), events=None, trash_service=None) -> tuple[GalleryService, _GalleryStore]:
+             missing=(), events=None, trash_service=None,
+             auto_reindex: bool = True) -> tuple[GalleryService, _GalleryStore]:
     store = _GalleryStore()
     writer = writes or _Writes()
     writer.store = store  # delete_documents 反映到替身表（级联语义）
+    store.writes = writer
+    reindex_hook = reindex
+    if reindex_hook is None and auto_reindex:
+        reindex_hook = writer.simulate_reindex
     service = GalleryService(
         store, _Libraries(type_, missing),
         writes=writer,
         asset_store=assets or _AssetStore(),
-        reindex=reindex,
+        reindex=reindex_hook,
         asset_referenced=lambda asset_id: False,
         events=events,
         trash_service=trash_service if trash_service is not None else _Trash(store),
@@ -553,11 +718,7 @@ def test_ingest_image_writes_document_chunks_item_and_tags_in_order():
     service, store = _service(writes=writes)
     album = store.create_album(LIB, "alb_1", "旅行")
 
-    item = service.ingest_image(
-        LIB, "IMG_0001.png", _image(), "png", "海边日落，橙色天空",
-        title="海边", note="青岛", album_id=album["album_id"], tags="海,旅行",
-        width=1280, height=960,
-    )
+    item = service.ingest_image(LIB, "IMG_0001.png", _image(), "png", title="海边", note="青岛", album_id=album["album_id"], tags="海,旅行", width=1280, height=960)
 
     names = [call[0] for call in writes.calls]
     assert names == [
@@ -576,66 +737,118 @@ def test_ingest_image_triggers_library_scoped_reindex_only():
     calls: list = []
     service, _store = _service(reindex=lambda library_id: calls.append(library_id))
 
-    service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫")
 
     assert calls == [LIB]
 
 
-def test_ingest_image_without_caption_still_persists_original_and_item():
-    """用户没配看图模型也能先把照片存进图库，按备注/标签找到，描述标记待生成。"""
+def test_ingest_image_without_note_still_persists_original_and_item():
+    """没写备注（也没配任何模型）照片照常入库，0 切片 0 向量，可按标签/文件名找到。"""
     reindex_calls: list = []
-    service, _store = _service(reindex=lambda lib: reindex_calls.append(lib))
+    service, store = _service(reindex=lambda lib: reindex_calls.append(lib))
 
     item = service.ingest_image(
-        LIB, "a.png", _image(), "png", "", note="海边旅行", tags="海边",
-    )
+        LIB, "IMG_42.png", _image(), "png", note="", tags="海边")
+    store.items[item["doc_id"]]["filename"] = "IMG_42.png"
 
-    assert item["caption_pending"] is True
-    assert item["caption_preview"] == ""
-    assert item["note"] == "海边旅行"
-    assert len(_store.items) == 1
-    assert service.search(LIB, "海边旅行")["count"] == 1
-    # 占位正文不对外暴露也不被搜索当描述命中（搜「图片」只可能命中文件名等）
-    assert item["doc_id"] not in [
-        entry["doc_id"] for entry in service.search(LIB, "图片")["items"]
-    ]
-    assert reindex_calls == [LIB]
+    assert item["note"] == ""
+    assert "caption_preview" not in item and "caption_pending" not in item
+    assert store.latest_version(item["doc_id"]) == (1, "")
+    assert store.chunks[(item["doc_id"], 1)] == []
+    assert service._writes.vectors.get(item["doc_id"], []) == []
+    assert reindex_calls == []  # 没有文字切片时不发无意义的补嵌
+    assert service.search(LIB, "IMG_42")["count"] == 1
+    assert service.search(LIB, "海边")["items"][0]["match"] == "tag"
 
 
-def test_set_caption_updates_caption_and_clears_old_vectors():
-    """补生成画面描述后描述可搜索，旧版本向量被清掉并重新触发补嵌，备注等不变。"""
-    reindex_calls: list = []
-    service, _store = _service(reindex=lambda lib: reindex_calls.append(lib))
-    item = service.ingest_image(LIB, "a.png", _image(), "png", "", note="原备注")
+def test_ingest_with_note_indexes_note_text_into_vectors():
+    """上传时写的备注直接成为正文并算出文字向量；向量只含备注文字、不含图片字节。"""
+    service, store = _service()
+    item = service.ingest_image(
+        LIB, "family.png", _image(), "png", note="这是我女儿朵朵的周岁照")
 
-    updated = service.set_caption(LIB, item["doc_id"], "橙色天空下的海边日落")
-
-    assert updated["caption_pending"] is False
-    assert updated["caption_preview"].startswith("橙色天空")
-    assert updated["note"] == "原备注"
-    assert service.search(LIB, "橙色天空")["count"] == 1
-    call_names = [call[0] for call in service._writes.calls]
-    assert "append_version" in call_names
-    assert ("delete_vectors", item["doc_id"]) in service._writes.calls
-    assert reindex_calls == [LIB, LIB]
+    assert item["note"] == "这是我女儿朵朵的周岁照"
+    assert store.latest_version(item["doc_id"])[1] == item["note"]
+    vectors = service._writes.vectors[item["doc_id"]]
+    assert [v["text"] for v in vectors] == ["这是我女儿朵朵的周岁照"]
+    assert all(v["metadata"]["doc_id"] == item["doc_id"] for v in vectors)
+    assert all(v["metadata"]["asset_id"] == item["asset_id"] for v in vectors)
+    assert service.search(LIB, "朵朵")["items"][0]["match"] == "note"
 
 
-def test_set_caption_rejects_blank_caption():
+def test_update_note_clears_old_vectors_and_indexes_new_note():
+    """改备注后旧向量清掉、只按新备注重算向量；新词可搜、旧词不再从备注命中。"""
+    service, store = _service()
+    item = service.ingest_image(LIB, "a.png", _image(), "png", note="旧词苹果", title="猫")
+
+    updated = service.update_item(LIB, item["doc_id"], {"note": "新词香蕉"})
+
+    assert updated["note"] == "新词香蕉"
+    version, text = store.latest_version(item["doc_id"])
+    assert version == 2 and text == "新词香蕉"
+    vectors = service._writes.vectors[item["doc_id"]]
+    assert len(vectors) == 1
+    assert vectors[0]["version"] == 2 and vectors[0]["text"] == "新词香蕉"
+    assert service.search(LIB, "苹果")["count"] == 0
+    assert service.search(LIB, "香蕉")["items"][0]["match"] == "note"
+
+
+def test_clearing_note_removes_chunks_and_vectors_without_removing_item():
+    """清空备注后旧检索内容清空，但照片原件与图库条目保留、还能按文件名搜到。"""
+    service, store = _service()
+    item = service.ingest_image(LIB, "keep.png", _image(), "png", note="准备删掉的说明")
+
+    updated = service.update_item(LIB, item["doc_id"], {"note": "   "})
+
+    assert updated["note"] == ""
+    assert store.latest_version(item["doc_id"])[1] == ""
+    assert service._writes.vectors.get(item["doc_id"], []) == []
+    assert service.search(LIB, "删掉")["count"] == 0
+    assert service.search(LIB, "keep")["count"] == 1
+
+
+def test_note_embedding_failure_does_not_block_note_save():
+    """向量服务故障时备注照样保存成功（嵌入与写备注解耦）。"""
+    def _broken(_library_id):
+        raise RuntimeError("embedding down")
+
+    service, store = _service(reindex=_broken)
+    item = service.ingest_image(LIB, "a.png", _image(), "png", note="断网也要存下的话")
+
+    updated, wrote = service.set_note(LIB, item["doc_id"], "补充说明", mode="append")
+
+    assert item["note"] == "断网也要存下的话"
+    assert wrote is True and updated["note"] == "断网也要存下的话\n\n补充说明"
+    assert store.latest_version(item["doc_id"])[1] == updated["note"]
+    assert service.search(LIB, "断网也要存下的话")["count"] == 1
+
+
+def test_set_note_modes_and_only_if_empty():
+    """AI/用户写备注支持替换、追加、清空与不覆盖已有备注（only_if_empty）。"""
     service, _store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(), "png", "已有描述")
+    item = service.ingest_image(LIB, "a.png", _image(), "png")
 
-    with pytest.raises(GalleryError) as excinfo:
-        service.set_caption(LIB, item["doc_id"], "   ")
+    filled, wrote = service.set_note(
+        LIB, item["doc_id"], "第一张写的是朵朵", only_if_empty=True)
+    assert wrote is True and filled["note"] == "第一张写的是朵朵"
 
-    assert excinfo.value.code == "caption_empty"
-    assert service.get_item(LIB, item["doc_id"])["caption_pending"] is False
+    skipped, wrote = service.set_note(
+        LIB, item["doc_id"], "不该覆盖", only_if_empty=True)
+    assert wrote is False and skipped["note"] == "第一张写的是朵朵"
+
+    appended, wrote = service.set_note(
+        LIB, item["doc_id"], "补充：左边是她外婆", mode="append")
+    assert wrote is True and appended["note"] == "第一张写的是朵朵\n\n补充：左边是她外婆"
+
+    cleared, wrote = service.set_note(LIB, item["doc_id"], "", mode="replace")
+    assert wrote is True and cleared["note"] == ""
 
 
 def test_ingest_image_rejects_text_library():
     service, _store = _service(type_="text")
 
     with pytest.raises(GalleryError) as excinfo:
-        service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+        service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫")
 
     assert excinfo.value.code == "library_type_mismatch"
 
@@ -644,7 +857,7 @@ def test_ingest_image_rejects_diary_library():
     service, _store = _service()
 
     with pytest.raises(GalleryError) as excinfo:
-        service.ingest_image("diary", "a.png", _image(), "png", "一只猫")
+        service.ingest_image("diary", "a.png", _image(), "png", note="一只猫")
 
     assert excinfo.value.code == "library_readonly"
 
@@ -658,10 +871,10 @@ def test_duplicate_image_is_reported_as_item_exists():
             return False
 
     service, _store = _service(writes=_DedupWrites())
-    service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫")
 
     with pytest.raises(GalleryError) as excinfo:
-        service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+        service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫")
 
     assert excinfo.value.code == "item_exists"
 
@@ -681,28 +894,25 @@ def test_reupload_trashed_image_auto_restores_with_original_metadata():
     service._store.create_album(LIB, "alb_sea", "海边")
     raw = _image(b"reupload-same-bytes")
 
-    first = service.ingest_image(
-        LIB, "sea.png", raw, "png", "傍晚的海", title="旧标题", note="旧备注",
-        album_id="alb_sea", tags=["旅行"])
+    first = service.ingest_image(LIB, "sea.png", raw, "png", title="旧标题", note="旧备注", album_id="alb_sea", tags=["旅行"])
     assert first["duplicate"] is False
     service.delete_item(LIB, first["doc_id"])
     assert store.items[first["doc_id"]]["status"] == "deleted"
 
     # 用户在最近删除之外重新上传同一文件（即便换了文件名、填了不同备注和标签）：直接恢复且不改原信息
-    again = service.ingest_image(
-        LIB, "renamed.png", raw, "png", "新描述", note="新备注", tags=["别的"])
+    again = service.ingest_image(LIB, "renamed.png", raw, "png", note="新备注", tags=["别的"])
     assert again["duplicate"] is True
     assert again["doc_id"] == first["doc_id"]
     assert again["title"] == "旧标题"
     assert again["note"] == "旧备注"
-    assert again["caption_preview"] == "傍晚的海"
+    assert store.latest_version(again["doc_id"])[1] == "旧备注"
     assert again["album_id"] == "alb_sea"
     assert store.items[first["doc_id"]]["status"] == "ready"
     assert trash.list_items()["count"] == 0
 
     # 恢复后再传一次（此时已在正常图库）→ 才是 409 item_exists
     with pytest.raises(GalleryError) as excinfo:
-        service.ingest_image(LIB, "sea.png", raw, "png", "傍晚的海")
+        service.ingest_image(LIB, "sea.png", raw, "png", note="傍晚的海")
     assert excinfo.value.code == "item_exists"
     assert excinfo.value.status == 409
 
@@ -711,12 +921,12 @@ def test_reupload_trashed_image_restore_failure_is_503_not_item_exists():
     """最近删除里的原件恢复失败时：如实报 503 恢复失败，绝不误报 409 已在图库。"""
     service, store = _service()
     raw = _image(b"restore-fails")
-    first = service.ingest_image(LIB, "a.png", raw, "png", "一只猫")
+    first = service.ingest_image(LIB, "a.png", raw, "png", note="一只猫")
     service.delete_item(LIB, first["doc_id"])
 
     service._trash = _Trash(store, error=TrashError("storage_failed", 503, "磁盘故障"))
     with pytest.raises(GalleryError) as excinfo:
-        service.ingest_image(LIB, "a.png", raw, "png", "一只猫")
+        service.ingest_image(LIB, "a.png", raw, "png", note="一只猫")
 
     assert excinfo.value.code == "storage_failed"
     assert excinfo.value.status == 503
@@ -727,7 +937,7 @@ def test_reupload_expired_trashed_image_is_ingested_as_new():
     """重传时对应回收条目刚好到期被清理：按全新图片正常入库，不报错也不误报重复。"""
     service, store = _service()
     raw = _image(b"expired-purged")
-    first = service.ingest_image(LIB, "a.png", raw, "png", "一只猫")
+    first = service.ingest_image(LIB, "a.png", raw, "png", note="一只猫")
     service.delete_item(LIB, first["doc_id"])
 
     class _ExpiredTrash(_Trash):
@@ -738,7 +948,7 @@ def test_reupload_expired_trashed_image_is_ingested_as_new():
             raise TrashError("document_not_found", 404, "已到期清理")
 
     service._trash = _ExpiredTrash(store)
-    item = service.ingest_image(LIB, "a.png", raw, "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", raw, "png", note="一只猫")
     assert item["duplicate"] is False
     assert item["doc_id"] == first["doc_id"]
     assert store.items[first["doc_id"]]["status"] == "ready"
@@ -748,7 +958,7 @@ def test_reference_asset_requires_existing_asset():
     service, _store = _service()
 
     with pytest.raises(GalleryError) as excinfo:
-        service.reference_asset(LIB, "ast_missing", b"img", "png", "一只猫")
+        service.reference_asset(LIB, "ast_missing", b"img", "png", note="一只猫")
 
     assert excinfo.value.code == "asset_not_found"
 
@@ -757,8 +967,7 @@ def test_reference_asset_links_without_copying_bytes():
     assets = _AssetStore(existing=("ast_chat",))
     service, store = _service(assets=assets)
 
-    item = service.reference_asset(
-        LIB, "ast_chat", b"img", "png", "对话里收藏的图", source="chat_favorite")
+    item = service.reference_asset(LIB, "ast_chat", b"img", "png", note="对话里收藏的图", source="chat_favorite")
 
     assert item["asset_id"] == "ast_chat"
     assert item["source"] == "chat_favorite"
@@ -769,7 +978,7 @@ def test_ingest_image_rejects_unknown_album():
     service, _store = _service()
 
     with pytest.raises(GalleryError) as excinfo:
-        service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫", album_id="alb_x")
+        service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫", album_id="alb_x")
 
     assert excinfo.value.code == "invalid_album"
 
@@ -779,7 +988,7 @@ def test_ingest_image_rejects_unknown_album():
 
 def test_update_item_note_and_tags():
     service, store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫", tags="猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫", tags="猫")
 
     updated = service.update_item(LIB, item["doc_id"], {
         "note": "家里那只", "tags": ["猫", "橘猫"], "title": "橘子"})
@@ -790,23 +999,118 @@ def test_update_item_note_and_tags():
 
 
 def test_update_item_rejects_overlong_note_and_bad_album():
-    service, _store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    service, store = _service()
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="原备注")
 
     with pytest.raises(GalleryError) as long_note:
-        service.update_item(LIB, item["doc_id"], {"note": "字" * 2001})
+        service.update_item(LIB, item["doc_id"], {"note": "字" * 50001})
     assert long_note.value.code == "invalid_note"
+    assert long_note.value.status == 400
+    assert store.items[item["doc_id"]]["note"] == "原备注"
 
     with pytest.raises(GalleryError) as bad_album:
         service.update_item(LIB, item["doc_id"], {"album_id": "alb_none"})
     assert bad_album.value.code == "invalid_album"
 
 
+def test_long_note_splits_into_chunks_with_consistent_doc_metadata():
+    """很长（远超 embedding 单次长度）的备注会切块，每片仍挂在同一个条目与原图编号下。"""
+    service, store = _service()
+    paragraph_a = "。这是第一段关于朵朵的故事，记录了她第一次走路的样子。" * 45  # ~30*45=1350 字
+    paragraph_b = "无句读补充说明" * 220  # 单段无标点超长内容，验证硬上限切分
+    long_note = f"{paragraph_a}\n\n{paragraph_b}\n\n结尾词：外婆的银镯子"
+
+    item = service.ingest_image(
+        LIB, "long_note.png", _image(b"long"), "png", note=long_note, title="朵朵")
+
+    version, text = store.latest_version(item["doc_id"])
+    assert version == 1 and text == long_note
+    chunks = store.chunks[(item["doc_id"], 1)]
+    assert len(chunks) > 1
+    assert [c["seq"] for c in chunks] == list(range(len(chunks)))
+    assert all(len(c["text"]) <= 1200 for c in chunks)
+    joined = "".join(c["text"] for c in chunks)
+    assert "结尾词：外婆的银镯子" in joined
+    assert "无句读补充说明" in joined
+
+    # 所有切片都属于同一个 doc_id / asset_id / library_id，元数据齐全
+    for idx, chunk in enumerate(chunks):
+        meta = chunk["metadata"]
+        assert meta["library_id"] == LIB and meta["asset_id"] == item["asset_id"]
+        assert meta["title"] == "朵朵" and meta["filename"] == "long_note.png"
+        assert meta["modality"] == "image" and meta["chunk_index"] == idx
+
+    # 向量每片对应同一条目编号，没有拆成多张图
+    vectors = service._writes.vectors[item["doc_id"]]
+    assert len(vectors) == len(chunks)
+    assert all(v["metadata"]["doc_id"] == item["doc_id"] for v in vectors)
+    assert all(v["metadata"]["asset_id"] == item["asset_id"] for v in vectors)
+
+    # 改成长新备注后旧版本向量全部清掉，只剩新版本向量
+    updated = service.update_item(
+        LIB, item["doc_id"], {"note": "简短的新备注：已确认身份"})
+    new_version, _ = store.latest_version(updated["doc_id"])
+    assert new_version == 2
+    vectors = service._writes.vectors[updated["doc_id"]]
+    assert len(vectors) == 1 and vectors[0]["version"] == 2
+    assert vectors[0]["text"] == "简短的新备注：已确认身份"
+
+
+def test_update_title_only_syncs_metadata_without_recomputing_vectors():
+    """只改标题时不重切正文、不重新算向量（向量只跟备注文字走），但向量元数据里的标题同步更新。"""
+    service, store = _service()
+    item = service.ingest_image(
+        LIB, "orig.png", _image(b"t"), "png", note="固定备注内容", title="旧标题")
+    before_vectors = [dict(v) for v in service._writes.vectors[item["doc_id"]]]
+    before_calls = len(service._writes.calls)
+
+    updated = service.update_item(LIB, item["doc_id"], {"title": "新标题"})
+
+    assert updated["title"] == "新标题"
+    assert store.latest_version(item["doc_id"]) == (1, "固定备注内容")
+    assert not any(c[0] in ("append_version", "write_chunks", "delete_vectors")
+                   for c in service._writes.calls[before_calls:])
+    after_vectors = service._writes.vectors[item["doc_id"]]
+    assert [v["text"] for v in after_vectors] == [v["text"] for v in before_vectors]
+    assert all(v["metadata"]["title"] == "新标题" for v in after_vectors)
+
+
+def test_reconcile_note_index_repairs_drift_once():
+    """升级后旧描述正文与备注不一致的条目：启动对齐为备注正文，且重复执行不重复建版本。"""
+    service, store = _service()
+    a = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="我的手写备注")
+    b = service.ingest_image(LIB, "b.png", _image(b"b"), "png", note="")
+
+    # 模拟旧数据：正文版本里还是旧描述（或占位词），向量也还是旧的
+    store.versions[a["doc_id"]][1] = "旧机械描述：一只猫坐在沙发上"
+    store.chunks[(a["doc_id"], 1)] = [{
+        "seq": 0, "text": "旧机械描述：一只猫坐在沙发上",
+        "metadata": {"chunk_index": 0, "title": "a", "filename": "a.png",
+                     "library_id": LIB, "asset_id": a["asset_id"]},
+    }]
+    service._writes.vectors[a["doc_id"]] = [{
+        "version": 1, "seq": 0, "text": "旧机械描述：一只猫坐在沙发上", "metadata": {},
+    }]
+    store.versions[b["doc_id"]][1] = "（图片）"
+
+    report = service.reconcile_note_index()
+
+    assert report["rebuilt"] == 2 and report["failed"] == 0
+    assert store.latest_version(a["doc_id"]) == (2, "我的手写备注")
+    assert store.latest_version(b["doc_id"]) == (2, "")
+    assert service._writes.vectors[a["doc_id"]][0]["text"] == "我的手写备注"
+    assert service._writes.vectors.get(b["doc_id"], []) == []
+    assert service.search(LIB, "猫坐")["count"] == 0
+
+    second = service.reconcile_note_index()
+    assert second["rebuilt"] == 0 and second["failed"] == 0
+    assert store.latest_version(a["doc_id"]) == (2, "我的手写备注")
+
+
 def test_album_delete_unfiles_items_instead_of_deleting_them():
     service, store = _service()
     album = service.create_album(LIB, {"name": "旅行"})["album"]
-    item = service.ingest_image(
-        LIB, "a.png", _image(), "png", "一只猫", album_id=album["album_id"])
+    item = service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫", album_id=album["album_id"])
 
     result = service.delete_album(LIB, album["album_id"])
 
@@ -816,7 +1120,7 @@ def test_album_delete_unfiles_items_instead_of_deleting_them():
 
 def test_tag_delete_untags_items():
     service, store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫", tags="猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫", tags="猫")
     tag_id = store.item_tags[item["doc_id"]][0]
 
     result = service.delete_tag(LIB, tag_id)
@@ -831,7 +1135,7 @@ def test_tag_delete_untags_items():
 def test_delete_item_delegates_to_unified_trash():
     service, store = _service()
     trash = service._trash
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫")
 
     result = service.delete_item(LIB, item["doc_id"])
 
@@ -863,7 +1167,7 @@ def test_delete_item_maps_missing_and_rejected_cases():
 
 def test_trash_lists_unified_items_with_expiry_overlay():
     service, _store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫", note="青岛")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="青岛")
     service.delete_item(LIB, item["doc_id"])
     trash = service._trash
     trash.calls.clear()
@@ -882,7 +1186,7 @@ def test_trash_lists_unified_items_with_expiry_overlay():
 
 def test_restore_delegates_to_unified_trash_and_returns_live_item():
     service, store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫")
     service.delete_item(LIB, item["doc_id"])
 
     restored = service.restore(LIB, item["doc_id"])
@@ -896,7 +1200,7 @@ def test_restore_delegates_to_unified_trash_and_returns_live_item():
 
 def test_restore_rejects_item_not_in_trash():
     service, _store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫")
 
     with pytest.raises(GalleryError) as excinfo:
         service.restore(LIB, item["doc_id"])
@@ -906,7 +1210,7 @@ def test_restore_rejects_item_not_in_trash():
 
 def test_purge_trash_requires_confirm_and_delegates_true_delete():
     service, store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫")
     service.delete_item(LIB, item["doc_id"])
 
     with pytest.raises(GalleryError) as missing_confirm:
@@ -924,7 +1228,7 @@ def test_purge_trash_requires_confirm_and_delegates_true_delete():
 
 def test_trash_thumbnail_returns_recycled_bytes_and_maps_missing():
     service, store = _service()
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫")
     service.delete_item(LIB, item["doc_id"])
     service._trash.blobs[item["doc_id"]] = b"\x89PNG\r\n\x1a\nbytes"
 
@@ -941,7 +1245,7 @@ def test_trash_thumbnail_returns_recycled_bytes_and_maps_missing():
 
 def test_trash_and_purge_only_handle_gallery_items_in_mixed_library():
     service, store = _service(type_="mixed")
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫")
     service.delete_item(LIB, item["doc_id"])
     # 模拟统一回收站里同库还有一条文本资料回收条目：图库端点只列/只清图库条目。
     service._trash.entries["kdoc_text"] = {
@@ -971,7 +1275,7 @@ def test_delete_item_reports_unavailable_without_trash_service():
     store = _GalleryStore()
     service = GalleryService(store, _Libraries(), writes=_Writes(),
                              asset_store=_AssetStore(), trash_service=None)
-    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫")
 
     with pytest.raises(GalleryError) as excinfo:
         service.delete_item(LIB, item["doc_id"])
@@ -984,7 +1288,7 @@ def test_delete_item_reports_unavailable_without_trash_service():
 
 def test_batch_reports_per_item_failures():
     service, _store = _service()
-    first = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    first = service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫")
 
     result = service.batch(LIB, {
         "action": "add_tags", "doc_ids": [first["doc_id"], "kdoc_missing"],
@@ -1005,7 +1309,7 @@ def test_batch_rejects_unknown_action():
 
 def test_search_requires_query_and_reports_match_field():
     service, _store = _service()
-    service.ingest_image(LIB, "a.png", _image(), "png", "海边日落", note="青岛旅行")
+    service.ingest_image(LIB, "a.png", _image(), "png", note="青岛旅行")
 
     with pytest.raises(GalleryError) as excinfo:
         service.search(LIB, "  ")
@@ -1018,7 +1322,7 @@ def test_search_requires_query_and_reports_match_field():
 
 def test_storage_passes_through_counts():
     service, _store = _service()
-    service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫")
 
     usage = service.storage(LIB)
 
@@ -1036,8 +1340,7 @@ def test_gallery_ingest_and_reference_emit_document_added():
     assets = _AssetStore(existing=("ast_chat",))
     service, _store = _service(assets=assets, events=LifecycleEvents(sink=sink))
 
-    item = service.ingest_image(
-        LIB, "nested/IMG_0001.png", _image(), "png", "海边日落", title="海边")
+    item = service.ingest_image(LIB, "nested/IMG_0001.png", _image(), "png", note="海边日落", title="海边")
 
     added = sink.of_type("knowledge_document_added")
     assert len(added) == 1
@@ -1051,8 +1354,7 @@ def test_gallery_ingest_and_reference_emit_document_added():
     assert payload["chunk_count"] >= 1
     assert payload["sha256"]
 
-    referenced = service.reference_asset(
-        LIB, "ast_chat", b"img", "png", "对话里收藏的图", source="chat_favorite")
+    referenced = service.reference_asset(LIB, "ast_chat", b"img", "png", note="对话里收藏的图", source="chat_favorite")
     added = sink.of_type("knowledge_document_added")
     assert len(added) == 2
     assert added[1].payload["doc_id"] == referenced["doc_id"]
@@ -1064,7 +1366,7 @@ def test_gallery_trash_purge_emit_document_removed_with_reasons():
 
     sink = EventSink()
     service, _store = _service(events=LifecycleEvents(sink=sink))
-    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫")
 
     service.delete_item(LIB, item["doc_id"])
     removed = sink.of_type("knowledge_document_removed")
@@ -1089,7 +1391,7 @@ def test_gallery_event_failure_does_not_break_ingest_or_delete():
         raise RuntimeError("sink down")
 
     service, _store = _service(events=LifecycleEvents(sink=boom))
-    item = service.ingest_image(LIB, "a.png", _image(), "png", "一只猫")
+    item = service.ingest_image(LIB, "a.png", _image(), "png", note="一只猫")
     assert item["doc_id"]
     assert service.delete_item(LIB, item["doc_id"])["trash"] is True
 
@@ -1099,8 +1401,7 @@ def test_gallery_restore_emits_document_added_marked_restored():
 
     sink = EventSink()
     service, _store = _service(events=LifecycleEvents(sink=sink))
-    item = service.ingest_image(
-        LIB, "restore.png", _image(), "png", "一只猫", title="猫")
+    item = service.ingest_image(LIB, "restore.png", _image(), "png", note="一只猫", title="猫")
     service.delete_item(LIB, item["doc_id"])
     assert sink.of_type("knowledge_document_removed")[-1].payload["reason"] == (
         "gallery_trashed")
@@ -1127,9 +1428,8 @@ def test_gallery_restore_emits_document_added_marked_restored():
 def test_list_items_unfiled_filters_null_album_and_rejects_album_conflict():
     service, store = _service()
     album = service.create_album(LIB, {"name": "旅行"})["album"]
-    filed = service.ingest_image(
-        LIB, "a.png", _image(b"a"), "png", "一只猫", album_id=album["album_id"])
-    unfiled = service.ingest_image(LIB, "b.png", _image(b"b"), "png", "一只狗")
+    filed = service.ingest_image(LIB, "a.png", _image(b"a"), "png", note="一只猫", album_id=album["album_id"])
+    unfiled = service.ingest_image(LIB, "b.png", _image(b"b"), "png", note="一只狗")
 
     page = service.list_items(LIB, unfiled=True)
 
@@ -1145,8 +1445,7 @@ def test_list_items_unfiled_paginates_with_cursor():
     service, store = _service()
     created = []
     for index in range(3):
-        item = service.ingest_image(
-            LIB, f"{index}.png", _image(str(index).encode()), "png", "一只猫")
+        item = service.ingest_image(LIB, f"{index}.png", _image(str(index).encode()), "png", note="一只猫")
         created.append(item["doc_id"])
     for offset, doc_id in enumerate(created):
         store.items[doc_id]["created_at"] = f"2026-12-1{offset}T00:00:00Z"
@@ -1164,39 +1463,37 @@ def test_list_items_unfiled_paginates_with_cursor():
 
 
 def _seed_search_items(service, store):
-    """五条各在一档命中字段的条目（同一关键词「海」）+ 一条不命中的。"""
+    """四条各在一档命中字段的条目（同一关键词「海」）+ 一条不命中的。"""
     fixtures = [
-        # (文件名, 标题, 备注, 标签, 画面描述)
-        ("t.png", "海", "", "", ""),
-        ("tag.png", "无题标签", "", "海", ""),
-        ("note.png", "无题备注", "海", "", ""),
-        ("cap.png", "无题描述", "", "", "画面里有海"),
-        ("海上文件.png", "无题文件", "", "", ""),
-        ("none.png", "无关", "无关", "", "无关"),
+        # (文件名, 标题, 备注, 标签)
+        ("t.png", "海", "", ""),
+        ("tag.png", "无题标签", "", "海"),
+        ("note.png", "无题备注", "海", ""),
+        ("海上文件.png", "无题文件", "", ""),
+        ("none.png", "无关", "无关", ""),
     ]
     ids = {}
-    for filename, title, note, tags, caption in fixtures:
-        item = service.ingest_image(
-            LIB, filename, _image(filename.encode()), "png", caption or title or "默认",
-            title=title, note=note, tags=tags)
+    for filename, title, note, tags in fixtures:
+        item = service.ingest_image(LIB, filename, _image(filename.encode()), "png", title=title, note=note, tags=tags)
         store.items[item["doc_id"]]["filename"] = filename
-        store.items[item["doc_id"]]["caption_preview"] = caption
         ids[filename] = item["doc_id"]
     return ids
 
 
-def test_search_ranks_title_over_tag_over_note_over_caption_over_filename():
+def test_search_ranks_title_over_tag_over_note_over_filename():
     service, store = _service()
     ids = _seed_search_items(service, store)
 
     result = service.search(LIB, "海", limit=20)
 
-    assert result["total"] == 5
+    assert result["total"] == 4
     assert [item["match"] for item in result["items"]] == [
-        "title", "tag", "note", "caption", "file"]
+        "title", "tag", "note", "file"]
     assert [item["doc_id"] for item in result["items"]] == [
-        ids["t.png"], ids["tag.png"], ids["note.png"], ids["cap.png"], ids["海上文件.png"]]
+        ids["t.png"], ids["tag.png"], ids["note.png"], ids["海上文件.png"]]
     assert ids["none.png"] not in {item["doc_id"] for item in result["items"]}
+    for item in result["items"]:
+        assert "caption_preview" not in item and "caption_pending" not in item
 
 
 def test_search_tie_break_is_created_at_then_doc_id_desc_and_stable():
@@ -1204,9 +1501,7 @@ def test_search_tie_break_is_created_at_then_doc_id_desc_and_stable():
     ids = {}
     for index, stamp in enumerate(("2026-12-10T00:00:00Z", "2026-12-12T00:00:00Z",
                                    "2026-12-11T00:00:00Z", "2026-12-12T00:00:00Z")):
-        item = service.ingest_image(
-            LIB, f"same{index}.png", _image(str(index).encode()), "png", "海边",
-            title="海边")
+        item = service.ingest_image(LIB, f"same{index}.png", _image(str(index).encode()), "png", note="海边", title="海边")
         store.items[item["doc_id"]]["created_at"] = stamp
         ids[item["doc_id"]] = stamp
 
@@ -1229,8 +1524,7 @@ def test_search_paginates_without_duplicates_or_gaps_and_degrades_bad_cursor():
     service, store = _service()
     ids = {}
     for index in range(5):
-        item = service.ingest_image(
-            LIB, f"page{index}.png", _image(str(index).encode()), "png", "一只猫")
+        item = service.ingest_image(LIB, f"page{index}.png", _image(str(index).encode()), "png", note="一只猫")
         store.items[item["doc_id"]]["title"] = "猫" if index % 2 == 0 else "猫猫"
         store.items[item["doc_id"]]["created_at"] = f"2026-12-1{index}T00:00:00Z"
         ids[index] = item["doc_id"]
@@ -1261,19 +1555,16 @@ def test_search_paginates_without_duplicates_or_gaps_and_degrades_bad_cursor():
 
 def test_search_empty_result_and_match_field_consistency():
     service, store = _service()
-    item = service.ingest_image(
-        LIB, "seaside.png", _image(), "png", "画面", title="山", note="", tags=[])
+    item = service.ingest_image(LIB, "seaside.png", _image(), "png", title="山", note="海边的山", tags=[])
     store.items[item["doc_id"]]["filename"] = "seaside.png"
-    store.items[item["doc_id"]]["caption_preview"] = "海边的山"
 
-    cap_hit = service.search(LIB, "海边")
-    assert [entry["match"] for entry in cap_hit["items"]] == ["caption"]
+    note_hit = service.search(LIB, "海边")
+    assert [entry["match"] for entry in note_hit["items"]] == ["note"]
 
     file_hit = service.search(LIB, "seaside")
     assert [entry["match"] for entry in file_hit["items"]] == ["file"]
 
-    both = service.ingest_image(
-        LIB, "beach.png", _image(b"beach"), "png", "海边", title="beach")
+    both = service.ingest_image(LIB, "beach.png", _image(b"beach"), "png", note="海边", title="beach")
     title_hit = service.search(LIB, "beach")
     assert title_hit["items"][0]["doc_id"] == both["doc_id"]
     assert title_hit["items"][0]["match"] == "title"
@@ -1286,11 +1577,8 @@ def test_search_empty_result_and_match_field_consistency():
 def test_search_supports_unfiled_filter_and_rejects_album_conflict():
     service, store = _service()
     album = service.create_album(LIB, {"name": "旅行"})["album"]
-    filed = service.ingest_image(
-        LIB, "filed.png", _image(b"1"), "png", "海", title="海",
-        album_id=album["album_id"])
-    unfiled = service.ingest_image(
-        LIB, "unfiled.png", _image(b"2"), "png", "海", title="海")
+    filed = service.ingest_image(LIB, "filed.png", _image(b"1"), "png", note="海", title="海", album_id=album["album_id"])
+    unfiled = service.ingest_image(LIB, "unfiled.png", _image(b"2"), "png", note="海", title="海")
 
     page = service.search(LIB, "海", unfiled=True)
 
@@ -1308,9 +1596,7 @@ def test_search_and_list_degrade_decodable_cursor_with_bad_timestamp_or_rank():
 
     service, store = _service()
     for index in range(3):
-        item = service.ingest_image(
-            LIB, f"badcur{index}.png", _image(f"bc{index}".encode()), "png", "猫",
-            title="猫")
+        item = service.ingest_image(LIB, f"badcur{index}.png", _image(f"bc{index}".encode()), "png", note="猫", title="猫")
         store.items[item["doc_id"]]["created_at"] = f"2026-12-1{index}T00:00:00Z"
 
     first = service.search(LIB, "猫", limit=2)
@@ -1322,7 +1608,7 @@ def test_search_and_list_degrade_decodable_cursor_with_bad_timestamp_or_rank():
     assert [item["doc_id"] for item in degraded["items"]] == first_ids
 
     valid_ts = "2026-12-11T00:00:00Z"
-    for bad_right in ("0:kdoc_x", "6:kdoc_x", "7:kdoc_x", "abc:kdoc_x",
+    for bad_right in ("0:kdoc_x", "5:kdoc_x", "6:kdoc_x", "7:kdoc_x", "abc:kdoc_x",
                       "1" + "0" * 5000 + ":kdoc_x", "1:", ":kdoc_x"):
         cursor = encode_cursor(valid_ts, bad_right)
         assert cursor
@@ -1346,8 +1632,7 @@ def test_cursor_normalizes_python_iso_extensions_before_reaching_store():
         "2026-12-21T00:00:00Z": "2026-12-21T00:00:00+00:00",
     }
     service, store = _service()
-    item = service.ingest_image(
-        LIB, "norm.png", _image(b"norm"), "png", "猫", title="猫")
+    item = service.ingest_image(LIB, "norm.png", _image(b"norm"), "png", note="猫", title="猫")
     store.items[item["doc_id"]]["created_at"] = "2026-12-18T00:00:00Z"
 
     for raw, expected in cases.items():
@@ -1368,40 +1653,39 @@ def test_like_pattern_escapes_wildcards_and_backslash():
     assert _like_pattern("wow!") == "%wow!!%"
 
 
-def test_match_rank_uses_full_caption_lowercase_and_unique_rank_map():
-    assert set(MATCH_FIELD_BY_RANK) == {1, 2, 3, 4, 5}
-    assert set(MATCH_FIELD_BY_RANK.values()) == {"title", "tag", "note", "caption", "file"}
-    long_caption = "x" * 300 + "秘密"
-    item = {"title": "", "tags": [], "note": "",
-            "caption": long_caption, "caption_preview": long_caption[:200],
-            "filename": "a.png"}
-    assert match_rank(item, "秘密") == 4
+def test_match_rank_covers_note_full_length_lowercase_and_unique_rank_map():
+    assert set(MATCH_FIELD_BY_RANK) == {1, 2, 3, 4}
+    assert set(MATCH_FIELD_BY_RANK.values()) == {"title", "tag", "note", "file"}
+    long_note = "x" * 300 + "秘密"
+    item = {"title": "", "tags": [], "note": long_note, "filename": "a.png"}
+    assert match_rank(item, "秘密") == 3
+    assert match_rank({"title": "", "tags": [], "note": "", "filename": "秘密.png"}, "秘密") == 4
     assert match_rank(item, "不存在") is None
     # 与 SQL ILIKE 同口径：逐字符小写比较，不做 casefold 膨胀（ß 不等于 ss）
     assert match_rank({"title": "ABC"}, "abc") == 1
     assert match_rank({"title": "straße"}, "STRASSE") is None
 
 
-def test_search_long_caption_beyond_preview_matches_as_caption():
+def test_search_long_note_beyond_200_chars_matches_as_note():
+    """超过 200 字的长备注后半段关键词也能在图库搜索命中，且不再返回任何 caption 字段。"""
     service, store = _service()
+    long_note = "x" * 250 + "稀有词"
     item = service.ingest_image(
-        LIB, "long.png", _image(b"long"), "png", "默认", title="无题")
-    store.items[item["doc_id"]]["caption"] = "x" * 250 + "稀有词"
-    store.items[item["doc_id"]]["caption_preview"] = "x" * 200
+        LIB, "long.png", _image(b"long"), "png", note=long_note, title="无题")
 
     hit = service.search(LIB, "稀有词")
 
     assert hit["count"] == 1
     assert hit["items"][0]["doc_id"] == item["doc_id"]
-    assert hit["items"][0]["match"] == "caption"
-    assert "稀有词" not in hit["items"][0]["caption_preview"]
+    assert hit["items"][0]["match"] == "note"
+    assert hit["items"][0]["note"] == long_note
+    assert "caption_preview" not in hit["items"][0]
 
 
 def test_list_items_limit_200_still_returns_next_cursor_and_all_items():
     service, _store = _service()
     for index in range(202):
-        service.ingest_image(
-            LIB, f"many{index}.png", _image(f"many-{index}".encode()), "png", "一只猫")
+        service.ingest_image(LIB, f"many{index}.png", _image(f"many-{index}".encode()), "png", note="一只猫")
 
     first = service.list_items(LIB, limit=200)
     assert first["count"] == 200 and first["next_cursor"]
@@ -1414,9 +1698,7 @@ def test_list_items_limit_200_still_returns_next_cursor_and_all_items():
 def test_search_limit_100_still_returns_next_cursor_and_all_items():
     service, _store = _service()
     for index in range(105):
-        service.ingest_image(
-            LIB, f"hit{index}.png", _image(f"hit-{index}".encode()), "png", "海",
-            title="海")
+        service.ingest_image(LIB, f"hit{index}.png", _image(f"hit-{index}".encode()), "png", note="海", title="海")
 
     first = service.search(LIB, "海", limit=100)
     assert first["count"] == 100 and first["total"] == 105 and first["next_cursor"]

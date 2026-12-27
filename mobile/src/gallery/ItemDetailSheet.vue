@@ -3,14 +3,14 @@
  * ItemDetailSheet ——图库条目详情：看大图、改标题/备注/相册/标签、删除（进最近删除）。
  *
  * 只管一个条目；保存与删除都走 stores/gallery（失败原因原样展示，不吞错）。
- * 画面描述（caption）是服务端给检索用的正文，这里只读展示。
+ * 备注是唯一检索正文（用户可改，AI 助手在图库开启 AI 访问后也可代写）。
  */
 import { computed, ref, watch } from 'vue'
 
 import { loadAssetUrl } from '../api/assets'
 import type { GalleryItem } from '../api/gallery'
 import { formatBytes, formatDate, sourceLabel, tagNames } from '../gallery/format'
-import { gallery, generateCaptionForItem, saveItem } from '../stores/gallery'
+import { gallery, saveItem } from '../stores/gallery'
 
 const props = defineProps<{ item: GalleryItem | null }>()
 const emit = defineEmits<{
@@ -27,9 +27,6 @@ const tagsText = ref('')
 const busy = ref(false)
 const message = ref('')
 const failedState = ref(false)
-const captionText = ref('')
-const captionPending = ref(false)
-const captionBusy = ref(false)
 
 const open = computed(() => props.item !== null)
 
@@ -40,9 +37,6 @@ watch(
     imageFailed.value = false
     message.value = ''
     failedState.value = false
-    captionBusy.value = false
-    captionText.value = String(item?.caption_preview || '')
-    captionPending.value = Boolean(item?.caption_pending ?? false) || !captionText.value
     if (!item) return
     title.value = String(item.title || '')
     note.value = String(item.note || '')
@@ -84,24 +78,6 @@ function remove(): void {
   if (!item) return
   emit('delete', item.doc_id)
 }
-
-async function onGenerateCaption(): Promise<void> {
-  const item = props.item
-  if (!item || captionBusy.value) return
-  captionBusy.value = true
-  message.value = ''
-  failedState.value = false
-  const result = await generateCaptionForItem(item.doc_id)
-  captionBusy.value = false
-  failedState.value = !result.ok
-  if (result.ok) {
-    captionText.value = String(result.item?.caption_preview || '')
-    captionPending.value = false
-    message.value = '画面描述已生成'
-  } else {
-    message.value = `生成失败：${result.error}`
-  }
-}
 </script>
 
 <template>
@@ -125,8 +101,14 @@ async function onGenerateCaption(): Promise<void> {
           <input v-model="title" type="text" maxlength="200" placeholder="给这张图起个名字" />
         </label>
         <label class="field">
-          <span>备注（可搜索）</span>
-          <textarea v-model="note" rows="3" maxlength="2000" placeholder="例如：2026 夏，青岛"></textarea>
+          <span>备注（用于搜索）</span>
+          <textarea
+            v-model="note"
+            rows="5"
+            maxlength="50000"
+            placeholder="记下这张照片对你重要的信息，例如人名、时间、为什么保存；也可以在对话里让 AI 帮你写"
+            data-testid="gallery-detail-note"
+          ></textarea>
         </label>
         <label class="field">
           <span>相册</span>
@@ -146,21 +128,6 @@ async function onGenerateCaption(): Promise<void> {
             data-testid="gallery-detail-tags"
           />
         </label>
-
-        <div v-if="captionText || captionPending" class="detail-caption">
-          <span class="detail-caption-title">画面描述（用于检索，只读）</span>
-          <p v-if="captionText">{{ captionText }}</p>
-          <template v-else>
-            <p>暂未生成画面描述，可先用标题、标签、备注、文件名搜索。</p>
-            <button
-              type="button"
-              class="ghost-btn"
-              :disabled="captionBusy"
-              data-testid="gallery-detail-gen-caption"
-              @click="onGenerateCaption"
-            >{{ captionBusy ? '正在生成…' : '生成画面描述' }}</button>
-          </template>
-        </div>
 
         <dl class="detail-meta">
           <div><dt>来源</dt><dd>{{ sourceLabel(item.source) }}</dd></div>

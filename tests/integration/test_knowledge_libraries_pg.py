@@ -288,10 +288,7 @@ def test_gallery_ingest_search_trash_restore_and_purge(env):
     gallery = env["gallery"]
     assets = env["assets"]
 
-    item = gallery.ingest_image(
-        "gallery", "IMG_0001.png", PNG, "png", "海边日落，橙色天空",
-        note="青岛旅行", tags="海,旅行", width=1280, height=960,
-    )
+    item = gallery.ingest_image("gallery", "IMG_0001.png", PNG, "png", note="青岛旅行", tags="海,旅行", width=1280, height=960)
     assert item["modality"] == "image"
     asset_id = item["asset_id"]
     assert asset_id.startswith("ast_")
@@ -573,9 +570,7 @@ def test_migrated_legacy_gallery_trash_is_seen_by_gallery_and_restorable(
 def test_album_delete_only_unfiles_items(env):
     gallery = env["gallery"]
     album = gallery.create_album("gallery", {"name": "旅行"})["album"]
-    item = gallery.ingest_image(
-        "gallery", "IMG_0002.png", PNG + b"2", "png", "一只猫",
-        album_id=album["album_id"])
+    item = gallery.ingest_image("gallery", "IMG_0002.png", PNG + b"2", "png", note="一只猫", album_id=album["album_id"])
 
     result = gallery.delete_album("gallery", album["album_id"])
 
@@ -588,32 +583,28 @@ def test_gallery_unfiled_and_ranked_paginated_search(env):
     album = gallery.create_album("gallery", {"name": "旅行"})["album"]
     base = PNG + b"search-"
 
-    def add(name, marker, *, title, note="", tags="", caption="默认画面",
-            album_id=None):
-        return gallery.ingest_image(
-            "gallery", name, base + marker, "png", caption,
-            title=title, note=note, tags=tags, album_id=album_id)
+    def add(name, marker, *, title, note="", tags="", album_id=None):
+        return gallery.ingest_image("gallery", name, base + marker, "png", title=title, note=note, tags=tags, album_id=album_id)
 
     add("t.png", b"t", title="海")
     add("tag.png", b"tag", title="无题标签", tags="海")
     add("note.png", b"note", title="无题备注", note="海")
-    add("cap.png", b"cap", title="无题描述", caption="画面里有海")
     add("海上.png", b"file", title="无题文件")
-    add("none.png", b"none", title="无关", note="无关", caption="无关")
+    add("none.png", b"none", title="无关", note="无关")
     filed = add("filed.png", b"filed", title="海", album_id=album["album_id"])
 
     first = gallery.search("gallery", "海", limit=2)
-    assert first["total"] == 6
+    assert first["total"] == 5
     assert [item["match"] for item in first["items"]] == ["title", "title"]
     second = gallery.search(
         "gallery", "海", limit=2, cursor=first["next_cursor"])
     assert [item["match"] for item in second["items"]] == ["tag", "note"]
     third = gallery.search(
         "gallery", "海", limit=2, cursor=second["next_cursor"])
-    assert [item["match"] for item in third["items"]] == ["caption", "file"]
+    assert [item["match"] for item in third["items"]] == ["file"]
     assert third["next_cursor"] is None
     seen = [item["doc_id"] for item in first["items"] + second["items"] + third["items"]]
-    assert len(seen) == len(set(seen)) == 6
+    assert len(seen) == len(set(seen)) == 5
     assert filed["doc_id"] in seen
 
     unfiled_page = gallery.list_items("gallery", unfiled=True, limit=2)
@@ -623,11 +614,11 @@ def test_gallery_unfiled_and_ranked_paginated_search(env):
         page = gallery.list_items("gallery", unfiled=True, limit=2, cursor=cursor)
         unfiled_ids.extend(item["doc_id"] for item in page["items"])
         cursor = page["next_cursor"]
-    assert len(unfiled_ids) == len(set(unfiled_ids)) == 6
+    assert len(unfiled_ids) == len(set(unfiled_ids)) == 5
     assert filed["doc_id"] not in unfiled_ids
 
     unfiled_hits = gallery.search("gallery", "海", unfiled=True, limit=10)
-    assert unfiled_hits["total"] == 5
+    assert unfiled_hits["total"] == 4
     assert filed["doc_id"] not in {item["doc_id"] for item in unfiled_hits["items"]}
 
     with pytest.raises(Exception) as conflict:
@@ -646,9 +637,7 @@ def test_gallery_same_rank_cursor_order_and_match_field(env):
     base = PNG + b"same-rank-"
     items = []
     for index in range(5):
-        item = gallery.ingest_image(
-            "gallery", f"same{index}.png", base + str(index).encode(), "png",
-            "默认画面", title=f"共同{index}")
+        item = gallery.ingest_image("gallery", f"same{index}.png", base + str(index).encode(), "png", note="默认画面", title=f"共同{index}")
         items.append(item)
     stamps = {
         0: "2026-12-12T00:00:00+00:00",
@@ -709,8 +698,7 @@ def test_gallery_search_escapes_like_wildcards(env):
     base = PNG + b"escape-"
 
     def add(name, marker, title, note=""):
-        return gallery.ingest_image(
-            "gallery", name, base + marker, "png", "默认画面", title=title, note=note)
+        return gallery.ingest_image("gallery", name, base + marker, "png", title=title, note=note)
 
     pct = add("pct.png", b"pct", "折扣50%", "含百分号")
     under = add("under.png", b"under", "IMG_2024")
@@ -1109,8 +1097,7 @@ def test_gallery_trash_restore_purge_emit_lifecycle_events_once(env):
     """真实 PG + 图库包装器：统一回收站事件只由 TrashService 落账一次。"""
     gallery = env["gallery"]
     sink = env["event_sink"]
-    item = gallery.ingest_image(
-        "gallery", "pics/cat.png", PNG, "png", "一只猫", title="猫")
+    item = gallery.ingest_image("gallery", "pics/cat.png", PNG, "png", note="一只猫", title="猫")
 
     sink.events.clear()
     gallery.delete_item("gallery", item["doc_id"])
@@ -1144,56 +1131,211 @@ def test_gallery_trash_restore_purge_emit_lifecycle_events_once(env):
     assert purged["asset_disposition"] in ("purged", "none")
 
 
-def test_gallery_caption_optional_and_regenerate_in_pg(env):
-    """真实 PG 下验证：无描述先入库、占位不当描述搜出、补描述后切到新版本并重算向量。"""
+def test_gallery_note_vectors_metadata_and_chunking_in_pg(env):
+    """真实 PG：向量由备注文字算出且带归属元数据；空备注 0 向量；改备注换向量；长备注不拆成多张图。"""
     import psycopg
 
     gallery = env["gallery"]
     dsn = env["store"].dsn
     schema = env["schema"]
 
+    # 1) 无备注：原件与条目入库，但正文为空、0 切片、0 向量，可按标题搜到
+    empty_item = gallery.ingest_image(
+        "gallery", "plain.png", PNG + b"plain", "png", note="", title="无名照")
+    assert "caption_preview" not in empty_item and "caption_pending" not in empty_item
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'SET search_path TO "{schema}"')
+            cur.execute(
+                "SELECT count(*) FROM knowledge_chunk_vectors WHERE doc_id = %s",
+                (empty_item["doc_id"],))
+            assert cur.fetchone()[0] == 0
+    assert gallery.search("gallery", "无名照")["count"] == 1
+
+    # 2) 有备注：向量表 text 就是备注文字，metadata 带 doc_id/asset_id
     item = gallery.ingest_image(
-        "gallery", "nocap.png", PNG + b"nocap", "png", "", note="极光旅行",
-    )
+        "gallery", "aurora.png", PNG + b"aurora", "png", note="绿色极光在雪原上空", title="极光")
     doc_id = item["doc_id"]
-    assert item["caption_pending"] is True
-    assert item["caption_preview"] == ""
-    assert gallery.search("gallery", "极光")["count"] == 1
-    assert gallery.search("gallery", "图片")["count"] == 0
-
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cur:
             cur.execute(f'SET search_path TO "{schema}"')
             cur.execute(
-                "SELECT version FROM knowledge_chunk_vectors WHERE doc_id = %s",
+                "SELECT text, metadata FROM knowledge_chunk_vectors WHERE doc_id = %s",
                 (doc_id,))
-            assert {r[0] for r in cur.fetchall()} == {1}
+            rows = cur.fetchall()
+    assert rows and all(row[0] == "绿色极光在雪原上空" for row in rows)
+    assert all(row[1].get("asset_id") == item["asset_id"] for row in rows)
+    assert all(row[1].get("doc_id") == doc_id for row in rows)
 
-    updated = gallery.set_caption("gallery", doc_id, "绿色极光在雪原上空")
-    assert updated["caption_pending"] is False
-    assert updated["caption_preview"] == "绿色极光在雪原上空"
-    assert updated["note"] == "极光旅行"
-    assert gallery.search("gallery", "极光")["count"] == 1
-    assert gallery.search("gallery", "雪原上空")["count"] == 1
-
+    # 3) 改备注：版本变 2，旧备注向量全部清除，只剩新版本向量
+    updated = gallery.update_item("gallery", doc_id, {"note": "粉色晚霞下的海岸"})
+    assert updated["note"] == "粉色晚霞下的海岸"
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cur:
             cur.execute(f'SET search_path TO "{schema}"')
             cur.execute(
-                "SELECT MAX(version) FROM knowledge_document_versions WHERE doc_id = %s",
+                "SELECT DISTINCT version, text FROM knowledge_chunk_vectors WHERE doc_id = %s",
                 (doc_id,))
-            assert cur.fetchone()[0] == 2
+            vrows = cur.fetchall()
+    assert vrows == [(2, "粉色晚霞下的海岸")]
+    assert gallery.search("gallery", "雪原上空")["count"] == 0  # 旧备注里的词不再命中备注
+    title_only = gallery.search("gallery", "极光")  # 标题仍叫极光，应命中 title 而非旧备注
+    assert all(row["match"] == "title" for row in title_only["items"])
+    assert gallery.search("gallery", "晚霞")["items"][0]["match"] == "note"
+
+    # 4) 很长的备注（超 embedding 单次友好长度）：多条向量共享同一个 doc_id / asset_id
+    long_note = "这是一段关于家庭聚会的详细记录。" * 160 + "\n\n结尾关键词：老槐树合影"
+    long_item = gallery.ingest_image(
+        "gallery", "long_family.png", PNG + b"longfam", "png", note=long_note, title="聚会")
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'SET search_path TO "{schema}"')
             cur.execute(
-                "SELECT DISTINCT version FROM knowledge_chunks WHERE doc_id = %s "
-                "AND version = (SELECT MAX(version) FROM knowledge_document_versions "
-                "WHERE doc_id = %s)",
-                (doc_id, doc_id))
-            assert [r[0] for r in cur.fetchall()] == [2]
+                "SELECT seq, text, metadata FROM knowledge_chunk_vectors WHERE doc_id = %s ORDER BY seq",
+                (long_item["doc_id"],))
+            lrows = cur.fetchall()
             cur.execute(
-                "SELECT DISTINCT version FROM knowledge_chunk_vectors WHERE doc_id = %s",
-                (doc_id,))
-            versions = [r[0] for r in cur.fetchall()]
-            assert versions and all(v == 2 for v in versions)
+                "SELECT count(*) FROM knowledge_gallery_items WHERE asset_id = %s",
+                (long_item["asset_id"],))
+            assert cur.fetchone()[0] == 1  # 图库主表只有一张图，不会因切块变多张
+    assert len(lrows) > 1
+    assert all(len(r[1]) <= 1200 for r in lrows)
+    assert all(r[2].get("doc_id") == long_item["doc_id"] for r in lrows)
+    assert all(r[2].get("asset_id") == long_item["asset_id"] for r in lrows)
+    # 语义检索命中后仍定位回同一个 doc_id
+    hits = env["retriever"].retrieve("老槐树合影", k=5, library_ids=["gallery"])
+    hit_docs = {getattr(h, "metadata", {}).get("doc_id") for h in hits}
+    assert long_item["doc_id"] in hit_docs
+
+
+def test_gallery_set_note_and_ai_scope_sql_in_pg(env):
+    """真实 PG 下验证 set_note 行锁 SQL、AI 列表跨库/过滤 SQL 与库授权约束可用。"""
+    gallery = env["gallery"]
+    a = gallery.ingest_image("gallery", "a.png", PNG + b"sa", "png", note="", title="空备注图")
+    b = gallery.ingest_image("gallery", "b.png", PNG + b"sb", "png", note="已有备注", title="有备注图")
+
+    # 未授权库：列表显式指定拒绝、写备注拒绝
+    with pytest.raises(GalleryError) as exc:
+        gallery.list_for_ai(authorised_ids=set(), library_id="gallery")
+    assert exc.value.code == "forbidden"
+    with pytest.raises(GalleryError) as exc2:
+        gallery.resolve_note_target_for_ai(authorised_ids=set(), doc_id=a["doc_id"])
+    assert exc2.value.code == "forbidden"
+
+    # 已授权：has_note=False 找出无备注图（没有任何向量也能列出）
+    page = gallery.list_for_ai(authorised_ids={"gallery"}, has_note=False)
+    assert page["total"] == 1 and page["items"][0]["doc_id"] == a["doc_id"]
+
+    target = gallery.resolve_note_target_for_ai(
+        authorised_ids={"gallery"}, asset_id=a["asset_id"])
+    assert target["doc_id"] == a["doc_id"]
+    item, wrote = gallery.set_note(
+        "gallery", target["doc_id"], "AI 写的备注", only_if_empty=True)
+    assert wrote is True and item["note"] == "AI 写的备注"
+    item, wrote = gallery.set_note(
+        "gallery", target["doc_id"], "别覆盖", only_if_empty=True)
+    assert wrote is False and item["note"] == "AI 写的备注"
+    item, wrote = gallery.set_note(
+        "gallery", target["doc_id"], "追加一句", mode="append")
+    assert wrote is True and item["note"] == "AI 写的备注\n\n追加一句"
+
+    noted = gallery.list_for_ai(authorised_ids={"gallery"}, has_note=True)
+    assert {i["doc_id"] for i in noted["items"]} == {a["doc_id"], b["doc_id"]}
+
+    # 只存在于资产库、不在图库的 asset_id 定位：拒绝且不新建图库条目
+    with pytest.raises(GalleryError) as exc3:
+        gallery.resolve_note_target_for_ai(
+            authorised_ids={"gallery"}, asset_id="ast_not_in_gallery")
+    assert exc3.value.code == "item_not_found"
+
+
+def test_migration_023_and_reconcile_note_index_in_pg(env):
+    """真实 PG：023 SQL（含真实警告标记剥离）+ 启动对齐把旧描述归一到备注且幂等，重放机制只跑一次。"""
+    import psycopg
+
+    from src.common.guardmark import _GUARD_WARNING_MARK
+    from src.storage.pg_event_store import _DATA_MIGRATIONS, replay_data_migrations
+
+    assert "023_gallery_note_body.sql" in _DATA_MIGRATIONS
+
+    gallery = env["gallery"]
+    dsn = env["store"].dsn
+    schema = env["schema"]
+
+    # 造 4 种旧数据状态：已有手写备注 / 备注空有旧描述 / 备注空只有占位词 / 带警告行旧描述
+    keep = gallery.ingest_image("gallery", "keep.png", PNG + b"k1", "png", note="我的手写备注")
+    fill = gallery.ingest_image("gallery", "fill.png", PNG + b"k2", "png", note="占位")
+    empty = gallery.ingest_image("gallery", "empty.png", PNG + b"k3", "png", note="占位")
+    marked = gallery.ingest_image("gallery", "mark.png", PNG + b"k4", "png", note="占位")
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}"')
+        for doc_id, old_text, new_note in (
+            (keep["doc_id"], "旧描述：猫在桌上", "我的手写备注"),
+            (fill["doc_id"], "旧描述：雪山日出", ""),
+            (empty["doc_id"], "（图片）", ""),
+            (marked["doc_id"], f"{_GUARD_WARNING_MARK}\n带警告的旧描述：海边灯塔", ""),
+        ):
+            conn.execute(
+                "UPDATE knowledge_gallery_items SET note = %s WHERE doc_id = %s",
+                (new_note, doc_id))
+            conn.execute(
+                "UPDATE knowledge_document_versions SET text = %s WHERE doc_id = %s AND version = 1",
+                (old_text, doc_id))
+
+    # 模拟恢复不含 023 的旧备份：replay_data_migrations 第一次执行 023，第二次按记录跳过
+    prior = {name for name in _DATA_MIGRATIONS if name != "023_gallery_note_body.sql"}
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}"')
+        replayed = replay_data_migrations(conn, applied_versions=prior)
+        assert "023_gallery_note_body.sql" in replayed
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}"')
+        again = replay_data_migrations(
+            conn, applied_versions=prior | {"023_gallery_note_body.sql"})
+        assert again == []
+
+    report = gallery.reconcile_note_index()
+    assert report["failed"] == 0 and report["rebuilt"] >= 2
+
+    assert gallery.get_item("gallery", keep["doc_id"])["note"] == "我的手写备注"
+    assert gallery.get_item("gallery", fill["doc_id"])["note"] == "旧描述：雪山日出"
+    assert gallery.get_item("gallery", empty["doc_id"])["note"] == ""
+    assert gallery.get_item("gallery", marked["doc_id"])["note"] == "带警告的旧描述：海边灯塔"
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}"')
+        for doc_id in (keep["doc_id"], fill["doc_id"], empty["doc_id"], marked["doc_id"]):
+            note = conn.execute(
+                "SELECT note FROM knowledge_gallery_items WHERE doc_id = %s",
+                (doc_id,)).fetchone()[0]
+            latest_text = conn.execute(
+                "SELECT text FROM knowledge_document_versions v WHERE doc_id = %s "
+                "ORDER BY version DESC LIMIT 1", (doc_id,)).fetchone()[0]
+            assert latest_text == note
+        vec_texts = [
+            r[0] for r in conn.execute(
+                "SELECT text FROM knowledge_chunk_vectors WHERE doc_id = %s",
+                (empty["doc_id"],)).fetchall()
+        ]
+        assert vec_texts == []
+        keep_texts = [
+            r[0] for r in conn.execute(
+                "SELECT text FROM knowledge_chunk_vectors WHERE doc_id = %s",
+                (keep["doc_id"],)).fetchall()
+        ]
+        assert keep_texts and all("猫在桌上" not in t for t in keep_texts)
+
+    # 幂等：再跑一次对齐不新增版本、不改数据
+    with psycopg.connect(dsn) as conn:
+        max_ver_before = conn.execute(
+            f'SELECT max(version) FROM "{schema}".knowledge_document_versions').fetchone()[0]
+    second = gallery.reconcile_note_index()
+    assert second["rebuilt"] == 0
+    with psycopg.connect(dsn) as conn:
+        max_ver_after = conn.execute(
+            f'SELECT max(version) FROM "{schema}".knowledge_document_versions').fetchone()[0]
+    assert max_ver_after == max_ver_before
 
 
 def test_gallery_reupload_after_trash_auto_restores_like_documents(env):
@@ -1208,9 +1350,7 @@ def test_gallery_reupload_after_trash_auto_restores_like_documents(env):
     raw = PNG + b"reupload-restore-real-pg"
 
     album_id = gallery.create_album("gallery", {"name": "重传恢复相册"})["album"]["album_id"]
-    first = gallery.ingest_image(
-        "gallery", "sunset.png", raw, "png", "海边的夕阳",
-        title="夕阳", note="夏季度假", album_id=album_id, tags=["海边"])
+    first = gallery.ingest_image("gallery", "sunset.png", raw, "png", title="夕阳", note="夏季度假", album_id=album_id, tags=["海边"])
     assert first["duplicate"] is False
     doc_id = first["doc_id"]
 
@@ -1219,14 +1359,11 @@ def test_gallery_reupload_after_trash_auto_restores_like_documents(env):
     assert trash.list_items(library_id="gallery")["count"] == 1
 
     # 重传同一内容（换文件名、带新表单值）：自动恢复回图库，保留原相册/备注/标签/描述
-    again = gallery.ingest_image(
-        "gallery", "renamed.png", raw, "png", "不该覆盖的新描述",
-        note="新备注", tags=["别的"])
+    again = gallery.ingest_image("gallery", "renamed.png", raw, "png", note="新备注", tags=["别的"])
     assert again["duplicate"] is True
     assert again["doc_id"] == doc_id
     assert again["album_id"] == album_id
     assert again["note"] == "夏季度假"
-    assert again["caption_preview"] == "海边的夕阳"
     assert "海边" in [t["name"] for t in again["tags"]]
     assert "别的" not in [t["name"] for t in again["tags"]]
     assert gallery.list_items("gallery")["count"] == 1
@@ -1245,7 +1382,7 @@ def test_gallery_reupload_after_trash_auto_restores_like_documents(env):
 
     # 已在正常图库时再传 → 明确 409 item_exists
     with pytest.raises(GalleryError) as excinfo:
-        gallery.ingest_image("gallery", "sunset.png", raw, "png", "海边的夕阳")
+        gallery.ingest_image("gallery", "sunset.png", raw, "png", note="海边的夕阳")
     assert excinfo.value.code == "item_exists" and excinfo.value.status == 409
 
     # 再次删进回收站且已过期：重传不报错，按新内容正常入库
@@ -1256,7 +1393,7 @@ def test_gallery_reupload_after_trash_auto_restores_like_documents(env):
             cur.execute(
                 "UPDATE knowledge_trash_items SET expires_at = now() - interval '1 day' "
                 "WHERE doc_id = %s", (doc_id,))
-    fresh = gallery.ingest_image("gallery", "sunset.png", raw, "png", "海边的夕阳")
+    fresh = gallery.ingest_image("gallery", "sunset.png", raw, "png", note="海边的夕阳")
     assert fresh["duplicate"] is False
     assert fresh["doc_id"] == doc_id
     assert gallery.list_items("gallery")["count"] == 1
