@@ -267,9 +267,13 @@ def _append_tool_exchange(messages: list[dict], entry, image_parts=None) -> None
     messages.append(
         {
             "role": "assistant",
-            # content 带调用摘要（name(args)，与折叠态渲染文本同源）——协议上
-            # assistant 消息可同时携带文本与 tool_calls，摘要让纯文本视图也自明。
-            "content": f"{name}({arguments})",
+            # content 留空：工具名/参数只经 tool_calls 结构化字段传递（协议标准
+            # 读法）。曾经在这里额外塞 f"{name}({arguments})" 摘要文本，副作用是
+            # 模型历史上反复看到自己 content 字段写过"函数名(参数)"这种格式，
+            # 会模仿着在新一轮回复正文里复述甚至卡入重复——真实事故（2026-12-27
+            # 生产日志：avatar_play_motion(...) 等调用文本被复述 4~8 遍才接上
+            # 人话）。协议允许 assistant 消息 content 为 None/空，tool_calls 不受影响。
+            "content": "",
             "tool_calls": [
                 {
                     "id": call_id,
