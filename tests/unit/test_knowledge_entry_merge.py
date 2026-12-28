@@ -75,6 +75,7 @@ def test_list_documents_excludes_diary_by_default():
 
     assert store.list_documents() == []
     assert "d.library_id <> %s" in conn.sql
+    assert "d.library_id <> 'default'" in conn.sql
     assert conn.params == ("diary",)
 
 

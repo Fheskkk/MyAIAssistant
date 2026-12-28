@@ -1129,7 +1129,7 @@ class EmbeddingSpaceService:
         非默认空间目标：只有显式绑定它的库（新建空空间可为 0，绑定后按库重建）。
         显式绑定其他空间的库一律排除——不能把它的正文发给不相关的模型服务商。
         """
-        bound = bindings.get(str(library_id or "default"))
+        bound = bindings.get(str(library_id or "").strip())
         if target_is_default:
             return bound is None or bound == str(space_id)
         return bound == str(space_id)

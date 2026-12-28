@@ -564,7 +564,7 @@ class PgVectorStore:
                 "document": str(row[1]),
                 "metadata": {
                     **dict(row[2] or {}),
-                    "library_id": str(row[3] or "default"),
+                    "library_id": str(row[3] or ""),
                 },
                 "similarity": float(row[4]) if row[4] is not None else 0.0,
             }

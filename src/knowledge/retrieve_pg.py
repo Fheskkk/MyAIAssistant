@@ -17,6 +17,7 @@ from src.knowledge.config import (
     GenerationPlan,
     LibraryPlan,
     RetrievalPlan,
+    load_global_plan,
     load_library_plans,
 )
 from src.retrieval import bm25 as _bm25
@@ -91,7 +92,7 @@ class PgBM25Recaller:
         if self._space_resolver is None:
             return self._space_id
         try:
-            info = self._space_resolver(str(library_id or "default"))
+            info = self._space_resolver(str(library_id or ""))
         except Exception:  # noqa: BLE001 — 标注失败不影响关键词命中
             return None
         if isinstance(info, dict):
@@ -310,7 +311,8 @@ class PgKnowledgeRetriever:
 
     def __init__(self, knowledge_store, vector_store=None, embedder=None, *,
                  plans: dict[str, LibraryPlan] | None = None,
-                 plan_provider=None, reranker=None, vector_store_provider=None,
+                 plan_provider=None, global_plan_provider=None,
+                 reranker=None, vector_store_provider=None,
                  rerank_enabled=None, embedding_pause_gate=None,
                  space_resolver=None, vector_store_for_space=None,
                  space_pause_gate=None, embedder_enabled=None) -> None:
@@ -320,6 +322,9 @@ class PgKnowledgeRetriever:
         self._vector_store_provider = vector_store_provider
         self._plans = dict(plans or {})
         self._plan_provider = plan_provider
+        # 全局默认检索/生成方案（() -> LibraryPlan；default 库已退役，不再有库实体
+        # 承载全局参数，由这里提供「不限定库」时的默认方案）。
+        self._global_plan_provider = global_plan_provider
         self._base_reranker = reranker
         self._rerank_enabled = rerank_enabled
         # 向量空间暂停闸（() -> 暂停描述 | None；装配根注入）：暂停期间上传钩子、
@@ -357,17 +362,23 @@ class PgKnowledgeRetriever:
         return self._plans
 
     def default_plan(self) -> LibraryPlan:
-        plans = self.plans()
-        return plans.get("default") or LibraryPlan(
-            library_id="default", name="默认知识库",
+        provider = self._global_plan_provider or load_global_plan
+        try:
+            plan = provider()
+        except Exception:  # noqa: BLE001 — 全局方案装载失败回落出厂默认
+            plan = None
+        if isinstance(plan, LibraryPlan):
+            return plan
+        return LibraryPlan(
+            library_id="", name="",
             retrieval=RetrievalPlan(), generation=GenerationPlan(),
         )
 
     def generation_plan(self, library_id: str | None) -> GenerationPlan:
         plans = self.plans()
-        key = str(library_id or "").strip() or "default"
-        plan = plans.get(key) or plans.get("default")
-        return plan.generation if plan is not None else GenerationPlan()
+        key = str(library_id or "").strip()
+        plan = plans.get(key) if key and key != "default" else None
+        return plan.generation if plan is not None else self.default_plan().generation
 
     def plan_for(self, library_ids=None) -> LibraryPlan:
         """选择本次查询方案：单库用该库；多库一致时复用；否则全局默认。"""
@@ -412,7 +423,7 @@ class PgKnowledgeRetriever:
     def _active_vector(self):
         """当前有效 (vector_store, embedder)：provider 在场时每次动态取（模型停用/
         空间不可用 = (None, None)，绝不回退到构造期旧 store/embedder）；逐库装配
-        无 provider 时取默认库有效空间的 store；否则沿用构造注入的固定组合。"""
+        无 provider 时取全局默认向量空间的 store；否则沿用构造注入的固定组合。"""
         if self._vector_store_provider is not None:
             try:
                 store = self._vector_store_provider()
@@ -422,7 +433,7 @@ class PgKnowledgeRetriever:
             return store, embedder
         if self._multi_space:
             try:
-                info = self._space_resolver("default")
+                info = self._space_resolver("")
             except Exception:  # noqa: BLE001 — 解析失败按不可用
                 info = None
             sid = str(info["space_id"]) if isinstance(info, dict) and info.get("space_id") else None
@@ -478,7 +489,7 @@ class PgKnowledgeRetriever:
         if self._space_resolver is None:
             return None
         try:
-            info = self._space_resolver(str(library_id or "default"))
+            info = self._space_resolver(str(library_id or ""))
         except Exception as exc:  # noqa: BLE001 — 单库解析失败按无空间（跳过该库）
             logger.warning("有效向量空间解析失败（{}）：{}", library_id, exc)
             return None
@@ -497,7 +508,11 @@ class PgKnowledgeRetriever:
             rows = self._store.iter_chunks()
         except Exception:
             return []
-        return sorted({str(row.get("library_id") or "default") for row in rows})
+        return sorted({
+            str(row.get("library_id") or "").strip()
+            for row in rows
+            if str(row.get("library_id") or "").strip()
+        })
 
     def _group_builder(self, ids):
         """构造多空间向量腿的分组器（惰性解析，异常交给检索管线降级）。"""
@@ -699,7 +714,9 @@ class PgKnowledgeRetriever:
         else:
             space_cache: dict[str, str | None] = {}
             for row in rows:
-                library = str(row.get("library_id") or "default")
+                library = str(row.get("library_id") or "").strip()
+                if not library:
+                    continue
                 if library not in space_cache:
                     space_cache[library] = self._library_space_id(library)
                 sid = space_cache[library]

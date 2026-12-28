@@ -45,7 +45,7 @@ def _catalog(*, plans=None, registry=None, pg_ids=None):
 
 def test_catalog_unions_plans_registry_diary_and_pg_ids():
     catalog = _catalog(
-        plans={"default": _plan("default", "默认知识库"), "work": _plan("work", "工作")},
+        plans={"home": _plan("home", "家"), "work": _plan("work", "工作")},
         registry={"notes": {"name": "笔记", "path": "notes", "retired": False}},
         pg_ids=["uploaded_lib"],
     )
@@ -53,7 +53,7 @@ def test_catalog_unions_plans_registry_diary_and_pg_ids():
     libraries = catalog.libraries()
 
     assert libraries == {
-        "default": "默认知识库",
+        "home": "家",
         "work": "工作",
         "notes": "笔记",
         "diary": "日记",
@@ -70,11 +70,16 @@ def test_catalog_excludes_retired_registry_libraries():
     assert "old" not in catalog.libraries()
 
 
-def test_catalog_always_has_default_and_diary_even_when_empty():
-    catalog = _catalog()
+def test_catalog_always_has_diary_and_gallery_but_never_default():
+    catalog = _catalog(
+        plans={"default": _plan("default", "默认知识库")},
+        registry={"default": {"name": "默认知识库", "path": "default", "retired": False}},
+        pg_ids=["default"],
+    )
     libraries = catalog.libraries()
-    assert libraries["default"] == "默认知识库"
     assert libraries["diary"] == "日记"
+    assert libraries["gallery"] == "图库"
+    assert "default" not in libraries
 
 
 @pytest.mark.parametrize("broken", ["plans", "registry", "pg_library_ids"])
@@ -100,7 +105,7 @@ def test_catalog_any_source_failure_raises_unavailable_not_partial(broken):
 
 
 def test_ensure_creates_record_authorising_every_catalog_library(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库")},
+    catalog = _catalog(plans={"work": _plan("work", "工作")},
                        registry={"notes": {"name": "笔记", "path": "notes", "retired": False}})
     access = LibraryAccess(tmp_path, catalog)
 
@@ -108,7 +113,7 @@ def test_ensure_creates_record_authorising_every_catalog_library(tmp_path):
 
     assert status["status"] == "created"
     # A9a：内置图库是隐私面，首次初始化也不授权（产品默认「图库 AI 访问关闭」）。
-    assert access.authorised_ids() == {"default", "diary", "notes"}
+    assert access.authorised_ids() == {"diary", "notes", "work"}
     assert access.is_authorised("gallery") is False
     on_disk = json.loads((tmp_path / "state" / "library_access.json").read_text(encoding="utf-8"))
     assert on_disk["updated_by"] == "init"
@@ -122,20 +127,20 @@ def test_ensure_creates_record_authorising_every_catalog_library(tmp_path):
 
 
 def test_ensure_is_a_noop_when_record_already_exists(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库")})
+    catalog = _catalog(plans={"work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)
     access.ensure()
 
     # 目录后来新增一个库；record 已存在时 ensure() 不补它为已授权（新库默认未授权）。
     catalog_grown = _catalog(
-        plans={"default": _plan("default", "默认知识库"), "new_lib": _plan("new_lib", "新库")},
+        plans={"work": _plan("work", "工作"), "new_lib": _plan("new_lib", "新库")},
     )
     access_grown = LibraryAccess(tmp_path, catalog_grown)
     status = access_grown.ensure()
 
     assert status["status"] == "exists"
     assert "new_lib" not in access_grown.authorised_ids()
-    assert "default" in access_grown.authorised_ids()
+    assert "work" in access_grown.authorised_ids()
 
 
 def test_ensure_never_raises_on_catalog_failure_and_builds_no_record(tmp_path):
@@ -162,7 +167,7 @@ def test_ensure_never_raises_when_lock_is_held(tmp_path, monkeypatch):
     fd = os.open(state_dir / "library_access.lock", os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
-        catalog = _catalog(plans={"default": _plan("default", "默认知识库")})
+        catalog = _catalog(plans={"work": _plan("work", "工作")})
         access = LibraryAccess(tmp_path, catalog)
 
         status = access.ensure()
@@ -196,7 +201,7 @@ def test_lock_retry_interval_and_budget_are_read_when_the_lock_is_taken(tmp_path
     monkeypatch.setattr(access_unit.durable, "domain_lock", always_contended)
     monkeypatch.setattr(access_unit, "_LOCK_RETRY_INTERVAL_S", 0.25)
     monkeypatch.setattr(access_unit, "_LOCK_RETRY_BUDGET_S", 1.0)
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
 
     status = access.ensure()
 
@@ -226,12 +231,12 @@ _UNUSABLE_RECORDS = [
     # libraries 合法，但 revision 不是非负整数：同样是被改坏的记录。
     *[
         pytest.param({"schema_version": 1, "revision": value,
-                      "libraries": {"default": {"ai_access": True}}}, id=f"revision-{name}")
+                      "libraries": {"work": {"ai_access": True}}}, id=f"revision-{name}")
         for name, value in _BAD_REVISIONS.items()
     ],
     # 不可读（read_state 抛 StateUnreadable）：JSON 损坏、schema_version 不符。
     pytest.param(b"{ not json", id="broken-json"),
-    pytest.param({"schema_version": 2, "libraries": {"default": {"ai_access": True}}},
+    pytest.param({"schema_version": 2, "libraries": {"work": {"ai_access": True}}},
                  id="wrong-schema-version"),
 ]
 
@@ -252,7 +257,7 @@ def _write_record(tmp_path, body) -> bytes:
 @pytest.mark.parametrize("record", _UNUSABLE_RECORDS)
 def test_ensure_never_overwrites_a_record_it_cannot_use(tmp_path, record):
     raw = _write_record(tmp_path, record)
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     messages = []
     sink = logger.add(messages.append, level="ERROR", format="{message}")
     try:
@@ -269,7 +274,7 @@ def test_ensure_never_overwrites_a_record_it_cannot_use(tmp_path, record):
     assert view["state"] == "unavailable"
     assert all(row["ai_access"] is False for row in view["libraries"])
     with pytest.raises(AccessUnavailable):
-        access.set_access("default", False, actor="user")
+        access.set_access("work", False, actor="user")
     assert _record_path(tmp_path).read_bytes() == raw
 
 
@@ -278,12 +283,12 @@ def test_ensure_still_seeds_when_the_record_is_absent_or_holds_only_the_schema_v
         tmp_path, seed_file):
     if seed_file:
         _write_record(tmp_path, {"schema_version": 1})
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
 
     status = access.ensure()
 
     assert status["status"] == "created"
-    assert access.authorised_ids() == {"default", "diary"}
+    assert access.authorised_ids() == {"diary", "work"}
     assert access.view()["state"] == "ready"
 
 
@@ -296,13 +301,13 @@ def test_ensure_still_seeds_when_the_record_is_absent_or_holds_only_the_schema_v
 def test_a_missing_or_non_negative_integer_revision_keeps_the_record_usable(
         tmp_path, revision_fields, expected):
     _write_record(tmp_path, {"schema_version": 1, **revision_fields, "libraries": {
-        "default": {"ai_access": True}, "work": {"ai_access": True}}})
+        "home": {"ai_access": True}, "work": {"ai_access": True}}})
     access = LibraryAccess(tmp_path, _catalog(
-        plans={"default": _plan("default", "默认知识库"), "work": _plan("work", "工作")}))
+        plans={"home": _plan("home", "家"), "work": _plan("work", "工作")}))
 
     view = access.view()
     assert (view["state"], view["revision"]) == ("ready", expected)
-    assert access.authorised_ids() == {"default", "work"}
+    assert access.authorised_ids() == {"home", "work"}
     assert access.ensure() == {"status": "exists"}
 
     updated = access.set_access("work", False, expected_revision=expected, actor="user")
@@ -314,11 +319,11 @@ def test_a_missing_or_non_negative_integer_revision_keeps_the_record_usable(
     pytest.param({"schema_version": 1, "revision": 7, "libraries": None}, "unavailable",
                  id="malformed"),
     pytest.param({"schema_version": 1, "revision": "abc",
-                  "libraries": {"default": {"ai_access": True}}}, "unavailable",
+                  "libraries": {"work": {"ai_access": True}}}, "unavailable",
                  id="bad-revision"),
     pytest.param(b"{ not json", "unavailable", id="unreadable"),
     pytest.param({"schema_version": 1, "revision": 4, "updated_by": "user",
-                  "libraries": {"default": {"ai_access": False}}}, "exists", id="well-formed"),
+                  "libraries": {"work": {"ai_access": False}}}, "exists", id="well-formed"),
 ])
 def test_ensure_rechecks_the_record_under_the_domain_lock(tmp_path, monkeypatch, foreign, expected):
     """另一个进程在 ensure() 第一次读取（缺席）之后、拿到域锁之前写入了记录：
@@ -333,7 +338,7 @@ def test_ensure_rechecks_the_record_under_the_domain_lock(tmp_path, monkeypatch,
             yield
 
     monkeypatch.setattr(access_unit, "_locked", locked_after_a_foreign_write)
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
 
     status = access.ensure()
 
@@ -347,11 +352,12 @@ def test_ensure_rechecks_the_record_under_the_domain_lock(tmp_path, monkeypatch,
 def test_authorised_ids_empty_when_record_missing(tmp_path):
     access = LibraryAccess(tmp_path, _catalog())
     assert access.authorised_ids() == frozenset()
+    assert access.is_authorised("work") is False
     assert access.is_authorised("default") is False
 
 
 def test_view_pending_before_init_has_every_library_unauthorised(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库")})
+    catalog = _catalog(plans={"work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)
 
     view = access.view()
@@ -371,33 +377,31 @@ def test_view_unavailable_when_catalog_fails():
     assert access.view() == {"state": "unavailable", "revision": 0, "libraries": []}
 
 
-def test_view_sorts_default_first_diary_second_then_by_name(tmp_path):
+def test_view_sorts_diary_first_then_by_name(tmp_path):
     catalog = _catalog(
-        plans={"default": _plan("default", "默认知识库"), "zzz": _plan("zzz", "最后"),
-               "aaa": _plan("aaa", "最先")},
+        plans={"zzz": _plan("zzz", "最后"), "aaa": _plan("aaa", "最先")},
     )
     access = LibraryAccess(tmp_path, catalog)
     access.ensure()
 
     ids = [row["library_id"] for row in access.view()["libraries"]]
 
-    # A9a：内置图库排在 diary 之后、普通库之前（与库清单同一排序口径）。
-    assert ids == ["default", "diary", "gallery", "aaa", "zzz"]
+    # default 已退役不在目录；diary 排第一，gallery 与自建库按展示名排。
+    assert ids == ["diary", "gallery", "aaa", "zzz"]
 
 
 def test_view_shows_exactly_what_authorised_ids_enforces(tmp_path):
     """手改记录里 ai_access 的非布尔值（"false"/1/"yes"）执行点一律不认（要求 is True）；
     界面不能把它们显示成已授权。"""
     _write_record(tmp_path, {"schema_version": 1, "revision": 2, "libraries": {
-        "default": {"ai_access": "false"},
+        "default": {"ai_access": True},
         "diary": {"ai_access": 1},
         "notes": {"ai_access": True},
         "work": {"ai_access": "yes"},
         "spare": {"ai_access": False},
     }})
     catalog = _catalog(
-        plans={"default": _plan("default", "默认知识库"), "work": _plan("work", "工作"),
-               "spare": _plan("spare", "备用")},
+        plans={"work": _plan("work", "工作"), "spare": _plan("spare", "备用")},
         registry={"notes": {"name": "笔记", "path": "notes", "retired": False}},
     )
     access = LibraryAccess(tmp_path, catalog)
@@ -408,7 +412,7 @@ def test_view_shows_exactly_what_authorised_ids_enforces(tmp_path):
     assert view["state"] == "ready"
     assert authorised == {"notes"}
     assert {row["library_id"] for row in view["libraries"]} == {
-        "default", "diary", "gallery", "notes", "work", "spare"}
+        "diary", "gallery", "notes", "work", "spare"}
     for row in view["libraries"]:
         assert row["ai_access"] is (row["library_id"] in authorised), row
 
@@ -433,11 +437,29 @@ def test_authorised_ids_skips_blank_and_padded_ids(tmp_path):
     assert access.is_authorised(" notes ") is True  # 查询侧按 strip 归一，记录侧才是规范键
 
 
+def test_retired_default_is_never_authorised_even_if_written_in_the_record(tmp_path):
+    """default 已退役：旧记录/备份里残留 default: ai_access=True 也不算已授权，
+    界面看不到它，也不能再对它开授权（UnknownLibrary）。"""
+    _write_record(tmp_path, {"schema_version": 1, "revision": 2, "libraries": {
+        "default": {"ai_access": True},
+        "work": {"ai_access": True},
+    }})
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
+
+    assert access.authorised_ids() == {"work"}
+    assert access.is_authorised("default") is False
+    view = access.view()
+    assert "default" not in {row["library_id"] for row in view["libraries"]}
+    with pytest.raises(UnknownLibrary) as excinfo:
+        access.set_access("default", True, actor="user")
+    assert excinfo.value.library_id == "default"
+
+
 # --------------------------------------------------------------- set_access
 
 
 def test_set_access_updates_ai_access_and_bumps_revision(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库"), "work": _plan("work", "工作")})
+    catalog = _catalog(plans={"home": _plan("home", "家"), "work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)
     access.ensure()
 
@@ -447,11 +469,11 @@ def test_set_access_updates_ai_access_and_bumps_revision(tmp_path):
     assert row["ai_access"] is False
     assert view["revision"] == 2
     assert access.is_authorised("work") is False
-    assert access.is_authorised("default") is True
+    assert access.is_authorised("diary") is True
 
 
 def test_set_access_unknown_library_raises(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库")})
+    catalog = _catalog(plans={"work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)
     access.ensure()
 
@@ -461,37 +483,37 @@ def test_set_access_unknown_library_raises(tmp_path):
 
 
 def test_set_access_revision_conflict(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库")})
+    catalog = _catalog(plans={"work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)
     access.ensure()
 
     with pytest.raises(AccessRevisionConflict) as excinfo:
-        access.set_access("default", False, expected_revision=99, actor="user")
+        access.set_access("work", False, expected_revision=99, actor="user")
     assert excinfo.value.current_revision == 1
 
 
 def test_set_access_rejects_when_record_missing(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库")})
+    catalog = _catalog(plans={"work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)  # 未 ensure()：记录不存在
 
     with pytest.raises(AccessUnavailable):
-        access.set_access("default", False, actor="user")
+        access.set_access("work", False, actor="user")
 
 
 def test_set_access_catalog_failure_raises_unavailable(tmp_path):
     def boom():
         raise RuntimeError("boom")
 
-    catalog = LibraryCatalog(plans=lambda: {"default": _plan("default", "默认知识库")},
+    catalog = LibraryCatalog(plans=lambda: {"work": _plan("work", "工作")},
                              registry=lambda: {}, pg_library_ids=boom)
     access = LibraryAccess(tmp_path, catalog)
 
     with pytest.raises(AccessUnavailable):
-        access.set_access("default", False, actor="user")
+        access.set_access("work", False, actor="user")
 
 
 def test_concurrent_set_access_never_loses_an_update(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库"), "work": _plan("work", "工作")})
+    catalog = _catalog(plans={"home": _plan("home", "家"), "work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)
     access.ensure()
     errors = []

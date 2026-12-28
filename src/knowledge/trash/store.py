@@ -15,7 +15,6 @@ import secrets
 
 from psycopg.types.json import Jsonb
 
-from src.common.library import DEFAULT_LIBRARY_ID
 from src.knowledge.writes import KnowledgeWrites
 
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -113,7 +112,7 @@ class TrashStore:
         return {
             "doc_id": str(row[0]),
             "filename": str(row[1] or ""),
-            "library_id": str(row[2] or DEFAULT_LIBRARY_ID),
+            "library_id": str(row[2] or ""),
             "asset_id": row[3],
             "sha256": row[4],
             "scope": row[5],
@@ -166,7 +165,7 @@ class TrashStore:
             {
                 "doc_id": str(row[0]),
                 "filename": str(row[1] or ""),
-                "library_id": str(row[2] or DEFAULT_LIBRARY_ID),
+                "library_id": str(row[2] or ""),
                 "asset_id": row[3],
                 "sha256": row[4],
                 "scope": row[5],
@@ -434,7 +433,7 @@ class TrashStore:
                 ).fetchone()
                 if scope_row is None:
                     return False
-                doc_library = str(scope_row[0] or DEFAULT_LIBRARY_ID)
+                doc_library = str(scope_row[0] or "")
                 lib = conn.execute(
                     "SELECT status FROM knowledge_libraries "
                     "WHERE library_id = %s FOR UPDATE",
@@ -463,7 +462,7 @@ class TrashStore:
                     conn,
                     [{
                         "doc_id": str(doc_id),
-                        "library_id": str(row[1] or DEFAULT_LIBRARY_ID),
+                        "library_id": str(row[1] or ""),
                         "sha256": row[3],
                         "scope": row[4],
                         "reason": reason,

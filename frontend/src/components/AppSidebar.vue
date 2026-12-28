@@ -7,7 +7,7 @@ import { connectionState, type ConnectionState } from '../stores/connection'
 import { openMessageSearch, refreshTimelineTotal, timelineTotal } from '../stores/messageSearch'
 import { notesTitle } from '../lib/notesTitle'
 
-export type AppSection = 'chat' | 'intentions' | 'memory' | 'diary' | 'gallery' | 'accounting' | 'notes' | 'soul' | 'settings' | 'companion'
+export type AppSection = 'chat' | 'intentions' | 'memory' | 'diary' | 'gallery' | 'knowledge' | 'accounting' | 'notes' | 'soul' | 'settings' | 'companion'
 
 defineProps<{ active: AppSection }>()
 defineEmits<{ select: [section: AppSection] }>()
@@ -19,6 +19,7 @@ const navItems = computed<Array<{ id: AppSection; label: string; icon: string; s
   { id: 'memory', label: '记忆', icon: '🧠', section: '日常' },
   { id: 'diary', label: '日记', icon: '📔', section: '日常' },
   { id: 'gallery', label: '图库', icon: '🖼', section: '日常' },
+  { id: 'knowledge', label: '知识库', icon: '📚', section: '日常' },
   { id: 'accounting', label: '账本', icon: '💰', section: '日常' },
   { id: 'notes', label: notesTitle(brand.value.ai_name), icon: '🗒', section: '日常' },
   { id: 'soul', label: '灵魂', icon: '🌙', section: '日常' },

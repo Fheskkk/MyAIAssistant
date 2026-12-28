@@ -22,7 +22,7 @@ from pathlib import Path
 from loguru import logger
 
 from src.common import config_sources, config_version, paths
-from src.common.library import DEFAULT_LIBRARY_ID, DEFAULT_LIBRARY_NAME
+from src.common.library import DEFAULT_LIBRARY_ID
 from src.knowledge.libraries import valid_library_id
 
 # ---------------------------------------------------------------- 出厂默认
@@ -482,11 +482,42 @@ def _generation_plan(raw, base: GenerationPlan, *, where: str) -> GenerationPlan
     return GenerationPlan(**{**base.__dict__, **values})
 
 
+def _base_plans(knowledge: Mapping) -> tuple[RetrievalPlan, GenerationPlan]:
+    """全局默认检索/生成方案（`knowledge.retrieval` / `knowledge.generation` 覆盖）。"""
+    base_retrieval = _retrieval_plan(
+        knowledge.get(LIBRARY_RETRIEVAL_KEY), RetrievalPlan(), where="knowledge.retrieval")
+    base_generation = _generation_plan(
+        knowledge.get(LIBRARY_GENERATION_KEY), GenerationPlan(),
+        where="knowledge.generation")
+    return base_retrieval, base_generation
+
+
+def load_global_plan(environ=None, *, tracked_path: Path | None = None,
+                     local_path: Path | None = None) -> LibraryPlan:
+    """全局默认检索/生成方案（不属于任何库实体；``library_id`` 恒为空串）。
+
+    ``knowledge.retrieval`` / ``knowledge.generation`` 的全局覆盖；default 库已退役，
+    它不再是一个库方案，只作为「不限定库」时的默认参数来源。
+    """
+    tracked_path, local_path = _resolve_config_paths(
+        environ, tracked_path, local_path)
+    knowledge: dict = {}
+    if tracked_path is not None and local_path is not None:
+        knowledge = _merged_knowledge_section(tracked_path, local_path)
+    base_retrieval, base_generation = _base_plans(knowledge)
+    return LibraryPlan(
+        library_id="", name="",
+        retrieval=base_retrieval, generation=base_generation,
+    )
+
+
 def load_library_plans(environ=None, *, tracked_path: Path | None = None,
                        local_path: Path | None = None) -> dict[str, LibraryPlan]:
     """`knowledge.retrieval` / `knowledge.generation` + 逐库覆盖 → 生效方案。
 
-    始终包含 `default` 逻辑库；逐库条目只写差异键，其余继承全局默认。
+    只返回显式配置的逐库方案（全局默认参数由 ``load_global_plan`` 提供，不再
+    伪造成一个 ``default`` 库）；逐库条目只写差异键，其余继承全局默认。
+    ``default`` 已退役：配置里残留的 ``knowledge.libraries.default`` 被忽略并告警。
     非法库标识/非映射条目跳过并留日志（只报键名/库标识形态，不回显值）。
     """
     tracked_path, local_path = _resolve_config_paths(
@@ -495,11 +526,7 @@ def load_library_plans(environ=None, *, tracked_path: Path | None = None,
         knowledge: dict = {}
     else:
         knowledge = _merged_knowledge_section(tracked_path, local_path)
-    base_retrieval = _retrieval_plan(
-        knowledge.get(LIBRARY_RETRIEVAL_KEY), RetrievalPlan(), where="knowledge.retrieval")
-    base_generation = _generation_plan(
-        knowledge.get(LIBRARY_GENERATION_KEY), GenerationPlan(),
-        where="knowledge.generation")
+    base_retrieval, base_generation = _base_plans(knowledge)
     plans: dict[str, LibraryPlan] = {}
     libraries = knowledge.get("libraries")
     if isinstance(libraries, Mapping):
@@ -508,6 +535,10 @@ def load_library_plans(environ=None, *, tracked_path: Path | None = None,
                 continue
             library_id = raw_key.strip()
             if not valid_library_id(library_id):
+                continue
+            if library_id == DEFAULT_LIBRARY_ID:
+                logger.warning(
+                    "知识库配置 knowledge.libraries.default 已废弃（默认知识库已取消），忽略")
                 continue
             if entry is not None and not isinstance(entry, Mapping):
                 logger.warning(
@@ -527,11 +558,4 @@ def load_library_plans(environ=None, *, tracked_path: Path | None = None,
                     entry.get(LIBRARY_GENERATION_KEY), base_generation,
                     where=f"knowledge.libraries.{library_id}.generation"),
             )
-    if DEFAULT_LIBRARY_ID not in plans:
-        plans[DEFAULT_LIBRARY_ID] = LibraryPlan(
-            library_id=DEFAULT_LIBRARY_ID,
-            name=DEFAULT_LIBRARY_NAME,
-            retrieval=base_retrieval,
-            generation=base_generation,
-        )
     return plans

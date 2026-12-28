@@ -19,6 +19,7 @@ import CompanionPartsPanelView from '../views/CompanionPartsPanelView.vue'
 import DiaryView from '../views/DiaryView.vue'
 import IntentionsView from '../views/IntentionsView.vue'
 import GalleryView from '../views/GalleryView.vue'
+import KnowledgeView from '../views/KnowledgeView.vue'
 import AccountingView from '../views/AccountingView.vue'
 import MemoryView from '../views/MemoryView.vue'
 import NotesView from '../views/NotesView.vue'
@@ -43,6 +44,8 @@ export function createAppRouter() {
       { path: '/diary', name: 'diary', component: DiaryView },
       // A9b：图库（内置知识库「图库」的主界面；聊天图片需显式「存入图库」才进来）
       { path: '/gallery', name: 'gallery', component: GalleryView },
+      // 知识库：一级入口（左栏库清单 + 右栏选中库详情；记忆页只留运行时状态）
+      { path: '/knowledge', name: 'knowledge', component: KnowledgeView },
       { path: '/accounting', name: 'accounting', component: AccountingView },
       // 只读：AI 自己维护的 Markdown 笔记（GET /notes/tree、GET /notes/file）
       { path: '/notes', name: 'notes', component: NotesView },

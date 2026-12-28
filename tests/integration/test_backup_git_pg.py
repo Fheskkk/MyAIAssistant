@@ -133,8 +133,8 @@ def _seed(env, tmp_path: Path) -> dict:
     (data / "notes").mkdir()
     (data / "notes" / "a.md").write_text("笔记 v1", encoding="utf-8")
     (data / "notes_trash").mkdir()
-    (data / "knowledge_trash" / "default").mkdir(parents=True)
-    (data / "knowledge_trash" / "default" / "old.txt").write_text("trash", encoding="utf-8")
+    (data / "knowledge_trash" / "notes").mkdir(parents=True)
+    (data / "knowledge_trash" / "notes" / "old.txt").write_text("trash", encoding="utf-8")
     (data / "spool").mkdir()
     (data / "spool" / "events.jsonl").write_text("", encoding="utf-8")
     with sqlite3.connect(data / "accounting.db") as conn:
@@ -167,7 +167,7 @@ def _seed(env, tmp_path: Path) -> dict:
 
     knowledge = PGKnowledgeStore(env["ASSISTANT_POSTGRES_DSN"], schema=schema,
                                  asset_store=asset_store)
-    knowledge.ingest("note.txt", "用户知识库内容".encode("utf-8"))
+    knowledge.ingest("note.txt", "用户知识库内容".encode("utf-8"), library_id="notes")
     knowledge_asset_ids: list[str] = []
     import psycopg
 

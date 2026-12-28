@@ -24,13 +24,12 @@ class _KnowledgeStore:
         return []
 
 
-def _plan() -> dict[str, LibraryPlan]:
-    return {
-        "default": LibraryPlan(
-            library_id="default", name="默认知识库",
-            retrieval=RetrievalPlan(), generation=GenerationPlan(),
-        ),
-    }
+def _plan() -> LibraryPlan:
+    # default 已退役：全局默认检索/生成方案经 global_plan_provider 提供。
+    return LibraryPlan(
+        library_id="", name="",
+        retrieval=RetrievalPlan(), generation=GenerationPlan(),
+    )
 
 
 def test_recall_status_marks_vector_search_unavailable_without_embedder():
@@ -47,7 +46,7 @@ def test_recall_status_marks_vector_search_unavailable_without_embedder():
 
 def test_knowledge_retrieval_status_degrades_to_keywords():
     retriever = PgKnowledgeRetriever(_KnowledgeStore(), vector_store=None, embedder=None,
-                                     plans=_plan())
+                                     plans={}, global_plan_provider=_plan)
 
     status = retriever.retrieval_status()
 

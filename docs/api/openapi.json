@@ -7234,6 +7234,7 @@
         ]
       },
       "post": {
+        "description": "POST /knowledge/files：上传资料到指定知识库（`library_id` 必填）。\n\n`library_id` 必须是真实存在且未删除的知识库标识：不传/空白/格式非法/\n已退役的 `default` 一律 400 `invalid_library`（不读文件、不写任何行）；\n库不存在或已删进最近删除 404 `library_not_found`；内置日记库 403\n`library_readonly`；图库拒收文本资料 400 `library_type_mismatch`。",
         "operationId": "knowledge_files_upload_knowledge_files_post",
         "requestBody": {
           "content": {
@@ -7446,7 +7447,7 @@
     },
     "/knowledge/libraries": {
       "get": {
-        "description": "逻辑知识库清单与逐库生效方案。\n\nA9a 起：注入了库实体面时改读 `LibraryService`（响应**只增键**：\n`name/description/type/type_label/builtin/source_kind/status/created_at/\nupdated_at/revision`，`retrieval`/`generation`/`ai_access` 与\n`default_library_id`/`count` 逐字不变；`?include=index` 才附带 `index`\n——避免每次列表都做逐库聚合查询）。库实体面缺席时沿用配置装载（旧行为）。",
+        "description": "逻辑知识库清单与逐库生效方案。\n\nA9a 起：注入了库实体面时改读 `LibraryService`（响应**只增键**：\n`name/description/type/type_label/builtin/source_kind/status/created_at/\nupdated_at/revision`，`retrieval`/`generation`/`ai_access` 与\n`default_library_id`/`count` 逐字不变；`?include=index` 才附带 `index`\n——避免每次列表都做逐库聚合查询）；`default_library_id` 兼容保留、值恒为\n`null`（默认知识库已下线，内置库只剩日记与图库）。库实体面缺席时沿用配置装载（旧行为）。",
         "operationId": "knowledge_libraries_knowledge_libraries_get",
         "parameters": [
           {

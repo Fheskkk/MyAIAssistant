@@ -44,7 +44,7 @@ def test_upload_document_uses_partial_unique_conflict_target():
     conn = RecordingConn(rows=[("kdoc_1",)])
     header = DocumentHeader(
         doc_id="kdoc_1", filename="a.md", size=3, sha256="abc",
-        library_id="default", content_type="text/markdown", ext="md",
+        library_id="lib_a", content_type="text/markdown", ext="md",
         asset_id="ast_1",
     )
     assert _writes().insert_upload_document(conn, header) is True
@@ -52,12 +52,13 @@ def test_upload_document_uses_partial_unique_conflict_target():
     assert "ON CONFLICT (library_id, sha256) WHERE library_id <> 'diary' DO NOTHING" in sql
     assert "RETURNING doc_id" in sql
     assert params == (
-        "kdoc_1", "a.md", "text/markdown", "md", 3, "abc", "ast_1", "default")
+        "kdoc_1", "a.md", "text/markdown", "md", 3, "abc", "ast_1", "lib_a")
 
 
 def test_upload_document_dedupe_returns_false():
     conn = RecordingConn(rows=[None])
-    header = DocumentHeader(doc_id="kdoc_1", filename="a.md", size=1, sha256="x")
+    header = DocumentHeader(
+        doc_id="kdoc_1", filename="a.md", size=1, sha256="x", library_id="lib_a")
     assert _writes().insert_upload_document(conn, header) is False
 
 
@@ -65,13 +66,13 @@ def test_failed_document_never_overwrites_ready_row():
     conn = RecordingConn()
     header = DocumentHeader(
         doc_id="kdoc_1", filename="a.pdf", size=9, sha256="x",
-        content_type="application/pdf", ext="pdf",
+        library_id="lib_a", content_type="application/pdf", ext="pdf",
     )
     _writes().register_failed_document(conn, header, "解析失败")
     sql, params = conn.calls[0]
     assert "status = 'failed'" in sql
     assert "WHERE knowledge_documents.status <> 'ready'" in sql
-    assert params[-2:] == ("解析失败", "default")
+    assert params[-2:] == ("解析失败", "lib_a")
 
 
 def test_append_version_reads_max_then_inserts():
@@ -131,15 +132,15 @@ def test_update_chunk_metadata_syncs_three_tables():
     assert len(conn.calls) == 3
     assert "UPDATE knowledge_chunks" in conn.calls[0][0]
     assert "UPDATE knowledge_documents SET library_id" in conn.calls[1][0]
-    # 空库标识回落默认库，向量 metadata 仍带完整定位键
-    assert conn.calls[1][1][0] == "default"
+    # 空库标识不再回落 default（无归属就是空串）；向量 metadata 仍带完整定位键
+    assert conn.calls[1][1][0] == ""
     vector_meta = conn.calls[2][1][0]
     vector_meta = getattr(vector_meta, "obj", vector_meta)
     assert vector_meta["doc_id"] == "doc"
     assert vector_meta["version"] == 1
     assert vector_meta["seq"] == 2
     assert vector_meta["chunk_index"] == 2
-    assert vector_meta["library_id"] == "default"
+    assert vector_meta["library_id"] == ""
     assert vector_meta["filename"] == "b.md"
 
 

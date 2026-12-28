@@ -425,7 +425,7 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
     store / embedder 解析与缓存命中前都拒绝（不发请求）。装配失败 = 启动失败关闭。
     """
     try:
-        from src.knowledge.config import load_library_plans
+        from src.knowledge.config import load_global_plan, load_library_plans
         from src.knowledge.documents import PGKnowledgeStore
         from src.knowledge.retrieve_pg import PgKnowledgeRetriever
         from src.storage import config as storage_config
@@ -473,6 +473,7 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
         knowledge = PgKnowledgeRetriever(
             store, vector_store, embedding_client, reranker=reranker,
             plans=load_library_plans(), plan_provider=load_library_plans,
+            global_plan_provider=load_global_plan,
             vector_store_provider=service.recall_store if can_embed else None,
             # 向量空间暂停闸：已暂停时启动补嵌 / 上传钩子 / 逐库重建都不发请求
             embedding_pause_gate=service.active_pause,
@@ -505,7 +506,7 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
         raise RuntimeError(f"PG 检索装配失败（启动失败关闭）：{detail}") from exc
 
 
-_UNAUTHORISED_LIBRARY_TEXT = "（该知识库未授权 AI 访问；需要时请用户在记忆页打开授权。）"
+_UNAUTHORISED_LIBRARY_TEXT = "（该知识库未授权 AI 访问；需要时请用户在「知识库」页打开授权。）"
 _NO_KNOWLEDGE_HIT_TEXT = "（没有检索到相关知识。）"
 _NO_SUCH_DOCUMENT_TEXT = "（没有找到这份资料。）"
 
@@ -515,7 +516,7 @@ LIBRARY_CATALOG_BUDGET_CHARS = 800
 _UNFILLED_DESCRIPTION = "（未填写）"
 _LIBRARY_TYPE_LABELS = {"text": "文本", "image": "图片", "mixed": "混合"}
 _EMPTY_LIBRARY_CATALOG_TEXT = (
-    "（没有开启 AI 访问的知识库；需要时请用户在「记忆 → 知识库」里打开 AI 访问。）")
+    "（没有开启 AI 访问的知识库；需要时请用户在「知识库」页打开 AI 访问。）")
 
 
 def _build_ingest_library_registry(data_root, cfg=None):
@@ -531,7 +532,7 @@ def _build_ingest_library_registry(data_root, cfg=None):
     `_build_library_access` 的 plans 来源也丢掉它的
     `knowledge.libraries` 方案（id 属于某个白名单目录定义、而登记表不认识它）；目录之后
     出现时由 `LibraryReconciler.sync()` 定义该库，库目录随之列出它，按新库处理：默认
-    未授权，用户在记忆页显式打开后才可读。只有方案、不对应任何白名单目录的逻辑库
+    未授权，用户在「知识库」页显式打开后才可读。只有方案、不对应任何白名单目录的逻辑库
     照常列出并播种。
 
     `_amain` 只构造这一份，同一个实例交给 `_build_ingest_scheduler(registry=...)`（对账
@@ -579,7 +580,7 @@ def _build_library_access(data_root, library_registry, knowledge_store):
     （`knowledge.ingest` 白名单 + `knowledge.libraries` 名称）、而登记表不认识它——即目录
     还不存在、被 `_build_ingest_library_registry` 裁掉的库。它自己的
     `knowledge.libraries` 方案不能让它溜进库目录而被首次启动播种成已授权；目录之后出现、
-    对账登记后，它经登记表列出，默认未授权。其余方案照常处理：`default`、目录在的库（登记表
+    对账登记后，它经登记表列出，默认未授权。其余方案照常处理：目录在的库（登记表
     认识它，方案仍给展示名）、只有方案而不对应任何白名单目录的逻辑库。每次调用现读配置
     与登记表（配置热改、对账结果即时生效）。
     """
@@ -700,7 +701,7 @@ def _knowledge_search_backend(retriever, access):
         blocks = []
         for index, chunk in enumerate(hits, start=1):
             metadata = getattr(chunk, "metadata", {}) or {}
-            library = str(metadata.get("library_id") or "default")
+            library = str(metadata.get("library_id") or "").strip() or "未分库"
             filename = str(metadata.get("filename") or metadata.get("doc_id") or "未命名资料")
             doc_id = str(metadata.get("doc_id") or "")
             seq = metadata.get("seq", metadata.get("chunk_index"))
@@ -742,7 +743,7 @@ def _knowledge_read_backend(store, access):
             return f"（知识续读失败：{exc.__class__.__name__}；请勿编造检索结果。）"
         if detail is None or detail.get("status") != "ready":
             return _NO_SUCH_DOCUMENT_TEXT
-        library_id = str(detail.get("library_id") or "default")
+        library_id = str(detail.get("library_id") or "").strip()
         if not access.is_authorised(library_id):
             return _UNAUTHORISED_LIBRARY_TEXT
         try:
@@ -3454,14 +3455,21 @@ async def _amain() -> None:
 
     def _library_plan(library_id: str | None):
         """当前生效知识库方案（配置每次读取；失败 = None，按无方案处理）。"""
-        from src.knowledge.config import load_library_plans
+        from src.knowledge.config import load_global_plan, load_library_plans
 
         try:
             plans = load_library_plans()
         except Exception as exc:  # noqa: BLE001 — 配置坏 = 无方案（不中断）
             logger.warning("知识库方案装载失败（按无方案）：{!r}", exc)
             return None
-        return plans.get(str(library_id or "").strip() or "default") or plans.get("default")
+        key = str(library_id or "").strip()
+        if key and key != "default" and key in plans:
+            return plans[key]
+        try:
+            return load_global_plan()
+        except Exception as exc:  # noqa: BLE001 — 全局方案坏 = 无方案（不中断）
+            logger.warning("知识库全局方案装载失败（按无方案）：{!r}", exc)
+            return None
 
     def _library_generation_client(library_id: str | None):
         """逐库生成角色客户端（role=chat/缺席/装配失败 → None=回落 chat；绑定停用

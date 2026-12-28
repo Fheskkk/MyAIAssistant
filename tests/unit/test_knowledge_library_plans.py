@@ -5,7 +5,7 @@ from __future__ import annotations
 import yaml
 
 from src.common.config_lifecycle import semantic_problems
-from src.knowledge.config import load_library_plans
+from src.knowledge.config import load_global_plan, load_library_plans
 
 
 def _write(path, document: dict) -> None:
@@ -41,9 +41,10 @@ def test_library_plan_inherits_global_and_local_override(tmp_path):
     _write(local, {"knowledge": {}})
 
     plans = load_library_plans(tracked_path=tracked, local_path=local)
-    assert set(plans) == {"default", "notes"}
-    default = plans["default"]
-    assert default.retrieval.rrf_k == 60 and default.generation.role == "chat"
+    assert set(plans) == {"notes"}   # default 已退役：不再伪造成一个库方案
+    global_plan = load_global_plan(tracked_path=tracked, local_path=local)
+    assert global_plan.library_id == ""
+    assert global_plan.retrieval.rrf_k == 60 and global_plan.generation.role == "chat"
     notes = plans["notes"]
     assert notes.name == "笔记"
     assert notes.retrieval.bm25 is True           # 继承全局
@@ -125,3 +126,45 @@ def test_config_lifecycle_accepts_library_plans_and_rejects_unknown_keys(tmp_pat
     assert any("knowledge.retrieval.top_k" in item for item in problems)
     assert any("knowledge.retrieval 含未知键 bad" in item for item in problems)
     assert any("knowledge.libraries.notes.retrieval.vector" in item for item in problems)
+
+
+def test_retired_default_in_libraries_config_is_ignored(tmp_path):
+    """配置里残留 knowledge.libraries.default 不再生效：不出现在方案里，也不进库目录。"""
+    tracked = tmp_path / "knowledge.yaml"
+    local = tmp_path / "knowledge.local.yaml"
+    _write(tracked, {
+        "knowledge": {
+            "libraries": {
+                "default": {"name": "默认知识库", "retrieval": {"top_k": 9}},
+                "notes": {"name": "笔记"},
+            },
+        },
+    })
+    _write(local, {"knowledge": {}})
+
+    plans = load_library_plans(tracked_path=tracked, local_path=local)
+
+    assert set(plans) == {"notes"}
+
+
+def test_global_plan_keeps_knowledge_retrieval_and_generation_overrides(tmp_path):
+    """全局默认检索/生成参数仍从 knowledge.retrieval / knowledge.generation 读取
+    （default 库不再承载它们，但用户配的全局覆盖不能丢）。"""
+    tracked = tmp_path / "knowledge.yaml"
+    local = tmp_path / "knowledge.local.yaml"
+    _write(tracked, {
+        "knowledge": {
+            "retrieval": {"rrf_k": 77, "top_k": 9, "rerank": False},
+            "generation": {"role": "chat", "system_prompt": "全局模板", "max_context_chars": 1234},
+        },
+    })
+    _write(local, {"knowledge": {}})
+
+    plan = load_global_plan(tracked_path=tracked, local_path=local)
+
+    assert plan.library_id == ""
+    assert plan.retrieval.rrf_k == 77
+    assert plan.retrieval.top_k == 9
+    assert plan.retrieval.rerank is False
+    assert plan.generation.system_prompt == "全局模板"
+    assert plan.generation.max_context_chars == 1234

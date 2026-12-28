@@ -1,30 +1,23 @@
 <script setup lang="ts">
 /**
- * MemoryView（memory）——记忆页：数字卡 + 资料表格 + 状态。
+ * MemoryView（memory）——记忆页：只读的运行时状态概览（5 张统计数字卡）。
  *
  * 数据全部来自既有接口，不造数据、不用 0 冒充缺失：
  * - `GET /recall/status` → `conversation_index`（对话原文：条数 / 切块 / 向量）；
  * - `GET /knowledge/libraries?include=index` → 逐库索引计数（文档 / 片段 / 向量 /
  *   待补 / 失败），页面按「不含日记与图库」的口径汇总；
  * - `GET /knowledge/files?limit=1` → 知识资料原件占用（读过滤后全量 `total_bytes`，
- *   不遍历 documents 累加）；不传 `library_id`，服务端默认已排除日记与图库，
- *   页面不做本地过滤；资料列表本身在 KnowledgeFilesTable 里分页加载；
+ *   不遍历 documents 累加）；不传 `library_id`，服务端默认已排除日记与图库；
  * - `GET /knowledge/libraries/gallery/storage` → 图库占用（在架 + 最近删除）。
  *
  * 任一来源失败或字段缺席 = 对应数字卡显示「状态不可用」，并给出可重试的说明；
  * 只有一部分失败时其余部分照常显示（部分失败态）。
  *
- * 保留入口：图库、日记（路由链到既有页面，不在这里重做一套）、最近删除（回收站）、
- * 知识库管理卡、知识库 AI 访问授权卡。
+ * 知识库、资料、AI 访问授权与「最近删除」的管理入口都在左侧「知识库」页；本页只读状态。
  */
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
 import { apiRequest } from '../api/client'
 import { listKnowledgeFiles } from '../api/knowledge'
-import KnowledgeFilesTable from './settings/KnowledgeFilesTable.vue'
-import KnowledgeLibrariesCard from './settings/KnowledgeLibrariesCard.vue'
-import KnowledgeLibraryAccessCard from './settings/KnowledgeLibraryAccessCard.vue'
-import KnowledgeTrashCard from './settings/KnowledgeTrashCard.vue'
 
 type SourceState = 'loading' | 'ready' | 'unavailable'
 
@@ -80,13 +73,6 @@ const knowledgeTotalBytes = ref<number | null>(null)
 const galleryStorage = ref<GalleryStorageBody | null>(null)
 const refreshing = ref(false)
 const loadedOnce = ref(false)
-/** 资料表句柄：重建索引后让它回到第一页重新加载。 */
-const filesTable = ref<{ reload: () => Promise<void> } | null>(null)
-/** 最近删除卡片句柄：资料/库删除或恢复后让它刷新。 */
-const trashCard = ref<{ reload: () => Promise<void> } | null>(null)
-/** 知识库管理卡与 AI 访问授权卡句柄：从最近删除恢复整库后同步刷新。 */
-const librariesCard = ref<{ reload: () => Promise<void> } | null>(null)
-const accessCard = ref<{ reload: () => Promise<void> } | null>(null)
 
 function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -166,37 +152,6 @@ async function refresh(): Promise<void> {
 }
 
 const initialLoading = computed(() => refreshing.value && !loadedOnce.value)
-
-/** 知识库卡片重建索引/删库后：资料表回到第一页、最近删除、授权卡与数字卡一起刷新。 */
-function onLibrariesChanged(): void {
-  void filesTable.value?.reload()
-  void trashCard.value?.reload()
-  void accessCard.value?.reload()
-  void refresh()
-}
-
-/** 资料表删除/上传后：数字卡与最近删除一起刷新。 */
-function onFilesChanged(): void {
-  void trashCard.value?.reload()
-  void refresh()
-}
-
-/** 最近删除恢复/清空后：资料表、知识库管理卡、AI 授权卡与数字卡全部刷新。 */
-function onTrashChanged(): void {
-  void filesTable.value?.reload()
-  void librariesCard.value?.reload()
-  void accessCard.value?.reload()
-  void refresh()
-}
-
-/** 手动刷新：数字卡、资料表、最近删除、知识库管理与授权卡全部重新读取。 */
-function refreshAll(): void {
-  void filesTable.value?.reload()
-  void trashCard.value?.reload()
-  void librariesCard.value?.reload()
-  void accessCard.value?.reload()
-  void refresh()
-}
 
 const failedSources = computed(() => {
   const names: string[] = []
@@ -291,7 +246,8 @@ onMounted(() => {
       <div>
         <div class="page-title">记忆</div>
         <div class="page-desc">
-          对话原文与知识资料的真实状态；数字来自服务端，接口不可用时显示「状态不可用」。
+          对话原文与知识资料的运行时状态，数据来自服务端，接口不可用时显示「状态不可用」；
+          知识库与管理操作已移至左侧「知识库」页。
         </div>
       </div>
       <button
@@ -299,7 +255,7 @@ onMounted(() => {
         class="btn-sm"
         data-testid="memory-refresh"
         :disabled="refreshing"
-        @click="refreshAll"
+        @click="refresh"
       >
         {{ refreshing ? '刷新中…' : '刷新' }}
       </button>
@@ -411,35 +367,9 @@ onMounted(() => {
         本页不提供原文搜索。
       </div>
 
-      <div class="memory-entries">
-        <RouterLink to="/gallery" class="entry-card" data-testid="gallery-entry">
-          <span class="entry-title">图库</span>
-          <span class="entry-desc">收藏与导入的图片单独管理，不混进资料表</span>
-          <span class="entry-go">进入图库 →</span>
-        </RouterLink>
-        <RouterLink to="/diary" class="entry-card" data-testid="diary-entry">
-          <span class="entry-title">日记</span>
-          <span class="entry-desc">每天写下的内容单独成库，只在日记页维护</span>
-          <span class="entry-go">进入日记 →</span>
-        </RouterLink>
+      <div class="memory-note" data-testid="memory-knowledge-moved-note">
+        知识库的新建、AI 访问授权、资料与「最近删除」管理已移至左侧「知识库」页。
       </div>
-
-      <KnowledgeFilesTable
-        ref="filesTable"
-        :libraries="tableLibraries"
-        :libraries-ready="sources.libraries === 'ready'"
-        @changed="onFilesChanged"
-      />
-
-      <KnowledgeLibrariesCard ref="librariesCard" @changed="onLibrariesChanged" />
-
-      <KnowledgeTrashCard
-        ref="trashCard"
-        :libraries="libraries"
-        @changed="onTrashChanged"
-      />
-
-      <KnowledgeLibraryAccessCard ref="accessCard" />
     </div>
   </div>
 </template>
@@ -525,31 +455,10 @@ onMounted(() => {
   color: var(--warn);
 }
 .memory-note { font-size: 12px; color: var(--text-dim); }
-.memory-entries {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.entry-card {
-  border: 1px solid var(--card-border);
-  border-radius: 8px;
-  background: var(--card-bg);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  text-decoration: none;
-  transition: border-color var(--dur-fast), background var(--dur-fast);
-}
-.entry-card:hover { border-color: var(--card-hover-border); background: var(--hover-wash); }
-.entry-title { font-size: 13px; font-weight: 600; color: var(--text-body); }
-.entry-desc { font-size: 12px; color: var(--text-dim); }
-.entry-go { font-size: 12px; color: var(--accent); margin-top: 2px; }
 @media (max-width: 1280px) {
   .memory-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 900px) {
   .memory-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .memory-entries { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

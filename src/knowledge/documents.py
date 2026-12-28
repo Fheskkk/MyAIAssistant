@@ -30,7 +30,6 @@ from src.common.library import (
     DIARY_LIBRARY_ID,
     IMAGE_ONLY_LIBRARY_IDS,
     READONLY_LIBRARY_IDS,
-    normalize_library_id,
     valid_library_id,
 )
 from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
@@ -47,14 +46,12 @@ _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SUPPORTED_EXTS = frozenset({"txt", "md", "markdown", "pdf"})
 
 
-def document_id(digest: str, library_id: str = DEFAULT_LIBRARY_ID) -> str:
-    """文档 ID：默认库只由内容摘要派生，其他库再带库命名空间。
+def document_id(digest: str, library_id: str) -> str:
+    """文档 ID：按内容摘要与库命名空间派生。
 
     图库条目（``knowledge.gallery``）与资料上传共用同一派生规则——同库同内容
     得到同一个 ``doc_id``，两个入口不会给同一份内容造出两个身份。
     """
-    if library_id == DEFAULT_LIBRARY_ID:
-        return f"kdoc_{digest[:32]}"
     namespace = hashlib.sha256(
         f"{library_id}|{digest}".encode("utf-8")
     ).hexdigest()
@@ -168,7 +165,8 @@ class PGKnowledgeStore:
                source: str = "upload", library_id: str | None = None) -> dict:
         """上传入库；返回结构化结果（ready / failed），不向上抛业务失败。
 
-        `library_id` 缺省 = 默认逻辑库；非法标识只返回结构化失败，不写库。
+        `library_id` 必填且必须是真实存在的库（不得为空、不得为已退役的
+        ``default``）；非法标识只返回结构化失败，不写库。
         内置只读库（日记）返回 ``library_readonly`` 结构化失败：日记条目只能由
         日记页写原文后经索引器落库（见 .agent/docs/notes/design/knowledge-api.md）。
         """
@@ -177,10 +175,21 @@ class PGKnowledgeStore:
         digest = hashlib.sha256(raw).hexdigest()
         ext = _ext_of(name)
         content_type = content_type or mimetypes.guess_type(name)[0]
-        library = normalize_library_id(library_id)
+        library = str(library_id or "").strip()
+        if not library:
+            return self._invalid(
+                name, digest, "请先选择要上传到的知识库",
+                kind="invalid_library", library_id=library,
+            )
+        if library == DEFAULT_LIBRARY_ID:
+            return self._invalid(
+                name, digest, "默认知识库已取消，请先选择要上传到的知识库",
+                kind="invalid_library", library_id=library,
+            )
         if not valid_library_id(library):
             return self._invalid(
-                name, digest, "知识库标识非法（不得为空/含路径分隔符/..）"
+                name, digest, "知识库标识非法（不得为空/含路径分隔符/..）",
+                kind="invalid_library", library_id=library,
             )
         if library in READONLY_LIBRARY_IDS:
             return self._invalid(
@@ -361,7 +370,7 @@ class PGKnowledgeStore:
     def _persist_ready(self, doc_id: str, filename: str, content_type, ext: str,
                        size: int, digest: str, asset_id: str, text: str,
                        chunks: list[str], title: str, source: str,
-                       library_id: str = DEFAULT_LIBRARY_ID) -> bool:
+                       library_id: str) -> bool:
         """单事务写入文档 + 版本 + 全部 chunk；库内 sha 冲突返回 False。"""
         writes = self._writes
         header = DocumentHeader(
@@ -400,15 +409,12 @@ class PGKnowledgeStore:
             "chunk_count": 0,
             "sha256": digest,
             "asset_id": None,
-            "library_id": (
-                library_id if library_id is not None
-                else DEFAULT_LIBRARY_ID
-            ),
+            "library_id": str(library_id or ""),
         }
 
     def _fail(self, filename: str, data: bytes, digest: str, ext: str,
               content_type, kind: str, message: str,
-              *, library_id: str = DEFAULT_LIBRARY_ID) -> dict:
+              *, library_id: str) -> dict:
         """登记 failed 行（不覆盖同库已 ready 的同 sha 文档）；PG 不可用则仅返回。"""
         doc_id = self._doc_id(digest, library_id)
         try:
@@ -433,7 +439,7 @@ class PGKnowledgeStore:
             "library_id": library_id,
         }
 
-    def _doc_id(self, digest: str, library_id: str = DEFAULT_LIBRARY_ID) -> str:
+    def _doc_id(self, digest: str, library_id: str) -> str:
         """文档 ID（与图库条目共用 ``document_id`` 同一派生规则）。"""
         return document_id(digest, library_id)
 
@@ -476,7 +482,7 @@ class PGKnowledgeStore:
             return None
 
     def _existing_for_ingest(self, digest: str,
-                             library_id: str = DEFAULT_LIBRARY_ID) -> dict | None:
+                             library_id: str) -> dict | None:
         """库内查重；PG 不可用时返回结构化失败哨兵（不抛到路由层）。"""
         try:
             return self._existing_by_sha(digest, library_id)
@@ -495,7 +501,7 @@ class PGKnowledgeStore:
             }
 
     def _existing_by_sha(self, digest: str,
-                         library_id: str = DEFAULT_LIBRARY_ID) -> dict | None:
+                         library_id: str) -> dict | None:
         with self._connect() as conn:
             row = conn.execute(
                 f"SELECT {_DOC_COLUMNS} FROM knowledge_documents "
@@ -563,6 +569,7 @@ class PGKnowledgeStore:
         墓碑身份（已删除 doc_id）在读面也排除：坏数据/旧备份恢复后的兜底。
         """
         clauses = ["d.mode = 'document'", "d.status <> 'deleted'",
+                   "d.library_id <> 'default'",
                    "NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t "
                    "WHERE t.doc_id = d.doc_id)"]
         params: list = []
@@ -674,6 +681,7 @@ class PGKnowledgeStore:
                 ) v ON true
                 WHERE d.doc_id = %s
                   AND d.status <> 'deleted'
+                  AND d.library_id <> 'default'
                   AND NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t
                                   WHERE t.doc_id = d.doc_id)
                 """,
@@ -736,10 +744,10 @@ class PGKnowledgeStore:
                 "metadata": {
                     **dict(metadata or {}),
                     "scope": "permanent",
-                    "library_id": str(library_id or DEFAULT_LIBRARY_ID),
+                    "library_id": str(library_id or ""),
                 },
                 "filename": str(filename or ""),
-                "library_id": str(library_id or DEFAULT_LIBRARY_ID),
+                "library_id": str(library_id or ""),
             }
             for doc_id, version, seq, text, metadata, filename, library_id, _scope in rows
         ]
@@ -756,10 +764,16 @@ class PGKnowledgeStore:
             rows = conn.execute(
                 "SELECT DISTINCT library_id FROM knowledge_documents "
                 "WHERE status = 'ready' AND scope = 'permanent' "
+                "AND library_id <> 'default' AND btrim(library_id) <> '' "
                 "AND NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t "
                 "                WHERE t.doc_id = knowledge_documents.doc_id)"
             ).fetchall()
-        return sorted({str(row[0] or DEFAULT_LIBRARY_ID) for row in rows})
+        out: set[str] = set()
+        for row in rows:
+            key = str(row[0] or "").strip()
+            if key and key != DEFAULT_LIBRARY_ID:
+                out.add(key)
+        return sorted(out)
 
     def read_window(self, doc_id: str, seq: int, *, direction: str = "around",
                     count: int = 3) -> dict | None:
@@ -786,6 +800,7 @@ class PGKnowledgeStore:
                 "SELECT doc_id, filename, library_id, scope, status "
                 "FROM knowledge_documents "
                 "WHERE doc_id = %s AND status = 'ready' AND scope = 'permanent' "
+                "AND library_id <> 'default' "
                 "AND NOT EXISTS (SELECT 1 FROM knowledge_document_tombstones t "
                 "                WHERE t.doc_id = knowledge_documents.doc_id)",
                 (doc_id,),
@@ -828,7 +843,7 @@ class PGKnowledgeStore:
         return {
             "doc_id": str(doc_row[0]),
             "filename": str(doc_row[1] or ""),
-            "library_id": str(doc_row[2] or DEFAULT_LIBRARY_ID),
+            "library_id": str(doc_row[2] or ""),
             "scope": str(doc_row[3] or "permanent"),
             "status": str(doc_row[4] or "ready"),
             "version": int(version),
@@ -909,14 +924,14 @@ class PGKnowledgeStore:
             ).fetchone()
             if row is None:
                 return False
-            if str(row[1] or DEFAULT_LIBRARY_ID) in READONLY_LIBRARY_IDS:
+            if str(row[1] or "") in READONLY_LIBRARY_IDS:
                 raise ReadOnlyLibraryError(
                     f"内置库 {row[1]} 在资料面只读（日记条目由日记页管理）：{doc_id}"
                 )
             with conn.transaction():
                 self._writes.insert_document_tombstones(conn, [{
                     "doc_id": doc_id,
-                    "library_id": str(row[1] or DEFAULT_LIBRARY_ID),
+                    "library_id": str(row[1] or ""),
                     "sha256": row[2],
                     "scope": row[3],
                     "reason": "document_deleted",
@@ -926,7 +941,7 @@ class PGKnowledgeStore:
         disposition = self._purge_asset(asset_id)
         self._emit(
             EVENT_DOCUMENT_REMOVED,
-            library_id=str(row[1] or DEFAULT_LIBRARY_ID),
+            library_id=str(row[1] or ""),
             doc_id=doc_id, reason="document_deleted",
             asset_disposition=disposition,
         )

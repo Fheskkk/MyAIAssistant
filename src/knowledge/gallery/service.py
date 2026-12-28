@@ -687,7 +687,7 @@ class GalleryService:
         if req_lib is not None and req_lib not in allowed:
             raise GalleryError(
                 "forbidden", 403,
-                "目标图库未开启 AI 访问，AI 不能修改备注（可在电脑端「记忆 → 知识库」开启）")
+                "目标图库未开启 AI 访问，AI 不能修改备注（可在电脑端「知识库」页开启）")
         if doc_key:
             item = self._store.item_by_doc(doc_key)
             if item is None:
@@ -697,7 +697,7 @@ class GalleryService:
             if str(item.get("library_id")) not in allowed:
                 raise GalleryError(
                     "forbidden", 403,
-                    "这张图所在的图库未开启 AI 访问，AI 不能修改备注（可在电脑端「记忆 → 知识库」开启）")
+                    "这张图所在的图库未开启 AI 访问，AI 不能修改备注（可在电脑端「知识库」页开启）")
             if req_lib is not None and str(item.get("library_id")) != req_lib:
                 raise GalleryError(
                     "library_mismatch", 409,

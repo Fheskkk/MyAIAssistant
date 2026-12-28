@@ -215,3 +215,17 @@ describe('图库 API helper（未整理 / 搜索分页）', () => {
     expect(search.get('unfiled')).toBe('1')
     expect(search.get('album_id')).toBeNull()  })
 })
+
+describe('setLibraryAccess 乐观锁参数', () => {
+  it('传 expectedRevision 时放进请求体；不传时请求体只有 ai_access', async () => {
+    request.mockResolvedValue({ state: 'ready', revision: 4, libraries: [] })
+
+    await knowledge.setLibraryAccess('gallery', true, 3)
+    expect(request).toHaveBeenLastCalledWith(
+      'PUT', 'knowledge/access/gallery', { ai_access: true, expected_revision: 3 })
+
+    await knowledge.setLibraryAccess('gallery', false)
+    expect(request).toHaveBeenLastCalledWith(
+      'PUT', 'knowledge/access/gallery', { ai_access: false })
+  })
+})

@@ -95,7 +95,7 @@ function seed(overrides: Partial<{
   trashItems: GalleryItem[]
 }> = {}): void {
   api.listLibraries.mockResolvedValue({
-    default_library_id: 'default',
+    default_library_id: null,
     count: 3,
     libraries: [
       {

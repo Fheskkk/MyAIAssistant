@@ -96,7 +96,7 @@ def test_search_with_unauthorised_explicit_library_id_skips_the_retriever(main_m
     result = backend("问题", 5, "lib_a")
 
     assert retriever.calls == []
-    assert result == "（该知识库未授权 AI 访问；需要时请用户在记忆页打开授权。）"
+    assert result == "（该知识库未授权 AI 访问；需要时请用户在「知识库」页打开授权。）"
 
 
 def test_search_with_authorised_explicit_library_id_queries_only_that_library(main_module):
@@ -183,7 +183,7 @@ def test_read_backend_non_ready_doc_says_not_found(main_module):
 def test_read_backend_unauthorised_library_gives_the_same_sentence_as_search(main_module):
     store = _Store(docs={"d1": {"status": "ready", "library_id": "lib_a"}})
     backend = main_module._knowledge_read_backend(store, _Access(authorised=("lib_b",)))
-    assert backend("d1", 0) == "（该知识库未授权 AI 访问；需要时请用户在记忆页打开授权。）"
+    assert backend("d1", 0) == "（该知识库未授权 AI 访问；需要时请用户在「知识库」页打开授权。）"
     assert store.window_calls == []  # 未授权不读窗口
 
 

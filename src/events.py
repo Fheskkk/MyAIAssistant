@@ -748,7 +748,8 @@ def _validate_knowledge_lifecycle(type: str, payload: dict) -> None:
                 f"knowledge_library_created type 非法: {payload.get('type')!r}")
         if "builtin" in payload:
             builtin = payload["builtin"]
-            if builtin is not None and builtin not in ("default", "diary", "gallery"):
+            # 写侧拒 default（已退役）；读侧历史值（含 builtin='default'）照常容忍。
+            if builtin is not None and builtin not in ("diary", "gallery"):
                 raise ValueError(
                     f"knowledge_library_created builtin 非法: {builtin!r}")
         if "description" in payload and not isinstance(payload["description"], str):

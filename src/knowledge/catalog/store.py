@@ -15,7 +15,6 @@ import re
 from psycopg.types.json import Jsonb
 
 from src.common.library import (
-    DEFAULT_LIBRARY_ID,
     DIARY_LIBRARY_ID,
     GALLERY_LIBRARY_ID,
 )
@@ -34,8 +33,8 @@ _KEYS = (
 )
 
 # 内置库种子（迁移 015 已插一遍；启动时再补一次，保证老库升级后也有行）。
+# default 已退役（迁移 024）：不再播种，也不再允许它回到库目录。
 _BUILTINS = (
-    (DEFAULT_LIBRARY_ID, "默认知识库", "聊天上传与未指定库的资料落点", "text", "default", "upload"),
     (DIARY_LIBRARY_ID, "日记", "日记原文与索引，只能从日记页操作", "text", "diary", "diary"),
     (GALLERY_LIBRARY_ID, "图库", "收藏、相册导入与上传的图片", "image", "gallery", "gallery"),
 )
@@ -73,7 +72,7 @@ class LibraryStore:
     # ------------------------------------------------------------- 种子/回填
 
     def ensure_builtins(self) -> int:
-        """内置库三行（幂等；已存在的一字不改）。返回新增行数。"""
+        """内置库两行（日记、图库；幂等；已存在的一字不改）。返回新增行数。"""
         inserted = 0
         with self._connect() as conn:
             for row in _BUILTINS:
@@ -96,6 +95,7 @@ class LibraryStore:
 
         只补「有资料事实」的库，不补配置里的目录库（那是只读并集来源，不需要
         行）；名称暂取库标识——用户改名后以库行为准。
+        ``'default'`` 已退役（迁移 024），永不回填。
         """
         with self._connect() as conn:
             rows = conn.execute(
@@ -113,6 +113,25 @@ class LibraryStore:
                 """
             ).fetchall()
         return len(rows)
+
+    def delete_empty_default_library(self) -> int:
+        """删掉残留的空 default 库行（default 已退役；库下无任何文档行才删）。
+
+        与迁移 024 的条件 DELETE 同义；供分类备份恢复（不重放数据迁移）与启动
+        对齐兜底。有残留文档时保留库行（由代码层屏蔽），返回实际删除行数。
+        """
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                DELETE FROM knowledge_libraries
+                WHERE library_id = 'default'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM knowledge_documents
+                      WHERE library_id = 'default'
+                  )
+                """
+            )
+            return int(cursor.rowcount or 0)
 
     # ------------------------------------------------------------- 读
 

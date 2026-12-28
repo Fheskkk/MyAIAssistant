@@ -374,7 +374,7 @@ events:
   knowledge_library_created:
     payload:
       required: [library_id, name, type]   # type ∈ {text,image,mixed}
-      optional: [builtin, description, embedding_space_id, restored]   # builtin ∈ {default,diary,gallery} 或 null；restored=true 表示从最近删除恢复整库
+      optional: [builtin, description, embedding_space_id, restored]   # builtin ∈ {diary,gallery} 或 null（default 已退役不再写入，历史值读侧容忍）；restored=true 表示从最近删除恢复整库
     producer: knowledge # 唯一写者：LibraryService.create_library / TrashService.restore_library（提交成功后）
     side_effects: [none] # 审计事实；库表是权威，事件不参与派生写
     idempotency_key: content_hash

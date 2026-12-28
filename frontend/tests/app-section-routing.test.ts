@@ -157,4 +157,18 @@ describe('桌面端侧栏与路由高亮映射', () => {
     await flush()
     expect(host.querySelector('.nav-item.active .nav-label')?.textContent).toBe('对话')
   })
+
+  it('「知识库」在侧栏有独立入口：点击跳 /knowledge，路由为 knowledge 时高亮', async () => {
+    routeState.name = 'knowledge'
+    const host = mountApp()
+    await flush()
+
+    const active = host.querySelector('.nav-item.active')
+    expect(active?.querySelector('.nav-label')?.textContent).toBe('知识库')
+    expect(active?.getAttribute('aria-current')).toBe('page')
+
+    navItem(host, '知识库').click()
+    await flush()
+    expect(routeState.pushes).toEqual(['/knowledge'])
+  })
 })

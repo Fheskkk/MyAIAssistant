@@ -169,6 +169,12 @@ def test_knowledge_and_upload_errors_use_stable_codes(tmp_path):
     _assert_error(
         client.post(
             "/knowledge/files",
+            files={"file": ("note.txt", b"hello", "text/plain")}),
+        400, "invalid_library")
+    _assert_error(
+        client.post(
+            "/knowledge/files",
+            data={"library_id": "lib_a"},
             files={"file": ("clip.mp4", b"\x00" * 16, "video/mp4")}),
         415, "unsupported_media")
 

@@ -33,7 +33,6 @@ from pathlib import PurePosixPath
 
 from loguru import logger
 
-from src.common.library import DEFAULT_LIBRARY_ID
 from src.knowledge.names import (
     PERMANENT_COLLECTION,
     _FILE_COLLECTION_PREFIX,
@@ -193,8 +192,7 @@ class PgKnowledgeCollections:
                           items: list[tuple[str, str, dict, int]], *,
                           force_scope: bool) -> None:
         first_meta = items[0][2]
-        library_id = str(first_meta.get("library_id") or "").strip() \
-            or DEFAULT_LIBRARY_ID
+        library_id = str(first_meta.get("library_id") or "").strip()
         filename = str(first_meta.get("filename") or first_meta.get("title") or doc_id)
         ext = _ext_of(filename)
         joined = "\n".join(text for _cid, text, _meta, _seq in items)
@@ -418,7 +416,7 @@ class PgKnowledgeCollections:
         return {
             "kb_id": str(doc_id),
             "doc_id": str(doc_id),  # 与 kb_id 同值：A2 起资料身份统一用 doc_id
-            "library_id": str(library_id or DEFAULT_LIBRARY_ID),
+            "library_id": str(library_id or ""),
             "title": str((title_row[0] if title_row else "") or filename or doc_id),
             "filename": str(filename or ""),
             "scope": "permanent",
@@ -449,7 +447,7 @@ class PgKnowledgeCollections:
                 "SELECT doc_id, library_id FROM knowledge_documents WHERE doc_id = ANY(%s)",
                 (keys,),
             ).fetchall()
-        return {str(doc_id): str(library_id or DEFAULT_LIBRARY_ID) for doc_id, library_id in rows}
+        return {str(doc_id): str(library_id or "") for doc_id, library_id in rows}
 
     def query_collection(self, name: str, query_text: str, k: int = 5,
                          where: dict | None = None) -> list[dict]:

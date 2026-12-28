@@ -80,7 +80,8 @@ export interface KnowledgeLibrary {
 }
 
 export interface LibraryListBody {
-  default_library_id: string
+  /** 兼容保留键：默认知识库已下线，值恒为 null（不再有默认库兜底）。 */
+  default_library_id: string | null
   libraries: KnowledgeLibrary[]
   count: number
 }
@@ -302,18 +303,22 @@ export interface LibraryAccessView {
 
 /**
  * 改单个库的 AI 访问授权：`PUT /knowledge/access/{library_id}`，成功返回整份视图。
- * 不带 `expected_revision`（新建后一次性置位，没有可冲突的旧版本）。
+ * `expectedRevision` 可选：传了放进请求体做乐观并发（页面开关一律带当前 view.revision）；
+ * 不传用于新建后一次性置位（没有可冲突的旧版本）。
  * 错误：400 `invalid_content`；404 `unknown_library`；409 版本冲突；
  * 503 `library_access_unavailable`（授权面不可读写）。
  */
 export function setLibraryAccess(
   libraryId: string,
   aiAccess: boolean,
+  expectedRevision?: number,
 ): Promise<LibraryAccessView> {
+  const payload: { ai_access: boolean; expected_revision?: number } = { ai_access: aiAccess }
+  if (expectedRevision !== undefined) payload.expected_revision = expectedRevision
   return apiRequest<LibraryAccessView>(
     'PUT',
     `knowledge/access/${encodeURIComponent(libraryId)}`,
-    { ai_access: aiAccess },
+    payload,
   )
 }
 

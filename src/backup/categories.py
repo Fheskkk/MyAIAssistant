@@ -41,7 +41,7 @@ CATEGORY_SPECS: tuple[CategorySpec, ...] = (
     ),
     CategorySpec(
         "knowledge", "用户知识库",
-        "日记、图库、上传资料、自建/默认知识库与最近删除",
+        "日记、图库、上传资料、自建知识库与最近删除",
     ),
     CategorySpec(
         "notes", "AI 的笔记",

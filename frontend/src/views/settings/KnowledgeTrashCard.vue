@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * KnowledgeTrashCard —— 记忆页的「最近删除」（统一回收站）区域。
+ * KnowledgeTrashCard —— 「知识库」页的「最近删除」（统一回收站）区域。
  *
  * 覆盖所有用户库的已删资料文件、图库照片与整个自建知识库：
  * - 数据源：`GET /knowledge/trash`（可按 library_id 筛选、键集游标分页）；

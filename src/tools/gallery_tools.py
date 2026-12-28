@@ -129,7 +129,7 @@ async def gallery_list(library_id: str | None = None, query: str | None = None,
     chosen_lib = str(library_id or "").strip() or None
     if not authorised and chosen_lib is None:
         return ("当前没有任何已开启「AI 访问」的知识库/图库，因此不能列出图库照片。"
-                "如需让我查看或写图库备注，请告诉用户在电脑端「记忆 → 知识库」开启图库的 AI 访问。")
+                "如需让我查看或写图库备注，请告诉用户在电脑端「知识库」页开启图库的 AI 访问。")
     try:
         page = await asyncio.to_thread(
             service.list_for_ai,

@@ -44,7 +44,7 @@
 | GET | `/knowledge/libraries` | 逻辑知识库清单与逐库生效方案。 | 200, 401, 422, 500 |
 | POST | `/knowledge/libraries` | POST /knowledge/libraries：建自建库（文本/图片/混合；可选 embedding_space_id 绑定向量空间）。 | 200, 401, 422, 500 |
 | GET | `/knowledge/files` | GET /knowledge/files：资料列表（唯一主路径，游标分页）。 | 200, 401, 422, 500 |
-| POST | `/knowledge/files` | Knowledge Files Upload | 200, 401, 422, 500 |
+| POST | `/knowledge/files` | POST /knowledge/files：上传资料到指定知识库（`library_id` 必填）。 | 200, 401, 422, 500 |
 | GET | `/knowledge/files/{doc_id}` | Knowledge File Detail | 200, 401, 404, 422, 500 |
 | DELETE | `/knowledge/files/{doc_id}` | DELETE /knowledge/files/{doc_id}：移入「最近删除」（可恢复，保留 N 天）。 | 200, 401, 404, 422, 500 |
 | GET | `/knowledge/libraries/{library_id}` | GET /knowledge/libraries/{id}：库详情（含有效向量空间 embedding 块与逐库索引状态）。 | 200, 401, 404, 422, 500 |

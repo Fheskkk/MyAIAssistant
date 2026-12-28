@@ -246,9 +246,8 @@ class KnowledgeBase:
     def pending_injections(self) -> list[Chunk]:
         """待注入态 → Chunk（ContextBuilder 的 pending_source 并入辐条②，不经集合面检索）。
 
-        单时间线全局池：全部条目属于 default 库内容（metadata.scope='permanent'），
-        ContextBuilder 在 default 库未授权时不注入（见 kernel/context.py 的
-        ``_gate_pending``）。
+        单时间线全局池：待注入内容不属于任何知识库（metadata.scope='permanent'），
+        始终注入、不受任何库的 AI 授权开关控制（见 kernel/context.py 的 ``_gate_pending``）。
         """
         out: list[Chunk] = []
         for item in self._pending:

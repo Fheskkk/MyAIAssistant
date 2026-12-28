@@ -84,7 +84,6 @@ from datetime import datetime
 
 from loguru import logger
 
-from src.common.library import DEFAULT_LIBRARY_ID
 from src.common.timeutil import SHANGHAI, as_aware
 from src.events import Event
 from src.storage import assets as assets_unit
@@ -222,7 +221,7 @@ class ContextBuilder:
         # 库级 AI 访问授权门禁（LibraryAccess 鸭子面：
         # is_authorised(library_id) -> bool）；None = 不做授权检查（恒放行）。
         # 未授权的选库轮不检索、不追加该库 system_prompt；待注入态（pending）
-        # 全部属于 default 库，default 库未授权时不注入（见 _gate_pending）。
+        # 不属于任何知识库、始终注入，不受库授权开关控制（见 _gate_pending）。
         self._access_gate = access_gate
         # 时钟缝：零参可调用，返回 datetime；None = 真实北京时间（每次组装时才解析，
         # 模块级 _beijing_now 也可被测试替换）。
@@ -482,18 +481,12 @@ class ContextBuilder:
             return False
 
     def _gate_pending(self, event: Event, pending: list) -> list:
-        """待注入态的库授权。
+        """待注入内容不属于任何知识库，始终允许注入（不检查任何库的 AI 授权）。
 
-        单时间线下没有会话临时资料作用域：待注入条目全部属于 default 库内容，
-        default 库未授权或门禁判定失败时不注入（失败关闭）；无门禁
-        （access_gate=None）全部放行。
+        这些是对话里直接传给 AI 看的资料（小档全文 / 中大会话摘要），只存在
+        进程内存池、不属于任何库实体；库授权开关只控制各知识库里长期入库的资料。
         """
-        if self._access_gate is None or not pending:
-            return pending
-        if self._library_authorised(DEFAULT_LIBRARY_ID):
-            return pending
-        logger.debug("pending 注入：default 库未授权，跳过 {} 条待注入资料", len(pending))
-        return []
+        return pending
 
     def _injected(self, event: Event, *, library_authorised: bool = True) -> list:
         """注入段：pending 资料直接注入恒在（不依赖模型是否检索）；显式
@@ -502,9 +495,8 @@ class ContextBuilder:
         发起（对话原文库未接入时工具返回降级文案，基础对话与 pending 注入继续工作）；
         知识库资料由主对话经 knowledge_search / knowledge_read 按需检索与续读。
 
-        `library_authorised` 为 False 时：选中的库未授权 AI
-        访问，不调用检索器，只保留 pending 注入（待注入资料统一受默认库授权
-        控制，见 _gate_pending）。
+        `library_authorised` 为 False 时：选中的库未授权 AI 访问，不调用检索器，
+        只保留 pending 注入（待注入内容始终注入，不受库授权开关控制）。
         """
         pending: list = []
         if self._pending_source is not None:

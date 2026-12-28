@@ -148,10 +148,26 @@ def knowledge_env(postgres_dsn):
 
 
 def _seed_documents(store: PGKnowledgeStore) -> dict:
+    import psycopg
+
+    # default 已退役：预置资料归入一个真实的自建库（未绑定空间 → 继承默认空间）。
+    with psycopg.connect(store.dsn) as conn:
+        conn.execute(f'SET search_path TO "{store.schema}", public')
+        conn.execute(
+            "INSERT INTO knowledge_libraries("
+            "library_id, name, description, type, source_kind) "
+            "VALUES ('notes', '预置库', '', 'text', 'upload') "
+            "ON CONFLICT (library_id) DO NOTHING")
     docs = {
-        "ops": store.ingest("运行手册.txt", "服务器维护定在午夜，请提前通知用户。".encode()),
-        "finance": store.ingest("财务日历.txt", "季度财务报表在每月五号生成并归档。".encode()),
-        "pets": store.ingest("宠物须知.txt", "猫咪每天需要喝干净的水。".encode()),
+        "ops": store.ingest(
+            "运行手册.txt", "服务器维护定在午夜，请提前通知用户。".encode(),
+            library_id="notes"),
+        "finance": store.ingest(
+            "财务日历.txt", "季度财务报表在每月五号生成并归档。".encode(),
+            library_id="notes"),
+        "pets": store.ingest(
+            "宠物须知.txt", "猫咪每天需要喝干净的水。".encode(),
+            library_id="notes"),
     }
     assert all(item["status"] == "ready" for item in docs.values())
     return docs
@@ -272,7 +288,8 @@ def test_second_space_switch_and_switch_back_embeds_only_diff(env):
     count_a = env.service.vector_store(space_a).count()
     assert count_a == 3
 
-    new_doc = env.store.ingest("巡检新规.txt", "新的服务器巡检安排在午夜进行。".encode())
+    new_doc = env.store.ingest(
+        "巡检新规.txt", "新的服务器巡检安排在午夜进行。".encode(), library_id="notes")
     assert new_doc["status"] == "ready"
 
     calls_a_before_b = env.fake8.calls
@@ -394,7 +411,7 @@ def test_failed_partial_build_never_activates_and_retry_resumes(env):
     })
     assert job["status"] == "queued"
     # 非默认空间只处理显式绑定它的库：先把预置默认库绑到该空间，作业才有 chunk 可嵌
-    _bind_library_direct(env, "default", job["space_id"])
+    _bind_library_direct(env, "notes", job["space_id"])
     failed = env.service.run_job(job["job_id"])
     assert failed["status"] == "failed"
     assert failed["error"]
@@ -557,7 +574,8 @@ def test_active_build_keeps_vectors_written_after_the_chunk_snapshot(env):
 
     def late_upload(_real_iter):
         late["doc_id"] = env.store.ingest(
-            "新资料.txt", "新的服务器巡检安排在午夜进行。".encode())["doc_id"]
+            "新资料.txt", "新的服务器巡检安排在午夜进行。".encode(),
+            library_id="notes")["doc_id"]
         retriever.reindex()  # 上传钩子：把新文档嵌进当前 active 空间
 
     job = env.service.start_build({
@@ -590,7 +608,8 @@ def test_switch_keeps_vectors_a_writer_adds_to_the_target_space_after_the_chunk_
 
     def late_writer(real_iter):
         late["doc_id"] = env.store.ingest(
-            "新资料.txt", "新的服务器巡检安排在午夜进行。".encode())["doc_id"]
+            "新资料.txt", "新的服务器巡检安排在午夜进行。".encode(),
+            library_id="notes")["doc_id"]
         rows = [row for row in real_iter() if row["doc_id"] == late["doc_id"]]
         assert rows
         _insert_current_vectors(env.dsn, env.schema, space_a, env.fake8, rows)
@@ -800,7 +819,7 @@ def test_default_batch_size_is_one(env):
     """不传 batch_size 时作业按出厂默认 1 跑（用户要求：不再是 64）。"""
     job = env.service.start_build({"provider": "fake", "model": "fake-8"})
     assert job["batch_size"] == 1
-    _bind_library_direct(env, "default", job["space_id"])
+    _bind_library_direct(env, "notes", job["space_id"])
     done = env.service.run_job(job["job_id"])
     assert done["status"] == "ready"
     assert done["total"] == 3
@@ -816,7 +835,7 @@ def test_channel_failure_pauses_then_probe_recovers_across_restart(env):
         embedder if model == "fake-flaky" else None))
 
     job = service.start_build({"provider": "fake", "model": "fake-flaky", "batch_size": 1})
-    _bind_library_direct(env, "default", job["space_id"])
+    _bind_library_direct(env, "notes", job["space_id"])
     done = service.run_job(job["job_id"])
     space_id = done["space_id"]
     assert done["status"] == "failed"
@@ -877,7 +896,7 @@ def test_changing_batch_size_supersedes_the_running_job_and_reuses_progress(env)
         embedder if model == "fake-slow" else None))
 
     first = service.start_build({"provider": "fake", "model": "fake-slow", "batch_size": 1})
-    _bind_library_direct(env, "default", first["space_id"])
+    _bind_library_direct(env, "notes", first["space_id"])
     worker = threading.Thread(target=service.run_job, args=(first["job_id"],))
     worker.start()
     assert embedder.entered.wait(10), "第一批应已完成、第二批卡住"
@@ -947,7 +966,7 @@ def test_concurrent_start_build_clicks_start_only_one_job(env):
 class _LifecycleAccess:
     """授权面替身：记录写入，与真实 LibraryAccess 的「set 后立即可读」一致。"""
 
-    def __init__(self, authorised=("default",)) -> None:
+    def __init__(self, authorised=("notes",)) -> None:
         self.authorised: set[str] = set(authorised)
         self.calls: list = []
 
@@ -1181,7 +1200,7 @@ def test_rebuild_full_only_touches_target_space_and_cleanup_old_vectors(env):
     doc_y = env.store.ingest(
         "y.txt", "季度财务报表在每月五号生成并归档。".encode(), library_id=y_id)
     other = env.store.ingest(
-        "默认.txt", "独立的默认库资料：与预置文档内容不同。".encode(), library_id="default")
+        "另一库.txt", "另一边库的资料：与预置文档内容不同。".encode(), library_id="notes")
     retriever = _multi_retriever(env)
     report = retriever.reindex(library_ids=[x_id, y_id])
     assert report["space_id"] == old_space
@@ -1573,7 +1592,7 @@ def test_build_finishing_after_space_archived_keeps_it_archived(env):
         "provider": "fake", "model": "fake-8", "dimensions": 8, "batch_size": 2,
     })
     space_id = job["space_id"]
-    _bind_library_direct(env, "default", space_id)
+    _bind_library_direct(env, "notes", space_id)
     original_validate = env.service._validate_space
 
     def validate_then_archive(checked_space, dims, expected):
@@ -1604,7 +1623,7 @@ def test_cleanup_preserves_ready_space_vectors(env):
     _insert_current_vectors(env.dsn, env.schema, space_r, env.fake16, rows)
     assert rows[0]["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_r)
 
-    deleted = env.service.cleanup_unreferenced_library_vectors("default")
+    deleted = env.service.cleanup_unreferenced_library_vectors("notes")
 
     assert deleted == 0
     assert rows[0]["doc_id"] in _vector_doc_ids(env.dsn, env.schema, space_r)

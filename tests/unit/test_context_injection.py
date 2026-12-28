@@ -5,8 +5,8 @@
 - 显式选库的轮（payload.library_id）才向知识检索器要该库的命中，排在 pending 之前；
 - 选中库的检索按 library_ids=[该库] 发起；
 - 定向检索失败降级为只注入 pending，不中断本轮；
-- 单时间线：没有会话临时资料作用域——pending 条目全部属于 default 库内容，
-  default 库未授权或门禁判定失败时不注入（失败关闭）。
+- pending 待注入内容不属于任何知识库：始终注入、不受任何库的 AI 授权开关控制；
+  显式选库的轮仍按该库授权门禁决定要不要检索（未授权不检索）。
 """
 
 from __future__ import annotations
@@ -102,8 +102,8 @@ class _Gate:
         return library_id in self.authorised
 
 
-def test_unauthorised_selected_library_skips_retrieval_and_drops_pending():
-    """pending 属于 default 库内容：default 未授权时不注入；选中库未授权也不检索。"""
+def test_unauthorised_selected_library_skips_retrieval_but_keeps_pending():
+    """选中库未授权：不检索该库，但待注入内容（不属于任何库）照常注入。"""
     hit, pending = _chunk("库内命中"), _pending_chunk("待注入资料")
     retriever = _Retriever([hit])
     gate = _Gate(authorised=())
@@ -113,15 +113,15 @@ def test_unauthorised_selected_library_skips_retrieval_and_drops_pending():
 
     ctx = builder.build(_Session(), _event(library_id="lib_a"))
 
-    assert ctx.injected == []
+    assert ctx.injected == [pending]
     assert retriever.calls == []
-    assert gate.calls == ["lib_a", "default"]
+    assert gate.calls == ["lib_a"]
 
 
 def test_authorised_libraries_retrieve_as_before():
     hit, pending = _chunk("库内命中"), _pending_chunk("待注入资料")
     retriever = _Retriever([hit])
-    gate = _Gate(authorised=("lib_a", "default"))
+    gate = _Gate(authorised=("lib_a",))
     builder = ContextBuilder(
         "灵魂", knowledge_retriever=retriever, access_gate=gate,
         pending_source=lambda _event: [pending])
@@ -131,7 +131,7 @@ def test_authorised_libraries_retrieve_as_before():
     assert ctx.injected == [hit, pending]
 
 
-def test_access_gate_failure_is_treated_as_unauthorised():
+def test_gate_failure_skips_retrieval_but_keeps_pending():
     hit, pending = _chunk("库内命中"), _pending_chunk("待注入资料")
     retriever = _Retriever([hit])
     gate = _Gate(fail=True)
@@ -141,7 +141,9 @@ def test_access_gate_failure_is_treated_as_unauthorised():
 
     ctx = builder.build(_Session(), _event(library_id="lib_a"))
 
-    assert ctx.injected == []
+    assert ctx.injected == [pending]
+    assert retriever.calls == []
+    assert gate.calls == ["lib_a"]
 
 
 def test_unauthorised_library_does_not_append_its_system_prompt():
@@ -155,74 +157,22 @@ def test_unauthorised_library_does_not_append_its_system_prompt():
     assert "选中库的追加提示词" not in ctx.system
 
 
-# ---- pending 注入与库授权 ---------------------------------------------------------
+# ---- pending 注入不依赖任何库授权 ------------------------------------------------
 
 
-def test_permanent_pending_chunks_are_dropped_when_default_library_is_unauthorised():
+def test_pending_is_injected_without_any_library_authorisation():
+    """待注入内容不属于任何知识库：没有任何库授权（或门禁故障）也照常注入，且不询问门禁。"""
     small = _pending_chunk("永久上传的小文件全文", "permanent")
     summary = _pending_chunk("永久上传的中档文件摘要", "permanent", kind="summary")
-    gate = _Gate(authorised=())
-    builder = ContextBuilder(
-        "灵魂", access_gate=gate,
-        pending_source=lambda _event: [small, summary])
+    for gate in (_Gate(authorised=()), _Gate(fail=True)):
+        builder = ContextBuilder(
+            "灵魂", access_gate=gate,
+            pending_source=lambda _event: [small, summary])
 
-    ctx = builder.build(_Session(), _event())
+        ctx = builder.build(_Session(), _event())
 
-    assert ctx.injected == []
-    assert gate.calls == ["default"]  # 只为 default 库询问一次门禁
-
-
-def test_default_library_authorisation_keeps_the_permanent_pending_chunks():
-    small = _pending_chunk("永久上传的小文件全文", "permanent")
-    summary = _pending_chunk("永久上传的中档文件摘要", "permanent", kind="summary")
-    gate = _Gate(authorised=("default",))
-    builder = ContextBuilder(
-        "灵魂", access_gate=gate,
-        pending_source=lambda _event: [small, summary])
-
-    ctx = builder.build(_Session(), _event())
-
-    assert ctx.injected == [small, summary]  # 授权后顺序与内容原样
-
-
-def test_gate_failure_drops_pending_chunks():
-    small = _pending_chunk("永久上传的小文件全文", "permanent")
-    builder = ContextBuilder(
-        "灵魂", access_gate=_Gate(fail=True),
-        pending_source=lambda _event: [small])
-
-    ctx = builder.build(_Session(), _event())
-
-    assert ctx.injected == []
-
-
-@pytest.mark.parametrize("scope", ["permanent", "session:ses_other", "", None])
-def test_every_pending_chunk_needs_the_default_library(scope):
-    """单时间线没有会话临时附件特例：任何 pending 条目都按 default 库内容门禁
-    （来源不明不能当会话附件放行——失败关闭）。"""
-    pending = _pending_chunk("待注入资料", scope)
-    denied = ContextBuilder(
-        "灵魂", access_gate=_Gate(authorised=()), pending_source=lambda _event: [pending])
-    allowed = ContextBuilder(
-        "灵魂", access_gate=_Gate(authorised=("default",)),
-        pending_source=lambda _event: [pending])
-
-    assert denied.build(_Session(), _event()).injected == []
-    assert allowed.build(_Session(), _event()).injected == [pending]
-
-
-def test_selected_library_authorisation_does_not_open_the_default_library_for_pending():
-    hit = _chunk("库内命中")
-    small = _pending_chunk("永久上传的小文件全文", "permanent")
-    gate = _Gate(authorised=("lib_a",))
-    builder = ContextBuilder(
-        "灵魂", knowledge_retriever=_Retriever([hit]), access_gate=gate,
-        pending_source=lambda _event: [small])
-
-    ctx = builder.build(_Session(), _event(library_id="lib_a"))
-
-    assert ctx.injected == [hit]
-    assert gate.calls == ["lib_a", "default"]
+        assert ctx.injected == [small, summary]  # 顺序与内容原样
+        assert gate.calls == []  # 完全不询问任何库的授权
 
 
 class _NullCollections:
@@ -235,10 +185,10 @@ class _NullCollections:
         return []
 
 
-def test_real_pending_uploads_follow_the_default_library_gate(monkeypatch):
+def test_real_pending_uploads_are_injected_regardless_of_library_authorisation(monkeypatch):
     """端到端：真实 KnowledgeBase 的待注入态（小档全文、中档摘要）经真实
-    ContextBuilder——default 库被撤销时不注入；重新授权后恢复；会话临时作用域
-    创建已被拒绝（单时间线）。"""
+    ContextBuilder——不管库授权状态如何（空授权/门禁故障/只有别的库授权）都注入；
+    会话临时作用域创建已被拒绝（单时间线）。"""
     from src.knowledge.base import KnowledgeBase
     from src.knowledge.config import KnowledgeConfig
     from src.storage import extension as extension_unit
@@ -261,11 +211,8 @@ def test_real_pending_uploads_follow_the_default_library_gate(monkeypatch):
         event = new_event("message", SID, role="user", content="随便聊聊", channel="web")
         return [chunk.content for chunk in builder.build(_Session(), event).injected]
 
-    revoked = _Gate(authorised=())
-    texts = injected_texts(revoked)
-    assert not any("保险箱密码" in text or "中等文件第一节" in text for text in texts)
-
-    granted = _Gate(authorised=("default",))
-    texts = injected_texts(granted)
-    assert any("保险箱密码" in text for text in texts)
-    assert any("中等文件第一节" in text for text in texts)
+    for gate in (_Gate(authorised=()), _Gate(fail=True), _Gate(authorised=("diary",))):
+        texts = injected_texts(gate)
+        assert any("保险箱密码" in text for text in texts)
+        assert any("中等文件第一节" in text for text in texts)
+        assert gate.calls == []

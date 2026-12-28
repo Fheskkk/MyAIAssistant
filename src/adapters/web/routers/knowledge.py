@@ -24,6 +24,8 @@ from fastapi.responses import JSONResponse
 
 from src.adapters.web import _MAX_UPLOAD_BYTES, valid_library_id
 from src.adapters.web.errors import code_for_status, error_response, resolve_code
+from src.common.library import DEFAULT_LIBRARY_ID
+from src.knowledge.catalog import LibraryError
 from src.knowledge.trash import TrashError
 
 
@@ -40,7 +42,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         `name/description/type/type_label/builtin/source_kind/status/created_at/
         updated_at/revision`，`retrieval`/`generation`/`ai_access` 与
         `default_library_id`/`count` 逐字不变；`?include=index` 才附带 `index`
-        ——避免每次列表都做逐库聚合查询）。库实体面缺席时沿用配置装载（旧行为）。
+        ——避免每次列表都做逐库聚合查询）；`default_library_id` 兼容保留、值恒为
+        `null`（默认知识库已下线，内置库只剩日记与图库）。库实体面缺席时沿用配置装载（旧行为）。
         """
         from dataclasses import asdict
 
@@ -90,7 +93,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             for plan in sorted(plans.values(), key=lambda item: item.library_id)
         ]
         return JSONResponse({
-            "default_library_id": "default",
+            "default_library_id": None,
             "libraries": libraries,
             "count": len(libraries),
         })
@@ -133,6 +136,9 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             `next_cursor` 原样回传，直到其为 `null`；游标不透明、非法游标按第一页
             降级。`limit` 缺省 50，收口到 1..200。
             """
+            if library_id is not None and library_id.strip() == DEFAULT_LIBRARY_ID:
+                return error_response(
+                    "invalid_library", "默认知识库已取消，请按其他知识库查询")
             if library_id is not None and not valid_library_id(library_id):
                 return error_response("invalid_library", f"知识库标识非法：{library_id}")
             try:
@@ -159,8 +165,43 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             file: UploadFile | None = File(default=None),
             library_id: str | None = Form(default=None),
         ) -> JSONResponse:
+            """POST /knowledge/files：上传资料到指定知识库（`library_id` 必填）。
+
+            `library_id` 必须是真实存在且未删除的知识库标识：不传/空白/格式非法/
+            已退役的 `default` 一律 400 `invalid_library`（不读文件、不写任何行）；
+            库不存在或已删进最近删除 404 `library_not_found`；内置日记库 403
+            `library_readonly`；图库拒收文本资料 400 `library_type_mismatch`。
+            """
             if file is None:
                 return error_response("missing_file", "multipart 缺 file 字段（上传文件必填）")
+            key = str(library_id or "").strip()
+            if not key:
+                return error_response(
+                    "invalid_library", "请先选择要上传到的知识库", status=400)
+            if key == DEFAULT_LIBRARY_ID:
+                return error_response(
+                    "invalid_library", "默认知识库已取消，请先选择要上传到的知识库",
+                    status=400)
+            if not valid_library_id(key):
+                return error_response(
+                    "invalid_library", f"知识库标识非法：{library_id}", status=400)
+            service = getattr(web, "_library_service", None)
+            if service is not None:
+                try:
+                    await asyncio.to_thread(service.require_library, key)
+                except LibraryError as exc:
+                    if exc.code in ("library_not_found", "library_archived"):
+                        return error_response(
+                            "library_not_found", "知识库不存在或已删除，请先选择其他知识库",
+                            status=404)
+                    return error_response(
+                        exc.code, exc.detail, status=exc.status,
+                        extra=exc.extra or None)
+                except Exception as exc:  # noqa: BLE001 — 目录读取失败明确降级
+                    logger.warning(
+                        "知识库存在性校验失败（{}）：{}", key, exc.__class__.__name__)
+                    return error_response(
+                        "catalog_unavailable", "知识库目录暂不可用，请稍后重试")
             content = await file.read(_MAX_UPLOAD_BYTES + 1)
             if len(content) > _MAX_UPLOAD_BYTES:
                 return error_response("file_too_large", "文件超过上传上限 20MB")
@@ -170,7 +211,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                     str(file.filename or ""),
                     content,
                     file.content_type,
-                    library_id=library_id or None,
+                    library_id=key,
                 )
             except Exception as exc:  # noqa: BLE001 — 入库异常不伪造成功
                 logger.warning(

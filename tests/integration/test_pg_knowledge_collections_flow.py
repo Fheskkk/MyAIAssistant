@@ -148,7 +148,7 @@ def test_legacy_session_scope_rows_merge_into_permanent_without_touching_permane
             "INSERT INTO knowledge_documents(doc_id, filename, ext, size, sha256,"
             " status, library_id, scope, session_id, mode)"
             " VALUES ('kdoc_legacy', 'legacy.txt', 'txt', 6, 'sha_legacy',"
-            " 'ready', 'default', 'session', 's_old', 'indexed')"
+            " 'ready', 'notes', 'session', 's_old', 'indexed')"
         )
         conn.execute(
             "INSERT INTO knowledge_document_versions(doc_id, version, text, chunk_count)"
@@ -270,40 +270,40 @@ def test_file_search_hides_unauthorised_permanent_library(
 
 
 def _ingest_two_permanent_big_files(kb):
-    """同一 PG 里的两份长期大文件（不同逻辑库）：普通资料与受限库资料。"""
-    default_text = "极光计划长期资料。" + ("这是长期保存的大文件正文段落。" * 2000)
+    """同一 PG 里的两份长期大文件（不同逻辑库）：普通库资料与受限库资料。"""
+    normal_text = "极光计划长期资料。" + ("这是长期保存的大文件正文段落。" * 2000)
     restricted_text = "北辰计划受限资料。" + ("这是受限库的大文件正文段落。" * 2000)
-    default_id, default_mode = kb.ingest(
-        parse(default_text.encode("utf-8"), "default_big.txt"),
-        scope="permanent", filename="default_big.txt",
-        extra_metadata={"library_id": "default"})
+    normal_id, normal_mode = kb.ingest(
+        parse(normal_text.encode("utf-8"), "normal_big.txt"),
+        scope="permanent", filename="normal_big.txt",
+        extra_metadata={"library_id": "notes"})
     restricted_id, restricted_mode = kb.ingest(
         parse(restricted_text.encode("utf-8"), "restricted_big.txt"),
         scope="permanent", filename="restricted_big.txt",
         extra_metadata={"library_id": "restricted"})
-    assert "file_search" in default_mode and "file_search" in restricted_mode
-    return default_id, restricted_id
+    assert "file_search" in normal_mode and "file_search" in restricted_mode
+    return normal_id, restricted_id
 
 
 def test_file_search_filters_every_document_by_its_library_authorisation(
     collections, isolated_library_access_slot
 ):
     """全部大文件都按文档 library_id 过滤授权（历史会话临时件已归为普通资料，
-    不再有免授权特例）：default 库撤销时两份都隐藏，授权后都恢复。"""
+    不再有免授权特例）：授权撤销时两份都隐藏，授权后都恢复。"""
     from src.knowledge.base import KnowledgeBase
 
     extension_unit.set_library_access(_AllowAllAccess())
     kb = KnowledgeBase(collections)
-    default_id, restricted_id = _ingest_two_permanent_big_files(kb)
+    normal_id, restricted_id = _ingest_two_permanent_big_files(kb)
     # 授权时两份都可检索（不带 kb_id 的降级面同样）
-    assert "极光计划长期资料" in kb._file_search_text("极光计划长期资料", default_id)
+    assert "极光计划长期资料" in kb._file_search_text("极光计划长期资料", normal_id)
     assert "北辰计划受限资料" in kb._file_search_text("北辰计划受限资料", restricted_id)
     assert "极光计划长期资料" in kb._file_search_text("极光计划长期资料")
     assert "北辰计划受限资料" in kb._file_search_text("北辰计划受限资料")
 
-    for access in (_DenyAllAccess(), None):  # 默认库被撤销 / 授权对象缺席
+    for access in (_DenyAllAccess(), None):  # 授权被撤销 / 授权对象缺席
         extension_unit.set_library_access(access)
-        assert "极光计划长期资料" not in kb._file_search_text("极光计划长期资料", default_id)
+        assert "极光计划长期资料" not in kb._file_search_text("极光计划长期资料", normal_id)
         assert "北辰计划受限资料" not in kb._file_search_text("北辰计划受限资料", restricted_id)
         assert "没有已入库" in kb._file_search_text("极光计划长期资料")
 
@@ -316,7 +316,7 @@ def test_file_search_lookup_failures_and_unknown_documents_fail_closed(
 
     extension_unit.set_library_access(_AllowAllAccess())
     kb = KnowledgeBase(collections)
-    default_id, restricted_id = _ingest_two_permanent_big_files(kb)
+    normal_id, restricted_id = _ingest_two_permanent_big_files(kb)
 
     # 文档行不存在（缺行）：不可检索
     assert "没有已入库" in kb._file_search_text("极光计划长期资料", "kb_does_not_exist")
@@ -328,7 +328,25 @@ def test_file_search_lookup_failures_and_unknown_documents_fail_closed(
     with monkeypatch.context() as patch:
         patch.setattr(collections, "library_ids_for", boom)
         assert "没有已入库" in kb._file_search_text("北辰计划受限资料", restricted_id)
-        assert "没有已入库" in kb._file_search_text("极光计划长期资料", default_id)
+        assert "没有已入库" in kb._file_search_text("极光计划长期资料", normal_id)
+
+
+def test_add_documents_without_library_id_records_empty_ownership(collections, storage_env):
+    """无库区域的摄取文档不再落 default：library_id 记空串，不进库目录与授权目录。"""
+    import psycopg
+    from src.knowledge.documents import PGKnowledgeStore
+
+    _add(collections, PERMANENT_COLLECTION, "kb_nolib", ["没有库归属的正文。"])
+    store = PGKnowledgeStore(
+        storage_env["ASSISTANT_POSTGRES_DSN"], schema=collections.schema)
+    with psycopg.connect(storage_env["ASSISTANT_POSTGRES_DSN"]) as conn:
+        conn.execute(f'SET search_path TO "{collections.schema}", public')
+        row = conn.execute(
+            "SELECT library_id FROM knowledge_documents WHERE doc_id = %s",
+            ("kb_nolib",),
+        ).fetchone()
+    assert row == ("",)
+    assert store.permanent_library_ids() == []
 
 
 def test_ingest_projection_metadata_update_and_filter_delete(collections):

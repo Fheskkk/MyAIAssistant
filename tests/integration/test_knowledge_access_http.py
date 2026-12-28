@@ -48,7 +48,7 @@ def test_get_access_unavailable_when_not_wired(tmp_path):
 
 
 def test_get_access_pending_before_init(tmp_path):
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     client = _client(tmp_path, access=access)
 
     response = client.get("/knowledge/access", headers=AUTH)
@@ -60,7 +60,7 @@ def test_get_access_pending_before_init(tmp_path):
 
 
 def test_put_access_success_then_get_reflects_it(tmp_path):
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库"), "work": _plan("work", "工作")})
+    catalog = _catalog(plans={"work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)
     access.ensure()
     client = _client(tmp_path, access=access)
@@ -81,7 +81,7 @@ def test_put_access_success_then_get_reflects_it(tmp_path):
 
 
 def test_put_access_unknown_library_404(tmp_path):
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     access.ensure()
     client = _client(tmp_path, access=access)
 
@@ -94,12 +94,12 @@ def test_put_access_unknown_library_404(tmp_path):
 
 
 def test_put_access_revision_conflict_409(tmp_path):
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     access.ensure()
     client = _client(tmp_path, access=access)
 
     response = client.put(
-        "/knowledge/access/default", headers=AUTH,
+        "/knowledge/access/work", headers=AUTH,
         json={"ai_access": False, "expected_revision": 99},
     )
 
@@ -113,7 +113,7 @@ def test_put_access_unavailable_when_access_not_wired(tmp_path):
     client = _client(tmp_path, access=None)
 
     response = client.put(
-        "/knowledge/access/default", headers=AUTH, json={"ai_access": True},
+        "/knowledge/access/work", headers=AUTH, json={"ai_access": True},
     )
 
     assert response.status_code == 503
@@ -121,12 +121,12 @@ def test_put_access_unavailable_when_access_not_wired(tmp_path):
 
 
 def test_put_access_non_object_body_is_invalid_content(tmp_path):
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     access.ensure()
     client = _client(tmp_path, access=access)
 
     response = client.put(
-        "/knowledge/access/default",
+        "/knowledge/access/work",
         headers={**AUTH, "Content-Type": "application/json"},
         content=b"[1, 2]",
     )
@@ -136,12 +136,12 @@ def test_put_access_non_object_body_is_invalid_content(tmp_path):
 
 
 def test_put_access_ai_access_not_bool_is_invalid_content(tmp_path):
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     access.ensure()
     client = _client(tmp_path, access=access)
 
     response = client.put(
-        "/knowledge/access/default", headers=AUTH, json={"ai_access": "yes"},
+        "/knowledge/access/work", headers=AUTH, json={"ai_access": "yes"},
     )
 
     assert response.status_code == 400
@@ -149,12 +149,12 @@ def test_put_access_ai_access_not_bool_is_invalid_content(tmp_path):
 
 
 def test_put_access_expected_revision_bool_is_invalid_content(tmp_path):
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     access.ensure()
     client = _client(tmp_path, access=access)
 
     response = client.put(
-        "/knowledge/access/default", headers=AUTH,
+        "/knowledge/access/work", headers=AUTH,
         json={"ai_access": True, "expected_revision": True},
     )
 
@@ -163,12 +163,12 @@ def test_put_access_expected_revision_bool_is_invalid_content(tmp_path):
 
 
 def test_access_endpoints_require_auth(tmp_path):
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     access.ensure()
     client = _client(tmp_path, access=access)
 
     assert client.get("/knowledge/access").status_code == 401
-    assert client.put("/knowledge/access/default", json={"ai_access": True}).status_code == 401
+    assert client.put("/knowledge/access/work", json={"ai_access": True}).status_code == 401
 
 
 # 手改过的 revision（与 tests/unit/test_library_access.py 的 _BAD_REVISIONS 同一批）：记录形状
@@ -185,26 +185,26 @@ def test_a_malformed_revision_in_the_record_is_unavailable_over_http_and_the_fil
         tmp_path, revision_json):
     """GET 200 + state=unavailable（revision 0、全部未授权），PUT 503 library_access_unavailable
     （带不带 expected_revision 都一样），不 500，用户手改的文件原样保留。"""
-    raw = ('{"schema_version": 1, "revision": %s, "libraries": {"default": {"ai_access": true}}}'
+    raw = ('{"schema_version": 1, "revision": %s, "libraries": {"work": {"ai_access": true}}}'
            % revision_json).encode("utf-8")
     (tmp_path / "state").mkdir()
     record = tmp_path / "state" / "library_access.json"
     record.write_bytes(raw)
-    access = LibraryAccess(tmp_path, _catalog(plans={"default": _plan("default", "默认知识库")}))
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
     client = _client(tmp_path, access=access)
 
     view = client.get("/knowledge/access", headers=AUTH)
-    put = client.put("/knowledge/access/default", headers=AUTH, json={"ai_access": False})
+    put = client.put("/knowledge/access/work", headers=AUTH, json={"ai_access": False})
     put_with_revision = client.put(
-        "/knowledge/access/default", headers=AUTH,
+        "/knowledge/access/work", headers=AUTH,
         json={"ai_access": False, "expected_revision": 0})
 
     assert view.status_code == 200
     body = view.json()
     assert body["state"] == "unavailable" and body["revision"] == 0
-    # A9a：内置图库恒在授权目录里（默认未授权），排序 default → diary → gallery。
+    # A9a：内置图库恒在授权目录里（默认未授权）；default 已退役，排序 diary 第一。
     assert [row["library_id"] for row in body["libraries"]] == [
-        "default", "diary", "gallery"]
+        "diary", "gallery", "work"]
     assert all(row["ai_access"] is False for row in body["libraries"])
     for response in (put, put_with_revision):
         assert response.status_code == 503
@@ -226,7 +226,7 @@ def _real_plan(library_id, name):
 def test_knowledge_libraries_lists_ai_access_additively(tmp_path, monkeypatch):
     from src.knowledge import config as knowledge_config
 
-    plans = {"default": _real_plan("default", "默认知识库"), "work": _real_plan("work", "工作")}
+    plans = {"home": _real_plan("home", "家"), "work": _real_plan("work", "工作")}
     monkeypatch.setattr(knowledge_config, "load_library_plans", lambda *a, **k: plans)
     access = LibraryAccess(tmp_path, _catalog(plans=plans))
     access.ensure()
@@ -237,13 +237,13 @@ def test_knowledge_libraries_lists_ai_access_additively(tmp_path, monkeypatch):
 
     assert response.status_code == 200
     body = {row["library_id"]: row["ai_access"] for row in response.json()["libraries"]}
-    assert body == {"default": True, "work": False}
+    assert body == {"home": True, "work": False}
 
 
 def test_knowledge_libraries_ai_access_false_when_access_not_wired(tmp_path, monkeypatch):
     from src.knowledge import config as knowledge_config
 
-    plans = {"default": _real_plan("default", "默认知识库")}
+    plans = {"work": _real_plan("work", "工作")}
     monkeypatch.setattr(knowledge_config, "load_library_plans", lambda *a, **k: plans)
     client = _client(tmp_path, access=None)
 
@@ -256,8 +256,7 @@ def test_knowledge_libraries_ai_access_false_when_access_not_wired(tmp_path, mon
 def test_put_access_emits_library_updated_event(tmp_path):
     from src.knowledge.lifecycle_events import EventSink, LifecycleEvents
 
-    catalog = _catalog(plans={"default": _plan("default", "默认知识库"),
-                              "work": _plan("work", "工作")})
+    catalog = _catalog(plans={"work": _plan("work", "工作")})
     access = LibraryAccess(tmp_path, catalog)
     access.ensure()
     sink = EventSink()
@@ -278,3 +277,16 @@ def test_put_access_emits_library_updated_event(tmp_path):
         "library_id": "work", "changed_keys": ["ai_access"],
         "before": {"ai_access": True}, "after": {"ai_access": False},
     }
+
+
+def test_retired_default_access_is_not_listed_and_cannot_be_toggled(tmp_path):
+    access = LibraryAccess(tmp_path, _catalog(plans={"work": _plan("work", "工作")}))
+    access.ensure()
+    client = _client(tmp_path, access=access)
+
+    view = client.get("/knowledge/access", headers=AUTH).json()
+    assert "default" not in [row["library_id"] for row in view["libraries"]]
+    response = client.put(
+        "/knowledge/access/default", headers=AUTH, json={"ai_access": True})
+    assert response.status_code == 404
+    assert response.json()["error"] == "unknown_library"

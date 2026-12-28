@@ -1,4 +1,4 @@
-import { createApp } from 'vue'
+import { createApp, defineComponent, h, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { apiRequest, ApiError } from '../src/api/client'
@@ -101,14 +101,42 @@ function serve(rows: Row[], onDelete?: (docId: string) => unknown): void {
 function mountTable(props: {
   libraries?: { library_id: string; name: string }[]
   librariesReady?: boolean
-} = {}): { host: HTMLElement; vm: any } {
+  fixedLibraryId?: string
+} = {}): {
+  host: HTMLElement
+  vm: any
+  setFixedLibraryId: (value: string) => Promise<void>
+} {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const vm = createApp(KnowledgeFilesTable, {
-    libraries: props.libraries ?? LIBRARIES,
-    librariesReady: props.librariesReady ?? true,
-  }).mount(host)
-  return { host, vm }
+  const state = reactive<{ fixedLibraryId: string | undefined }>({
+    fixedLibraryId: props.fixedLibraryId,
+  })
+  let tableVm: any = null
+  const Root = defineComponent({
+    setup() {
+      return () => {
+        const childProps: Record<string, unknown> = {
+          libraries: props.libraries ?? LIBRARIES,
+          librariesReady: props.librariesReady ?? true,
+          ref: (el: any) => { tableVm = el },
+        }
+        if (state.fixedLibraryId !== undefined) {
+          childProps.fixedLibraryId = state.fixedLibraryId
+        }
+        return h(KnowledgeFilesTable, childProps)
+      }
+    },
+  })
+  createApp(Root).mount(host)
+  return {
+    host,
+    get vm() { return tableVm },
+    async setFixedLibraryId(value: string) {
+      state.fixedLibraryId = value
+      await flush()
+    },
+  }
 }
 
 async function flush(): Promise<void> {
@@ -220,7 +248,7 @@ describe('KnowledgeFilesTable', () => {
     expect(pageCalls()[0]).not.toContain('library_id=')
   })
 
-  it('库选择器排除日记与图库（筛选与上传归属都只列普通库）', async () => {
+  it('库选择器排除日记、图库与已退役的 default（筛选与上传归属都只列普通库）', async () => {
     serve([])
     const { host } = mountTable({
       libraries: [
@@ -234,8 +262,8 @@ describe('KnowledgeFilesTable', () => {
     const options = (testid: string): string[] => Array.from(
       host.querySelectorAll(`[data-testid="${testid}"] option`),
     ).map((option) => (option as HTMLOptionElement).value)
-    expect(options('knowledge-list-library-filter')).toEqual(['', 'default', 'notes'])
-    expect(options('knowledge-library-select')).toEqual(['default', 'notes'])
+    expect(options('knowledge-list-library-filter')).toEqual(['', 'notes'])
+    expect(options('knowledge-library-select')).toEqual(['notes'])
   })
 
   it('按 next_cursor 逐页累积，末页（next_cursor=null）停止加载', async () => {
@@ -402,6 +430,137 @@ describe('KnowledgeFilesTable', () => {
     // 回到第一页：只保留第一页的 50 条，且最后一次翻页请求没有 cursor。
     expect(rows(host)).toHaveLength(50)
     expect(pageCalls().at(-1) || '').not.toContain('cursor=')
+  })
+
+  it('上传未选库时不发请求并提示先选库（不再兜底默认库）', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    serve([])
+    const { host, vm } = mountTable({ libraries: [] })
+    await flush()
+    await vm.upload(new File(['# note'], 'note.md', { type: 'text/markdown' }))
+    await flush()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('请先选择要上传到的知识库')
+  })
+
+  it('上传失败优先显示中文 detail，而不是英文错误码', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'invalid_library', detail: '请先选择要上传到的知识库' }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    serve([])
+    const { host, vm } = mountTable({ fixedLibraryId: 'notes' })
+    await flush()
+    await vm.upload(new File(['# note'], 'note.md', { type: 'text/markdown' }))
+    await flush()
+    const text = host.textContent || ''
+    expect(text).toContain('请先选择要上传到的知识库')
+    expect(text).not.toContain('invalid_library')
+  })
+
+  it('单库模式：只查当前库，不显示筛选/归属下拉与所属库列，并标明上传到当前库', async () => {
+    serve([doc({ doc_id: 'k1', filename: 'note.md', library_id: 'notes' })])
+    const { host } = mountTable({ fixedLibraryId: 'notes' })
+    await flush()
+
+    expect(pageCalls()[0]).toContain('library_id=notes')
+    expect(host.querySelector('[data-testid="knowledge-list-library-filter"]')).toBeNull()
+    expect(host.querySelector('[data-testid="knowledge-library-select"]')).toBeNull()
+    expect(host.querySelector('[data-testid="files-filter-unavailable"]')).toBeNull()
+    expect(host.querySelector('[data-testid="knowledge-files-owner"]')?.textContent)
+      .toContain('上传到：笔记')
+    const head = host.querySelector('[data-testid="knowledge-files-table"] thead')?.textContent || ''
+    expect(head).not.toContain('所属库')
+    expect(rows(host)[0].textContent).toContain('note.md')
+  })
+
+  it('单库模式上传固定归入当前库，不受多库「归属」下拉影响', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 201,
+      json: async () => ({ status: 'ready', doc_id: 'kdoc_new' }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    serve([])
+    const { vm } = mountTable({
+      libraries: [
+        { library_id: 'default', name: '默认知识库' },
+        { library_id: 'notes', name: '笔记' },
+        { library_id: 'lib_target', name: '目标库' },
+      ],
+      fixedLibraryId: 'lib_target',
+    })
+    await flush()
+    await vm.upload(new File(['# note'], 'note.md', { type: 'text/markdown' }))
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const call = fetchMock.mock.calls[0] as unknown as [string, { body: FormData }]
+    expect(call[1].body.get('library_id')).toBe('lib_target')
+  })
+
+  it('单库模式未指定库（空串）时上传被拦下、不发请求且上传入口禁用', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    serve([])
+    const { host, vm } = mountTable({ fixedLibraryId: '' })
+    await flush()
+    expect((host.querySelector('[data-testid="knowledge-file-input"]') as HTMLInputElement).disabled)
+      .toBe(true)
+    await vm.upload(new File(['# note'], 'note.md', { type: 'text/markdown' }))
+    await flush()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('请先选择要上传到的知识库')
+  })
+
+  it('单库模式切换库回第一页重拉；改成空串后上传同样被拦下；旧库迟到响应不覆盖新库', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    let releaseNotes: ((value: unknown) => void) | null = null
+    mockedRequest.mockImplementation((_method: string, path: string) => {
+      if (path.includes('status=failed')) {
+        return Promise.resolve({ documents: [], count: 0, total: 0, total_bytes: 0, limit: 1, next_cursor: null })
+      }
+      if (path.includes('library_id=notes')) {
+        return new Promise((resolve) => { releaseNotes = resolve })
+      }
+      if (path.includes('library_id=work')) {
+        return Promise.resolve(pageFor([
+          doc({ doc_id: 'k_work', filename: 'work.md', library_id: 'work' }),
+        ], path))
+      }
+      return Promise.resolve(pageFor([], path))
+    })
+    const { host, vm, setFixedLibraryId } = mountTable({
+      libraries: [
+        { library_id: 'notes', name: '笔记' },
+        { library_id: 'work', name: '工作' },
+      ],
+      fixedLibraryId: 'notes',
+    })
+    await flush()
+    await setFixedLibraryId('work')
+    await flush()
+    expect(pageCalls().at(-1) || '').toContain('library_id=work')
+    expect(pageCalls().at(-1) || '').not.toContain('cursor=')
+    expect(host.textContent).toContain('work.md')
+
+    // 旧库（notes）的响应现在才回来：不得覆盖新库列表。
+    releaseNotes?.({
+      documents: [doc({ doc_id: 'k_old', filename: 'old.md', library_id: 'notes' })],
+      count: 1, total: 1, total_bytes: 128, limit: 50, next_cursor: null,
+    })
+    await flush()
+    expect(host.textContent).toContain('work.md')
+    expect(host.textContent).not.toContain('old.md')
+
+    await setFixedLibraryId('')
+    await vm.upload(new File(['# note'], 'note.md', { type: 'text/markdown' }))
+    await flush()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('请先选择要上传到的知识库')
   })
 
   it('删除需二次确认且写明移入最近删除；200 后从本地列表移除该条、提示保留期并扣减统计', async () => {

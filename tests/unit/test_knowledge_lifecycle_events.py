@@ -17,6 +17,8 @@ import yaml
 from src.events import (
     EVENT_TYPES,
     _REQUIRED_FIELDS,
+    event_from_json,
+    event_to_json,
     new_event,
     validate_payload,
 )
@@ -51,7 +53,7 @@ VALID = {
         "library_id": "lib_a", "mode": "hard", "documents_removed": 3,
     },
     "knowledge_document_added": {
-        "library_id": "default", "doc_id": "kdoc_1", "sha256": "abc",
+        "library_id": "lib_a", "doc_id": "kdoc_1", "sha256": "abc",
         "modality": "text", "source": "upload", "filename": "a.md",
         "chunk_count": 2, "asset_id": "ast_1",
     },
@@ -155,7 +157,7 @@ def test_unified_trash_lifecycle_contract_values_validate():
     for reason in ("document_trashed", "gallery_trashed", "library_trashed",
                    "trash_purged"):
         validate_payload("knowledge_document_removed", {
-            "library_id": "default", "doc_id": "kdoc_1", "reason": reason})
+            "library_id": "lib_a", "doc_id": "kdoc_1", "reason": reason})
     validate_payload("knowledge_library_deleted", {
         "library_id": "lib_a", "mode": "trash", "documents_removed": 2})
     validate_payload("knowledge_library_deleted", {
@@ -165,7 +167,7 @@ def test_unified_trash_lifecycle_contract_values_validate():
         "builtin": None, "description": "", "embedding_space_id": None,
         "restored": True})
     validate_payload("knowledge_document_added", {
-        "library_id": "default", "doc_id": "kdoc_1", "sha256": "abc",
+        "library_id": "lib_a", "doc_id": "kdoc_1", "sha256": "abc",
         "modality": "text", "source": "upload", "restored": True})
 
 
@@ -213,7 +215,7 @@ def test_emitter_writes_to_async_writer_from_sync_context():
     emitter = LifecycleEvents(writer=writer)
 
     assert emitter.emit(
-        "knowledge_document_added", library_id="default", doc_id="kdoc_1",
+        "knowledge_document_added", library_id="lib_a", doc_id="kdoc_1",
         sha256="abc", modality="text", source="upload",
     ) is True
     assert [event.type for event in writer.events] == ["knowledge_document_added"]
@@ -463,12 +465,12 @@ def test_pg_knowledge_store_duplicate_upload_emits_no_added_event(monkeypatch):
     )
     store._connect = lambda: _Conn()
     store._library_tombstoned = lambda library_id: False
-    store._existing_by_sha = lambda d, lib="default": {
+    store._existing_by_sha = lambda d, lib="lib_a": {
         "doc_id": "kdoc_existing", "filename": "a.txt", "status": "ready",
         "error_kind": None, "asset_id": None,
     }
     store.get = lambda doc_id: {"chunk_count": 1}
-    result = store.ingest("a.txt", b"abc", library_id="default")
+    result = store.ingest("a.txt", b"abc", library_id="lib_a")
 
     assert result["duplicate"] is True
     assert sink.events == []
@@ -532,3 +534,22 @@ def test_purge_asset_disposition_follows_asset_store_return_values(monkeypatch):
     assert _store(_NoPurge(delete_result=True))._purge_asset("ast_1") == "trashed"
     assert _store(_NoPurge(delete_result=False, exists=True))._purge_asset("ast_1") == "failed"
     assert _store(_NoPurge(delete_result=False, exists=False))._purge_asset("ast_1") == "none"
+
+
+def test_library_created_builtin_rejects_retired_default_but_reads_history():
+    """写侧拒 builtin='default'（已退役）；diary/gallery/None 仍合法；历史事件照常可读。"""
+    for builtin in ("diary", "gallery", None):
+        validate_payload("knowledge_library_created", {
+            "library_id": "lib_a", "name": "笔记", "type": "text",
+            "builtin": builtin})
+    with pytest.raises(ValueError):
+        validate_payload("knowledge_library_created", {
+            "library_id": "lib_a", "name": "笔记", "type": "text",
+            "builtin": "default"})
+
+    historical = new_event(
+        "knowledge_library_created", "timeline", library_id="default",
+        name="默认知识库", type="text", builtin="default", description="",
+        embedding_space_id=None)
+    event = event_from_json(event_to_json(historical))
+    assert event.payload["builtin"] == "default"

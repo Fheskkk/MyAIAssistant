@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * KnowledgeFilesTable —— 记忆页的「知识资料」表格。
+ * KnowledgeFilesTable —— 「知识资料」表格（记忆页多库模式 / 「知识库」页单库详情模式共用）。
  *
  * 列：文件名 / 所属库 / 类型 / 大小 / 更新时间 / 索引状态；支持按库筛选。
  * 数据源：`GET /knowledge/files`（唯一资料入口；键集游标分页；不传 `library_id`
@@ -65,6 +65,9 @@ const props = defineProps<{
   libraries: LibraryOption[]
   /** 库清单是否真的读到了（false = 按库筛选与上传归属降级）。 */
   librariesReady: boolean
+  /** 单库模式：固定只看/只上传某个库（新「知识库」页右栏详情用）。
+   *  不传（undefined）= 多库管理模式（记忆页的旧用法）；传空串 = 单库模式但未选库（上传被拒）。 */
+  fixedLibraryId?: string
 }>()
 
 const emit = defineEmits<{ changed: [] }>()
@@ -72,8 +75,8 @@ const emit = defineEmits<{ changed: [] }>()
 const ACCEPT = '.txt,.md,.markdown,.pdf'
 /** 请求页大小（服务端默认 50、上限 200）。 */
 const PAGE_SIZE = 50
-/** 内置库：不进普通资料的库选择器（服务端列表已排除，这里只约束下拉选项）。 */
-const EXCLUDED_LIBRARIES = ['diary', 'gallery']
+/** 不进普通资料的库选择器：日记与图库有自己的页面；default 已退役。 */
+const EXCLUDED_LIBRARIES = ['diary', 'gallery', 'default']
 
 /** 已累积的资料（跨页拼接，顺序即服务端顺序）。 */
 const documents = ref<KnowledgeDocument[]>([])
@@ -100,6 +103,8 @@ const summaryDoc = ref<KnowledgeDocumentDetail | null>(null)
 const summaryLoading = ref(false)
 /** 请求代次：筛选切换/刷新时作废在途响应（含翻页）。 */
 let requestSeq = 0
+/** 单库模式判定：不传 fixedLibraryId（undefined）= 多库模式；传了（含空串）= 单库模式。 */
+const isSingleLibraryMode = computed(() => props.fixedLibraryId !== undefined)
 
 const libraryNames = computed<Record<string, string>>(() => {
   const map: Record<string, string> = {}
@@ -122,13 +127,15 @@ const allUpdatedAtMissing = computed(
 
 const isEmpty = computed(
   () => loaded.value && !listError.value && documents.value.length === 0)
-const isFilterEmpty = computed(() => isEmpty.value && Boolean(listLibrary.value))
+const isFilterEmpty = computed(
+  () => !isSingleLibraryMode.value && isEmpty.value && Boolean(listLibrary.value))
 
 function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
 function currentLibraryId(): string | null {
+  if (isSingleLibraryMode.value) return (props.fixedLibraryId || '').trim() || null
   return listLibrary.value || null
 }
 
@@ -173,14 +180,15 @@ function typeLabel(doc: KnowledgeDocument): string {
 }
 
 function libraryLabel(libraryId: string | null | undefined): string {
-  const key = String(libraryId || 'default')
-  return libraryNames.value[key] || key
+  const key = String(libraryId || '').trim()
+  return libraryNames.value[key] || key || '未分库'
 }
 
 async function readErrorDetail(response: Response): Promise<string> {
   try {
     const data = (await response.json()) as { error?: unknown; detail?: unknown }
-    for (const value of [data?.error, data?.detail]) {
+    // 后端错误信封是 {"error": "<稳定码>", "detail": "<中文提示>"}：优先中文 detail。
+    for (const value of [data?.detail, data?.error]) {
       if (typeof value === 'string' && value) return value
     }
   } catch {
@@ -272,16 +280,23 @@ async function loadMore(): Promise<void> {
   }
 }
 
-/** 上传单文件：归属库来自父级传入的库清单；结束后重读真实列表与统计。 */
+/** 上传单文件：必须已选定目标库（单库模式取 fixedLibraryId，多库模式取「归属」下拉）；结束后重读真实列表与统计。 */
 async function upload(file: File): Promise<void> {
   if (uploading.value) return
+  const targetLibrary = isSingleLibraryMode.value
+    ? (props.fixedLibraryId || '').trim()
+    : selectedLibrary.value.trim()
+  if (!targetLibrary) {
+    actionError.value = '请先选择要上传到的知识库'
+    return
+  }
   const epoch = connectionEpoch.value
   uploading.value = true
   actionError.value = ''
   try {
     const form = new FormData()
     form.append('file', file, file.name)
-    if (selectedLibrary.value) form.append('library_id', selectedLibrary.value)
+    form.append('library_id', targetLibrary)
     const response = await fetch(joinUrl(currentApiBase(), 'knowledge/files'), {
       method: 'POST',
       headers: authHeaders(),
@@ -347,7 +362,7 @@ function cancelDelete(): void {
   pendingDelete.value = null
 }
 
-/** 从已加载列表移除（200 与 404 共用）；总数/占用同步扣减，再通知记忆页刷新。 */
+/** 从已加载列表移除（200 与 404 共用）；总数/占用同步扣减，再通知父页面刷新。 */
 function removeDocument(docId: string): void {
   const index = documents.value.findIndex((doc) => doc.doc_id === docId)
   if (index >= 0) {
@@ -422,11 +437,27 @@ function setSelectedFromLibraries(list: LibraryOption[]): void {
   selectedLibrary.value = usable[0]?.library_id || ''
 }
 
+/** 上传入口是否可用：单库模式看 fixedLibraryId，多库模式看「归属」下拉是否选中。 */
+const uploadDisabled = computed(() => uploading.value || !(
+  isSingleLibraryMode.value
+    ? (props.fixedLibraryId || '').trim()
+    : selectedLibrary.value.trim()
+))
+
 // 切库 = 服务端过滤 + 回到第一页（不对已加载页做本地筛选）。
 watch(listLibrary, () => {
   void reload()
 })
 watch(() => props.libraries, (list) => setSelectedFromLibraries(list))
+// 单库模式切换所看/所传的库：清掉列表筛选与旧行的删除/摘要状态，回到第一页；
+// requestSeq 递增会作废旧库在途响应与翻页，不串数据。
+watch(() => props.fixedLibraryId, (next, prev) => {
+  if (next === prev) return
+  listLibrary.value = ''
+  pendingDelete.value = null
+  summaryDoc.value = null
+  void reload()
+})
 
 onMounted(() => {
   void reload()
@@ -455,6 +486,15 @@ defineExpose({
           重复内容不会产生重复版本。
         </div>
         <div
+          v-if="isSingleLibraryMode"
+          class="files-meta"
+          data-testid="knowledge-files-owner"
+        >
+          <span>上传到：{{ libraryLabel(fixedLibraryId) }}</span>
+          <span class="files-meta-dot">·</span>
+          <span class="files-owner-hint">文件会直接进入这个库；想传到别的库，先在左侧选中那个库</span>
+        </div>
+        <div
           v-if="loaded && !listError"
           class="files-meta"
           data-testid="knowledge-files-summary"
@@ -467,7 +507,7 @@ defineExpose({
         </div>
       </div>
       <div class="files-actions">
-        <label v-if="selectableLibraries.length" class="files-pick">
+        <label v-if="!isSingleLibraryMode && selectableLibraries.length" class="files-pick">
           筛选
           <select
             v-model="listLibrary"
@@ -484,10 +524,10 @@ defineExpose({
             </option>
           </select>
         </label>
-        <span v-else-if="!librariesReady" class="files-filter-note" data-testid="files-filter-unavailable">
+        <span v-else-if="!isSingleLibraryMode && !librariesReady" class="files-filter-note" data-testid="files-filter-unavailable">
           库清单不可用，暂不能按库筛选
         </span>
-        <label v-if="selectableLibraries.length" class="files-pick">
+        <label v-if="!isSingleLibraryMode && selectableLibraries.length" class="files-pick">
           归属
           <select
             v-model="selectedLibrary"
@@ -503,12 +543,12 @@ defineExpose({
             </option>
           </select>
         </label>
-        <label class="btn-sm files-upload" :class="{ disabled: uploading }">
+        <label class="btn-sm files-upload" :class="{ disabled: uploadDisabled }">
           {{ uploading ? '上传中…' : '上传资料' }}
           <input
             type="file"
             :accept="ACCEPT"
-            :disabled="uploading"
+            :disabled="uploadDisabled"
             data-testid="knowledge-file-input"
             @change="onFileChange"
           />
@@ -544,7 +584,9 @@ defineExpose({
       <button type="button" class="btn-sm" @click="clearFilter">看全部库</button>
     </div>
     <div v-else-if="isEmpty" class="empty-state" data-testid="knowledge-files-empty">
-      还没有知识资料——上传 txt、md 或 pdf 后会在这里看到文件、所属库与索引状态。
+      {{ isSingleLibraryMode
+        ? '这个库里还没有资料——点上方「上传资料」把 txt、md 或 pdf 传进这个库。'
+        : '还没有知识资料——上传 txt、md 或 pdf 后会在这里看到文件、所属库与索引状态。' }}
     </div>
 
     <template v-else>
@@ -556,7 +598,7 @@ defineExpose({
           <thead>
             <tr>
               <th class="col-name">文件名</th>
-              <th class="col-lib">所属库</th>
+              <th v-if="!isSingleLibraryMode" class="col-lib">所属库</th>
               <th class="col-type">类型</th>
               <th class="col-size">大小</th>
               <th class="col-time">更新时间</th>
@@ -570,7 +612,7 @@ defineExpose({
                 <span class="doc-name" :title="doc.filename">{{ doc.filename }}</span>
                 <span v-if="doc.error" class="doc-error" :title="doc.error">{{ doc.error }}</span>
               </td>
-              <td class="col-lib">{{ libraryLabel(doc.library_id) }}</td>
+              <td v-if="!isSingleLibraryMode" class="col-lib">{{ libraryLabel(doc.library_id) }}</td>
               <td class="col-type">{{ typeLabel(doc) }}</td>
               <td class="col-size">{{ formatSize(doc.size) }}</td>
               <td class="col-time">{{ formatUpdated(doc) }}</td>

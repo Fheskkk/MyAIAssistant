@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import secrets
 
-from src.common.library import DEFAULT_LIBRARY_ID, GALLERY_LIBRARY_ID
+from src.common.library import GALLERY_LIBRARY_ID
 
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -800,7 +800,7 @@ class GalleryStore:
 
 
 def library_of(row: dict | None) -> str:
-    return str((row or {}).get("library_id") or DEFAULT_LIBRARY_ID)
+    return str((row or {}).get("library_id") or "")
 
 
 __all__ = ["GalleryStore", "library_of"]

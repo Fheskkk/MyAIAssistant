@@ -147,9 +147,15 @@ def knowledge_env(postgres_dsn):
 
 def _seed_documents(store: PGKnowledgeStore) -> dict:
     docs = {
-        "ops": store.ingest("运行手册.txt", "服务器维护定在午夜，请提前通知用户。".encode()),
-        "finance": store.ingest("财务日历.txt", "季度财务报表在每月五号生成并归档。".encode()),
-        "pets": store.ingest("宠物须知.txt", "猫咪每天需要喝干净的水。".encode()),
+        "ops": store.ingest(
+            "运行手册.txt", "服务器维护定在午夜，请提前通知用户。".encode(),
+            library_id="ops"),
+        "finance": store.ingest(
+            "财务日历.txt", "季度财务报表在每月五号生成并归档。".encode(),
+            library_id="finance"),
+        "pets": store.ingest(
+            "宠物须知.txt", "猫咪每天需要喝干净的水。".encode(),
+            library_id="pets"),
     }
     assert all(item["status"] == "ready" for item in docs.values())
     return docs
@@ -393,9 +399,9 @@ def _seed_library_documents(store: PGKnowledgeStore) -> dict:
         "beta": store.ingest(
             "财务日历.txt", "季度财务报表在每月五号生成并归档。".encode(),
             library_id="beta"),
-        "default": store.ingest(
+        "gamma": store.ingest(
             "宠物须知.txt", "猫咪每天需要喝干净的水。".encode(),
-            library_id="default"),
+            library_id="gamma"),
     }
 
 
@@ -430,11 +436,6 @@ def test_per_library_retrieval_plan(knowledge_env):
     embedder = FakeEmbedder()
     vector_store = _vector_store(store.dsn, store.schema, embedder)
     plans = {
-        "default": LibraryPlan(
-            library_id="default", name="默认知识库",
-            retrieval=RetrievalPlan(top_k=5, rerank=False),
-            generation=GenerationPlan(),
-        ),
         "alpha": LibraryPlan(
             library_id="alpha", name="运行库",
             retrieval=RetrievalPlan(
@@ -442,8 +443,15 @@ def test_per_library_retrieval_plan(knowledge_env):
             generation=GenerationPlan(role="chat"),
         ),
     }
+    # default 已退役：不限定库的全局默认方案改由 global_plan_provider 提供。
+    global_plan = LibraryPlan(
+        library_id="", name="",
+        retrieval=RetrievalPlan(top_k=5, rerank=False),
+        generation=GenerationPlan(),
+    )
     retriever = PgKnowledgeRetriever(
-        store, vector_store, embedder, plans=plans)
+        store, vector_store, embedder, plans=plans,
+        global_plan_provider=lambda: global_plan)
     retriever.reindex()
 
     alpha = retriever.retrieve("服务器维护", library_ids=["alpha"])

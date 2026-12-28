@@ -214,7 +214,7 @@ def _seed(env, tmp_path: Path) -> dict:
     knowledge = PGKnowledgeStore(
         env["ASSISTANT_POSTGRES_DSN"], schema=schema, asset_store=asset_store
     )
-    knowledge.ingest("note.txt", KNOWLEDGE_TEXT.encode("utf-8"))
+    knowledge.ingest("note.txt", KNOWLEDGE_TEXT.encode("utf-8"), library_id="notes")
     chunks = knowledge.iter_chunks()
     assert chunks
     chunk = chunks[0]
@@ -223,6 +223,14 @@ def _seed(env, tmp_path: Path) -> dict:
 
     with psycopg.connect(env["ASSISTANT_POSTGRES_DSN"]) as conn:
         conn.execute(f'SET search_path TO "{schema}", public')
+        # 资料所属的自建库（default 已退役，删进回收站要求库行真实存在）
+        conn.execute(
+            """
+            INSERT INTO knowledge_libraries(
+                library_id, name, description, type, source_kind
+            ) VALUES ('notes', '笔记', '', 'text', 'upload')
+            """
+        )
         conn.execute(
             """
             INSERT INTO vector_spaces(space_id, provider, model, dimensions, status)
@@ -397,7 +405,7 @@ def test_joint_backup_restore_keeps_knowledge_trash_and_restorable(storage_env, 
         TrashStore(dsn, schema=ctx["schema"]), asset_store=assets,
         data_root=ctx["data_root"])
     trash.trash_document(doc_id)
-    assert (ctx["data_root"] / "knowledge_trash" / "default" / "note.txt").is_file()
+    assert (ctx["data_root"] / "knowledge_trash" / "notes" / "note.txt").is_file()
     assert assets.find(trashed_asset) is None
 
     backup = tmp_path / "trash-backup"
@@ -407,7 +415,7 @@ def test_joint_backup_restore_keeps_knowledge_trash_and_restorable(storage_env, 
     assert "knowledge_trash" in manifest["data_dirs"]["dirs"]
     assert manifest["pg"]["tables"]["knowledge_trash_items"]["rows"] == 1
     assert manifest["pg"]["tables"]["knowledge_trash_files"]["rows"] == 1
-    assert (backup / "data_dirs" / "knowledge_trash" / "default" / "note.txt").is_file()
+    assert (backup / "data_dirs" / "knowledge_trash" / "notes" / "note.txt").is_file()
 
     _drop_environment(storage_env, ctx)
     restored_root = tmp_path / "trash-restored"
@@ -418,7 +426,7 @@ def test_joint_backup_restore_keeps_knowledge_trash_and_restorable(storage_env, 
         marker_path=restored_root / "restore-complete.json",
         knowledge_check=verify_knowledge)
     assert report["ok"] is True, report
-    trash_file = restored_root / "knowledge_trash" / "default" / "note.txt"
+    trash_file = restored_root / "knowledge_trash" / "notes" / "note.txt"
     assert trash_file.read_bytes() == KNOWLEDGE_TEXT.encode("utf-8")
 
     restored_assets = AssetStore(restored_root)
@@ -498,7 +506,7 @@ def test_restore_old_backup_without_020_replays_data_migration(storage_env, tmp_
             "INSERT INTO knowledge_documents(doc_id, filename, ext, size, sha256,"
             " status, library_id, scope, session_id, mode)"
             " VALUES ('kdoc_old_session', 'old-session.txt', 'txt', 6, 'sha_old_session',"
-            " 'ready', 'default', 'session', 's_old_session', 'indexed')"
+            " 'ready', 'notes', 'session', 's_old_session', 'indexed')"
         )
         conn.execute(
             "INSERT INTO knowledge_document_versions(doc_id, version, text, chunk_count)"

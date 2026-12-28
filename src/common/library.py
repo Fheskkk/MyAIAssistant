@@ -11,8 +11,10 @@
 
 from __future__ import annotations
 
+# 已退役的历史内置库标识（2026-12 下线）：仅用于防御性排除与历史判等——
+# 拒绝写入、从库目录/授权目录/检索结果中过滤、忽略残留授权；严禁再把它当作
+# 默认归属、种子、内置库或授权对象。
 DEFAULT_LIBRARY_ID = "default"
-DEFAULT_LIBRARY_NAME = "默认知识库"
 
 # 内置日记库：资料面（/knowledge/files 列表、上传、删除）对它只读——条目由
 # 日记页写原文后经索引器落库，不能从资料面增删（见 .agent/docs/notes/design/knowledge-api.md）。
@@ -27,17 +29,8 @@ GALLERY_LIBRARY_ID = "gallery"
 GALLERY_LIBRARY_NAME = "图库"
 IMAGE_ONLY_LIBRARY_IDS = frozenset({GALLERY_LIBRARY_ID})
 
-# 内置库（不可删除、类型不可改；名称/说明可改）。
-BUILTIN_LIBRARY_IDS = frozenset({DEFAULT_LIBRARY_ID, DIARY_LIBRARY_ID, GALLERY_LIBRARY_ID})
-
-
-
-def normalize_library_id(value) -> str:
-    """库标识归一：None/空白 → 默认库；其余去首尾空白原样返回。"""
-    if value is None:
-        return DEFAULT_LIBRARY_ID
-    text = str(value).strip()
-    return text or DEFAULT_LIBRARY_ID
+# 内置库（不可删除、类型不可改；名称/说明可改）：只留日记与图库。
+BUILTIN_LIBRARY_IDS = frozenset({DIARY_LIBRARY_ID, GALLERY_LIBRARY_ID})
 
 
 def valid_library_id(value) -> bool:

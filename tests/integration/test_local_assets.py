@@ -177,7 +177,8 @@ def test_pg_knowledge_and_shared_assets_keep_reference_safety(store, postgres_ds
     assert store.load(asset_id) is not None
 
     event_knowledge = knowledge.ingest(
-        "event-ref.md", "聊天事件共享资产引用测试正文。".encode("utf-8"))
+        "event-ref.md", "聊天事件共享资产引用测试正文。".encode("utf-8"),
+        library_id="gamma")
     event_asset = event_knowledge["asset_id"]
     events = PgEventStore(
         postgres_dsn, root=store.root, schema=schema, message_view=message_view)

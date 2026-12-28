@@ -117,7 +117,7 @@ const currentAlbumName = computed(() => {
 const galleryAiText = computed(() =>
   aiAccess.value
     ? 'AI 可以读取图库并为照片写备注（可在对话里让 AI 帮忙写备注）'
-    : 'AI 访问已关闭：AI 看不到也不能修改图库备注（可在「记忆 → 知识库」里开启）')
+    : 'AI 访问已关闭：AI 看不到也不能修改图库备注（可在「知识库」页开启）')
 
 function formatBytes(bytes: number | null | undefined): string {
   const value = Number(bytes || 0)

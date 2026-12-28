@@ -4,9 +4,9 @@
 的原子写与域锁 ``library_access``），与 ``src.brand.names`` 同一写法（治理原子写、
 域锁 + ``BlockingIOError`` 短暂重试、revision、``updated_at``/``updated_by``、
 查询期永不抛错）。不在记录里的库按未授权处理——``NEW_LIBRARY_AI_ACCESS = False``：
-以后新出现的库默认不开放给模型读取，需要时由用户在记忆页显式打开。
+以后新出现的库默认不开放给模型读取，需要时由用户在「知识库」页显式打开。
 
-``LibraryCatalog`` 是库目录的只读投影：配置里的库方案（含 ``default``）∪ 登记表
+``LibraryCatalog`` 是库目录的只读投影：配置里的库方案 ∪ 登记表
 未退役的库 ∪ ``diary`` ∪ PG 里 ``scope='permanent'`` 且 ready 的文档出现过的
 ``library_id``。任何来源读取失败都整体失败（``CatalogUnavailable``），不返回
 局部目录——局部目录会让"记录里没有的库视为未授权"这条规则悄悄授权了错误的库。
@@ -36,7 +36,6 @@ from loguru import logger
 
 from src.common.library import (
     DEFAULT_LIBRARY_ID,
-    DEFAULT_LIBRARY_NAME,
     GALLERY_LIBRARY_ID,
     GALLERY_LIBRARY_NAME,
 )
@@ -160,36 +159,35 @@ class LibraryCatalog:
 
         out: dict[str, str] = {}
         for library_id, row in registry_rows.items():
+            key = str(library_id or "").strip()
+            if key == DEFAULT_LIBRARY_ID:
+                continue
             if isinstance(row, Mapping) and row.get("retired"):
                 continue
-            key = str(library_id or "").strip()
             if key:
                 out[key] = str((row or {}).get("name") or key).strip() or key
         for library_id, plan in plans.items():
             key = str(library_id or "").strip()
-            if not key:
+            if not key or key == DEFAULT_LIBRARY_ID:
                 continue
             name = str(getattr(plan, "name", "") or "").strip()
             out[key] = name or out.get(key, key)
         for library_id in pg_ids:
             key = str(library_id or "").strip()
-            if key:
+            if key and key != DEFAULT_LIBRARY_ID:
                 out.setdefault(key, key)
         out[_DIARY_LIBRARY_ID] = _DIARY_LIBRARY_NAME
-        # 内置图库恒在目录里（A9）：即使没有任何图片也要能在「记忆 → 知识库」里
+        # 内置图库恒在目录里（A9）：即使没有任何图片也要能在「知识库」页
         # 看到并显式开启 AI 访问；授权仍只看记录，不因出现在目录里而变为可读。
         out.setdefault(GALLERY_LIBRARY_ID, GALLERY_LIBRARY_NAME)
-        out[DEFAULT_LIBRARY_ID] = out.get(DEFAULT_LIBRARY_ID) or DEFAULT_LIBRARY_NAME
         return out
 
 
 def _sort_key(item: tuple[str, dict]) -> tuple[int, int, str]:
     library_id, row = item
-    if library_id == DEFAULT_LIBRARY_ID:
-        return (0, 0, "")
     if library_id == _DIARY_LIBRARY_ID:
-        return (1, 0, "")
-    return (2, 0, str(row.get("name") or library_id))
+        return (0, 0, "")
+    return (1, 0, str(row.get("name") or library_id))
 
 
 _SHAPE_OK = "ok"  # libraries 是对象（可以为空对象）且 revision 合法：记录存在且形状合法
@@ -240,6 +238,7 @@ def _authorised_in(record: Mapping) -> frozenset:
     return frozenset(
         library_id for library_id, row in libraries.items()
         if isinstance(library_id, str) and library_id and library_id == library_id.strip()
+        and library_id != DEFAULT_LIBRARY_ID
         and isinstance(row, Mapping) and row.get("ai_access") is True
     )
 
@@ -363,7 +362,7 @@ class LibraryAccess:
         state 为 ``ready``/``pending``（记录尚未初始化）/``unavailable``（记录损坏或
         形状不合法，或库目录不可读）；pending/unavailable 时每个库的 ``ai_access``
         都是 False。``ready`` 时的 ``ai_access`` 与 ``authorised_ids()`` 同一判据
-        （``_authorised_in``）。排序：default 第一、diary 第二，其余按展示名。
+        （``_authorised_in``）。排序：diary 第一，其余按展示名。
         """
         try:
             catalog = self._catalog.libraries()

@@ -89,17 +89,17 @@ def test_library_scoped_upload_and_isolation(store: PGKnowledgeStore):
     content = "同一份资料正文。".encode("utf-8")
     docs = {
         library: store.ingest("同名资料.txt", content, library_id=library)
-        for library in ("default", "alpha", "beta")
+        for library in ("gamma", "alpha", "beta")
     }
     assert all(item["status"] == "ready" for item in docs.values())
     assert len({item["doc_id"] for item in docs.values()}) == 3
-    assert {item["library_id"] for item in docs.values()} == {"default", "alpha", "beta"}
+    assert {item["library_id"] for item in docs.values()} == {"gamma", "alpha", "beta"}
 
     listed = store.list_documents()
-    assert {item["library_id"] for item in listed} == {"default", "alpha", "beta"}
+    assert {item["library_id"] for item in listed} == {"gamma", "alpha", "beta"}
     chunks = store.iter_chunks()
     assert chunks and all(
-        chunk["metadata"]["library_id"] in {"default", "alpha", "beta"}
+        chunk["metadata"]["library_id"] in {"gamma", "alpha", "beta"}
         for chunk in chunks
     )
 
@@ -119,7 +119,7 @@ def _rows(store: PGKnowledgeStore, sql: str, params=()):
 
 def test_txt_upload_list_get_delete(store: PGKnowledgeStore):
     data = "# 资料标题\n\n第一段内容。\n\n第二段内容。".encode("utf-8")
-    result = store.ingest("notes.md", data, "text/markdown")
+    result = store.ingest("notes.md", data, "text/markdown", library_id="lib_test")
 
     assert result["status"] == "ready"
     assert result["duplicate"] is False
@@ -148,8 +148,8 @@ def test_txt_upload_list_get_delete(store: PGKnowledgeStore):
 
 def test_duplicate_upload_reuses_document_version_and_chunks(store: PGKnowledgeStore):
     data = "重复上传的相同内容，不应产生第二份版本。".encode("utf-8")
-    first = store.ingest("a.txt", data)
-    second = store.ingest("b.txt", data)
+    first = store.ingest("a.txt", data, library_id="lib_test")
+    second = store.ingest("b.txt", data, library_id="lib_test")
 
     assert first["status"] == "ready"
     assert second["status"] == "ready"
@@ -163,11 +163,11 @@ def test_duplicate_upload_reuses_document_version_and_chunks(store: PGKnowledgeS
 
 
 def test_empty_unsupported_and_parse_failure_are_visible_and_not_ready(store: PGKnowledgeStore, monkeypatch):
-    empty = store.ingest("empty.txt", b"   \n\t ")
+    empty = store.ingest("empty.txt", b"   \n\t ", library_id="lib_test")
     assert empty["status"] == "failed"
     assert empty["error_kind"] == "empty_text"
 
-    unsupported = store.ingest("unsupported.docx", b"PK\x03\x04docx-bytes")
+    unsupported = store.ingest("unsupported.docx", b"PK\x03\x04docx-bytes", library_id="lib_test")
     assert unsupported["status"] == "failed"
     assert unsupported["error_kind"] == "unsupported"
 
@@ -177,7 +177,7 @@ def test_empty_unsupported_and_parse_failure_are_visible_and_not_ready(store: PG
         raise ValueError("parser exploded")
 
     monkeypatch.setattr(pg_knowledge, "parse", explode)
-    broken = store.ingest("broken.md", b"# heading")
+    broken = store.ingest("broken.md", b"# heading", library_id="lib_test")
     assert broken["status"] == "failed"
     assert broken["error_kind"] == "parse_failed"
 
@@ -201,7 +201,7 @@ def test_pg_failure_after_asset_upload_leaves_no_ready_record_and_compensates(
 
     monkeypatch.setattr(store, "_persist_ready", fail)
 
-    result = store.ingest("fail.txt", data)
+    result = store.ingest("fail.txt", data, library_id="lib_test")
     assert result["status"] == "failed"
     assert result["error_kind"] == "pg_failed"
     assert store.asset_store.load(expected_asset) is None
@@ -216,7 +216,7 @@ def test_new_store_instance_reads_existing_documents(storage_env, asset_store):
     first = PGKnowledgeStore(
         storage_env["ASSISTANT_POSTGRES_DSN"], schema=schema, asset_store=asset_store
     )
-    result = first.ingest("restart.txt", b"restart-proof")
+    result = first.ingest("restart.txt", b"restart-proof", library_id="lib_test")
     assert result["status"] == "ready"
 
     reopened = PGKnowledgeStore(
@@ -338,6 +338,7 @@ def test_knowledge_files_http_routes_when_store_injected(store: PGKnowledgeStore
     from fastapi.testclient import TestClient
 
     from src.adapters.web import WebAdapter
+    from src.knowledge.catalog import LibraryService, LibraryStore
     from src.projections.conversations import message_view
     from src.storage.pg_event_store import OutboxQueue, PgEventStore
 
@@ -347,14 +348,22 @@ def test_knowledge_files_http_routes_when_store_injected(store: PGKnowledgeStore
         TrashStore(store.dsn, schema=store.schema),
         asset_store=store.asset_store, data_root=tmp_path,
     )
+    libraries = LibraryService(
+        LibraryStore(store.dsn, schema=store.schema),
+        plans_provider=lambda: {}, registry_provider=lambda: {},
+        pg_library_ids=store.permanent_library_ids,
+    )
+    lib_id = libraries.create_library({"name": "路由库", "type": "text"})["library_id"]
     adapter = WebAdapter(
         events, OutboxQueue(events), knowledge_store=store,
         asset_store=store.asset_store, trash_service=trash,
+        library_service=libraries,
     )
     client = TestClient(adapter.app)
 
     response = client.post(
         "/knowledge/files",
+        data={"library_id": lib_id},
         files={"file": ("route.txt", "路由上传内容。".encode("utf-8"), "text/plain")},
     )
     assert response.status_code == 201, response.text
@@ -372,6 +381,7 @@ def test_knowledge_files_http_routes_when_store_injected(store: PGKnowledgeStore
 
     bad = client.post(
         "/knowledge/files",
+        data={"library_id": lib_id},
         files={"file": ("bad.docx", b"docx", "application/octet-stream")},
     )
     assert bad.status_code == 415
@@ -486,6 +496,7 @@ def test_knowledge_files_route_returns_total_and_cursor(store: PGKnowledgeStore,
     from fastapi.testclient import TestClient
 
     from src.adapters.web import WebAdapter
+    from src.knowledge.catalog import LibraryService, LibraryStore
     from src.projections.conversations import message_view
     from src.storage.pg_event_store import OutboxQueue, PgEventStore
 
@@ -495,15 +506,23 @@ def test_knowledge_files_route_returns_total_and_cursor(store: PGKnowledgeStore,
         TrashStore(store.dsn, schema=store.schema),
         asset_store=store.asset_store, data_root=tmp_path,
     )
+    libraries = LibraryService(
+        LibraryStore(store.dsn, schema=store.schema),
+        plans_provider=lambda: {}, registry_provider=lambda: {},
+        pg_library_ids=store.permanent_library_ids,
+    )
+    lib_id = libraries.create_library({"name": "路由库", "type": "text"})["library_id"]
     adapter = WebAdapter(
         events, OutboxQueue(events), knowledge_store=store,
         asset_store=store.asset_store, trash_service=trash,
+        library_service=libraries,
     )
     client = TestClient(adapter.app)
 
     for index in range(3):
         response = client.post(
             "/knowledge/files",
+            data={"library_id": lib_id},
             files={"file": (f"路由分页-{index}.txt",
                             f"路由分页正文 {index}".encode("utf-8"), "text/plain")},
         )
@@ -527,7 +546,17 @@ def test_knowledge_files_route_returns_total_and_cursor(store: PGKnowledgeStore,
         & {row["doc_id"] for row in second["documents"]}
     )
 
-    # 按库筛选时总字节只算该库（资料默认库即全部三份）。
+    # 按库筛选时总字节只算该库（三份资料都在这个自建库里）。
     by_library = client.get(
-        "/knowledge/files", params={"library_id": "default", "limit": 1}).json()
+        "/knowledge/files", params={"library_id": lib_id, "limit": 1}).json()
     assert by_library["total_bytes"] == expected_bytes
+
+    # 不传 library_id 上传：400 invalid_library，不写任何新文档行（读面口径不变）。
+    before_total = client.get("/knowledge/files", params={"limit": 1}).json()["total"]
+    rejected = client.post(
+        "/knowledge/files",
+        files={"file": ("缺库.txt", b"no library id", "text/plain")},
+    )
+    assert rejected.status_code == 400
+    assert rejected.json()["error"] == "invalid_library"
+    assert client.get("/knowledge/files", params={"limit": 1}).json()["total"] == before_total

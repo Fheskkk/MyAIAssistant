@@ -28,6 +28,7 @@ _OUTBOX_TYPES = frozenset({"interactive_action", "command", "reminder"})
 _DATA_MIGRATIONS = (
     "021_knowledge_session_scope_merge.sql",
     "023_gallery_note_body.sql",
+    "024_remove_default_library.sql",
 )
 
 

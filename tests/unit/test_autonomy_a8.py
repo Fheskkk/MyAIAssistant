@@ -152,7 +152,7 @@ def test_context_builder_without_proactive_source_is_unchanged():
 def test_zero_click_recall_is_off_by_default():
     retriever = _Retriever([_chunk("不该出现")])
     builder = ContextBuilder("灵魂", knowledge_retriever=retriever,
-                             access_gate=_Gate({"default"}))
+                             access_gate=_Gate({"ops"}))
 
     ctx = builder.build(_Session(), _event())
 
@@ -164,13 +164,13 @@ def test_zero_click_recall_only_uses_authorised_libraries():
     hit = _chunk("报销须三十日内提交")
     retriever = _Retriever([hit])
     builder = ContextBuilder(
-        "灵魂", knowledge_retriever=retriever, access_gate=_Gate({"default", "notes"}),
+        "灵魂", knowledge_retriever=retriever, access_gate=_Gate({"ops", "notes"}),
         auto_recall=True, auto_recall_k=2)
 
     ctx = builder.build(_Session(), _event())
 
     assert ctx.injected == [hit]
-    assert retriever.calls == [("报销怎么走", {"k": 2, "library_ids": ["default", "notes"]})]
+    assert retriever.calls == [("报销怎么走", {"k": 2, "library_ids": ["notes", "ops"]})]
 
 
 def test_zero_click_recall_without_authorisation_never_queries_the_retriever():
@@ -187,7 +187,7 @@ def test_zero_click_recall_without_authorisation_never_queries_the_retriever():
 def test_zero_click_recall_failure_degrades_to_empty():
     builder = ContextBuilder(
         "灵魂", knowledge_retriever=_Retriever(fail=True),
-        access_gate=_Gate({"default"}), auto_recall=True)
+        access_gate=_Gate({"ops"}), auto_recall=True)
 
     assert builder.build(_Session(), _event()).injected == []
 

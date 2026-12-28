@@ -5,7 +5,8 @@
 AI 访问授权（`knowledge.access.LibraryAccess` 仍是唯一权威）。
 
 产品规则：
-- **内置库不可删除**、类型不可改（`default` / `diary` / `gallery`）；
+- **内置库不可删除**、类型不可改（`diary` / `gallery`）；`default` 已退役
+  （迁移 024）：不在目录里出现，任何库端点对它都按不存在（404）处理；
 - **删除自建库 = 整库移入最近删除**（`knowledge.trash.TrashService`）：库行归档、
   文档/切片/向量保留但不可见、原件挪进回收目录，保留 N 天可恢复；删除写墓碑，
   重建索引、目录同步与备份恢复对账都不得复活；到期/清空才永久删除并释放空间。
@@ -20,7 +21,6 @@ from loguru import logger
 from src.common.library import (
     BUILTIN_LIBRARY_IDS,
     DEFAULT_LIBRARY_ID,
-    DEFAULT_LIBRARY_NAME,
     DIARY_LIBRARY_ID,
     GALLERY_LIBRARY_ID,
     GALLERY_LIBRARY_NAME,
@@ -37,7 +37,7 @@ from src.knowledge.trash import TrashError
 
 LIBRARY_TYPES = ("text", "image", "mixed")
 _TYPE_NAME = {"text": "文本", "image": "图片", "mixed": "混合"}
-_SORT_FIRST = {DEFAULT_LIBRARY_ID: 0, DIARY_LIBRARY_ID: 1, GALLERY_LIBRARY_ID: 2}
+_SORT_FIRST = {DIARY_LIBRARY_ID: 0, GALLERY_LIBRARY_ID: 1}
 
 
 class LibraryError(Exception):
@@ -95,19 +95,20 @@ class LibraryService:
     # ------------------------------------------------------------- 启动准备
 
     def ensure_ready(self) -> dict:
-        """内置库种子 + 旧数据回填（幂等；启动跑一次，读面也兜底跑一次）。"""
-        report = {"builtins": 0, "backfilled": 0}
+        """内置库种子 + 旧数据回填 + 清理残留空 default 库行（幂等；启动跑一次，读面也兜底跑一次）。"""
+        report = {"builtins": 0, "backfilled": 0, "removed_default": 0}
         try:
             report["builtins"] = self._store.ensure_builtins()
             report["backfilled"] = self._store.backfill_from_documents()
+            report["removed_default"] = self._store.delete_empty_default_library()
         except Exception as exc:  # noqa: BLE001 — 准备失败不拦启动，读面稍后重试
             logger.warning("知识库实体初始化失败（稍后重试）：{!r}", exc)
             return report
         self._ready = True
-        if report["builtins"] or report["backfilled"]:
+        if report["builtins"] or report["backfilled"] or report["removed_default"]:
             logger.info(
-                "知识库实体初始化：新增内置库 {} 行，回填既有库 {} 行",
-                report["builtins"], report["backfilled"],
+                "知识库实体初始化：新增内置库 {} 行，回填既有库 {} 行，清理空 default 库行 {} 行",
+                report["builtins"], report["backfilled"], report["removed_default"],
             )
         return report
 
@@ -133,7 +134,7 @@ class LibraryService:
         archived: set[str] = set()
         for row in rows:
             library_id = str(row.get("library_id") or "")
-            if not library_id:
+            if not library_id or library_id == DEFAULT_LIBRARY_ID:
                 continue
             if row.get("status") == "archived":
                 archived.add(library_id)
@@ -147,7 +148,7 @@ class LibraryService:
             raise LibraryError("catalog_unavailable", 503, "知识库方案读取失败") from exc
         for library_id, plan in plans.items():
             key = str(library_id or "").strip()
-            if key and key not in archived:
+            if key and key != DEFAULT_LIBRARY_ID and key not in archived:
                 out[key] = str(getattr(plan, "name", "") or "").strip() or out.get(key, key)
         if self._registry is not None:
             try:
@@ -156,7 +157,7 @@ class LibraryService:
                 raise LibraryError("catalog_unavailable", 503, "摄取库登记表读取失败") from exc
             for library_id, row in registry_rows.items():
                 key = str(library_id or "").strip()
-                if not key or key in archived:
+                if not key or key == DEFAULT_LIBRARY_ID or key in archived:
                     continue
                 if isinstance(row, dict) and row.get("retired"):
                     continue
@@ -165,13 +166,12 @@ class LibraryService:
             try:
                 for library_id in self._pg_ids() or []:
                     key = str(library_id or "").strip()
-                    if key and key not in archived:
+                    if key and key != DEFAULT_LIBRARY_ID and key not in archived:
                         out.setdefault(key, key)
             except Exception as exc:  # noqa: BLE001 — 事实来源只做补全，失败降级
                 logger.warning("知识库 PG 事实读取失败（按无补全处理）：{!r}", exc)
         out[DIARY_LIBRARY_ID] = out.get(DIARY_LIBRARY_ID) or "日记"
         out.setdefault(GALLERY_LIBRARY_ID, GALLERY_LIBRARY_NAME)
-        out[DEFAULT_LIBRARY_ID] = out.get(DEFAULT_LIBRARY_ID) or DEFAULT_LIBRARY_NAME
         return out
 
     def list_libraries(self, *, include_index: bool = False,
@@ -189,7 +189,8 @@ class LibraryService:
                 key=lambda item: (_SORT_FIRST.get(item[0], 9), str(item[1]), item[0]))
         ]
         return {
-            "default_library_id": DEFAULT_LIBRARY_ID,
+            # 兼容保留键：默认知识库已下线，值恒为 null
+            "default_library_id": None,
             "libraries": libraries,
             "count": len(libraries),
         }
@@ -198,6 +199,7 @@ class LibraryService:
         """单库详情（含 index/embedding）；未知库与已删除（回收站）库 404。"""
         self._ensure()
         key = str(library_id or "").strip()
+        self._assert_not_retired(key, library_id)
         row = self._store.get(key)
         if row is not None and str(row.get("status") or "") == "archived":
             # 已删除库（在最近删除里）不在读面返回，改由 GET /knowledge/trash 列出。
@@ -208,10 +210,17 @@ class LibraryService:
         return self._view(key, row, authorized=self._authorised(), include_index=True,
                           name=(row or {}).get("name") or key)
 
+    @staticmethod
+    def _assert_not_retired(key: str, raw) -> None:
+        """default 已退役：即使库表还残留历史行，库端点一律按不存在处理。"""
+        if key == DEFAULT_LIBRARY_ID:
+            raise LibraryError("library_not_found", 404, f"知识库不存在：{raw}")
+
     def require_library(self, library_id: str) -> dict:
         """按标识取库行（给按库的文件/图库端点做存在性 + 类型判定）。"""
         self._ensure()
         key = str(library_id or "").strip()
+        self._assert_not_retired(key, library_id)
         row = self._store.get(key)
         if row is None:
             if key not in set(self.catalog_ids()):
@@ -432,6 +441,7 @@ class LibraryService:
 
     def index_status(self, library_id: str) -> dict:
         key = str(library_id or "").strip()
+        self._assert_not_retired(key, library_id)
         space_id = (self._space_info(key) or {}).get("space_id")
         counts = self._store.index_counts(key, space_id)
         running = self._store.running_job(key)
@@ -562,6 +572,7 @@ class LibraryService:
         return done
 
     def job(self, library_id: str, job_id: str) -> dict:
+        self._assert_not_retired(str(library_id or "").strip(), library_id)
         row = self._store.get_job(job_id)
         if row is None or row["library_id"] != str(library_id):
             raise LibraryError("job_not_found", 404, f"重建作业不存在：{job_id}")
@@ -606,6 +617,7 @@ class LibraryService:
     def update_library(self, library_id: str, payload: dict) -> dict:
         self._ensure()
         key = str(library_id or "").strip()
+        self._assert_not_retired(key, library_id)
         row = self._store.get(key)
         if row is None or str(row.get("status") or "") == "archived":
             raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
@@ -727,6 +739,7 @@ class LibraryService:
         """
         self._ensure()
         key = str(library_id or "").strip()
+        self._assert_not_retired(key, library_id)
         row = self._store.get(key)
         if row is None or str(row.get("status") or "") == "archived":
             raise LibraryError("library_not_found", 404, f"知识库不存在：{library_id}")
@@ -786,6 +799,7 @@ class LibraryService:
         """从最近删除恢复整库（同名在用库冲突 409 library_name_conflict）。"""
         self._ensure()
         key = str(library_id or "").strip()
+        self._assert_not_retired(key, library_id)
         if self._trash is None:
             raise LibraryError(
                 "catalog_unavailable", 503, "知识回收站未装配，无法恢复知识库")
@@ -805,7 +819,7 @@ class LibraryService:
             except Exception:  # noqa: BLE001 — 事件字段读取失败按默认值
                 row = {}
             builtin = row.get("builtin")
-            if builtin not in (None, "default", "diary", "gallery"):
+            if builtin not in (None, "diary", "gallery"):
                 builtin = None
             type_ = str(row.get("type") or "text")
             if type_ not in LIBRARY_TYPES:

@@ -44,7 +44,6 @@ from src.common.library import (
     DEFAULT_LIBRARY_ID,
     GALLERY_LIBRARY_ID,
     GALLERY_LIBRARY_NAME,
-    DEFAULT_LIBRARY_NAME,
     READONLY_LIBRARY_IDS,
 )
 from src.knowledge.config import TRASH_RETENTION_DAYS
@@ -462,17 +461,18 @@ class TrashService:
     # ------------------------------------------------------------- 资料/图库删除
 
     def _assert_library_removable(self, library_id: str, doc: dict | None = None) -> dict:
+        if library_id == DEFAULT_LIBRARY_ID:
+            raise TrashError("library_not_found", 404, f"知识库不存在：{library_id}")
         if library_id in READONLY_LIBRARY_IDS:
             raise TrashError(
                 "library_readonly", 403,
                 f"内置库 {library_id} 在资料面只读（日记条目由日记页管理）")
         lib = self._store.library(library_id)
         if lib is None:
-            if library_id in (DEFAULT_LIBRARY_ID, GALLERY_LIBRARY_ID):
+            if library_id == GALLERY_LIBRARY_ID:
                 lib = {
                     "library_id": library_id,
-                    "name": DEFAULT_LIBRARY_NAME if library_id == DEFAULT_LIBRARY_ID
-                    else GALLERY_LIBRARY_NAME,
+                    "name": GALLERY_LIBRARY_NAME,
                     "source_kind": "upload",
                     "status": "active",
                 }
@@ -500,7 +500,7 @@ class TrashService:
         if doc is None or str(doc.get("status") or "") == "deleted":
             raise TrashError(
                 "document_not_found", 404, f"资料不存在或已删除：{doc_id}")
-        library_id = str(doc.get("library_id") or DEFAULT_LIBRARY_ID)
+        library_id = str(doc.get("library_id") or "")
         if expected_library_id is not None and library_id != str(expected_library_id):
             raise TrashError("document_not_found", 404, f"资料不存在：{doc_id}")
         lib = self._assert_library_removable(library_id, doc)
@@ -698,7 +698,7 @@ class TrashService:
             "trash_id": str(row.get("trash_id") or ""),
             "item_type": item_type,
             "doc_id": row.get("doc_id"),
-            "library_id": str(row.get("library_id") or DEFAULT_LIBRARY_ID),
+            "library_id": str(row.get("library_id") or ""),
             "library_name": str(
                 row.get("library_name") or metadata.get("library_name")
                 or row.get("library_id") or ""),
@@ -903,6 +903,10 @@ class TrashService:
             self._purge_items([item])
             raise TrashError(
                 "document_not_found", 404, f"该资料在最近删除里已到期并被清理：{doc_id}")
+        if str(item.get("library_id") or "") == DEFAULT_LIBRARY_ID:
+            raise TrashError(
+                "library_not_found", 404,
+                f"默认知识库已取消，这份资料不能恢复：{doc_id}")
         files = self._store.trash_files(str(item["trash_id"]))
         paths: list[Path] = []
         cleanup_failed = 0
@@ -976,6 +980,8 @@ class TrashService:
     def restore_library(self, library_id: str) -> dict:
         """恢复整库：同名冲突 409；恢复文档状态、AI 授权与索引。"""
         key = str(library_id or "").strip()
+        if key == DEFAULT_LIBRARY_ID:
+            raise TrashError("library_not_found", 404, f"知识库不存在：{library_id}")
         item = self._store.library_trash_item(key)
         if item is None:
             if self._store.library(key) is not None:
@@ -1118,7 +1124,7 @@ class TrashService:
         for item in items or ():
             trash_id = str(item.get("trash_id") or "")
             item_type = str(item.get("item_type") or "document")
-            library_id = str(item.get("library_id") or DEFAULT_LIBRARY_ID)
+            library_id = str(item.get("library_id") or "")
             try:
                 if item_type == "library":
                     result = self._store.purge_library(trash_id)

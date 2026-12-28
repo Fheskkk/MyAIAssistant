@@ -46,6 +46,10 @@ class _Store:
         self.calls.append("backfill_from_documents")
         return self.backfilled
 
+    def delete_empty_default_library(self):
+        # 内存替身保留残留行（模拟库下仍有文档的环境）：代码层必须仍把 default 屏蔽。
+        return 0
+
     # 读
     def rows(self, *, include_archived=False):
         return [dict(row) for row in self.data.values()
@@ -209,7 +213,7 @@ class _TrashRoutes:
         return {
             "items": [{
                 "trash_id": "tr_1", "item_type": "document", "doc_id": "kdoc_1",
-                "library_id": library_id or "default", "library_name": "默认知识库",
+                "library_id": library_id or "notes", "library_name": "笔记库",
                 "filename": "a.md", "size": 3, "asset_id": None,
                 "trash_path": "a.md", "deleted_at": "2026-12-20T12:00:00Z",
                 "expires_at": "2027-01-19T12:00:00Z", "retention_days": 30,
@@ -225,7 +229,7 @@ class _TrashRoutes:
             raise TrashError("document_not_found", 404, "最近删除里没有该资料")
         return {
             "restored": True, "item_type": "document", "doc_id": doc_id,
-            "library_id": "default", "title": "a.md",
+            "library_id": "notes", "title": "a.md",
         }
 
     def purge_trash(self, *, confirm=None, library_id=None):
@@ -326,16 +330,18 @@ class _Spaces:
 
 
 def test_list_merges_plans_registry_and_pg_facts_without_losing_libraries():
-    plans = {"default": SimpleNamespace(name="默认知识库")}
+    plans = {"home": SimpleNamespace(name="家"), "default": SimpleNamespace(name="默认知识库")}
     registry = {"notes": {"name": "笔记", "retired": False}}
     service = _service(plans=plans, registry=registry, pg_ids=["uploaded"])
 
     body = service.list_libraries()
 
     ids = [item["library_id"] for item in body["libraries"]]
-    assert ids[:3] == ["default", "diary", "gallery"]
-    assert set(ids) == {"default", "diary", "gallery", "notes", "uploaded"}
-    assert body["default_library_id"] == "default"
+    # 内置库只剩日记与图库；default（已退役）即使残留也绝不出现在清单里。
+    assert ids[:2] == ["diary", "gallery"]
+    assert set(ids) == {"diary", "gallery", "home", "notes", "uploaded"}
+    assert "default" not in ids
+    assert body["default_library_id"] is None
     assert body["count"] == len(body["libraries"])
 
 
@@ -356,11 +362,11 @@ def test_list_keeps_legacy_keys_and_reports_follow_global_embedding():
 
 
 def test_list_include_index_adds_aggregate():
-    store = _Store([_row("default", name="默认知识库", builtin="default")],
-                   counts={"default": {"documents": 2, "chunks": 8, "vectors": 8}})
+    store = _Store([_row("notes", name="笔记库")],
+                   counts={"notes": {"documents": 2, "chunks": 8, "vectors": 8}})
 
     item = next(row for row in _service(store=store).list_libraries(
-        include_index=True)["libraries"] if row["library_id"] == "default")
+        include_index=True)["libraries"] if row["library_id"] == "notes")
 
     assert item["index"]["state"] == "ready"
     assert item["index"]["missing_vectors"] == 0
@@ -610,18 +616,18 @@ def test_archived_library_rejects_new_files():
     ({"documents": 2, "chunks": 0}, "error"),
 ])
 def test_index_state_is_derived_from_counts(counts, state):
-    store = _Store([_row("default", name="默认知识库", builtin="default")],
-                   counts={"default": counts})
+    store = _Store([_row("notes", name="笔记库")],
+                   counts={"notes": counts})
 
-    assert _service(store=store).index_status("default")["state"] == state
+    assert _service(store=store).index_status("notes")["state"] == state
 
 
 def test_index_state_is_indexing_while_job_runs():
-    store = _Store([_row("default", name="默认知识库", builtin="default")])
-    store.insert_job("kjob_1", "default", "vsp_1", "missing")
+    store = _Store([_row("notes", name="笔记库")])
+    store.insert_job("kjob_1", "notes", "vsp_1", "missing")
     store.set_job("kjob_1", status="running")
 
-    status = _service(store=store).index_status("default")
+    status = _service(store=store).index_status("notes")
 
     assert status["state"] == "indexing"
     assert status["job"]["job_id"] == "kjob_1"
@@ -631,18 +637,18 @@ def test_rebuild_requires_embedding_space():
     service = _service(space=None)
 
     with pytest.raises(LibraryError) as excinfo:
-        service.rebuild("default", "missing")
+        service.rebuild("gallery", "missing")
 
     assert excinfo.value.code == "embedding_unavailable"
 
 
 def test_rebuild_rejects_second_job_for_same_library():
-    store = _Store([_row("default", name="默认知识库", builtin="default")])
-    store.insert_job("kjob_1", "default", "vsp_1", "missing")
+    store = _Store([_row("notes", name="笔记库")])
+    store.insert_job("kjob_1", "notes", "vsp_1", "missing")
     service = _service(store=store, reindex=lambda **_kwargs: {"chunks": 0})
 
     with pytest.raises(LibraryError) as excinfo:
-        service.rebuild("default", "missing")
+        service.rebuild("notes", "missing")
 
     assert excinfo.value.code == "index_job_running"
 
@@ -737,7 +743,7 @@ def test_store_rejects_gallery_text_upload():
 def test_store_rejects_media_with_explicit_reason():
     store = PGKnowledgeStore.__new__(PGKnowledgeStore)
 
-    result = store.ingest("clip.mp4", b"\x00\x00\x00\x18ftypmp42")
+    result = store.ingest("clip.mp4", b"\x00\x00\x00\x18ftypmp42", library_id="lib_a")
 
     assert result["status"] == "failed"
     assert result["error_kind"] == "unsupported_media"
@@ -1007,13 +1013,13 @@ def test_trash_thumbnail_route_serves_recycled_bytes_with_auth(tmp_path):
 def test_upload_route_blocks_audio_video_with_explicit_reason(tmp_path):
     knowledge = _Knowledge(ingest_result={
         "status": "failed", "error_kind": "unsupported_media",
-        "error": "暂不支持音视频", "doc_id": "", "library_id": "default",
+        "error": "暂不支持音视频", "doc_id": "", "library_id": "gallery",
     })
     client = _client(tmp_path, library_service=_service(), knowledge_store=knowledge)
 
     response = client.post(
         "/knowledge/files", headers=AUTH,
-        data={"library_id": "default"},
+        data={"library_id": "gallery"},
         files={"file": ("clip.mp4", b"\x00\x00\x00\x18ftypmp42", "video/mp4")},
     )
 
@@ -1021,7 +1027,7 @@ def test_upload_route_blocks_audio_video_with_explicit_reason(tmp_path):
     body = response.json()
     assert body["error"] == "unsupported_media"
     assert "暂不支持音视频" in body["detail"]
-    assert knowledge.calls == [("ingest", "default")]
+    assert knowledge.calls == [("ingest", "gallery")]
 
 
 def test_upload_route_rejects_text_into_image_library(tmp_path):
@@ -1040,6 +1046,61 @@ def test_upload_route_rejects_text_into_image_library(tmp_path):
     assert response.status_code == 400
     assert response.json()["error"] == "library_type_mismatch"
     assert knowledge.calls == [("ingest", "gallery")]
+
+
+@pytest.mark.parametrize("data", [
+    None,
+    {"library_id": ""},
+    {"library_id": "   "},
+    {"library_id": "default"},
+    {"library_id": " default "},
+    {"library_id": "../x"},
+])
+def test_upload_route_requires_a_real_library_id(tmp_path, data):
+    """上传必须显式指定真实存在的知识库：缺参/空白/已退役 default/非法格式都 400，不调入库。"""
+    knowledge = _Knowledge()
+    client = _client(tmp_path, library_service=_service(), knowledge_store=knowledge)
+
+    response = client.post(
+        "/knowledge/files", headers=AUTH, data=data or {},
+        files={"file": ("note.txt", b"hello", "text/plain")},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_library"
+    assert knowledge.calls == []
+
+
+def test_upload_route_rejects_missing_or_archived_library_with_404(tmp_path):
+    store = _Store([_row("lib_arch", name="旧库", status="archived")])
+    knowledge = _Knowledge()
+    client = _client(tmp_path, library_service=_service(store=store),
+                     knowledge_store=knowledge)
+
+    missing = client.post(
+        "/knowledge/files", headers=AUTH, data={"library_id": "lib_missing"},
+        files={"file": ("a.txt", b"hello", "text/plain")})
+    archived = client.post(
+        "/knowledge/files", headers=AUTH, data={"library_id": "lib_arch"},
+        files={"file": ("a.txt", b"hello", "text/plain")})
+
+    assert missing.status_code == 404 and missing.json()["error"] == "library_not_found"
+    assert archived.status_code == 404 and archived.json()["error"] == "library_not_found"
+    assert knowledge.calls == []
+
+
+def test_upload_route_passes_the_explicit_library_id_to_ingest(tmp_path):
+    knowledge = _Knowledge()
+    store = _Store([_row("lib_a", name="项目")])
+    client = _client(tmp_path, library_service=_service(store=store),
+                     knowledge_store=knowledge)
+
+    ok = client.post(
+        "/knowledge/files", headers=AUTH, data={"library_id": "lib_a"},
+        files={"file": ("a.txt", b"hello", "text/plain")})
+
+    assert ok.status_code == 201
+    assert knowledge.calls == [("ingest", "lib_a")]
 
 
 def test_files_route_pages_through_library_scope(tmp_path):
@@ -1171,7 +1232,7 @@ def test_libraries_list_route_keeps_legacy_shape_with_service(tmp_path):
 
     body = client.get("/knowledge/libraries", headers=AUTH).json()
 
-    assert body["default_library_id"] == "default"
+    assert body["default_library_id"] is None
     assert isinstance(body["libraries"], list) and body["count"] == len(body["libraries"])
     first = body["libraries"][0]
     for key in ("library_id", "name", "retrieval", "generation", "ai_access"):
@@ -1181,16 +1242,67 @@ def test_libraries_list_route_keeps_legacy_shape_with_service(tmp_path):
     assert isinstance(first["ai_access"], bool)
 
 
-def test_libraries_list_fallback_still_reports_description_and_ai_access(tmp_path):
+def test_libraries_list_fallback_still_reports_description_and_ai_access(tmp_path, monkeypatch):
     """库实体面缺席（配置回退路径）也返回 description 与 ai_access 键。"""
+    from src.knowledge import config as knowledge_config
+    from src.knowledge.config import GenerationPlan, LibraryPlan, RetrievalPlan
+
+    plans = {"work": LibraryPlan(
+        library_id="work", name="工作",
+        retrieval=RetrievalPlan(), generation=GenerationPlan())}
+    monkeypatch.setattr(knowledge_config, "load_library_plans", lambda *a, **k: plans)
     client = _client(tmp_path)  # 不注入 library_service
 
     body = client.get("/knowledge/libraries", headers=AUTH).json()
 
-    assert body["libraries"]
+    assert body["default_library_id"] is None
+    assert [row["library_id"] for row in body["libraries"]] == ["work"]
     for row in body["libraries"]:
         assert row["description"] == ""
         assert row["ai_access"] is False
+
+
+def test_retired_default_row_is_hidden_and_rejected_everywhere():
+    """default 已退役：即使库表残留历史行，清单/详情/改/删/恢复/索引/重建一律按不存在处理。"""
+    store = _Store([_row("default", name="默认知识库", builtin="default"),
+                    _row("diary", name="日记", builtin="diary"),
+                    _row("gallery", name="图库", type_="image",
+                         builtin="gallery", source_kind="gallery")])
+    service = _service(store=store)
+
+    assert "default" not in [row["library_id"] for row in service.list_libraries()["libraries"]]
+    assert "default" not in service.catalog_ids()
+    for call in (
+        lambda: service.get_library("default"),
+        lambda: service.require_library("default"),
+        lambda: service.update_library("default", {"description": "x"}),
+        lambda: service.delete_library("default", confirm="default"),
+        lambda: service.restore_library("default"),
+        lambda: service.index_status("default"),
+        lambda: service.rebuild("default", "missing"),
+    ):
+        with pytest.raises(LibraryError) as excinfo:
+            call()
+        assert excinfo.value.code == "library_not_found"
+
+
+def test_retired_default_endpoints_are_404_and_file_list_rejects_it(tmp_path):
+    store = _Store([_row("default", name="默认知识库", builtin="default")])
+    client = _client(tmp_path, library_service=_service(store=store))
+
+    assert client.get("/knowledge/libraries/default", headers=AUTH).status_code == 404
+    patched = client.patch(
+        "/knowledge/libraries/default", headers=AUTH, json={"description": "x"})
+    assert patched.status_code == 404 and patched.json()["error"] == "library_not_found"
+    assert client.delete(
+        "/knowledge/libraries/default?confirm=default", headers=AUTH).status_code == 404
+    assert client.get("/knowledge/libraries/default/index", headers=AUTH).status_code == 404
+    assert client.post(
+        "/knowledge/libraries/default/index/rebuild", headers=AUTH, json={}).status_code == 404
+    assert client.post(
+        "/knowledge/libraries/default/trash/restore", headers=AUTH).status_code == 404
+    listed = client.get("/knowledge/files?library_id=default", headers=AUTH)
+    assert listed.status_code == 400 and listed.json()["error"] == "invalid_library"
 
 
 def test_library_store_is_constructible_with_schema_guard():
@@ -1205,8 +1317,8 @@ from src.knowledge.lifecycle_events import EventSink, LifecycleEvents  # noqa: E
 
 def test_create_update_delete_emit_lifecycle_events():
     sink = EventSink()
-    access = _Access(authorised=("default",))
-    store = _Store([_row("default", name="默认知识库", builtin="default"),
+    access = _Access(authorised=("lib_home",))
+    store = _Store([_row("lib_home", name="家"),
                     _row("lib_a", name="项目")])
     store.docs["lib_a"] = [{"doc_id": "kdoc_1", "asset_id": None}]
     service = _service(store=store, access=access, trash_service=_Trash(),
@@ -1261,7 +1373,6 @@ def test_restore_library_emits_created_event_marked_restored():
 def test_update_embedding_binding_validates_and_emits_changed_keys():
     sink = EventSink()
     store = _Store([
-        _row("default", name="默认知识库", builtin="default"),
         _row("lib_a", name="项目"),
     ], counts={"lib_a": {"documents": 1, "chunks": 3, "vectors": 0}})
     spaces = _Spaces(store)

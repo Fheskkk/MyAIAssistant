@@ -61,7 +61,7 @@ class _FakeTrashStore:
         row = {
             "doc_id": doc_id,
             "filename": kw.get("filename", "notes.md"),
-            "library_id": kw.get("library_id", "default"),
+            "library_id": kw.get("library_id", "notes"),
             "asset_id": kw.get("asset_id"),
             "sha256": kw.get("sha256", "x"),
             "scope": kw.get("scope", "permanent"),
@@ -408,11 +408,11 @@ def _digest(*parts) -> str:
 def _setup(tmp_path, *, retention_days=30, sink=None):
     asset_store = AssetStore(tmp_path)
     store = _FakeTrashStore()
-    store.add_library("default", name="默认知识库", builtin="default")
+    store.add_library("notes", name="笔记库")
     store.add_library("diary", name="日记", builtin="diary")
     store.add_library("gallery", name="图库", builtin="gallery", type="image",
                       source_kind="gallery")
-    access = _Access({"default"})
+    access = _Access({"notes"})
     reindexed: list[str] = []
     clock = [datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)]
     events = None
@@ -429,7 +429,7 @@ def _setup(tmp_path, *, retention_days=30, sink=None):
     return service, store, asset_store, access, reindexed, clock
 
 
-def _doc(store, asset_store, *, library_id="default", filename="notes.md",
+def _doc(store, asset_store, *, library_id="notes", filename="notes.md",
          content=b"# title\n\nbody text", doc_id=None, ext="md", status="ready",
          mode="document", gallery=False, asset_id=None):
     if asset_id is None and content is not None:
@@ -455,11 +455,11 @@ def test_delete_moves_original_into_library_trash_dir_and_restore_returns_it(tmp
 
     assert result["deleted"] is True and result["trash"] is True
     assert result["doc_id"] == doc["doc_id"]
-    assert result["library_id"] == "default"
+    assert result["library_id"] == "notes"
     assert result["item_type"] == "document"
     assert result["retention_days"] == 30
     assert result["expires_at"] == "2027-01-19T12:00:00Z"
-    trash_file = tmp_path / "knowledge_trash" / "default" / "notes.md"
+    trash_file = tmp_path / "knowledge_trash" / "notes" / "notes.md"
     assert trash_file.read_bytes() == content
     assert assets.find(doc["asset_id"]) is None  # 原件已从 assets 挪走
     assert store.docs[doc["doc_id"]]["status"] == "deleted"
@@ -470,8 +470,8 @@ def test_delete_moves_original_into_library_trash_dir_and_restore_returns_it(tmp
     assert page["count"] == 1 and page["retention_days"] == 30
     entry = page["items"][0]
     assert entry["filename"] == "notes.md"
-    assert entry["library_id"] == "default"
-    assert entry["library_name"] == "默认知识库"
+    assert entry["library_id"] == "notes"
+    assert entry["library_name"] == "笔记库"
     assert entry["size"] == len(content)
     assert entry["item_type"] == "document"
     assert entry["days_remaining"] == 30
@@ -486,7 +486,7 @@ def test_delete_moves_original_into_library_trash_dir_and_restore_returns_it(tmp
     assert store.docs[doc["doc_id"]]["status"] == "ready"
     assert doc["doc_id"] not in store.doc_tombstones
     assert service.list_items()["count"] == 0
-    assert reindexed == ["default"]
+    assert reindexed == ["notes"]
 
 
 def test_duplicate_filenames_in_trash_are_disambiguated_and_paths_stay_safe(tmp_path):
@@ -500,7 +500,7 @@ def test_duplicate_filenames_in_trash_are_disambiguated_and_paths_stay_safe(tmp_
     service.trash_document(second["doc_id"])
     service.trash_document(nasty["doc_id"])
 
-    base = tmp_path / "knowledge_trash" / "default"
+    base = tmp_path / "knowledge_trash" / "notes"
     assert sorted(path.name for path in base.iterdir()) == [
         "evil.txt", "notes (2).md", "notes.md"]
     assert (base / "notes.md").read_bytes() == b"first"
@@ -556,7 +556,7 @@ def test_shared_with_chat_event_is_copied_not_moved(tmp_path):
     service.trash_document(doc["doc_id"])
 
     assert assets.find(doc["asset_id"]) is not None
-    assert (tmp_path / "knowledge_trash" / "default" / "chat.png").is_file()
+    assert (tmp_path / "knowledge_trash" / "notes" / "chat.png").is_file()
 
 
 def test_purge_truly_deletes_original_frees_space_and_keeps_tombstone(tmp_path):
@@ -576,7 +576,7 @@ def test_purge_truly_deletes_original_frees_space_and_keeps_tombstone(tmp_path):
         "assets_purged": 0, "files_removed": 1, "bytes_freed": len(content),
         "cleanup_failed": 0,
     }
-    assert not (tmp_path / "knowledge_trash" / "default" / "gone.md").exists()
+    assert not (tmp_path / "knowledge_trash" / "notes" / "gone.md").exists()
     assert doc["doc_id"] not in store.docs
     assert assets.find(doc["asset_id"]) is None
     assert doc["doc_id"] in store.doc_tombstones  # 清空后保留墓碑
@@ -628,7 +628,7 @@ def test_retention_days_configure_expiry_and_lazy_purge(tmp_path):
 
     assert page["purged_expired"] == 1
     assert page["items"] == []
-    assert not (tmp_path / "knowledge_trash" / "default" / "short.md").exists()
+    assert not (tmp_path / "knowledge_trash" / "notes" / "short.md").exists()
     assert doc["doc_id"] not in store.docs
     assert assets.find(doc["asset_id"]) is None
     assert doc["doc_id"] in store.doc_tombstones
@@ -652,6 +652,51 @@ def test_restore_after_expiry_is_rejected_and_cleans_up(tmp_path):
 # ---------------------------------------------------------------- 边界：只读/目录库/内置
 
 
+def test_retired_default_document_cannot_be_trashed(tmp_path):
+    """残留 default 文档：删除抛 library_not_found，原文档与原件原样不动。"""
+    service, store, assets, *_ = _setup(tmp_path)
+    doc = _doc(store, assets, library_id="default", filename="legacy.md")
+    before = dict(store.docs[doc["doc_id"]])
+
+    with pytest.raises(TrashError) as excinfo:
+        service.trash_document(doc["doc_id"])
+
+    assert excinfo.value.code == "library_not_found" and excinfo.value.status == 404
+    assert store.docs[doc["doc_id"]] == before
+    assert assets.find(doc["asset_id"]) is not None
+    assert doc["doc_id"] not in store.doc_tombstones
+    assert service.list_items()["count"] == 0
+
+
+def test_retired_default_cannot_be_restored_from_trash(tmp_path):
+    """最近删除里残留的 default 资料/库不能恢复：拒绝且不搬文件。"""
+    service, store, assets, *_ = _setup(tmp_path)
+    doc = _doc(store, assets, library_id="default", filename="legacy.md")
+    store.docs[doc["doc_id"]]["status"] = "deleted"
+    trash_dir = tmp_path / "knowledge_trash" / "default"
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    trash_file = trash_dir / "legacy.md"
+    trash_file.write_bytes(b"recycled")
+    store._new_item(
+        trash_id="tr_legacy_default", item_type="document", library_id="default",
+        doc_id=doc["doc_id"], filename="legacy.md", size=8,
+        asset_id=doc["asset_id"], trash_path="legacy.md",
+        deleted_at=datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC),
+        expires_at=datetime(2027, 1, 19, 12, 0, 0, tzinfo=UTC),
+        metadata={"previous_status": "ready"},
+    )
+
+    with pytest.raises(TrashError) as doc_err:
+        service.restore_document(doc["doc_id"])
+    assert doc_err.value.code == "library_not_found" and doc_err.value.status == 404
+    assert trash_file.read_bytes() == b"recycled"  # 原件没有被搬回 assets
+    assert store.docs[doc["doc_id"]]["status"] == "deleted"
+
+    with pytest.raises(TrashError) as lib_err:
+        service.restore_library("default")
+    assert lib_err.value.code == "library_not_found" and lib_err.value.status == 404
+
+
 def test_diary_documents_are_readonly(tmp_path):
     service, store, assets, *_ = _setup(tmp_path)
     doc = _doc(store, assets, library_id="diary", filename="diary.md")
@@ -666,8 +711,8 @@ def test_diary_documents_are_readonly(tmp_path):
 
 def test_directory_libraries_and_ingested_docs_are_rejected(tmp_path):
     service, store, assets, *_ = _setup(tmp_path)
-    store.add_library("notes", name="笔记", source_kind="directory")
-    directory_doc = _doc(store, assets, library_id="notes", filename="a.md")
+    store.add_library("dir_notes", name="目录笔记", source_kind="directory")
+    directory_doc = _doc(store, assets, library_id="dir_notes", filename="a.md")
     store.add_library("mixed_lib", name="混合")
     ingested = _doc(store, assets, library_id="mixed_lib", filename="b.md",
                     mode="ingested")
@@ -820,15 +865,15 @@ def test_library_delete_boundaries_builtin_directory_and_restore_states(tmp_path
     assert builtin.value.code == "library_builtin_protected"
     assert builtin.value.status == 403
 
-    store.add_library("notes", name="笔记", source_kind="directory")
+    store.add_library("dir_notes", name="目录笔记", source_kind="directory")
     with pytest.raises(TrashError) as directory:
-        service.trash_library("notes")
+        service.trash_library("dir_notes")
     assert directory.value.code == "library_directory_managed"
     assert directory.value.status == 409
-    assert store.libraries["notes"]["status"] == "active"
+    assert store.libraries["dir_notes"]["status"] == "active"
 
     with pytest.raises(TrashError) as active:
-        service.restore_library("default")
+        service.restore_library("notes")
     assert active.value.code == "library_not_archived" and active.value.status == 409
     with pytest.raises(TrashError) as missing:
         service.restore_library("lib_missing")
@@ -930,7 +975,7 @@ def test_leading_dot_filename_is_sanitized_and_copied_by_backup(tmp_path):
 
     service.trash_document(doc["doc_id"])
 
-    base = tmp_path / "knowledge_trash" / "default"
+    base = tmp_path / "knowledge_trash" / "notes"
     assert sorted(path.name for path in base.iterdir()) == ["notes.md"]
     assert (base / "notes.md").read_bytes() == content
 
@@ -939,7 +984,7 @@ def test_leading_dot_filename_is_sanitized_and_copied_by_backup(tmp_path):
 
     summary = _copy_tree(tmp_path / "knowledge_trash", tmp_path / "backup-trash")
     assert summary["files"] == 1
-    assert (tmp_path / "backup-trash" / "default" / "notes.md").read_bytes() == content
+    assert (tmp_path / "backup-trash" / "notes" / "notes.md").read_bytes() == content
 
     service.restore_document(doc["doc_id"])
     assert assets.load(doc["asset_id"]) == (content, "md")
@@ -992,7 +1037,7 @@ def test_db_failure_rolls_back_moved_and_copied_originals(tmp_path):
 
     assert excinfo.value.code == "pg_failed"
     assert assets.load(doc["asset_id"]) == (b"only owner", "md")
-    assert not (tmp_path / "knowledge_trash" / "default" / "rollback.md").exists()
+    assert not (tmp_path / "knowledge_trash" / "notes" / "rollback.md").exists()
     assert store.docs[doc["doc_id"]]["status"] == "ready"
 
     # 共享资产（复制进回收目录）在 DB 失败后也清理副本，原资产不受影响。
@@ -1007,7 +1052,7 @@ def test_db_failure_rolls_back_moved_and_copied_originals(tmp_path):
         service.trash_document(first["doc_id"])
 
     assert assets.load(first["asset_id"]) == (shared, "md")
-    assert not (tmp_path / "knowledge_trash" / "default" / "shared.md").exists()
+    assert not (tmp_path / "knowledge_trash" / "notes" / "shared.md").exists()
     assert store.docs[first["doc_id"]]["status"] == "ready"
 
     # 整库回收 DB 失败同样回滚已搬运的原件。
@@ -1047,7 +1092,7 @@ def test_path_safety_rejects_illegal_paths_and_symlinks(tmp_path):
 
     # 符号链接：回收目录里的文件是符号链接时，恢复/读取都不跟随链接。
     try:
-        link = tmp_path / "knowledge_trash" / "default" / "link.md"
+        link = tmp_path / "knowledge_trash" / "notes" / "link.md"
         link.symlink_to(outside)
     except (OSError, NotImplementedError):
         pytest.skip("当前平台不支持创建符号链接")
@@ -1089,25 +1134,25 @@ def test_cleanup_failure_is_reported_and_reconcile_lists_orphans(tmp_path, monke
     stats = service.purge_trash(confirm="1")
 
     assert stats["purged"] == 1 and stats["cleanup_failed"] == 1
-    stuck = tmp_path / "knowledge_trash" / "default" / "stuck.md"
+    stuck = tmp_path / "knowledge_trash" / "notes" / "stuck.md"
     assert stuck.is_file()  # 记录已删、文件删除失败：留作孤儿，由对账告警
     report = service.reconcile()
-    assert "default/stuck.md" in report["orphan_files"]
+    assert "notes/stuck.md" in report["orphan_files"]
 
     # 恢复时回收副本删不掉：恢复仍成功，但返回 cleanup_failed 告警，回收副本留作孤儿。
     other = _doc(store, assets, filename="restore-stuck.md", content=b"restore")
     service.trash_document(other["doc_id"])
     restored = service.restore_document(other["doc_id"])
     assert restored["restored"] is True and restored["cleanup_failed"] == 1
-    assert (tmp_path / "knowledge_trash" / "default" / "restore-stuck.md").is_file()
-    assert "default/restore-stuck.md" in service.reconcile()["orphan_files"]
+    assert (tmp_path / "knowledge_trash" / "notes" / "restore-stuck.md").is_file()
+    assert "notes/restore-stuck.md" in service.reconcile()["orphan_files"]
 
 
 def test_reconcile_reports_missing_and_unsafe_paths(tmp_path):
     service, store, assets, *_ = _setup(tmp_path)
     doc = _doc(store, assets, filename="missing.md", content=b"missing")
     service.trash_document(doc["doc_id"])
-    (tmp_path / "knowledge_trash" / "default" / "missing.md").unlink()
+    (tmp_path / "knowledge_trash" / "notes" / "missing.md").unlink()
 
     legacy = _doc(store, assets, filename="legacy.bin", content=b"legacy",
                   ext="bin")
@@ -1116,22 +1161,22 @@ def test_reconcile_reports_missing_and_unsafe_paths(tmp_path):
     if assets_legacy_path is not None:
         assets_legacy_path.unlink()
     store._new_item(
-        trash_id="tr_missing_legacy", item_type="document", library_id="default",
+        trash_id="tr_missing_legacy", item_type="document", library_id="notes",
         doc_id=legacy["doc_id"], filename="legacy.bin", size=6,
         asset_id=legacy["asset_id"], trash_path=None,
         deleted_at=datetime(2026, 12, 1, tzinfo=UTC),
         expires_at=datetime(2026, 12, 31, tzinfo=UTC),
         metadata={"previous_status": "ready"},
     )
-    store._put_files("tr_missing_legacy", "default", [])
-    (tmp_path / "knowledge_trash" / "default" / "orphan.md").write_bytes(b"orphan")
+    store._put_files("tr_missing_legacy", "notes", [])
+    (tmp_path / "knowledge_trash" / "notes" / "orphan.md").write_bytes(b"orphan")
 
     report = service.reconcile()
 
     assert len(report["missing_files"]) == 2
     assert {entry["trash_path"] for entry in report["missing_files"]} == {
         "missing.md", None}
-    assert "default/orphan.md" in report["orphan_files"]
+    assert "notes/orphan.md" in report["orphan_files"]
 
 
 def test_read_trash_file_returns_bytes_and_handles_expiry(tmp_path):
@@ -1146,7 +1191,7 @@ def test_read_trash_file_returns_bytes_and_handles_expiry(tmp_path):
 
     assert data == content and media_type == "image/png"
     with pytest.raises(TrashError) as wrong_lib:
-        service.read_trash_file(doc["doc_id"], expected_library_id="default")
+        service.read_trash_file(doc["doc_id"], expected_library_id="notes")
     assert wrong_lib.value.code == "document_not_found"
 
     # 过期条目读取时按到期清理并返回不存在。
@@ -1172,9 +1217,9 @@ def test_purge_expired_removes_only_expired_and_keeps_fresh(tmp_path):
 
     assert purged == 1
     assert expired["doc_id"] not in store.docs
-    assert not (tmp_path / "knowledge_trash" / "default" / "old.md").exists()
+    assert not (tmp_path / "knowledge_trash" / "notes" / "old.md").exists()
     assert fresh["doc_id"] in store.docs
-    assert (tmp_path / "knowledge_trash" / "default" / "fresh.md").is_file()
+    assert (tmp_path / "knowledge_trash" / "notes" / "fresh.md").is_file()
     page = service.list_items()
     assert [row["doc_id"] for row in page["items"]] == [fresh["doc_id"]]
 
@@ -1216,7 +1261,7 @@ def test_document_trash_restore_and_purge_emit_lifecycle_events_in_order(tmp_pat
     assert sink.types() == ["knowledge_document_removed"]
     removed = sink.events[-1].payload
     assert removed == {
-        "library_id": "default", "doc_id": doc["doc_id"],
+        "library_id": "notes", "doc_id": doc["doc_id"],
         "reason": "document_trashed", "asset_disposition": "trashed",
     }
 
@@ -1224,7 +1269,7 @@ def test_document_trash_restore_and_purge_emit_lifecycle_events_in_order(tmp_pat
     service.restore_document(doc["doc_id"])
     assert sink.types() == ["knowledge_document_added"]
     added = sink.events[-1].payload
-    assert added["library_id"] == "default"
+    assert added["library_id"] == "notes"
     assert added["doc_id"] == doc["doc_id"]
     assert added["sha256"] == doc["sha256"]
     assert added["modality"] == "text" and added["source"] == "upload"
@@ -1371,7 +1416,7 @@ def test_library_event_batches_use_append_many_single_transaction(tmp_path):
     asset_store = AssetStore(tmp_path)
     store = _FakeTrashStore()
     store.add_library("lib_abc", name="周报")
-    store.add_library("default", name="默认知识库", builtin="default")
+    store.add_library("notes", name="笔记库")
     service = TrashService(
         store, asset_store=asset_store, data_root=tmp_path,
         events=LifecycleEvents(writer=writer))
@@ -1399,7 +1444,7 @@ def test_trash_event_write_failure_does_not_break_business_operations(tmp_path):
     asset_store = AssetStore(tmp_path)
     store = _FakeTrashStore()
     store.add_library("lib_abc", name="周报")
-    store.add_library("default", name="默认知识库", builtin="default")
+    store.add_library("notes", name="笔记库")
     service = TrashService(
         store, asset_store=asset_store, data_root=tmp_path,
         events=LifecycleEvents(sink=boom))

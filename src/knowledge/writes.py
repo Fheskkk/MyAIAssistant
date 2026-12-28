@@ -23,7 +23,6 @@ from typing import Iterable
 
 from psycopg.types.json import Jsonb
 
-from src.common.library import DEFAULT_LIBRARY_ID
 from src.storage.pg_vector_store import chunk_key, vector_literal
 
 _SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -37,7 +36,7 @@ class DocumentHeader:
     filename: str
     size: int
     sha256: str
-    library_id: str = DEFAULT_LIBRARY_ID
+    library_id: str
     content_type: str | None = None
     ext: str = ""
     asset_id: str | None = None
@@ -279,7 +278,7 @@ class KnowledgeWrites:
                               metadata: dict, library_id: str,
                               filename: str) -> None:
         """切片 metadata 原位更新，并同步文档归属/文件名与该切片向量 metadata。"""
-        new_library = str(library_id or "") or DEFAULT_LIBRARY_ID
+        new_library = str(library_id or "").strip()
         conn.execute(
             "UPDATE knowledge_chunks SET metadata = %s "
             "WHERE doc_id = %s AND version = %s AND seq = %s",
@@ -380,7 +379,7 @@ class KnowledgeWrites:
                 """,
                 (
                     doc_id,
-                    str(row.get("library_id") or DEFAULT_LIBRARY_ID),
+                    str(row.get("library_id") or "").strip(),
                     row.get("sha256"),
                     row.get("scope"),
                     str(row.get("reason") or "deleted"),

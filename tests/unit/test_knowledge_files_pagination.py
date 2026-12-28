@@ -235,6 +235,7 @@ def test_default_list_hides_diary_and_gallery_but_explicit_library_does_not():
     sql, params = _count_call(conn)
     assert "d.library_id <> %s" in sql and "diary" in params
     assert "d.library_id <> 'gallery'" in sql
+    assert "d.library_id <> 'default'" in sql  # 已退役的 default 残留也不出现在普通资料列表
 
     conn = _RecordingConn([], total=0)
     _store(conn).page_documents("gallery")

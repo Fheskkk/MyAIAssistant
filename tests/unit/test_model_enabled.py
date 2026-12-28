@@ -905,19 +905,20 @@ def test_disabled_embedding_retriever_reports_unavailable_and_sends_no_requests(
         def iter_chunks(self):
             return [{
                 "doc_id": "doc_1", "version": 1, "seq": 0,
-                "text": "服务器维护定在午夜", "library_id": "default",
+                "text": "服务器维护定在午夜", "library_id": "notes",
                 "filename": "ops.txt", "metadata": {},
             }]
 
-    plans = {"default": LibraryPlan(
-        library_id="default", name="默认知识库",
+    global_plan = LibraryPlan(
+        library_id="", name="",
         retrieval=RetrievalPlan(), generation=GenerationPlan(),
-    )}
+    )
     embedder = _Embedder()
     current = {"store": _VectorStore(embedder)}
     retriever = PgKnowledgeRetriever(
         _Store(), None, None,
-        plans=plans, vector_store_provider=lambda: current["store"])
+        plans={}, global_plan_provider=lambda: global_plan,
+        vector_store_provider=lambda: current["store"])
     assert retriever.retrieval_status()["vector_search"] == "ready"
     retriever.reindex()
     retriever.retrieve("服务器维护")
@@ -1089,7 +1090,7 @@ def test_in_flight_build_stops_when_embedder_disabled_midway():
         def iter_chunks(self):
             return [
                 {"doc_id": f"d{i}", "version": 1, "seq": 0, "text": f"text-{i}",
-                 "library_id": "default", "filename": "f", "metadata": {}}
+                 "library_id": "notes", "filename": "f", "metadata": {}}
                 for i in range(5)
             ]
 
@@ -1111,8 +1112,8 @@ def test_in_flight_build_stops_when_embedder_disabled_midway():
             return ("running", None)
 
         def fetchall(self):
-            # 知识库 default 显式绑定到当前构建空间（逐库 embedding 的正文外发边界）
-            return [("default", "sp")]
+            # 知识库 notes 显式绑定到当前构建空间（逐库 embedding 的正文外发边界）
+            return [("notes", "sp")]
 
     service = object.__new__(spaces.EmbeddingSpaceService)
     service.dsn = "dsn"
@@ -1165,7 +1166,7 @@ def test_in_flight_switch_stops_when_embedder_disabled_midway(monkeypatch):
         def iter_chunks(self):
             return [
                 {"doc_id": f"d{i}", "version": 1, "seq": 0, "text": f"text-{i}",
-                 "library_id": "default", "filename": "f", "metadata": {}}
+                 "library_id": "notes", "filename": "f", "metadata": {}}
                 for i in range(5)
             ]
 
@@ -1249,7 +1250,7 @@ def test_reindex_stops_when_embedder_disabled_between_batches():
         def iter_chunks(self):
             return [
                 {"doc_id": f"d{i}", "version": 1, "seq": 0, "text": f"text-{i}",
-                 "library_id": "default", "filename": "f", "metadata": {}}
+                 "library_id": "notes", "filename": "f", "metadata": {}}
                 for i in range(3)
             ]
 
@@ -1272,11 +1273,12 @@ def test_reindex_stops_when_embedder_disabled_between_batches():
             return []
 
     store = _VectorStore()
-    plans = {"default": LibraryPlan(
-        library_id="default", name="默认知识库",
-        retrieval=RetrievalPlan(), generation=GenerationPlan())}
+    global_plan = LibraryPlan(
+        library_id="", name="",
+        retrieval=RetrievalPlan(), generation=GenerationPlan())
     retriever = PgKnowledgeRetriever(
-        _Store(), None, embedder, plans=plans,
+        _Store(), None, embedder, plans={},
+        global_plan_provider=lambda: global_plan,
         vector_store_provider=lambda: store,
         embedder_enabled=lambda provider, model: allowed["ok"])
 

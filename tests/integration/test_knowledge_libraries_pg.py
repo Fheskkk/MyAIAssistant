@@ -166,7 +166,7 @@ class _Access:
     """授权面替身：与真实实现的「未授权 = 空集」语义一致（只记录写入）。"""
 
     def __init__(self) -> None:
-        self.authorised: set[str] = {"default"}
+        self.authorised: set[str] = set()
         self.writes: list = []
 
     def authorised_ids(self):
@@ -193,11 +193,168 @@ def _seed_backfill(env):
 def test_migration_seeds_builtins_and_backfills_legacy_libraries(env):
     assert _seed_backfill(env) == 1
     rows = {row["library_id"]: row for row in env["library_store"].rows()}
-    assert set(rows) >= {"default", "diary", "gallery", "legacy_lib"}
+    # 迁移 024 后内置库只剩日记与图库，空 default 行已删。
+    assert set(rows) == {"diary", "gallery", "legacy_lib"}
     assert rows["gallery"]["type"] == "image"
     assert rows["gallery"]["builtin"] == "gallery"
     assert rows["diary"]["source_kind"] == "diary"
     assert rows["legacy_lib"]["name"] == "legacy_lib"
+    # 迁移 024 去掉两表 library_id 的列级 DEFAULT（漏传 library_id 不能再悄悄落 default）。
+    with env["store"]._connect() as conn:
+        for table in ("knowledge_documents", "knowledge_document_tombstones"):
+            column = conn.execute(
+                "SELECT column_default FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = %s "
+                "AND column_name = 'library_id'",
+                (table,),
+            ).fetchone()
+            assert column is not None and column[0] is None, table
+
+
+def _apply_migrations_except(postgres_dsn, schema, skipped):
+    """手动跑 migrations/*.sql（跳过指定文件，且不登记它们），模拟迁移 024 之前的旧库。"""
+    import psycopg
+
+    with psycopg.connect(postgres_dsn) as conn:
+        conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+        conn.execute(f'SET search_path TO "{schema}"')
+        for path in sorted((REPO_ROOT / "migrations").glob("*.sql")):
+            if path.name in skipped:
+                continue
+            if path.name in ("005_pgvector.sql", "014_conversation_recall.sql"):
+                conn.execute(f'SET search_path TO "{schema}", public')
+            conn.execute(path.read_text(encoding="utf-8"))
+            conn.execute(f'SET search_path TO "{schema}"')
+            conn.execute(
+                "INSERT INTO schema_migrations(version) VALUES (%s)", (path.name,))
+
+
+def test_migration_024_removes_only_empty_default_and_drops_column_defaults(postgres_dsn):
+    import psycopg
+    from psycopg import errors as pg_errors
+
+    schema = f"a9a_m024_{uuid.uuid4().hex[:10]}"
+    sql = (REPO_ROOT / "migrations" / "024_remove_default_library.sql").read_text(
+        encoding="utf-8")
+    try:
+        _apply_migrations_except(
+            postgres_dsn, schema, {"024_remove_default_library.sql"})
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'SET search_path TO "{schema}"')
+            assert conn.execute(
+                "SELECT 1 FROM knowledge_libraries WHERE library_id = 'default'"
+            ).fetchone() is not None
+            conn.execute(sql)
+            # 空 default 行被删；重复执行幂等。
+            assert conn.execute(
+                "SELECT 1 FROM knowledge_libraries WHERE library_id = 'default'"
+            ).fetchone() is None
+            conn.execute(sql)
+            column = conn.execute(
+                "SELECT column_default FROM information_schema.columns "
+                "WHERE table_schema = %s AND table_name = 'knowledge_documents' "
+                "AND column_name = 'library_id'", (schema,)).fetchone()
+            assert column is not None and column[0] is None
+            # 原生 SQL 漏传 library_id 直接报非空约束错误，不再落 default。
+            try:
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO knowledge_documents("
+                        "doc_id, filename, ext, size, sha256, status) "
+                        "VALUES ('kdoc_nodef', 'a.md', 'md', 1, 'sha', 'ready')")
+            except pg_errors.NotNullViolation:
+                pass
+            else:
+                pytest.fail("漏传 library_id 应触发 NotNullViolation")
+            # 有 default 文档（任意状态）时库行保留，文档一条不删。
+            conn.execute(
+                "INSERT INTO knowledge_libraries("
+                "library_id, name, description, type, builtin, source_kind) "
+                "VALUES ('default', '默认知识库', '', 'text', 'default', 'upload')")
+            conn.execute(
+                "INSERT INTO knowledge_documents("
+                "doc_id, filename, ext, size, sha256, status, library_id) "
+                "VALUES ('kdoc_def', 'a.md', 'md', 1, 'sha', 'failed', 'default')")
+            conn.execute(sql)
+            assert conn.execute(
+                "SELECT 1 FROM knowledge_libraries WHERE library_id = 'default'"
+            ).fetchone() is not None
+            assert conn.execute(
+                "SELECT count(*) FROM knowledge_documents "
+                "WHERE library_id = 'default'").fetchone()[0] == 1
+    finally:
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+
+
+def test_replay_data_migrations_replays_024_when_backup_predates_it(postgres_dsn):
+    from src.storage.pg_event_store import replay_data_migrations
+
+    import psycopg
+
+    schema = f"a9a_r024_{uuid.uuid4().hex[:10]}"
+    try:
+        _apply_migrations_except(
+            postgres_dsn, schema, {"024_remove_default_library.sql"})
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'SET search_path TO "{schema}"')
+            replayed = replay_data_migrations(conn, applied_versions={
+                "021_knowledge_session_scope_merge.sql",
+                "023_gallery_note_body.sql",
+            })
+            assert replayed == ["024_remove_default_library.sql"]
+            assert conn.execute(
+                "SELECT 1 FROM knowledge_libraries WHERE library_id = 'default'"
+            ).fetchone() is None
+            assert replay_data_migrations(conn, applied_versions={
+                "021_knowledge_session_scope_merge.sql",
+                "023_gallery_note_body.sql",
+                "024_remove_default_library.sql",
+            }) == []
+    finally:
+        with psycopg.connect(postgres_dsn) as conn:
+            conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+
+
+def test_residual_default_row_and_docs_are_hidden_and_blocked_by_code(env):
+    """即使库表残留 default 行与文档（如恢复旧备份），代码层也彻底屏蔽；
+    文档清掉后 ensure_ready 会把空的 default 行删掉。"""
+    import psycopg
+
+    store = env["store"]
+    libraries = env["libraries"]
+    dsn, schema = store.dsn, env["schema"]
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(f'SET search_path TO "{schema}"')
+        conn.execute(
+            "INSERT INTO knowledge_libraries("
+            "library_id, name, description, type, builtin, source_kind) "
+            "VALUES ('default', '默认知识库', '', 'text', 'default', 'upload') "
+            "ON CONFLICT (library_id) DO NOTHING")
+        conn.execute(
+            "INSERT INTO knowledge_documents("
+            "doc_id, filename, ext, size, sha256, status, library_id) "
+            "VALUES ('kdoc_resid', 'resid.md', 'md', 1, 'resid_sha', 'ready', 'default')")
+    try:
+        assert "default" not in [
+            row["library_id"] for row in libraries.list_libraries()["libraries"]]
+        with pytest.raises(LibraryError) as excinfo:
+            libraries.get_library("default")
+        assert excinfo.value.code == "library_not_found"
+        assert "default" not in store.permanent_library_ids()
+        # 有残留文档 → ensure_ready 保留库行，但读面依旧不可见。
+        libraries.ensure_ready()
+        assert env["library_store"].get("default") is not None
+        assert "default" not in [
+            row["library_id"] for row in libraries.list_libraries()["libraries"]]
+    finally:
+        with psycopg.connect(dsn) as conn:
+            conn.execute(f'SET search_path TO "{schema}"')
+            conn.execute("DELETE FROM knowledge_documents WHERE doc_id = 'kdoc_resid'")
+    report = libraries.ensure_ready()
+    assert report["removed_default"] == 1
+    assert env["library_store"].get("default") is None
 
 
 def test_library_crud_trash_restore_and_purge(env):
@@ -416,8 +573,9 @@ def test_document_trash_restore_purge_and_shared_asset_safety(env):
 def test_trash_tombstone_blocks_sync_and_explicit_reupload_restores(env):
     store = env["store"]
     trash = env["trash"]
+    lib_id = env["libraries"].create_library({"name": "墓碑库", "type": "text"})["library_id"]
 
-    first = store.ingest("note.txt", "唯一内容用于墓碑测试。".encode(), library_id="default")
+    first = store.ingest("note.txt", "唯一内容用于墓碑测试。".encode(), library_id=lib_id)
     doc_id = first["doc_id"]
     trash.trash_document(doc_id)
 
@@ -429,14 +587,14 @@ def test_trash_tombstone_blocks_sync_and_explicit_reupload_restores(env):
     collections.add_documents(
         PERMANENT_COLLECTION,
         [f"{doc_id}#0"], ["唯一内容用于墓碑测试。"],
-        [{"kb_id": doc_id, "filename": "note.txt", "library_id": "default",
+        [{"kb_id": doc_id, "filename": "note.txt", "library_id": lib_id,
           "path": "note.txt", "source": "ingest"}],
     )
     assert store.get(doc_id) is None  # 墓碑拦下自动写入，回收站里的资料不被复活
 
     # 显式重新上传同一内容 = 用户动作：先恢复回收站条目再按重复上传返回。
     again = store.ingest("note-again.txt", "唯一内容用于墓碑测试。".encode(),
-                         library_id="default")
+                         library_id=lib_id)
     assert again["status"] == "ready" and again["duplicate"] is True
     assert again["doc_id"] == doc_id
     assert store.get(doc_id) is not None
@@ -533,6 +691,7 @@ def test_migrated_legacy_gallery_trash_is_seen_by_gallery_and_restorable(
 
         # 旧回收条目（无 files 行、原件还在 assets）也算共享资产引用：
         # 另一库文档删除时只复制不搬走，清空另一库也不物理清理该原件。
+        shared_id = libraries.create_library({"name": "共享库", "type": "text"})["library_id"]
         with psycopg.connect(postgres_dsn) as conn:
             conn.execute(f'SET search_path TO "{schema}"')
             conn.execute(
@@ -541,14 +700,14 @@ def test_migrated_legacy_gallery_trash_is_seen_by_gallery_and_restorable(
                     doc_id, filename, content_type, ext, size, sha256, asset_id,
                     status, library_id, modality
                 ) VALUES ('kdoc_other', 'copy.png', NULL, 'png', 4, 'sha_other',
-                          %s, 'ready', 'default', 'text')
+                          %s, 'ready', %s, 'text')
                 """,
-                (old_asset,),
+                (old_asset, shared_id),
             )
         other_trashed = trash.trash_document("kdoc_other")
-        assert other_trashed["library_id"] == "default"
+        assert other_trashed["library_id"] == shared_id
         assert assets.find(old_asset) is not None
-        purged = trash.purge_trash(confirm="1", library_id="default")
+        purged = trash.purge_trash(confirm="1", library_id=shared_id)
         assert purged["purged"] == 1
         assert assets.find(old_asset) is not None
 
@@ -803,13 +962,14 @@ def test_rebuild_only_touches_its_own_library(env):
     service = env["libraries"]
     store = env["store"]
     notes = service.create_library({"name": "笔记", "type": "text"})
+    other = service.create_library({"name": "其它", "type": "text"})
     store.ingest("笔记.txt", "笔记正文".encode(), library_id=notes["library_id"])
-    store.ingest("默认.txt", "默认正文".encode(), library_id="default")
+    store.ingest("其它.txt", "其它正文".encode(), library_id=other["library_id"])
     env["retriever"].reindex()  # 先把两库都嵌上
 
-    before = service.index_status("default")
+    before = service.index_status(other["library_id"])
     job = service.run_job(service.rebuild(notes["library_id"], "full"))
-    after = service.index_status("default")
+    after = service.index_status(other["library_id"])
 
     assert job["state"] == "ready"
     assert after["vectors"] == before["vectors"]
@@ -1059,8 +1219,9 @@ def test_unified_document_trash_restore_purge_events_with_real_pg(env):
     store = env["store"]
     trash = env["trash"]
     sink = env["event_sink"]
+    lib_id = env["libraries"].create_library({"name": "事件库二", "type": "text"})["library_id"]
     doc = store.ingest("note.md", "统一回收站事件正文。".encode(),
-                       library_id="default")
+                       library_id=lib_id)
     assert doc["status"] == "ready"
 
     sink.events.clear()
@@ -1068,7 +1229,7 @@ def test_unified_document_trash_restore_purge_events_with_real_pg(env):
     assert sink.types() == ["knowledge_document_removed"]
     removed = sink.events[-1].payload
     assert removed == {
-        "library_id": "default", "doc_id": doc["doc_id"],
+        "library_id": lib_id, "doc_id": doc["doc_id"],
         "reason": "document_trashed", "asset_disposition": "trashed",
     }
 
@@ -1076,7 +1237,7 @@ def test_unified_document_trash_restore_purge_events_with_real_pg(env):
     trash.restore_document(doc["doc_id"])
     assert sink.types() == ["knowledge_document_added"]
     added = sink.events[-1].payload
-    assert added["library_id"] == "default"
+    assert added["library_id"] == lib_id
     assert added["doc_id"] == doc["doc_id"]
     assert added["filename"] == "note.md"
     assert added["source"] == "upload"
@@ -1085,7 +1246,7 @@ def test_unified_document_trash_restore_purge_events_with_real_pg(env):
 
     trash.trash_document(doc["doc_id"])
     sink.events.clear()
-    trash.purge_trash(confirm="1", library_id="default")
+    trash.purge_trash(confirm="1", library_id=lib_id)
     assert sink.types() == ["knowledge_document_removed"]
     purged = sink.events[-1].payload
     assert purged["doc_id"] == doc["doc_id"]

@@ -106,8 +106,8 @@ class _FakeStore:
 def test_build_library_access_assembles_a_working_catalog(main_module, monkeypatch):
     from src.knowledge.config import GenerationPlan, IngestConfig, LibraryPlan, RetrievalPlan
 
-    plans = {"default": LibraryPlan(
-        library_id="default", name="默认知识库",
+    plans = {"work": LibraryPlan(
+        library_id="work", name="工作",
         retrieval=RetrievalPlan(), generation=GenerationPlan(),
     )}
     monkeypatch.setattr("src.knowledge.config.load_library_plans", lambda *a, **k: plans)
@@ -123,7 +123,7 @@ def test_build_library_access_assembles_a_working_catalog(main_module, monkeypat
     libraries = access._catalog.libraries()
     # A9a：内置图库恒在目录里（未授权，不因出现在目录里而可读）。
     assert libraries == {
-        "default": "默认知识库", "notes": "笔记", "diary": "日记",
+        "work": "工作", "notes": "笔记", "diary": "日记",
         "gallery": "图库", "uploaded_lib": "uploaded_lib",
     }
 
@@ -182,7 +182,7 @@ def _plans(*items):
 
 
 _PLANNED_LIBRARIES = (
-    ("default", "默认知识库"),
+    ("work", "工作"),
     ("notes", "笔记"),  # 白名单目录在：普通库
     ("later", "稍后"),  # 白名单目录还不存在：被裁掉的目录库，却有自己的方案
     ("logical", "逻辑库"),  # 只有方案、不对应任何白名单目录：逻辑库
@@ -209,10 +209,10 @@ def test_a_pruned_whitelist_library_with_a_plan_is_not_seeded_but_a_logical_libr
     record = json.loads(
         (world.data_root / "state" / "library_access.json").read_text(encoding="utf-8"))
     assert set(record["libraries"]) == {
-        "default", "diary", "gallery", "notes", "logical"}
+        "work", "diary", "gallery", "notes", "logical"}
     assert record["libraries"]["gallery"] == {"ai_access": False}
     listed = {row["library_id"]: row for row in access.view()["libraries"]}
-    assert set(listed) == {"default", "diary", "gallery", "notes", "logical"}
+    assert set(listed) == {"work", "diary", "gallery", "notes", "logical"}
     assert listed["notes"]["name"] == "笔记" and listed["logical"]["ai_access"] is True
 
     world.make("later", "私人笔记")
@@ -448,7 +448,7 @@ def test_a_failed_first_start_init_is_retried_until_the_catalog_recovers(
     assert final["status"] == "created"
     assert delays == [30.0]
     assert access.view()["state"] == "ready"
-    assert access.authorised_ids() == {"default", "diary", "uploaded_lib"}
+    assert access.authorised_ids() == {"diary", "uploaded_lib"}
 
 
 def test_retry_stops_at_a_record_that_needs_manual_repair(main_module):

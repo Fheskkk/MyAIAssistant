@@ -18,14 +18,14 @@ from src.knowledge.retrieve_pg import (
 )
 
 
-def _plans(*, top_k: int = 5, bm25: bool = True, vector: bool = True,
-           rerank: bool = False, oversample: int = 1) -> dict:
+def _global_plan(*, top_k: int = 5, bm25: bool = True, vector: bool = True,
+                 rerank: bool = False, oversample: int = 1) -> LibraryPlan:
     retrieval = RetrievalPlan(
         bm25=bm25, vector=vector, rerank=rerank, top_k=top_k,
         rerank_oversample=oversample)
-    return {"default": LibraryPlan(
-        library_id="default", name="默认知识库",
-        retrieval=retrieval, generation=GenerationPlan())}
+    return LibraryPlan(
+        library_id="", name="",
+        retrieval=retrieval, generation=GenerationPlan())
 
 
 class _Embedder:
@@ -119,10 +119,12 @@ def _resolver(spaces: dict):
 
 
 def _multi_retriever(*, store, stores: dict, spaces: dict, plans=None,
-                     reranker=None, rerank_enabled=None, pause_gate=None):
+                     global_plan=None, reranker=None, rerank_enabled=None, pause_gate=None):
+    plan = global_plan or _global_plan()
     return PgKnowledgeRetriever(
         store, None, None,
-        plans=plans or _plans(),
+        plans=plans or {},
+        global_plan_provider=lambda: plan,
         reranker=reranker,
         rerank_enabled=rerank_enabled,
         space_resolver=_resolver(spaces),
@@ -158,7 +160,7 @@ def test_cross_space_query_fans_out_per_space_and_fuses_all_groups_by_rank():
     store, stores, spaces = _seed_three_libraries()
     retriever = _multi_retriever(
         store=store, stores=stores, spaces=spaces,
-        plans=_plans(bm25=False, vector=True, top_k=5))
+        global_plan=_global_plan(bm25=False, vector=True, top_k=5))
 
     hits = retriever.retrieve("任意查询", 5, library_ids=None)
 
@@ -196,7 +198,7 @@ def test_cross_space_query_fans_out_per_space_and_fuses_all_groups_by_rank():
 def test_single_library_query_only_uses_its_effective_space():
     store, stores, spaces = _seed_three_libraries()
     retriever = _multi_retriever(
-        store=store, stores=stores, spaces=spaces, plans=_plans(bm25=False))
+        store=store, stores=stores, spaces=spaces, global_plan=_global_plan(bm25=False))
     before_a = len(stores["vsp_a"].searches)
 
     hits = retriever.retrieve("财务", 5, library_ids=["lib_b"])
@@ -213,7 +215,7 @@ def test_single_library_query_only_uses_its_effective_space():
 def test_multi_library_same_space_uses_one_search_with_library_filter():
     store, stores, spaces = _seed_three_libraries()
     retriever = _multi_retriever(
-        store=store, stores=stores, spaces=spaces, plans=_plans(bm25=False))
+        store=store, stores=stores, spaces=spaces, global_plan=_global_plan(bm25=False))
 
     hits = retriever.retrieve("查询", 5, library_ids=["lib_a", "lib_c"])
 
@@ -242,7 +244,7 @@ def test_bm25_runs_once_and_rerank_runs_once_after_cross_space_fusion():
 
     retriever = _multi_retriever(
         store=store, stores=stores, spaces=spaces,
-        plans=_plans(bm25=True, vector=True, rerank=True, top_k=3,
+        global_plan=_global_plan(bm25=True, vector=True, rerank=True, top_k=3,
                      oversample=2),
         reranker=_CountingReranker(),
     )
@@ -264,7 +266,7 @@ def test_bm25_runs_once_and_rerank_runs_once_after_cross_space_fusion():
 def test_query_vectors_are_cached_per_space_within_a_request():
     store, stores, spaces = _seed_three_libraries()
     retriever = _multi_retriever(
-        store=store, stores=stores, spaces=spaces, plans=_plans(bm25=False))
+        store=store, stores=stores, spaces=spaces, global_plan=_global_plan(bm25=False))
     recaller = PgSpaceVectorRecaller(
         retriever._group_builder(("lib_a", "lib_b", "lib_c")))
 
@@ -287,7 +289,7 @@ def test_single_space_group_failure_is_reported_as_partial_not_success():
     store, stores, spaces = _seed_three_libraries()
     stores["vsp_b"].fail = True
     retriever = _multi_retriever(
-        store=store, stores=stores, spaces=spaces, plans=_plans(bm25=False))
+        store=store, stores=stores, spaces=spaces, global_plan=_global_plan(bm25=False))
 
     hits = retriever.retrieve("查询", 5, library_ids=["lib_a", "lib_b"])
 
@@ -304,7 +306,7 @@ def test_all_vector_groups_failing_degrades_to_bm25_with_error_leg():
     stores["vsp_b"].fail = True
     retriever = _multi_retriever(
         store=store, stores=stores, spaces=spaces,
-        plans=_plans(bm25=True, vector=True))
+        global_plan=_global_plan(bm25=True, vector=True))
 
     hits = retriever.retrieve("alpha 维护", 5, library_ids=["lib_a", "lib_b"])
 
@@ -316,7 +318,7 @@ def test_vector_unavailable_for_library_skips_only_that_group():
     store, stores, spaces = _seed_three_libraries()
     del stores["vsp_b"]  # lib_b 的空间模型不可用
     retriever = _multi_retriever(
-        store=store, stores=stores, spaces=spaces, plans=_plans(bm25=False))
+        store=store, stores=stores, spaces=spaces, global_plan=_global_plan(bm25=False))
 
     hits = retriever.retrieve("查询", 5, library_ids=["lib_a", "lib_b"])
 
@@ -483,7 +485,7 @@ def test_group_candidate_k_is_capped_for_large_top_k():
     store, stores, spaces = _seed_three_libraries()
     retriever = _multi_retriever(
         store=store, stores=stores, spaces=spaces,
-        plans=_plans(bm25=False, top_k=500))
+        global_plan=_global_plan(bm25=False, top_k=500))
 
     retriever.retrieve("查询", 500, library_ids=["lib_a", "lib_b"])
 
@@ -509,7 +511,7 @@ def test_legacy_single_space_reindex_validates_space_id():
     vector_store = stores["vsp_a"]
     retriever = PgKnowledgeRetriever(
         store, vector_store, vector_store.embedder,
-        plans=_plans(bm25=False))
+        global_plan_provider=lambda: _global_plan(bm25=False))
 
     with pytest.raises(ValueError) as excinfo:
         retriever.reindex(library_ids=["lib_a"], space_id="vsp_b")
@@ -525,7 +527,7 @@ def test_paused_space_group_is_skipped_without_upstream_call_and_marked_partial(
     pause = {"code": "upstream_timeout", "label": "上游超时"}
     retriever = _multi_retriever(
         store=store, stores=stores, spaces=spaces,
-        plans=_plans(bm25=False),
+        global_plan=_global_plan(bm25=False),
         pause_gate=lambda sid: dict(pause) if sid == "vsp_b" else None,
     )
 
@@ -534,3 +536,21 @@ def test_paused_space_group_is_skipped_without_upstream_call_and_marked_partial(
     assert stores["vsp_b"].embedder.calls == 0  # 暂停空间不再打上游
     assert retriever.last_chain["legs"] == {"vector": "partial"}
     assert [hit.metadata["doc_id"] for hit in hits] == ["doc_a"]
+
+
+def test_default_plan_and_unknown_library_generation_use_global_plan_provider():
+    """default 库退役后，不限定库/未知库的默认参数来自 global_plan_provider，不丢全局配置。"""
+    store, stores, spaces = _seed_three_libraries()
+    plan = LibraryPlan(
+        library_id="", name="",
+        retrieval=RetrievalPlan(bm25=True, vector=False, rerank=False, top_k=7),
+        generation=GenerationPlan(system_prompt="全局模板", max_context_chars=1200),
+    )
+    retriever = PgKnowledgeRetriever(
+        store, None, None, plans={}, global_plan_provider=lambda: plan,
+        space_resolver=_resolver(spaces),
+        vector_store_for_space=lambda sid: stores.get(sid))
+
+    assert retriever.default_plan().retrieval.top_k == 7
+    assert retriever.plan_for(None).generation.system_prompt == "全局模板"
+    assert retriever.generation_plan("不存在的库").max_context_chars == 1200
