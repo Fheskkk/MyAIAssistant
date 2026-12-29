@@ -32,7 +32,7 @@ from loguru import logger
 
 from src.llm.embedding import EmbeddingDimensionError, EmbeddingResponseError
 from src.llm.health import is_channel_error, is_channel_pause_error, is_retryable_failure
-from src.recall.chunking import split_message
+from src.recall.chunking import effective_chunk_max_chars, split_message
 from src.recall.scope import visible_text
 from src.recall.types import ChunkRow, ConversationStore
 
@@ -199,13 +199,14 @@ class ConversationIndexer:
         """调用方已持有进程内锁与进程间锁。"""
         result = self._empty_result()
         deadline = None if budget_s is None else time.monotonic() + budget_s
-        self._index_messages(result, deadline)
+        self._index_messages(result, deadline, effective_chunk_max_chars())
         if embed:
             self._embed_missing(result)
         self._last_cursor = result["cursor"]
         return result
 
-    def _index_messages(self, result: dict, deadline: float | None) -> None:
+    def _index_messages(self, result: dict, deadline: float | None,
+                        max_chars: int) -> None:
         cursor = self._store.cursor()
         result["cursor"] = cursor
         while True:
@@ -218,7 +219,7 @@ class ConversationIndexer:
                 if text is None:
                     continue  # 被排除的消息不入库，但位点照常越过它
                 role = event.payload["role"]
-                for index, part in enumerate(split_message(text)):
+                for index, part in enumerate(split_message(text, max_chars)):
                     rows.append(ChunkRow(
                         event_id=event.event_id, chunk_index=index, seq=seq,
                         role=role, ts_text=event.ts, text=part,

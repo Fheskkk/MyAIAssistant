@@ -74,3 +74,30 @@ def test_skip_log_is_rearmed_after_model_is_configured(tmp_path):
     asyncio.run(refiner.refine())
 
     assert refiner._unconfigured_skip_logged is False
+
+
+def test_unconfigured_review_model_skips_round_without_failing_or_parking_diaries(tmp_path):
+    """复核模型没配好时安静跳过本轮（不读日记、不计失败、不搁置）；配好后下一轮正常读。"""
+    from src.diary.service import DiaryService
+    from tests.unit.test_soul_refine_per_diary import FakeLLM, FakeReviewLLM, _no_change
+
+    root = _root(tmp_path)
+    svc = DiaryService(root)
+    svc.save("2026-12-03", "# 12-03\n\n今天很开心。\n")
+    llm = FakeLLM(_no_change)
+    review = UnconfiguredChatClient("soul_review", "未绑定复核模型")
+    refiner = SoulRefiner(MemoryEventStore(root), llm, svc.directory, llm_review=review)
+
+    with _captured_infos() as records:
+        assert asyncio.run(refiner.refine()) == 0
+
+    assert llm.calls == []
+    assert any("复核模型未配置" in str(r["message"]) for r in records)
+    assert svc.read("2026-12-03")["ai_status"] == "unread"
+    consumption = durable.read_state(root, "soul_consumption")
+    assert consumption.get("status") not in ("failed", "needs_review")
+
+    refiner._llm_review = FakeReviewLLM()
+    assert asyncio.run(refiner.refine()) == 0
+    assert len(llm.calls) == 1
+    assert svc.read("2026-12-03")["ai_status"] == "read"

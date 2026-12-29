@@ -693,24 +693,61 @@ def test_soul_inherit_pointing_at_a_refless_paragraph_is_evidence_missing(tmp_pa
     assert consumption['error'] == 'plan_rejected'
 
 
-def test_soul_does_not_reread_a_diary_whose_derived_paragraph_has_unknown_lineage(tmp_path):
-    """派生段落本身血缘不明（mixed/unknown）时，重读前的预检直接失败，不浪费模型调用。"""
+def test_soul_rewrites_a_paragraph_with_unknown_lineage_and_keeps_mixed_mark(tmp_path):
+    """重读改了内容的日记：派生段落血缘不明（mixed/unknown）时仍按新证据改写，
+    改写后的段落保留「部分来源不明」标记（lineage=mixed），不被静默标成 known。"""
+    from src.soul.operations import committed_view
+
     root = _root(tmp_path)
     svc = DiaryService(root)
     svc.save(DAY, '# 12-03\n\n今天很开心。\n')
-    llm = FakeLLM(lambda i, m: [_cite_diary_with_unknown_parent, _no_change][i](i, m))
+    steps = [_cite_diary_with_unknown_parent, _no_change, _replace_derived, _no_change]
+    llm = FakeLLM(lambda index, materials: steps[index](index, materials))
     refiner = SoulRefiner(MemoryEventStore(root), llm, svc.directory, llm_review=FakeReviewLLM())
     relationship = root / 'soul' / 'relationship.md'
     assert asyncio.run(refiner.refine()) == 1
-    derived_text = relationship.read_text(encoding='utf-8')
     svc.save(DAY, '# 12-03\n\n今天不太开心。\n')
 
+    assert asyncio.run(refiner.refine()) == 1
+    assert len(llm.calls) == 4  # 首次读 2 次 + 重读 2 次（改写 + 下一方面 no_change）
+    text = relationship.read_text(encoding='utf-8')
+    assert '今天不太开心。' in text and '今天很开心。' not in text
+    assert svc.read(DAY)['ai_status'] == 'read'
+    assert durable.read_state(root, 'soul_consumption')['error'] is None
+    paragraphs = [
+        paragraph
+        for file in committed_view(root)['files'] if file['file'] == 'relationship.md'
+        for paragraph in file['paragraphs']
+    ]
+    rewritten = next(p for p in paragraphs if '今天不太开心。' in p['content'])
+    assert rewritten['lineage'] == 'mixed'
+
+
+def test_soul_auto_retries_a_legacy_parked_review_failed_diary_once_reviewer_is_ready(tmp_path):
+    """旧账本里因复核失败搁置的日记（没有 parked_at/ parked_error）：模型恢复后下一轮自动重试。"""
+    from src.storage import diary_source
+
+    root = _root(tmp_path)
+    svc = DiaryService(root)
+    svc.save(DAY, '# 12-03\n\n今天很开心。\n')
+    transition = asyncio.run(
+        diary_source.claim_diary_async(root, svc.directory, DAY + '.md', 'soul'))
+    asyncio.run(diary_source.park_diary_transition_async(
+        root, transition, error='review_failed'))
+    ledger = durable.read_state(root, 'diary_versions')
+    consumer = ledger['sources'][DAY + '.md']['soul']
+    consumer.pop('parked_error', None)
+    consumer.pop('parked_at', None)
+    durable.write_state(root, 'diary_versions', ledger)
+    assert svc.read(DAY)['ai_status'] == 'failed'
+
+    llm = FakeLLM(_no_change)
+    refiner = SoulRefiner(MemoryEventStore(root), llm, svc.directory, llm_review=FakeReviewLLM())
     assert asyncio.run(refiner.refine()) == 0
-    assert len(llm.calls) == 2  # 血缘不明的段落预检失败：重读那一轮没有再调用模型
-    assert relationship.read_text(encoding='utf-8') == derived_text
-    assert svc.read(DAY)['ai_status'] == 'pending_reread'
-    consumption = durable.read_state(root, 'soul_consumption')
-    assert (consumption['status'], consumption['error']) == ('needs_review', 'unknown_lineage')
+
+    assert len(llm.calls) == 1
+    assert svc.read(DAY)['ai_status'] == 'read'
+    assert durable.read_state(root, 'soul_consumption')['error'] is None
 
 
 def test_soul_channel_pause_stops_the_run_and_a_later_run_reads_the_diaries(tmp_path):

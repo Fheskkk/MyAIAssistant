@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src.storage import governance as durable
@@ -217,6 +218,9 @@ def save_diary_transition(root, transition, *, committed=False):
                 raise durable.StateUnreadable('source_unavailable')
             current.update(committed_transition_id=key, committed_source_version=transition['source_version'],
                            pending_transition_id=None, status='committed')
+            current.pop('parked_source_version', None)
+            current.pop('parked_error', None)
+            current.pop('parked_at', None)
         durable.write_state(root, 'diary_versions', ledger)
     if committed:
         durable.stage('diary', 'consumer_committed', transition_id=key)
@@ -248,7 +252,9 @@ def park_diary_transition(root, transition, *, error):
         transition.update(status='parked', outcome='parked', error=error)
         ledger['transitions'][key] = transition
         current.update(status='parked', outcome='parked', pending_transition_id=None,
-                       parked_source_version=transition['source_version'])
+                       parked_source_version=transition['source_version'],
+                       parked_error=error,
+                       parked_at=datetime.now(timezone.utc).isoformat())
         durable.write_state(root, 'diary_versions', ledger)
     durable.stage('diary', 'consumer_parked', transition_id=key)
 
@@ -258,6 +264,90 @@ async def park_diary_transition_async(root, transition, *, error):
     while True:
         try:
             return park_diary_transition(root, transition, error=error)
+        except BlockingIOError:
+            await asyncio.sleep(0.05)
+
+
+def _parked_error(ledger: dict, source_path: str, state: dict, consumer: str) -> str | None:
+    """取搁置原因：新账本直接读 consumer 的 parked_error；旧账本回查最后一次搁置过渡。"""
+    error = state.get('parked_error')
+    if isinstance(error, str) and error:
+        return error
+    version = state.get('parked_source_version')
+    for transition in ledger.get('transitions', {}).values():
+        if not isinstance(transition, dict):
+            continue
+        if (transition.get('source_path') == source_path
+                and transition.get('consumer') == consumer
+                and transition.get('source_version') == version
+                and transition.get('status') == 'parked'):
+            code = transition.get('last_error') or transition.get('error')
+            if isinstance(code, str) and code:
+                return code
+    return None
+
+
+def _parse_parked_at(value) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def auto_rearm_parked(root, *, error_codes, cooldown_seconds: float,
+                      now: datetime | None = None, consumer: str = 'soul') -> list[str]:
+    """把因可自愈原因搁置的日记重新放行（解除搁置，等下一轮重新领取）。
+
+    ``error_codes`` = 允许自动重试的搁置原因（模型配置/服务暂时性问题）；
+    确定性内容失败（如 plan_rejected）不在其中，保持搁置直到日记内容变化。
+    同一篇再次搁置后有 ``cooldown_seconds`` 冷却，避免每轮重复失败烧调用；
+    旧账本（没有 parked_at / parked_error）按可立即重试处理一次。
+    """
+    allowed = {str(code) for code in (error_codes or ()) if str(code)}
+    if not allowed:
+        return []
+    moment = now if now is not None else datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    with durable.domain_lock(root, 'diary_versions'):
+        ledger = durable.read_state(root, 'diary_versions')
+        rearmed: list[str] = []
+        for source_path, record in (ledger.get('sources') or {}).items():
+            if not isinstance(record, dict):
+                continue
+            state = record.get(consumer)
+            if not isinstance(state, dict) or not state.get('parked_source_version'):
+                continue
+            error = _parked_error(ledger, str(source_path), state, consumer)
+            if error not in allowed:
+                continue
+            parked_at = _parse_parked_at(state.get('parked_at'))
+            if parked_at is not None:
+                elapsed = (moment - parked_at).total_seconds()
+                if elapsed < max(0.0, float(cooldown_seconds)):
+                    continue
+            state.pop('parked_source_version', None)
+            state.pop('parked_error', None)
+            state.pop('parked_at', None)
+            state.update(status='pending', outcome=None)
+            rearmed.append(str(source_path))
+        if rearmed:
+            durable.write_state(root, 'diary_versions', ledger)
+    return rearmed
+
+
+async def auto_rearm_parked_async(root, *, error_codes, cooldown_seconds: float,
+                                  now: datetime | None = None,
+                                  consumer: str = 'soul') -> list[str]:
+    """异步面：账本锁争用时等待重试（口径同 claim_diary_async）。"""
+    while True:
+        try:
+            return auto_rearm_parked(
+                root, error_codes=error_codes, cooldown_seconds=cooldown_seconds,
+                now=now, consumer=consumer)
         except BlockingIOError:
             await asyncio.sleep(0.05)
 

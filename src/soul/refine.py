@@ -43,8 +43,9 @@ precheck）、异常类型、渠道错误码、HTTP 状态、上游错误码与�
 或对话批次首条事件 id，绝不写材料正文、模型原文与密钥（上游 message 过密钥形串
 脱敏）。异常链随 logger.opt(exception=…) 落盘，不吞堆栈。满 3 次：对话批次跳过（位点推进到其 cursor_to，记录进
 ledger['skipped_batches']，至多保留 20 条）；日记过渡搁置
-（diary_source.park_diary_transition_async，ai_status 显示 failed，日记内容一变
-自动重新放行）。同一轮内一个事件批次只尝试一次：失败就停止处理
+（diary_source.park_diary_transition_async，ai_status 显示 failed；模型/服务暂时性
+失败冷却 24 小时后自动解除搁置重试，确定性内容失败在日记内容变化时自动重新放行）。
+同一轮内一个事件批次只尝试一次：失败就停止处理
 本轮剩余的事件批次，交给下一轮重新尝试，不在同一轮里把同一批次反复重取评估到
 3 次；部分成功后失败：这次尝试里已有方面真的提交了改动，后面
 方面的失败按已提交的改动收尾（推进位点/提交过渡），只记一条问题，不计入这个
@@ -71,7 +72,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from loguru import logger
@@ -92,6 +93,13 @@ from src.storage.state_store import read_soul_cursor, write_soul_cursor  # noqa:
 MAX_ASPECTS_PER_UNIT = 3
 _FEEDBACK_RETRIES = 1
 MAX_ATTEMPTS_BEFORE_PARK = 3
+# 可自动重试的搁置原因：模型/服务暂时性失败，以及旧版 unknown_lineage 策略迁移
+# （该原因已不再产生，允许旧搁置自动重试一次）；确定性内容失败（plan_rejected 等）
+# 保持搁置，直到日记内容变化。冷却期避免每轮重复失败烧模型调用。
+AUTO_RETRY_PARKED_ERRORS = frozenset({
+    "review_failed", "extraction_failed", "submit_incomplete", "unknown_lineage",
+})
+PARKED_RETRY_COOLDOWN_SECONDS = 24 * 60 * 60
 
 # 每轮最多新开始的单元数；运行总时长上限（秒，time.monotonic，可注入）。
 MAX_EVENT_BATCHES_PER_RUN = 3
@@ -553,10 +561,6 @@ def _error_meta(exc: BaseException) -> dict:
     }
 
 
-class _UnknownLineage(Exception):
-    """受影响段落血缘不明（非 known）：不能安全判断能否重新派生，预检失败，不调模型。"""
-
-
 class UnitFailed(Exception):
     """单元内一次评估失败（code 是稳定短码；不计入渠道暂停）。"""
 
@@ -580,7 +584,8 @@ class SoulRefiner:
                 lookback=None, now_monotonic=None, diary_access_check=None) -> None:
         self._storage = storage
         self._llm = llm_soul
-        self._llm_review = llm_review if llm_review is not None else llm_soul
+        # None = 未单独配置复核角色，_review_client() 动态回落到当前对话模型（热载换入也跟随）
+        self._llm_review = llm_review
         self._diary_dir = Path(diary_dir)
         self._root = Path(storage.root)
         self._soul_dir = self._root / "soul"
@@ -596,16 +601,21 @@ class SoulRefiner:
 
     # ------------------------------------------------------------- 主流程
 
-    def _unconfigured_llm_reason(self) -> str | None:
-        """对话模型未配置的原因（None = 已配置）。
+    def _review_client(self):
+        """复核客户端：未单独配置复核角色时跟随当前对话模型（缺省回退 soul_refine）。"""
+        return self._llm if self._llm_review is None else self._llm_review
 
-        首次安装允许空配置，装配根会给 soul_refine 注入未配置占位客户端；
-        周期性演化遇到它时应安静跳过本轮，而不是把「还没配模型」当成代码 bug
-        打 ERROR + 调用栈。
+    def _unconfigured_llm_reason(self) -> str | None:
+        """对话/复核模型未配置的原因（None = 都已配置）。
+
+        首次安装允许空配置，装配根会给 soul_refine / soul_review 注入未配置占位客户端；
+        周期性演化遇到任一未配置时应安静跳过本轮（不读日记、不计失败或搁置），
+        而不是把「还没配模型」当成代码 bug 打 ERROR + 调用栈，也不该因此把日记永久搁置。
         """
-        client = self._llm
-        if client is None or getattr(client, "unconfigured", False):
-            return str(getattr(client, "reason", "") or "对话模型未配置")
+        for label, client in (("对话模型", self._llm), ("复核模型", self._review_client())):
+            if client is None or getattr(client, "unconfigured", False):
+                reason = str(getattr(client, "reason", "") or "")
+                return f"{label}未配置（{reason}）" if reason else f"{label}未配置"
         return None
 
     async def refine(self) -> int:
@@ -614,13 +624,12 @@ class SoulRefiner:
         if unconfigured is not None:
             # 每段未配置期只记一条 INFO；之后降到 DEBUG，避免每小时刷屏。
             if not self._unconfigured_skip_logged:
-                logger.info("灵魂演化跳过本轮：对话模型未配置（{}）；配置好后自动恢复",
-                            unconfigured)
+                logger.info("灵魂演化跳过本轮：{}；配置好后自动恢复", unconfigured)
                 self._unconfigured_skip_logged = True
             else:
-                logger.debug("灵魂演化继续跳过：对话模型未配置")
+                logger.debug("灵魂演化继续跳过：{}", unconfigured)
             refine_status.finish(self._root, "soul", state="idle",
-                                 message="对话模型未配置，已跳过本轮")
+                                 message=f"{unconfigured}，已跳过本轮")
             return 0
         self._unconfigured_skip_logged = False
         refine_status.start(self._root, "soul", message="整理对话与日记")
@@ -807,6 +816,18 @@ class SoulRefiner:
             # 失败。日记单元保持 pending，重新授权后按既有逻辑正常处理。
             logger.info("灵魂演化：'diary' 库未授权 AI 访问，本轮跳过全部日记单元")
             return 0
+        try:
+            rearmed = await diary.auto_rearm_parked_async(
+                self._root, error_codes=AUTO_RETRY_PARKED_ERRORS,
+                cooldown_seconds=PARKED_RETRY_COOLDOWN_SECONDS,
+                now=datetime.now(timezone.utc))
+        except Exception as exc:  # noqa: BLE001 — 自动解除搁置失败不阻断本轮
+            logger.warning("灵魂演化：自动解除搁置失败（{}），本轮继续",
+                           type(exc).__name__)
+            rearmed = []
+        if rearmed:
+            logger.info("灵魂演化：自动解除搁置 {} 篇日记（模型/服务恢复后重试）：{}",
+                        len(rearmed), _clean(", ".join(sorted(rearmed)), limit=300))
         inventory = diary.list_diary_sources(self._diary_dir, root=self._root)
         pending_sources = [
             source for source in inventory["sources"]
@@ -1072,11 +1093,7 @@ class SoulRefiner:
         names = operations._names_provider()
         numbered = _paragraph_numbers(view)
         superseded = self._superseded_versions(transition)
-        try:
-            affected = self._affected_paragraphs(view, numbered, superseded) if superseded else []
-        except _UnknownLineage:
-            # 血缘不明的受影响段落：预检失败，不浪费一次模型调用。
-            raise UnitFailed("unknown_lineage", {"stage": "precheck"}) from None
+        affected = self._affected_paragraphs(view, numbered, superseded) if superseded else []
         event_ref_map: dict[str, str] = {}
         diary_ref_map: dict[str, dict] = {}
         batch_text = ""
@@ -1212,9 +1229,10 @@ class SoulRefiner:
         return {(transition["source_path"], transition["previous_version"])}
 
     def _affected_paragraphs(self, view, numbered, superseded: set) -> list[dict]:
-        """受影响段落：lineage 不是 known（mixed/unknown）时不预检失败——
-        不能安全断定它能被正确重新派生，提前报 unknown_lineage，不浪费一次模型调用。
-        """
+        """受影响段落：引用了被替代日记版本的段落。
+
+        血缘不是 known（mixed/unknown）的段落也纳入（按用户决定允许自动改写）；
+        改写后的段落由 SoulOperations 保留来源不明标记（lineage=mixed）。"""
         affected = []
         for file in view["files"]:
             tags = {id(p): tag for tag, p in numbered[file["file"]]}
@@ -1224,8 +1242,6 @@ class SoulRefiner:
                 removed = [r for r in old_refs if r.get("kind") == "diary"
                           and (r["source_path"], r["source_version"]) in superseded]
                 if removed:
-                    if paragraph["lineage"] != "known":
-                        raise _UnknownLineage()
                     affected.append(dict(file=file["file"], paragraph=paragraph, removed=removed,
                                         tag=tags.get(id(paragraph), "?")))
         return affected
@@ -1299,8 +1315,9 @@ class SoulRefiner:
                 reason=rw.get("reason"), has_new_evidence=bool(rw.get("added_refs")),
                 cited_text="\n\n".join(cited) if cited else None))
         try:
+            review_client = self._review_client()
             verdict = await _llm_health.call_with_retry(
-                lambda: SoulReviewer(self._llm_review).review(
+                lambda: SoulReviewer(review_client).review(
                     rewrite_evidence=rewrite_evidence, before=full["before_bodies"],
                     after=full["after_bodies"], diffs=full["diffs"],
                     impact_reasons=impact_reasons))
@@ -1308,7 +1325,7 @@ class SoulRefiner:
             if _llm_health.is_channel_pause_error(exc):
                 raise
             raise UnitFailed("review_failed", {
-                "stage": "review_call", **self._llm_identity(self._llm_review),
+                "stage": "review_call", **self._llm_identity(self._review_client()),
                 **_error_meta(exc)}) from exc
         if verdict["decision"] == "invalid":
             # 复核回复不可解析：算复核失败（计入单元失败重试），不是默认通过，

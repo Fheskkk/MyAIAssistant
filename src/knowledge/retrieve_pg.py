@@ -20,6 +20,8 @@ from src.knowledge.config import (
     load_global_plan,
     load_library_plans,
 )
+from src.llm.embedding import EmbeddingDimensionError, EmbeddingResponseError
+from src.llm.health import is_channel_error, is_channel_pause_error, is_retryable_failure
 from src.retrieval import bm25 as _bm25
 from src.retrieval import (
     Candidate,
@@ -35,6 +37,20 @@ SOURCE_KNOWLEDGE = "knowledge"
 SPACE_GROUP_K_CAP = 100
 # 已暂停空间的检索跳过告警去重：同一空间进程内只提示一次，避免每次检索刷屏
 _PAUSED_SPACE_WARNED: set[str] = set()
+# 确定性拒收后用来确认服务本身接受请求的无害探针文本（对话索引器同款）
+EMBED_PROBE_TEXT = "这是一条用于确认向量服务可用的探针文本。"
+
+
+def _embed_rejection_reason(exc: BaseException) -> str | None:
+    """确定性拒收（同一片段重试不会变好）→ 原因码；其余失败 → None（中止本空间，下次再试）。"""
+    if isinstance(exc, EmbeddingResponseError):
+        return exc.code
+    if isinstance(exc, EmbeddingDimensionError):
+        return "embedding_dimension_mismatch"
+    if is_channel_error(exc) and not is_channel_pause_error(exc) \
+            and not is_retryable_failure(exc):
+        return str(getattr(exc, "error_code", "") or "upstream_http_error")
+    return None
 
 
 def _knowledge_metadata(row: dict, *, space_id: str | None = None) -> dict:
@@ -658,36 +674,78 @@ class PgKnowledgeRetriever:
         if not missing:
             return report
         batch_size = max(1, int(getattr(embedder, "batch_size", 1) or 1))
-        sid = vector_store.space_id
         embedded = 0
-        gate = self._embedder_enabled
+        skipped = 0
         gate_provider = str(getattr(getattr(vector_store, "space", None), "provider", "") or "unknown")
         gate_model = str(getattr(getattr(vector_store, "space", None), "model", "") or "")
         for start in range(0, len(missing), batch_size):
-            if callable(gate):
-                try:
-                    allowed = bool(gate(gate_provider, gate_model))
-                except Exception:  # noqa: BLE001 — 判定失败按不可用（失败关闭）
-                    allowed = False
-                if not allowed:
-                    report["stopped"] = "embedder_unavailable"
-                    break
+            if not self._embedder_allowed(gate_provider, gate_model):
+                report["stopped"] = "embedder_unavailable"
+                break
             batch = missing[start:start + batch_size]
-            vectors = embedder.embed([row["text"] for row in batch])
-            chunks = [
-                {
-                    "chunk_key": chunk_key(row["doc_id"], row["version"], row["seq"]),
-                    "doc_id": row["doc_id"],
-                    "version": row["version"],
-                    "seq": row["seq"],
-                    "text": row["text"],
-                    "metadata": _knowledge_metadata(row, space_id=sid),
-                }
-                for row in batch
-            ]
-            embedded += vector_store.upsert(chunks, vectors)
+            state = {"proven": False, "skipped": 0}
+            embedded += self._embed_batch_isolated(vector_store, embedder, batch, state)
+            skipped += state["skipped"]
         report["embedded"] = embedded
+        if skipped:
+            report["skipped_chunks"] = skipped
         return report
+
+    def _embed_rows(self, store, embedder, rows: list[dict]) -> int:
+        """一批 chunk 取向量并写入目标空间。"""
+        vectors = embedder.embed([row["text"] for row in rows])
+        if len(vectors) != len(rows):
+            raise ValueError("embedding_count_mismatch")
+        chunks = [
+            {
+                "chunk_key": chunk_key(row["doc_id"], row["version"], row["seq"]),
+                "doc_id": row["doc_id"],
+                "version": row["version"],
+                "seq": row["seq"],
+                "text": row["text"],
+                "metadata": _knowledge_metadata(row, space_id=store.space_id),
+            }
+            for row in rows
+        ]
+        return store.upsert(chunks, vectors)
+
+    def _probe_embed_service(self, embedder, reason: str) -> None:
+        """确认服务本身接受请求：探针失败按系统性故障中止本空间，不把片段当坏片段跳过。"""
+        try:
+            vectors = embedder.embed([EMBED_PROBE_TEXT])
+        except Exception as exc:  # noqa: BLE001 — 探针失败 = 无法证明服务可用
+            logger.warning(
+                "知识片段补嵌被确定性拒收（{}），探针请求也失败（{}）：按服务整体不可用处理，下次重试",
+                reason, type(exc).__name__)
+            raise
+        if not vectors or not vectors[0]:
+            raise RuntimeError("embedding_probe_empty")
+
+    def _embed_batch_isolated(self, store, embedder, rows: list[dict],
+                              state: dict) -> int:
+        """给一批 chunk 取向量：确定性拒收先验证服务可用，再二分隔离坏片段并跳过；其余照常写入。"""
+        try:
+            written = self._embed_rows(store, embedder, rows)
+        except Exception as exc:  # noqa: BLE001 — 分类决定跳过还是中止本空间
+            reason = _embed_rejection_reason(exc)
+            if reason is None:
+                raise
+            if not state["proven"]:
+                self._probe_embed_service(embedder, reason)
+                state["proven"] = True
+            if len(rows) > 1:
+                middle = len(rows) // 2
+                return (self._embed_batch_isolated(store, embedder, rows[:middle], state)
+                        + self._embed_batch_isolated(store, embedder, rows[middle:], state))
+            row = rows[0]
+            state["skipped"] += 1
+            logger.warning(
+                "知识片段被 embedding 服务拒收，已跳过（不中止本空间）：doc_id={} version={} seq={} 原因={} 长度={}",
+                row.get("doc_id"), row.get("version"), row.get("seq"), reason,
+                len(str(row.get("text") or "")))
+            return 0
+        state["proven"] = True
+        return written
 
     def _reindex_multi(self, *, library_ids=None, full: bool = False,
                        space_id: str | None = None) -> dict:
@@ -737,6 +795,7 @@ class PgKnowledgeRetriever:
         paused: list[dict] = []
         total_existing = 0
         total_embedded = 0
+        total_skipped = 0
         errors: dict[str, str] = {}
         for sid, group_rows in groups.items():
             pause = self._pause_for_space(sid)
@@ -759,48 +818,42 @@ class PgKnowledgeRetriever:
                 else:
                     missing, existing_count = self._missing_rows(store, group_rows)
                 embedded_count = 0
+                skipped_count = 0
                 gate_provider, gate_model = self._space_identity(store)
-                gate_closed = False
                 if missing:
                     batch_size = max(1, int(getattr(embedder, "batch_size", 1) or 1))
                     for start in range(0, len(missing), batch_size):
                         if not self._embedder_allowed(gate_provider, gate_model):
                             if strict:
                                 raise RuntimeError("embedder_unavailable")
-                            gate_closed = True
                             report["stopped"] = "embedder_unavailable"
                             break
                         batch = missing[start:start + batch_size]
-                        vectors = embedder.embed([row["text"] for row in batch])
-                        chunks = [
-                            {
-                                "chunk_key": chunk_key(
-                                    row["doc_id"], row["version"], row["seq"]),
-                                "doc_id": row["doc_id"],
-                                "version": row["version"],
-                                "seq": row["seq"],
-                                "text": row["text"],
-                                "metadata": _knowledge_metadata(
-                                    row, space_id=store.space_id),
-                            }
-                            for row in batch
-                        ]
-                        embedded_count += store.upsert(chunks, vectors)
+                        state = {"proven": False, "skipped": 0}
+                        embedded_count += self._embed_batch_isolated(
+                            store, embedder, batch, state)
+                        skipped_count += state["skipped"]
             except Exception as exc:  # noqa: BLE001 — 明确区分严格/全局路径
                 if strict:
                     raise
                 logger.warning("向量空间 {} 补嵌失败（其余空间继续）：{}", sid, exc)
                 errors[sid] = f"{exc.__class__.__name__}: {exc}"
                 continue
-            report["spaces"][sid] = {
+            space_report = {
                 "chunks": len(group_rows),
                 "existing": existing_count,
                 "embedded": embedded_count,
             }
+            if skipped_count:
+                space_report["skipped_chunks"] = skipped_count
+            report["spaces"][sid] = space_report
             total_existing += existing_count
             total_embedded += embedded_count
+            total_skipped += skipped_count
         report["embedded"] = total_embedded
         report["existing"] = total_existing
+        if total_skipped:
+            report["skipped_chunks"] = total_skipped
         if errors:
             report["errors"] = errors
         if paused:

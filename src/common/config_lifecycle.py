@@ -666,7 +666,7 @@ def _memory_problems(doc: dict) -> list[str]:
             if not isinstance(value, bool):
                 out.append("retrieval.rerank 必须是布尔")
         elif key in ("rerank_candidates", "rerank_oversample", "embedding_batch_size",
-                     "auto_recall_k"):
+                     "embedding_max_input_tokens", "auto_recall_k"):
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 out.append(f"retrieval.{key} 必须是正整数")
         elif key == "auto_recall":

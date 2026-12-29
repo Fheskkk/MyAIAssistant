@@ -14,23 +14,26 @@ reindex 钩子 → `PgKnowledgeRetriever.reindex`），本域零嵌入调用。
 
 from __future__ import annotations
 
-from src.knowledge.chunking import chunk_doc
+from src.knowledge.chunking import chunk_doc, effective_chunk_limits
 from src.knowledge.config import KnowledgeConfig
 from src.knowledge.names import PERMANENT_COLLECTION
 from src.common.chunk import Chunk
+from src.retrieval.config import embedding_input_char_budget
 from src.storage import file_parser as _file_parser
 
 
 class DefaultChunker:
-    """切块策略默认实现（参数来自生效配置）。"""
+    """切块策略默认实现（参数来自生效配置；按 embedding 输入预算收紧）。"""
 
     def __init__(self, config: KnowledgeConfig | None = None) -> None:
         config = config if config is not None else KnowledgeConfig()
-        self._target = int(config.chunk_target_chars)
-        self._hard_max = int(config.chunk_hard_max_chars)
+        self._max_chars = embedding_input_char_budget()
+        self._target, self._hard_max = effective_chunk_limits(
+            int(config.chunk_target_chars), int(config.chunk_hard_max_chars),
+            max_chars=self._max_chars)
 
     def chunk(self, doc: _file_parser.ParsedDoc) -> list[str]:
-        return chunk_doc(doc, self._target, self._hard_max)
+        return chunk_doc(doc, self._target, self._hard_max, max_chars=self._max_chars)
 
 
 class CollectionSearchPort:

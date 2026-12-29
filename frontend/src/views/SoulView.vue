@@ -97,6 +97,16 @@ function fileState(key: string): string {
   return fileStates.value[key]?.state || '状态不可用'
 }
 
+const LINEAGE_LABELS: Record<string, string> = {
+  known: '来源已记录',
+  mixed: '部分来源不明',
+  unknown: '来源不明',
+}
+
+function lineageText(value: string): string {
+  return LINEAGE_LABELS[value] ?? (value || '状态不可用')
+}
+
 onMounted(() => { void loadAll() })
 </script>
 
@@ -216,7 +226,7 @@ onMounted(() => { void loadAll() })
           <div v-if="file.paragraphs.length" class="soul-paragraphs">
             <article v-for="paragraph in file.paragraphs" :key="paragraph.target.start" class="soul-paragraph">
               <pre>{{ paragraph.content || '空文件插入锚' }}</pre>
-              <p class="soul-lineage">来源：{{ paragraph.lineage || '状态不可用' }}</p>
+              <p class="soul-lineage">来源：{{ lineageText(paragraph.lineage) }}</p>
               <details class="soul-details">
                 <summary>来源引用</summary>
                 <pre>{{ JSON.stringify({ added: paragraph.added_refs, inherited: paragraph.inherited_refs }, null, 2) }}</pre>

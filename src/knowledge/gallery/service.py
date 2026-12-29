@@ -23,7 +23,7 @@ from loguru import logger
 
 from src.common.cursor import decode_cursor, encode_cursor
 from src.common.library import DIARY_LIBRARY_ID
-from src.knowledge.chunking import chunk_section
+from src.knowledge.chunking import chunk_section, effective_chunk_limits
 from src.knowledge.config import (
     CHUNK_HARD_MAX_CHARS,
     CHUNK_TARGET_CHARS,
@@ -47,6 +47,7 @@ from src.knowledge.lifecycle_events import (
 )
 from src.knowledge.trash import TrashError
 from src.knowledge.writes import ChunkRow, DocumentHeader, KnowledgeWrites
+from src.retrieval.config import embedding_input_char_budget
 
 _IMAGE_LIBRARY_TYPES = ("image", "mixed")
 NOTE_MAX_CHARS = 50_000  # 备注（即检索正文）字符上限；PG 列为 TEXT，不存截断副本
@@ -95,9 +96,13 @@ class GalleryService:
         self._asset_referenced = asset_referenced
         self._retention_days = int(retention_days)
         self._events = events
-        self._chunk_target_chars = max(1, int(chunk_target_chars))
-        self._chunk_hard_max_chars = max(
-            self._chunk_target_chars, int(chunk_hard_max_chars))
+        self._chunk_max_chars = embedding_input_char_budget()
+        self._chunk_target_chars, self._chunk_hard_max_chars = effective_chunk_limits(
+            int(chunk_target_chars), int(chunk_hard_max_chars),
+            max_chars=self._chunk_max_chars)
+        # 切片口径标识：写进 chunk metadata，启动对齐据此发现旧切块并重建
+        self._chunk_profile = (
+            f"note-section-{self._chunk_target_chars}-{self._chunk_hard_max_chars}-v1")
         if thumbnail_cache is None and asset_store is not None:
             data_root = getattr(asset_store, "root", None)
             if data_root is not None:
@@ -277,7 +282,8 @@ class GalleryService:
         if not text:
             return []
         pieces = chunk_section(
-            "", text, self._chunk_target_chars, self._chunk_hard_max_chars)
+            "", text, self._chunk_target_chars, self._chunk_hard_max_chars,
+            max_chars=self._chunk_max_chars)
         return [piece.strip() for piece in pieces if str(piece or "").strip()]
 
     def _write_note_body_tx(self, conn, *, doc_id: str, library_id: str,
@@ -301,6 +307,7 @@ class GalleryService:
                     "modality": "image",
                     "library_id": library_id,
                     "asset_id": asset_id,
+                    "chunk_profile": self._chunk_profile,
                 })
                 for seq, chunk in enumerate(chunks)
             ])
@@ -729,7 +736,7 @@ class GalleryService:
         幂等：对齐后最新版本 text == note 且切片齐全，后续启动查询为 0 条空操作。
         单条失败只回滚该条并记告警（不记备注正文），不阻断服务启动。
         """
-        mismatches = self._store.list_note_index_mismatches()
+        mismatches = self._store.list_note_index_mismatches(self._chunk_profile)
         rebuilt = 0
         failed = 0
         rebuild_libraries: set[str] = set()

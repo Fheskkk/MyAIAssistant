@@ -63,6 +63,8 @@ def test_local_overlay_wins_per_key_and_inherits_the_rest_from_tracked(tmp_path)
         ("rerank_path", "v1/rerank"), ("rerank_path", 3),
         ("rerank_auth", "token"), ("rerank_auth_header", 7),
         ("embedding_batch_size", None), ("embedding_batch_size", "64"),
+        ("embedding_max_input_tokens", None), ("embedding_max_input_tokens", 0),
+        ("embedding_max_input_tokens", "512"), ("embedding_max_input_tokens", True),
     ],
 )
 def test_invalid_value_falls_back_for_that_key_only_and_never_echoes_the_value(tmp_path, key, bad):
@@ -134,3 +136,12 @@ def test_files_are_located_through_the_memory_family_sources(tmp_path):
     config = load_retrieval_config({"ASSISTANT_LOCAL_CONFIG_DIR": str(tmp_path)})
 
     assert config == RetrievalConfig(rerank_candidates=4)
+
+
+def test_embedding_input_char_budget_leaves_margin_below_model_limit():
+    from src.retrieval.config import embedding_input_char_budget
+
+    assert RetrievalConfig().embedding_max_input_tokens == 512
+    assert embedding_input_char_budget(512) == int(512 * 0.9)
+    assert embedding_input_char_budget(512) < 512
+    assert embedding_input_char_budget(1000) == 900

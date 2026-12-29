@@ -56,7 +56,7 @@ from pathlib import Path, PurePosixPath
 
 from loguru import logger
 
-from src.knowledge.chunking import split_long
+from src.knowledge.chunking import effective_chunk_limits, split_long
 from src.knowledge.config import KnowledgeConfig, load_knowledge_config
 from src.knowledge.ingest import (
     EVENT_DELETED,
@@ -72,6 +72,7 @@ from src.knowledge.libraries import (
 )
 from src.knowledge.names import PERMANENT_COLLECTION
 from src.knowledge.ports import DefaultChunker
+from src.retrieval.config import embedding_input_char_budget
 from src.storage import file_parser as _file_parser
 from src.storage.reader import iter_events
 
@@ -814,8 +815,10 @@ class IngestIndexer:
             return [(chunk, None, None)
                     for chunk in DefaultChunker(active_config).chunk(doc)]
 
-        target = max(1, int(active_config.chunk_target_chars))
-        hard_max = max(1, int(active_config.chunk_hard_max_chars))
+        limit = embedding_input_char_budget()
+        target, hard_max = effective_chunk_limits(
+            int(active_config.chunk_target_chars),
+            int(active_config.chunk_hard_max_chars), max_chars=limit)
         pack_limit = min(target, hard_max)  # 装箱不得越过硬上限（防御非常规配置）
 
         # 行 → 纯文本（去行首时间戳）+ 行时间戳秒；整篇纯文本用于偏移映射。
@@ -848,7 +851,7 @@ class IngestIndexer:
                 atoms.append((line, line_start, plain_cursor, span))
                 continue
             search_from = 0
-            for piece_index, piece in enumerate(split_long(line, hard_max)):
+            for piece_index, piece in enumerate(split_long(line, hard_max, max_chars=limit)):
                 piece_plain = piece
                 if piece_index == 0:
                     prefix = _TS_RE.match(piece)

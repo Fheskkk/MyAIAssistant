@@ -24,6 +24,9 @@ retrieval:
   rerank_timeout: 8        # 重排墙钟护栏（秒，正数；到点放弃 = 融合序直出——同步检索路径，上限按对话轮可感知时长收紧）
   # ——embedding（模型绑定在 models.yaml roles.embedding，须显式绑定）
   embedding_batch_size: 1  # 单次 /embeddings 请求的文本条数上限（正整数；出厂 1 = 一条一次请求）
+  # 绑定 embedding 模型的单条输入词元上限（正整数）。对话/知识的切片按此留 10% 余量换算字符上界
+  # （1 字按 1 词元保守上界），超过上限的长片段会被服务端拒收；换更大输入上限的模型时调大。
+  embedding_max_input_tokens: 512  # 出厂按 BGE-large-zh-v1.5 的 512 tokens
   # ——知识零点击召回（A8；默认关闭）
   # 开启后，用户没有显式选库的轮也会用当前消息对「已授权库」做小 k 检索；
   # 未授权库永不检索；关闭时行为与今天完全一致。

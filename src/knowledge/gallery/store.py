@@ -504,8 +504,9 @@ class GalleryStore:
             ).fetchone()
         return int(row[0] or 0) if row is not None else 0
 
-    def list_note_index_mismatches(self) -> list[dict]:
-        """在架图库中「最新版本正文 != 当前备注」或「非空备注缺切片」的条目（启动对齐用）。"""
+    def list_note_index_mismatches(self, chunk_profile: str) -> list[dict]:
+        """在架图库中「最新版本正文 != 当前备注」「非空备注缺当前口径切片」的条目
+        （启动对齐用；切片口径变化或超长限制收紧后自动按新口径重建）。"""
         sql = """
             SELECT i.doc_id, i.library_id, i.note, i.title, i.asset_id, d.filename
             FROM knowledge_gallery_items i
@@ -524,16 +525,17 @@ class GalleryStore:
                   v.version IS NULL
                   OR v.text IS DISTINCT FROM i.note
                   OR (
-                      btrim(i.note) <> '' AND (
-                          SELECT count(*) FROM knowledge_chunks c
+                      btrim(i.note) <> '' AND NOT EXISTS (
+                          SELECT 1 FROM knowledge_chunks c
                           WHERE c.doc_id = i.doc_id AND c.version = v.version
-                      ) = 0
+                            AND c.metadata->>'chunk_profile' = %s
+                      )
                   )
               )
             ORDER BY i.library_id, i.doc_id
         """
         with self._connect() as conn:
-            rows = conn.execute(sql).fetchall()
+            rows = conn.execute(sql, (str(chunk_profile),)).fetchall()
         return [
             {
                 "doc_id": str(row[0]), "library_id": str(row[1]),

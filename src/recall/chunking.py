@@ -5,6 +5,9 @@
 
     空行之后 > 换行之后 > 句末标点之后 > 空白之后 > 硬切
 
+默认 `max_chars` 取 `CHUNK_MAX_CHARS` 与 embedding 模型输入字符预算（按词元上限
+留余量换算）中的较小值，避免长片段超过向量模型单条输入上限被拒收。
+
 各段按序拼接必须逐字等于原文：不去空白、不重叠、不改写。本模块只做纯字符串切分，
 不读事件、不碰存储；chunk 保存原文片段，不是摘要。
 """
@@ -14,6 +17,7 @@ from __future__ import annotations
 import re
 
 from src.recall.types import CHUNK_MAX_CHARS
+from src.retrieval.config import embedding_input_char_budget
 
 SENTENCE_ENDINGS = "。！？!?；;…"
 
@@ -22,11 +26,19 @@ SENTENCE_ENDINGS = "。！？!?；;…"
 _BLANK_LINE = re.compile(r"(?=(\n[^\S\n]*\n))")
 
 
-def split_message(text: str, max_chars: int = CHUNK_MAX_CHARS) -> list[str]:
+def effective_chunk_max_chars() -> int:
+    """对话片段默认字符上界：切片上限与 embedding 模型输入预算取小。"""
+    return min(CHUNK_MAX_CHARS, embedding_input_char_budget())
+
+
+def split_message(text: str, max_chars: int | None = None) -> list[str]:
     """把一条消息正文切成按序拼接等于原文的若干段，每段长度在 1..max_chars。
 
     空串返回 []；不超过 max_chars 的正文（含恰好 max_chars）返回单段。
+    max_chars 缺省 = effective_chunk_max_chars()（按 embedding 模型输入上限留余量）。
     """
+    if max_chars is None:
+        max_chars = effective_chunk_max_chars()
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
         raise ValueError(f"max_chars 必须是正整数：{max_chars!r}")
     total = len(text)

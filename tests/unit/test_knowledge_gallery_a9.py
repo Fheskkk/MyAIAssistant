@@ -410,7 +410,7 @@ class _GalleryStore:
         return len(self._filter_in_libraries(
             library_ids, album_id=album_id, tag=tag, query=query, has_note=has_note))
 
-    def list_note_index_mismatches(self):
+    def list_note_index_mismatches(self, chunk_profile=None):
         out = []
         for doc_id, item in self.items.items():
             if item.get("status") == "deleted" or item.get("deleted_at"):
@@ -418,8 +418,11 @@ class _GalleryStore:
             latest, text = self.latest_version(doc_id)
             note = str(item.get("note") or "")
             current_chunks = self.chunks.get((doc_id, latest), [])
+            profile_ok = chunk_profile is None or any(
+                (c.get("metadata") or {}).get("chunk_profile") == chunk_profile
+                for c in current_chunks)
             if (latest == 0 or text != note
-                    or (note.strip() and not current_chunks)):
+                    or (note.strip() and (not current_chunks or not profile_ok))):
                 out.append({
                     "doc_id": doc_id, "library_id": item["library_id"],
                     "note": note, "title": item.get("title") or "",
@@ -1028,7 +1031,8 @@ def test_long_note_splits_into_chunks_with_consistent_doc_metadata():
     chunks = store.chunks[(item["doc_id"], 1)]
     assert len(chunks) > 1
     assert [c["seq"] for c in chunks] == list(range(len(chunks)))
-    assert all(len(c["text"]) <= 1200 for c in chunks)
+    from src.retrieval.config import embedding_input_char_budget
+    assert all(len(c["text"]) <= embedding_input_char_budget() for c in chunks)
     joined = "".join(c["text"] for c in chunks)
     assert "结尾词：外婆的银镯子" in joined
     assert "无句读补充说明" in joined
@@ -1105,6 +1109,25 @@ def test_reconcile_note_index_repairs_drift_once():
     second = service.reconcile_note_index()
     assert second["rebuilt"] == 0 and second["failed"] == 0
     assert store.latest_version(a["doc_id"]) == (2, "我的手写备注")
+
+
+def test_reconcile_note_index_rebuilds_chunks_with_stale_chunk_profile():
+    """旧口径（没有当前 chunk_profile 标记）的图库备注切片会被启动对齐按新口径重建一次。"""
+    service, store = _service()
+    item = service.ingest_image(
+        LIB, "old_profile.png", _image(b"old"), "png", note="旧口径备注内容")
+    for chunk in store.chunks[(item["doc_id"], 1)]:
+        chunk["metadata"].pop("chunk_profile", None)
+
+    report = service.reconcile_note_index()
+
+    assert report["rebuilt"] == 1 and report["failed"] == 0
+    latest, text = store.latest_version(item["doc_id"])
+    assert latest == 2 and text == "旧口径备注内容"
+    chunks = store.chunks[(item["doc_id"], 2)]
+    assert chunks and all(
+        c["metadata"]["chunk_profile"] == service._chunk_profile for c in chunks)
+    assert service.reconcile_note_index()["rebuilt"] == 0
 
 
 def test_album_delete_unfiles_items_instead_of_deleting_them():

@@ -87,6 +87,79 @@ def test_park_diary_transition_clears_pending_and_blocks_same_version(tmp_path):
     assert diary_source.needs_consumer(listed["sources"][0], "soul") is True
 
 
+def test_auto_rearm_parked_retries_recoverable_errors_after_cooldown(tmp_path):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+
+    root = tmp_path / "data"
+    root.mkdir()
+    source = tmp_path / "diary"
+    source.mkdir()
+    (source / "2026-10.md").write_text("# 十月\n\n正文。\n", encoding="utf-8")
+    transition = asyncio.run(
+        diary_source.claim_diary_async(root, source, "2026-10.md", "soul"))
+    asyncio.run(diary_source.park_diary_transition_async(
+        root, transition, error="review_failed"))
+    parked_at = datetime.now(timezone.utc)
+    # 冷却期内不自动重试
+    assert diary_source.auto_rearm_parked(
+        root, error_codes={"review_failed"}, cooldown_seconds=3600,
+        now=parked_at + timedelta(minutes=5)) == []
+    # 冷却结束后自动解除搁置，恢复为可领取
+    assert diary_source.auto_rearm_parked(
+        root, error_codes={"review_failed"}, cooldown_seconds=3600,
+        now=parked_at + timedelta(hours=2)) == ["2026-10.md"]
+    listed = diary_source.list_diary_sources(source, root=root)
+    assert diary_source.needs_consumer(listed["sources"][0], "soul") is True
+    consumer = diary_source.durable.read_state(
+        root, "diary_versions")["sources"]["2026-10.md"]["soul"]
+    assert "parked_source_version" not in consumer and consumer["status"] == "pending"
+
+
+def test_auto_rearm_parked_never_retries_deterministic_content_failures(tmp_path):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+
+    root = tmp_path / "data"
+    root.mkdir()
+    source = tmp_path / "diary"
+    source.mkdir()
+    (source / "2026-10.md").write_text("# 十月\n\n正文。\n", encoding="utf-8")
+    transition = asyncio.run(
+        diary_source.claim_diary_async(root, source, "2026-10.md", "soul"))
+    asyncio.run(diary_source.park_diary_transition_async(
+        root, transition, error="plan_rejected"))
+
+    assert diary_source.auto_rearm_parked(
+        root, error_codes={"review_failed", "unknown_lineage"},
+        cooldown_seconds=0, now=datetime.now(timezone.utc) + timedelta(days=30)) == []
+    listed = diary_source.list_diary_sources(source, root=root)
+    assert diary_source.needs_consumer(listed["sources"][0], "soul") is False
+
+
+def test_auto_rearm_parked_recovers_legacy_parked_entries_without_timestamps(tmp_path):
+    import asyncio
+
+    root = tmp_path / "data"
+    root.mkdir()
+    source = tmp_path / "diary"
+    source.mkdir()
+    (source / "2026-10.md").write_text("# 十月\n\n正文。\n", encoding="utf-8")
+    transition = asyncio.run(
+        diary_source.claim_diary_async(root, source, "2026-10.md", "soul"))
+    asyncio.run(diary_source.park_diary_transition_async(
+        root, transition, error="plan_rejected"))
+    ledger = diary_source.durable.read_state(root, "diary_versions")
+    consumer = ledger["sources"]["2026-10.md"]["soul"]
+    consumer.pop("parked_error", None)
+    consumer.pop("parked_at", None)
+    ledger["transitions"][transition["transition_id"]]["last_error"] = "review_failed"
+    diary_source.durable.write_state(root, "diary_versions", ledger)
+
+    assert diary_source.auto_rearm_parked(
+        root, error_codes={"review_failed"}, cooldown_seconds=86400) == ["2026-10.md"]
+
+
 def test_list_diary_assets_reads_ledger_once(monkeypatch, tmp_path):
     version = "a" * 64
     relative = f"diary_versions/{'b' * 64}/{version}.bin"

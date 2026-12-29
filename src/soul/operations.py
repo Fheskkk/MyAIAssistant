@@ -294,7 +294,10 @@ class SoulOperations:
             if any(not (end <= a or start >= b) or start == a for a, b, *_ in edits[name]):
                 raise ValueError('invalid_locator')
             replacement = text if action in ('replace', 'remove') else selected['content'] + '\n\n' + text
-            lineage = 'mixed' if inherited_unknown else 'known'
+            # 替换来源不明（mixed/unknown）的旧段落：新段落保留来源不明标记
+            # （mixed = 有新来源，但旧内容来源无法追溯），不被静默当作来源已知。
+            replace_unknown = action == 'replace' and selected['lineage'] != 'known'
+            lineage = 'mixed' if (inherited_unknown or replace_unknown) else 'known'
             if not refs and not inherited:
                 lineage = 'unknown'
             if action == 'append':

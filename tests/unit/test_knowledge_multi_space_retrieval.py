@@ -8,14 +8,17 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from src.knowledge.config import GenerationPlan, LibraryPlan, RetrievalPlan
 from src.knowledge.retrieve_pg import (
+    EMBED_PROBE_TEXT,
     PgKnowledgeRetriever,
     PgSpaceVectorRecaller,
     SPACE_GROUP_K_CAP,
 )
+from src.llm import health
 
 
 def _global_plan(*, top_k: int = 5, bm25: bool = True, vector: bool = True,
@@ -554,3 +557,87 @@ def test_default_plan_and_unknown_library_generation_use_global_plan_provider():
     assert retriever.default_plan().retrieval.top_k == 7
     assert retriever.plan_for(None).generation.system_prompt == "全局模板"
     assert retriever.generation_plan("不存在的库").max_context_chars == 1200
+
+
+def _invalid_request_error() -> health.LLMUpstreamError:
+    request = httpx.Request("POST", "https://embedding.invalid/v1/embeddings")
+    response = httpx.Response(
+        400, request=request,
+        json={"error": {"code": "request_invalid", "type": "invalid_request_error",
+                        "message": "The parameter is invalid."}})
+    info = health.classify_response(response)
+    assert info.error_code == "request_invalid" and not info.pause and not info.retryable
+    return health.LLMUpstreamError(
+        "上游拒收", request=request, response=response,
+        provider="fake", model="fake-a", info=info)
+
+
+class _PoisonEmbedder(_Embedder):
+    def __init__(self, model: str, dim: int, *, poison=(), batch_size: int = 1,
+                 fail_all: bool = False) -> None:
+        super().__init__(model, dim)
+        self.poison = set(poison)
+        self.batch_size = batch_size
+        self.fail_all = fail_all
+
+    def embed(self, texts):
+        batch = [str(text) for text in texts]
+        self.calls += 1
+        self.queries.extend(batch)
+        if self.fail_all or any(text in self.poison for text in batch):
+            raise _invalid_request_error()
+        return [[0.1] * self.dim for _ in batch]
+
+
+def _poison_env(*, poison_text: str = "坏片段", batch_size: int = 1,
+                fail_all: bool = False):
+    chunks = [
+        _chunk("doc_a", "lib_a", "好片段一"),
+        _chunk("doc_a", "lib_a", poison_text, seq=1),
+        _chunk("doc_c", "lib_a", "好片段二"),
+    ]
+    store = _ChunkStore(chunks)
+    spaces = {"lib_a": "vsp_a"}
+    vector_store = _WriteStore("vsp_a", 8)
+    vector_store.embedder = _PoisonEmbedder(
+        "vsp_a", 8, poison=(poison_text,), batch_size=batch_size,
+        fail_all=fail_all)
+    return store, {"vsp_a": vector_store}, spaces
+
+
+def test_one_rejected_chunk_is_skipped_and_the_rest_of_the_space_keeps_embedding():
+    store, stores, spaces = _poison_env()
+    retriever = _multi_retriever(store=store, stores=stores, spaces=spaces)
+
+    report = retriever.reindex()
+
+    assert report["embedded"] == 2
+    assert report["skipped_chunks"] == 1
+    assert report["spaces"]["vsp_a"]["embedded"] == 2
+    assert report["spaces"]["vsp_a"]["skipped_chunks"] == 1
+    assert set(stores["vsp_a"].existing) == {"doc_a#1:0", "doc_c#1:0"}
+
+
+def test_rejected_chunk_inside_a_batch_is_isolated_for_library_scoped_rebuild():
+    store, stores, spaces = _poison_env(batch_size=3)
+    retriever = _multi_retriever(store=store, stores=stores, spaces=spaces)
+
+    report = retriever.reindex(library_ids=["lib_a"], full=True)
+
+    assert report["embedded"] == 2 and report["skipped_chunks"] == 1
+    assert set(stores["vsp_a"].existing) == {"doc_a#1:0", "doc_c#1:0"}
+    # 确认拒收前发过探针证明服务可用，且坏片段没有被写入
+    assert "坏片段" not in {item["text"] for item in stores["vsp_a"].existing.values()}
+    assert EMBED_PROBE_TEXT in stores["vsp_a"].embedder.queries
+    assert "坏片段" in stores["vsp_a"].embedder.queries
+
+
+def test_rejection_of_everything_still_fails_the_space_without_skipping_chunks():
+    store, stores, spaces = _poison_env(fail_all=True)
+    retriever = _multi_retriever(store=store, stores=stores, spaces=spaces)
+
+    with pytest.raises(RuntimeError, match="reindex_failed"):
+        retriever.reindex()
+
+    assert stores["vsp_a"].upserts == []
+    assert stores["vsp_a"].existing == {}

@@ -37,6 +37,11 @@ from src.common import config_sources, config_version
 RERANK_PROTOCOLS = ("cohere", "tei")
 RERANK_AUTH_MODES = ("bearer", "header", "none")
 
+# 切块字符上界相对 embedding 模型输入词元上限的余量：项目沿用「1 char ≈ 1 token」
+# 的保守上界（中文为主内容 tokens ≤ chars；BGE 类 BERT 分词逐字覆盖），再留 10%
+# 给 [CLS]/[SEP] 等特殊标记与分词差异。512 token 上限 → 460 字符上界。
+EMBEDDING_CHAR_BUDGET_RATIO = 0.9
+
 
 @dataclass(frozen=True)
 class RetrievalConfig:
@@ -51,6 +56,9 @@ class RetrievalConfig:
     rerank_auth: str = "bearer"      # 鉴权：bearer / header / none
     rerank_auth_header: str = ""     # auth=header 时的头名
     embedding_batch_size: int = 1    # 单次 /embeddings 请求的文本条数上限（出厂 1）
+    # 绑定 embedding 模型的单条输入词元上限（出厂按 BGE-large-zh-v1.5 的 512）：
+    # 对话/知识切片按此留余量换算字符上界，避免长片段被 400 拒收。
+    embedding_max_input_tokens: int = 512
     # A8 知识零点击召回：只在未显式选库的轮、对已授权库做小 k 检索。
     # 默认关闭——关闭时行为与今天完全一致；未授权库永不检索。
     auto_recall: bool = False
@@ -95,6 +103,7 @@ _CHECKS = {
     "rerank_auth": lambda v: _text(v) and v in RERANK_AUTH_MODES,
     "rerank_auth_header": _text,
     "embedding_batch_size": _positive_int,
+    "embedding_max_input_tokens": _positive_int,
     "auto_recall": lambda v: isinstance(v, bool),
     "auto_recall_k": _positive_int,
 }
@@ -139,3 +148,16 @@ def load_retrieval_config(environ=None, *, tracked_path: Path | None = None,
     """memory 家族装载：tracked ⊕ local 的 retrieval: 段逐键继承 → RetrievalConfig。"""
     sections = load_sections(environ, tracked_path=tracked_path, local_path=local_path)
     return config_from_section(sections["retrieval"])
+
+
+def embedding_input_char_budget(max_input_tokens: int | None = None) -> int:
+    """embedding 单条输入的保守字符上界（切块用；必须 ≤ 模型输入 token 上限）。
+
+    ``max_input_tokens`` 缺省读 memory.yaml retrieval.embedding_max_input_tokens；
+    显式传入时不再读配置（供调用方一次装载后逐次复用）。"""
+    if max_input_tokens is None:
+        max_input_tokens = load_retrieval_config().embedding_max_input_tokens
+    if isinstance(max_input_tokens, bool) or not isinstance(max_input_tokens, int) \
+            or max_input_tokens <= 0:
+        raise ValueError(f"embedding_max_input_tokens 必须是正整数：{max_input_tokens!r}")
+    return max(1, int(max_input_tokens * EMBEDDING_CHAR_BUDGET_RATIO))
