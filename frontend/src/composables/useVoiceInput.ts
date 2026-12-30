@@ -379,12 +379,10 @@ export function useVoiceInput(opts: VoiceInputOptions) {
         } else if (res.status === 503) {
           // 503 = asr 未装配：措辞指路设置页绑定 asr 渠道（链接由消费侧渲染）
           errorKind.value = 'asr-absent'
-          errorText.value = detail
-            ? `语音转写服务未装配：请到设置页绑定 asr 渠道后重试（${detail}）`
-            : '语音转写服务未装配：请到设置页绑定 asr 渠道后重试'
+          errorText.value = '语音识别功能还没配置好：请到「设置 → 模型设置 → 用途配置」给「语音识别」选一个模型后重试'
         } else {
           errorKind.value = 'upload'
-          errorText.value = `录音未送达：${detail || `HTTP ${res.status}`}，请重新录音重试`
+          errorText.value = '录音没有发送成功，请重新录音重试'
         }
         state.value = 'error'
         return

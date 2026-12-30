@@ -81,11 +81,15 @@ const duplicatedNames = computed(() => {
   return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name))
 })
 
-/** 内部 ID 不做常驻副标题：只在悬浮提示里补充（重名时标题旁另有 ID 后缀）。 */
+/** 渠道展示名（删除弹窗等处按内部标识反查）。 */
+function channelName(provider: string): string {
+  const row = providers.value.find((item) => providerId(item) === provider)
+  return row ? providerDisplayName(row) : provider
+}
+
+/** 悬浮提示只显示渠道名，不展示内部 ID。 */
 function channelTitleHover(row: ModelProviderRow): string {
-  return providerId(row) === providerDisplayName(row)
-    ? providerDisplayName(row)
-    : `${providerDisplayName(row)}（内部 ID：${providerId(row)}）`
+  return providerDisplayName(row)
 }
 
 function libraryCount(provider: string): number {
@@ -375,7 +379,7 @@ async function confirmDeleteModel(): Promise<void> {
     <div class="mm-head">
       <div>
         <h2 class="mm-title">渠道管理</h2>
-        <p class="mm-sub">接入 OpenAI 兼容渠道，统一管理地址、密钥与模型。展开渠道即可增删模型、查看用途绑定。</p>
+        <p class="mm-sub">接入模型服务渠道，统一管理地址、密钥与模型。展开渠道即可增删模型、查看哪些功能在用它。</p>
       </div>
       <div class="mm-head-actions">
         <button type="button" class="mm-btn mm-btn--ghost" :disabled="providersLoading" @click="refresh">
@@ -391,7 +395,7 @@ async function confirmDeleteModel(): Promise<void> {
       <div class="mm-empty-title">正在读取渠道…</div>
     </div>
     <div v-else-if="providersError && !providers.length" class="mm-card mm-empty">
-      <div class="mm-empty-title">渠道面板暂不可达</div>
+      <div class="mm-empty-title">暂时读不到渠道列表</div>
       <div class="mm-empty-sub">{{ providersError }}</div>
       <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="refresh">重试</button>
     </div>
@@ -407,7 +411,7 @@ async function confirmDeleteModel(): Promise<void> {
         <span class="mm-flow-step"><b>3</b>绑定用途</span>
       </div>
       <button type="button" class="mm-btn mm-btn--primary" @click="openAdd">＋ 添加第一个渠道</button>
-      <div class="mm-hint" style="margin-top: 10px">完整密钥仅存本机环境配置，界面只显示设置状态。</div>
+      <div class="mm-hint" style="margin-top: 10px">完整密钥只保存在后端配置里，界面只显示是否已设置。</div>
     </div>
 
     <template v-else>
@@ -436,7 +440,6 @@ async function confirmDeleteModel(): Promise<void> {
               <span
                 v-if="duplicatedNames.has(providerDisplayName(row))"
                 class="mm-ch-id"
-                :title="`内部 ID：${providerId(row)}`"
               >· {{ providerId(row) }}</span>
               <span class="mm-tag" :class="row.source === 'tracked' ? 'is-text' : 'is-other'">
                 {{ row.source === 'tracked' ? '出厂预置' : '本机自建' }}
@@ -469,7 +472,7 @@ async function confirmDeleteModel(): Promise<void> {
             :data-testid="`channel-enabled-toggle-${providerId(row)}`"
             :aria-pressed="row.enabled !== false ? 'true' : 'false'"
             :aria-label="row.enabled !== false ? `停用渠道 ${providerDisplayName(row)}` : `启用渠道 ${providerDisplayName(row)}`"
-            :title="row.enabled !== false ? '点击停用渠道（保留配置与用途绑定，运行期不可用）' : '点击启用渠道'"
+            :title="row.enabled !== false ? '停用后暂时不能用这个渠道，配置和用途绑定都会保留' : '点击启用渠道'"
             :disabled="providerToggleBusy !== ''"
             @click="toggleProvider(row)"
           >
@@ -547,7 +550,7 @@ async function confirmDeleteModel(): Promise<void> {
               :data-model-ref="model.ref"
             >
               <div class="mm-ch-model-main">
-                <span class="mm-model-name" :title="model.ref">{{ model.model }}</span>
+                <span class="mm-model-name" :title="model.model">{{ model.model }}</span>
                 <span class="mm-tag" :class="categoryClass(model.category)">{{ model.category }}</span>
                 <span v-if="model.enabled === false" class="mm-tag is-warn" data-testid="model-disabled-tag">已停用</span>
                 <span
@@ -573,8 +576,8 @@ async function confirmDeleteModel(): Promise<void> {
                   :class="{ 'is-on': model.enabled !== false }"
                   :data-testid="`model-enabled-toggle-${model.ref}`"
                   :aria-pressed="model.enabled !== false ? 'true' : 'false'"
-                  :aria-label="model.enabled !== false ? `停用模型 ${model.ref}` : `启用模型 ${model.ref}`"
-                  :title="model.enabled !== false ? '停用该模型（保留标签与用途绑定，运行期不可用）' : '启用该模型'"
+                  :aria-label="model.enabled !== false ? `停用模型 ${model.model}` : `启用模型 ${model.model}`"
+                  :title="model.enabled !== false ? '停用后暂时不能用这个模型，标签和用途绑定都会保留' : '启用该模型'"
                   :disabled="modelToggleBusy !== ''"
                   @click="toggleModel(model)"
                 >
@@ -654,10 +657,10 @@ async function confirmDeleteModel(): Promise<void> {
               @click="editBilling = 'plan'"
             >套餐</button>
           </div>
-          <div class="mm-hint">套餐渠道不按 token 计价，只统计调用次数与 token，不算花费。</div>
+          <div class="mm-hint">套餐渠道不按用量计价，只记录调用次数和用量，不估算花费。</div>
         </div>
         <div class="mm-field">
-          <label class="mm-label">Base URL<em>*</em></label>
+          <label class="mm-label">接口地址<em>*</em></label>
           <input
             v-model="editBaseUrl"
             class="mm-input mm-input--mono"
@@ -667,7 +670,7 @@ async function confirmDeleteModel(): Promise<void> {
           />
         </div>
         <div class="mm-field">
-          <label class="mm-label">API Key</label>
+          <label class="mm-label">密钥</label>
           <div class="mm-input-row">
             <input
               v-model="editApiKey"
@@ -701,9 +704,9 @@ async function confirmDeleteModel(): Promise<void> {
           <button type="button" class="mm-icon-btn mm-modal-x" aria-label="关闭" @click="cancelDelete">✕</button>
         </div>
         <p class="mm-modal-text">
-          确定删除渠道 <b>{{ deleteDisplayName }}</b>（内部 ID <span class="mm-mono">{{ deleteTarget }}</span>）？该渠道下的 {{ libraryCount(deleteTarget) }} 个模型条目会一并移除。
+          确定删除渠道 <b>{{ deleteDisplayName }}</b><template v-if="duplicatedNames.has(deleteDisplayName)">（{{ deleteTarget }}）</template>？该渠道下的 {{ libraryCount(deleteTarget) }} 个模型也会一并移除。
         </p>
-        <div class="mm-hint">仍被用途配置引用的渠道会被后端拒绝删除——请先改绑引用角色。</div>
+        <div class="mm-hint">还有功能在用这个渠道时不能删除，请先到「用途配置」换成别的模型。</div>
         <div v-if="deleteError" class="mm-banner mm-banner--err" role="alert">{{ deleteError }}</div>
         <div class="mm-modal-foot">
           <button type="button" class="mm-btn mm-btn--ghost" :disabled="deleteBusy" @click="cancelDelete">取消</button>
@@ -725,21 +728,20 @@ async function confirmDeleteModel(): Promise<void> {
         </div>
         <template v-if="modelDeleteBoundRoles.length">
           <p class="mm-modal-text">
-            <span class="mm-mono">{{ modelDeleteTarget.ref }}</span> 仍被这些用途使用：
+            <b>{{ modelDeleteTarget.model }}</b> 仍被这些功能使用：
           </p>
           <div class="mm-banner mm-banner--warn" data-testid="model-delete-bound">
-            先到「用途配置」改成别的模型，再回来删除。这里不会自动解绑，避免把正在用的用途改坏。
+            先到「用途配置」改成别的模型，再回来删除。这里不会自动改绑，避免把正在用的功能改坏。
           </div>
           <ul class="mm-bound-list">
             <li v-for="token in modelDeleteBoundRoles" :key="token">
               <span class="mm-tag is-role">{{ roleLabel(token) }}</span>
-              <span class="mm-mono mm-dim">{{ token }}</span>
             </li>
           </ul>
         </template>
         <template v-else>
           <p class="mm-modal-text">
-            确定删除模型 <span class="mm-mono">{{ modelDeleteTarget.ref }}</span>？只移除标签与价格元数据，不会删除渠道或模型本身。
+            确定删除模型 <b>{{ modelDeleteTarget.model }}</b>（{{ channelName(modelDeleteTarget.provider) }}）？只移除这个模型的标签和价格记录，不会删除渠道或模型本身。
           </p>
         </template>
         <div v-if="modelDeleteError" class="mm-banner mm-banner--err" role="alert">{{ modelDeleteError }}</div>

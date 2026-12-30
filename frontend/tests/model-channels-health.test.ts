@@ -67,7 +67,7 @@ describe('ModelChannelsPanel channel health', () => {
     expect(alert).not.toBeNull()
     expect(alert?.textContent).toContain('deepseek-v4.1-flash-1017')
     expect(alert?.textContent).toContain('额度不足')
-    expect(alert?.textContent).toContain('恢复探测')
+    expect(alert?.textContent).toContain('自动恢复')
 
     app.unmount()
   })

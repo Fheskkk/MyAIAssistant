@@ -38,7 +38,6 @@
 .icon-btn:hover { color: var(--text-hi); background: var(--hover-wash); border-color: var(--border-dim); }
 .icon-btn.active { color: var(--accent); background: var(--hover-wash); border-color: var(--border); }
 .icon-btn svg { width: 16px; height: 16px; }
-.app-top .model-selector .ms-btn { background: var(--card-bg); border-color: var(--border-dim); border-radius: var(--radius-sm); }
 .sidebar.app-side { gap: 2px; padding: 12px 10px; background: var(--bg-1); border-right-color: var(--border-dim); }
 .app-side .nav-group { padding: 10px 10px 4px; font-size: 10px; letter-spacing: .12em; opacity: .75; }
 .app-side .nav-item { padding: 8px 10px; text-decoration: none; }
@@ -799,10 +798,6 @@
 }
 .mm-p-main { flex: 1; min-width: 0; }
 .mm-p-name { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: var(--text-hi); font-size: 14px; font-weight: 700; }
-.mm-p-token {
-  padding: 0 6px; border: 1px solid var(--border-dim); border-radius: 5px;
-  color: var(--text-dim); font-family: var(--font-mono); font-size: 9.5px; font-weight: 400;
-}
 .mm-p-desc { margin-top: 2px; color: var(--text-dim); font-size: 11.5px; line-height: 1.6; }
 .mm-p-side { flex: none; display: flex; align-items: center; gap: 8px; max-width: 58%; }
 .mm-p-side .dd { min-width: 200px; }
@@ -1002,7 +997,6 @@
 @media (max-width: 480px) {
   .app-top { gap: 7px; padding: 0 10px; }
   .brand .peach, .brand-avatar { width: 21px; height: 21px; }
-  .app-top .model-selector .ms-btn > span:first-child { display: none; }
   .settings-card, .settings-page-body .memory-card { padding: 13px; }
   .sec-sub { width: 100%; }
   .preset-grid { grid-template-columns: 1fr; }

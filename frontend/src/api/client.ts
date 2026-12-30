@@ -101,20 +101,20 @@ async function readErrorBody(
  *  错误体里的 code 不再原样抛给界面；未知码保留后端原文。 */
 const ERROR_CODE_TEXT: Record<string, string> = {
   token_not_configured:
-    '服务器还没有配置访问令牌，当前网络位置被拒绝——请让服务器管理员设置 ASSISTANT_API_TOKEN，或在服务器本机使用',
+    '服务器还没有设置访问令牌——请联系服务器管理员完成配置',
   unauthorized: '访问令牌无效或已被拒绝——请到「设置 · 连接」重新填写访问令牌',
   provider_admin_disabled:
-    '模型渠道管理暂不可用（服务端未启用该管理组件）——请联系服务器管理员检查配置',
+    '模型渠道管理暂不可用——请联系服务器管理员检查配置',
   speech_admin_disabled:
-    '语音服务管理暂不可用（服务端未启用该管理组件）——请联系服务器管理员检查配置',
+    '语音服务管理暂不可用——请联系服务器管理员检查配置',
   sensitive_unavailable:
-    '敏感内容服务暂不可用——请稍后重试；若持续出现，请联系服务器管理员检查服务配置',
+    '敏感内容服务暂不可用——请稍后重试；若一直出现，请联系服务器管理员',
   identity_unavailable: '服务器身份服务暂不可用——请稍后重试',
   mcp_disabled: 'MCP 服务暂不可用——请联系服务器管理员检查配置',
-  backup_unavailable: '服务端未启用备份管理功能——请确认服务端已升级并完成装配',
+  backup_unavailable: '服务器还没有启用备份功能——请确认服务器已升级',
   backup_in_progress: '已有备份任务正在运行，请稍候再试',
-  backup_restore_in_progress: '恢复任务正在进行，请等待服务端完成恢复',
-  backup_settings_readonly: '备份配置由服务端环境变量指定，无法在客户端修改',
+  backup_restore_in_progress: '正在恢复，请等服务器完成',
+  backup_settings_readonly: '备份配置由服务器统一管理，这里不能修改',
 }
 
 /** 错误码/错误文本 → 中文说明；未收录的文本原样返回（多为后端已写好的中文）。 */

@@ -18,6 +18,7 @@ import {
   libraryGroups,
   loadRoles,
   modelPriceSummary,
+  modelRefLabel,
   providerBilling,
   providerId,
   providers,
@@ -56,15 +57,15 @@ interface PurposeDef {
 }
 
 const PURPOSES: PurposeDef[] = [
-  { token: 'chat', name: '主对话', icon: '💬', desc: 'Agent 日常对话的默认模型 · 顶栏快捷切换与此处同源' },
-  { token: 'soul_refine', name: '灵魂提炼', icon: '🌙', desc: '从对话与日记中小步演化身份、价值观与关系三份灵魂 · 建议使用强模型' },
-  { token: 'soul_review', name: '灵魂复核', icon: '🔎', desc: '对影响较大的灵魂改动再做一次独立复核 · 未绑定时沿用「灵魂提炼」的模型' },
-  { token: 'compress', name: '压缩', icon: '🗜', desc: '折叠长对话上下文 · 保留关键事实与任务状态' },
-  { token: 'injection_guard', name: '守卫', icon: '🛡', desc: '轮内提示注入检测 · 只检测，不替代操作审批' },
-  { token: 'task_runner', name: '任务执行', icon: '⚙', desc: '后台任务与定时工作的自主执行模型' },
-  { token: 'vision', name: '识图', icon: '👁', desc: '图片理解与截图读取 · 发图能力的前置绑定' },
-  { token: 'embedding', name: 'embedding', icon: '🧩', desc: '构建与检索知识库和对话原文的向量 · 更换后需要重嵌' },
-  { token: 'rerank', name: '重排', icon: '🎯', desc: '检索结果重排序 · 使用专用重排服务，不再用聊天模型打分 · 没配或关闭时按普通排序，不报错' },
+  { token: 'chat', name: '主对话', icon: '💬', desc: '平时聊天时 AI 使用的模型' },
+  { token: 'soul_refine', name: '灵魂提炼', icon: '🌙', desc: 'AI 从聊天和日记里慢慢沉淀自己的性格与想法 · 建议选更聪明的模型' },
+  { token: 'soul_review', name: '灵魂复核', icon: '🔎', desc: '对影响较大的改动再独立核对一遍 · 没选时沿用「灵魂提炼」的模型' },
+  { token: 'compress', name: '压缩', icon: '🗜', desc: '聊天内容太长时整理成摘要 · 保留重要信息和进度' },
+  { token: 'injection_guard', name: '守卫', icon: '🛡', desc: '检查对话里有没有人诱导 AI 做不该做的事' },
+  { token: 'task_runner', name: '任务执行', icon: '⚙', desc: 'AI 在后台自己处理任务和定时安排时用的模型' },
+  { token: 'vision', name: '识图', icon: '👁', desc: '看懂图片和截图 · 给 AI 发图片前要先选它' },
+  { token: 'embedding', name: '向量', icon: '🧩', desc: '把知识库和聊天记录整理成方便搜索的资料 · 更换后需要重新整理' },
+  { token: 'rerank', name: '重排', icon: '🎯', desc: '搜索资料时把更相关的结果排在前面 · 没选或关闭时按普通顺序显示，不影响使用' },
 ]
 
 interface PurposeRow extends PurposeDef {
@@ -94,11 +95,11 @@ function bindingDisabledReason(row: PurposeRow): string {
   const provider = slash > 0 ? binding.slice(0, slash) : (row.model?.provider ?? '')
   const providerRow = providers.value.find((item) => providerId(item) === provider)
   if (providerRow && providerRow.enabled === false) {
-    return `当前绑定的渠道 ${provider} 已停用，这项用途暂时不可用；请到「渠道管理」重新启用该渠道，或改选其他模型。`
+    return `当前选的渠道「${modelRefLabel(provider)}」已停用，这项功能暂时不可用；请到「渠道管理」重新启用该渠道，或改选其他模型。`
   }
   const model = row.model ?? findLibraryModel(binding)
   if (model && model.enabled === false) {
-    return `当前绑定的模型 ${binding} 已停用，这项用途暂时不可用；请到「渠道管理」重新启用该模型，或改选其他模型。`
+    return `当前选的模型「${modelRefLabel(binding)}」已停用，这项功能暂时不可用；请到「渠道管理」重新启用该模型，或改选其他模型。`
   }
   return ''
 }
@@ -160,11 +161,11 @@ function bindErrorText(token: string, error: unknown): string {
     ? body.category
     : typeof body?.model_category === 'string' ? body.model_category : ''
   if (code === 'wrong_category' || category) {
-    const current = category ? `该模型在模型库里的分类是「${category}」，` : ''
-    return `保存被拒绝：${current}重排只能绑定分类为「重排」的模型。请把模型分类改为「重排」后重试，或改选其他重排模型。`
+    const current = category ? `这个模型的类型是「${category}」，` : ''
+    return `没有保存：${current}重排只能选类型为「重排」的模型。请把模型类型改为「重排」后重试，或改选其他重排模型。`
   }
   if (code === 'unbound') {
-    return '保存被拒绝：请先选择一个分类为「重排」的模型。'
+    return '没有保存：请先选一个类型为「重排」的模型。'
   }
   return detail || message
 }
@@ -230,7 +231,7 @@ onUnmounted(() => {
     <div class="mm-head">
       <div>
         <h2 class="mm-title">用途配置</h2>
-        <p class="mm-sub">为 Agent 的每项职责指定模型：先选渠道，再选该渠道的模型；选中后展示模态与价格。</p>
+        <p class="mm-sub">为每个功能选择使用的模型：先选渠道，再选模型；选好后会显示它支持的内容和价格。</p>
       </div>
       <div class="mm-head-actions">
         <button type="button" class="mm-btn mm-btn--ghost" :disabled="rolesLoading" @click="refreshAll">
@@ -244,11 +245,11 @@ onUnmounted(() => {
       <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="loadRoles">重试</button>
     </div>
     <div v-if="!library.length" class="mm-banner mm-banner--info">
-      还没有可绑定的模型，暂时无法绑定用途。请先到渠道管理拉取或添加模型，再回到这里选择。
+      还没有可绑定的模型，暂时无法设置用途。请先到渠道管理拉取或添加模型，再回到这里选择。
       <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理添加 →</button>
     </div>
 
-    <div class="mm-subhead">Agent 模型用途</div>
+    <div class="mm-subhead">各功能使用的模型</div>
     <div class="mm-purpose-list">
       <template v-for="row in purposeRows" :key="row.token">
         <article
@@ -260,7 +261,7 @@ onUnmounted(() => {
             <span class="mm-p-icon" aria-hidden="true">{{ row.icon }}</span>
             <div class="mm-p-main">
               <div class="mm-p-name">
-                {{ row.name }}<span class="mm-p-token">{{ row.token }}</span>
+                {{ row.name }}
                 <span v-if="row.token === 'vision'" class="mm-tag is-vision">发图前置</span>
               </div>
               <div class="mm-p-desc">{{ row.desc }}</div>
@@ -269,11 +270,12 @@ onUnmounted(() => {
               <RoleModelSelect
                 :ref="row.token === 'rerank' ? setRerankSelect : undefined"
                 :token="row.token"
+                :label="row.name"
                 :model-value="row.binding"
                 :groups="row.token === 'rerank' ? rerankLibraryGroups : libraryGroups"
                 :disabled="busy === row.token"
                 :empty-hint="row.token === 'rerank'
-                  ? '模型库里还没有分类为「重排」的模型——先去渠道管理加入，并把类型标为「重排」'
+                  ? '渠道里还没有类型为「重排」的模型——先去渠道管理加入，并把类型标为「重排」'
                   : undefined"
                 @choose="bind(row.token, $event)"
                 @add="emit('open-channels')"
@@ -292,11 +294,11 @@ onUnmounted(() => {
             <span class="mm-summary-src">{{ modelProvider(row) }}</span>
           </div>
           <div v-else-if="row.binding" class="mm-summary-empty">
-            当前绑定 <span class="mm-mono">{{ row.binding }}</span> 不在渠道模型列表。请先到渠道管理添加该模型后重新选择，或直接改选其他已有模型；重新保存前保留原绑定。
+            当前选中的模型 <span class="mm-mono">{{ modelRefLabel(row.binding) }}</span> 不在渠道模型列表。请先到渠道管理添加该模型后重新选择，或直接改选其他已有模型；重新保存前保留原来的选择。
             <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理</button>
           </div>
           <div v-else class="mm-summary-empty">
-            尚未选择模型——点右侧下拉，先选渠道再选模型；候选来自渠道管理里已添加的模型。
+            还没有选择模型——点右侧下拉，先选渠道再选模型；可选项来自渠道管理里已添加的模型。
           </div>
 
           <div
@@ -305,7 +307,7 @@ onUnmounted(() => {
             role="alert"
             data-testid="rerank-wrong-category"
           >
-            当前绑定的模型不是重排模型，重排不会生效。它现在的分类是「{{ row.model?.category }}」；请重新选择一个分类为「重排」的模型。系统不会自动改动你的绑定。
+            当前绑定的模型不是重排模型，重排不会生效。它现在的类型是「{{ row.model?.category }}」；请重新选择一个类型为「重排」的模型。系统不会自动改动你的选择。
             <div class="mm-banner-actions">
               <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="openRerankSelect">重新选择</button>
             </div>
@@ -316,7 +318,7 @@ onUnmounted(() => {
             role="alert"
             data-testid="rerank-missing-model"
           >
-            当前绑定的模型不在模型库，重排不会生效。请重新选择一个分类为「重排」的模型；系统不会自动改动你的绑定。
+            当前绑定的模型不在渠道模型列表，重排不会生效。请重新选择一个类型为「重排」的模型；系统不会自动改动你的选择。
             <div class="mm-banner-actions">
               <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="openRerankSelect">重新选择</button>
             </div>
@@ -326,7 +328,7 @@ onUnmounted(() => {
             class="mm-banner mm-banner--info"
             data-testid="rerank-no-models"
           >
-            重排下拉只接受分类为「重排」的模型，现在模型库里还没有这一类。请到渠道管理添加重排模型，并把它在模型编辑里的类型标为「重排」。
+            重排下拉只接受类型为「重排」的模型，现在渠道里还没有这一类。请到渠道管理添加重排模型，并把它在模型编辑里的类型标为「重排」。
             <button type="button" class="mm-link" @click="emit('open-channels')">去渠道管理 →</button>
           </div>
 
@@ -356,7 +358,7 @@ onUnmounted(() => {
           <div class="mm-p-status">
             <span v-if="busy === row.token" class="mm-hint">正在保存…</span>
             <span v-else-if="ok[row.token]" class="mm-ok">✓ 已保存</span>
-            <span v-else class="mm-hint">{{ row.binding ? `当前：${row.binding}` : '未绑定' }}</span>
+            <span v-else class="mm-hint">{{ row.binding ? `当前：${modelRefLabel(row.binding)}` : '还没选' }}</span>
           </div>
           <div
             v-if="errors[row.token]"

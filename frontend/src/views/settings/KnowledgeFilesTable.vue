@@ -181,7 +181,7 @@ function typeLabel(doc: KnowledgeDocument): string {
 
 function libraryLabel(libraryId: string | null | undefined): string {
   const key = String(libraryId || '').trim()
-  return libraryNames.value[key] || key || '未分库'
+  return libraryNames.value[key] || '其他库'
 }
 
 async function readErrorDetail(response: Response): Promise<string> {
@@ -306,18 +306,18 @@ async function upload(file: File): Promise<void> {
     noteUnauthorized(response)
     if (!response.ok) {
       const detail = await readErrorDetail(response)
-      actionError.value = detail || `上传失败（HTTP ${response.status}）`
+      actionError.value = detail || '上传失败，请稍后重试'
       await reload()
       return
     }
     const body = (await response.json()) as { status?: string; error?: string }
     if (body?.status === 'failed') {
-      actionError.value = body.error || '文档处理失败'
+      actionError.value = '资料处理失败，可以删除后重新上传'
     }
     await reload()
     emit('changed')
   } catch {
-    actionError.value = '上传失败：网络错误，请确认服务可达后重试'
+    actionError.value = '上传失败，请检查网络后重试'
   } finally {
     uploading.value = false
   }
@@ -482,7 +482,7 @@ defineExpose({
       <div class="files-head-text">
         <div class="files-title">知识资料</div>
         <div class="files-desc">
-          文件名、所属库、类型、大小与索引状态；支持 txt / md / markdown / pdf，
+          文件名、所属库、类型、大小与整理状态；支持 txt / md / markdown / pdf，
           重复内容不会产生重复版本。
         </div>
         <div
@@ -586,7 +586,7 @@ defineExpose({
     <div v-else-if="isEmpty" class="empty-state" data-testid="knowledge-files-empty">
       {{ isSingleLibraryMode
         ? '这个库里还没有资料——点上方「上传资料」把 txt、md 或 pdf 传进这个库。'
-        : '还没有知识资料——上传 txt、md 或 pdf 后会在这里看到文件、所属库与索引状态。' }}
+        : '还没有知识资料——上传 txt、md 或 pdf 后会在这里看到文件、所属库与整理状态。' }}
     </div>
 
     <template v-else>
@@ -602,7 +602,7 @@ defineExpose({
               <th class="col-type">类型</th>
               <th class="col-size">大小</th>
               <th class="col-time">更新时间</th>
-              <th class="col-status">索引状态</th>
+              <th class="col-status">整理状态</th>
               <th class="col-act">操作</th>
             </tr>
           </thead>
@@ -610,7 +610,7 @@ defineExpose({
             <tr v-for="doc in documents" :key="doc.doc_id" :data-doc-id="doc.doc_id">
               <td class="col-name">
                 <span class="doc-name" :title="doc.filename">{{ doc.filename }}</span>
-                <span v-if="doc.error" class="doc-error" :title="doc.error">{{ doc.error }}</span>
+                <span v-if="doc.error" class="doc-error">处理失败</span>
               </td>
               <td v-if="!isSingleLibraryMode" class="col-lib">{{ libraryLabel(doc.library_id) }}</td>
               <td class="col-type">{{ typeLabel(doc) }}</td>
@@ -673,11 +673,10 @@ defineExpose({
         data-testid="files-updated-note"
       >
         <template v-if="allUpdatedAtMissing">
-          当前服务端未返回更新时间，列内显示「—」；列表按入库时间倒序。
+          有些资料没有更新时间，列表按入库时间倒序。
         </template>
         <template v-else>
-          有 {{ missingUpdatedAt }} 件资料没有更新时间（服务端未返回该字段），列内显示「—」；
-          列表按入库时间倒序。
+          有 {{ missingUpdatedAt }} 件资料没有更新时间，列内显示「—」；列表按入库时间倒序。
         </template>
       </div>
     </template>
@@ -690,7 +689,7 @@ defineExpose({
       </div>
       <pre class="knowledge-summary-text">{{ summaryDoc.summary || summaryDoc.preview || '（无可用摘要）' }}</pre>
       <div class="text-xs text-slate-500">
-        chunk 数量：{{ summaryDoc.chunk_count ?? summaryDoc.chunks?.length ?? 0 }}
+        段落数量：{{ summaryDoc.chunk_count ?? summaryDoc.chunks?.length ?? 0 }}
       </div>
     </div>
   </section>

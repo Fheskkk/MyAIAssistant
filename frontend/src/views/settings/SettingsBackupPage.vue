@@ -116,7 +116,7 @@ const runLabel = computed(() => {
   switch (run.phase) {
     case 'preparing': return '准备中…'
     case 'building': return '正在复制数据并导出数据库…'
-    case 'committing': return '正在写入 Git 版本…'
+    case 'committing': return '正在保存备份…'
     case 'pruning': return '正在清理旧版本…'
     default: return '正在备份…'
   }
@@ -125,7 +125,7 @@ const restoreLabel = computed(() => {
   const st = restoreState.value
   if (!currentRestoreActive.value && st.state !== 'succeeded' && st.state !== 'failed') return ''
   if (st.state === 'preparing') return '正在保存当前数据的安全备份…'
-  if (st.state === 'restarting') return '服务端正在重启并恢复数据…'
+  if (st.state === 'restarting') return '服务器正在恢复数据，请稍候…'
   if (st.state === 'restoring') return '正在恢复备份数据…'
   if (st.state === 'succeeded') return '恢复完成'
   if (st.state === 'failed') {
@@ -197,8 +197,8 @@ async function loadView(): Promise<void> {
       const code = typeof err.body?.error === 'string' ? err.body.error : ''
       if (err.status === 404 || code === 'backup_unavailable') {
         unsupported.value = code === 'backup_unavailable'
-          ? '服务端未启用备份管理功能（可能未完成装配）。'
-          : '当前服务端版本不支持备份设置，请升级服务端后再试。'
+          ? '服务器没有启用备份功能。'
+          : '服务器版本太旧，不支持备份设置，请先升级服务器。'
         return
       }
     }
@@ -319,28 +319,28 @@ async function onSave(): Promise<void> {
       saveDialog.needsInit = needsInit
       saveDialog.needsReinit = needsReinit
       saveDialog.title = needsReinit
-        ? '确认重新初始化备份目录'
+        ? '确认重新准备备份目录'
         : needsInit
-          ? '确认初始化备份仓库'
+          ? '确认使用这个备份目录'
           : '确认使用该备份目录'
       const lines: string[] = []
       if (needsReinit) {
-        lines.push('原备份目录里的仓库标记不见了（磁盘可能未挂载或被清空）。')
-        lines.push('请先确认磁盘已正确挂载；继续后会在这个目录重新初始化 Git 仓库并保留新的备份历史。')
+        lines.push('原备份目录里的备份记录不见了（磁盘可能未挂载或被清空）。')
+        lines.push('请先确认磁盘已正确挂载；继续后会在这个目录重新开始保存备份历史。')
       } else {
         if (pathChanged) {
           lines.push('将把备份目录切换到新位置；旧目录里的备份不会删除，也不会自动迁移。')
         }
         if (needsInit) {
-          lines.push('将在服务器上初始化 Git 备份仓库；请确认这是独立、持久、已挂载的目录。')
+          lines.push('将在服务器上启用这个目录保存备份；请确认这是独立、长期保留、已挂载的目录。')
         } else if (adoptingExisting) {
-          lines.push('目标目录已有本服务端的备份仓库，将沿用它的历史记录。')
+          lines.push('这个目录里已有本服务器的备份，将沿用它的历史记录。')
         }
       }
       if (info?.path) lines.push(`目录：${info.path}`)
       if (info?.free_bytes !== undefined) lines.push(`可用空间：${fmtBytes(info.free_bytes)}`)
       if (info?.same_filesystem_as_data) {
-        lines.push('提示：该目录与正式数据在同一磁盘/卷上；磁盘故障时两者可能一起丢失，建议使用独立磁盘或挂载卷。')
+        lines.push('提示：这个目录和正式数据在同一块磁盘上；磁盘坏掉时两者可能一起丢失，建议换到独立的磁盘。')
       }
       saveDialog.lines = lines
       pendingPayload.value = payload
@@ -454,8 +454,8 @@ async function onVerify(): Promise<void> {
   try {
     const result = await verifyBackup()
     notice.value = result.tag
-      ? `备份仓库校验通过（${result.tag}）`
-      : (result.ok ? '备份仓库校验通过（尚无备份版本）' : '')
+      ? '备份校验通过'
+      : (result.ok ? '备份校验通过（还没有备份）' : '')
     await loadView()
   } catch (err) {
     error.value = `校验失败：${errorText(err)}`
@@ -540,7 +540,7 @@ async function pollRestore(): Promise<void> {
       if (restorePollFailures > 150) {
         restoring.value = false
         stopRestorePolling()
-        error.value = '等待服务端重启超时；请稍后刷新查看恢复结果。'
+        error.value = '等待服务器重新连接超时；请稍后刷新查看恢复结果。'
       }
       return
     }
@@ -557,7 +557,7 @@ async function pollRestore(): Promise<void> {
       stopRestorePolling()
       error.value = state.rolled_back
         ? '恢复失败，已自动退回恢复前的数据。'
-        : `恢复失败：${state.error || '请使用命令行恢复工具检查'}`
+        : `恢复失败：${state.error || '请联系管理员处理'}`
       await loadView()
       await loadHistory()
     } else if (state.state === 'idle' && !state.pending) {
@@ -602,7 +602,7 @@ watch(() => form.repositoryDir, () => {
     </div>
 
     <section v-else-if="unsupported" class="settings-card settings-section" data-testid="backup-unsupported">
-      <div class="sec-head"><div class="sec-title">服务端备份</div></div>
+      <div class="sec-head"><div class="sec-title">服务器备份</div></div>
       <div class="form-note">{{ unsupported }}</div>
     </section>
 
@@ -615,7 +615,7 @@ watch(() => form.repositoryDir, () => {
       <!-- 状态卡 -->
       <section class="settings-card settings-section" data-testid="backup-status-card">
         <div class="sec-head">
-          <div class="sec-title">服务端备份<span class="sec-sub">数据保存在服务器上的 Git 仓库，所有客户端共用</span></div>
+          <div class="sec-title">服务器备份<span class="sec-sub">数据保存在服务器上，所有设备共用</span></div>
           <div class="backup-actions">
             <button type="button" class="btn-sm" data-testid="backup-refresh" :disabled="busy" @click="refreshAll">
               刷新
@@ -661,9 +661,6 @@ watch(() => form.repositoryDir, () => {
             <span class="backup-value" data-testid="backup-last-success">
               {{ fmtTime(view?.schedule?.last_success_at) }}
             </span>
-            <span v-if="view?.repository?.latest_tag" class="backup-sub">
-              最新版本：{{ view.repository.latest_tag }}
-            </span>
           </div>
           <div>
             <span class="backup-label">下次自动备份</span>
@@ -673,7 +670,7 @@ watch(() => form.repositoryDir, () => {
             <span class="backup-sub">按北京时间执行；默认 03:17 避开夜间整理</span>
           </div>
           <div>
-            <span class="backup-label">仓库占用 / 可用空间</span>
+            <span class="backup-label">备份占用 / 可用空间</span>
             <span class="backup-value">
               {{ fmtBytes(view?.repository?.usage?.bytes) }}
             </span>
@@ -689,13 +686,13 @@ watch(() => form.repositoryDir, () => {
         </div>
         <div v-if="runLabel" class="backup-running" data-testid="backup-running">{{ runLabel }}</div>
         <div v-if="gitInfo && !gitInfo.available" class="backup-failure" data-testid="backup-git-unavailable">
-          服务器 Git 不可用：{{ gitInfo.message || '请安装 git 2.30 及以上版本' }}
+          服务器的备份功能暂不可用，请检查服务器环境，或稍后重试。
         </div>
         <div v-if="view?.last_verify" class="form-note">
-          最近校验：{{ fmtTime(view.last_verify.verified_at) }}（{{ view.last_verify.tag || '无版本' }}）
+          最近校验：{{ fmtTime(view.last_verify.verified_at) }}
         </div>
         <div class="form-note">
-          备份只保存在当前服务端的备份目录中；不包含模型/语音/MCP 设置与密钥，恢复后需要重新配置。
+          备份只保存在服务器的备份目录中，所有设备共用；不包含模型、语音和 MCP 设置与密钥，恢复后需要重新配置。
         </div>
       </section>
 
@@ -707,10 +704,6 @@ watch(() => form.repositoryDir, () => {
       >
         <div class="sec-head"><div class="sec-title">恢复状态</div></div>
         <div class="backup-value">{{ restoreLabel }}</div>
-        <div v-if="restoreState.snapshot" class="form-note">
-          目标版本：{{ restoreState.snapshot }}
-          <template v-if="restoreState.safety_tag"> · 恢复前安全备份：{{ restoreState.safety_tag }}</template>
-        </div>
         <div v-if="restoreState.state === 'succeeded'" class="backup-actions" style="margin-top: 10px">
           <button type="button" class="send-btn settings-primary" data-testid="backup-reload-app" @click="reloadApp">
             刷新应用
@@ -749,20 +742,19 @@ watch(() => form.repositoryDir, () => {
             </button>
           </div>
           <span class="backup-sub">
-            目录会初始化为 Git 仓库（只保存历史记录）。不能放在数据、日志、配置或代码目录内；
-            Docker 部署需先挂载宿主机目录并授权 UID 10001。
+            这个目录用来保存备份历史，不能和数据、日志、配置或程序目录放在一起；
+            如果服务器用 Docker 部署，请先按部署文档挂载好目录。
           </span>
           <div v-if="preview" class="backup-preview" :class="{ bad: !preview.valid }" data-testid="backup-path-preview">
             <template v-if="preview.valid">
               <span>目录状态：{{
-                preview.state === 'managed' ? '已初始化备份仓库' :
+                preview.state === 'managed' ? '已准备好' :
                 preview.state === 'new' ? '新目录（保存时创建）' :
-                preview.state === 'empty' ? '空目录（保存时初始化）' :
-                preview.state === 'missing_marker' ? '原仓库标记缺失' : preview.state
+                preview.state === 'empty' ? '空目录（保存时自动准备）' :
+                preview.state === 'missing_marker' ? '备份标记丢失' : '无法识别目录状态'
               }}</span>
               <span>可用空间 {{ fmtBytes(preview.free_bytes) }}</span>
-              <span v-if="preview.mount_point">挂载点 {{ preview.mount_point }}</span>
-              <span v-if="preview.same_filesystem_as_data" class="backup-warn">与正式数据同一磁盘</span>
+              <span v-if="preview.same_filesystem_as_data" class="backup-warn">和正式数据在同一块磁盘</span>
               <span v-if="preview.message">{{ preview.message }}</span>
             </template>
             <span v-else>{{ preview.message || '目录不可用' }}</span>
@@ -773,7 +765,7 @@ watch(() => form.repositoryDir, () => {
           <div class="row-toggle">
             <div class="tg">
               <div class="tg-label">自动备份</div>
-              <div class="tg-sub">到设定时间自动生成一份快照；默认关闭。</div>
+              <div class="tg-sub">到设定时间自动备份一次；默认关闭。</div>
             </div>
             <button
               type="button"
@@ -874,12 +866,12 @@ watch(() => form.repositoryDir, () => {
           </div>
           <span class="backup-sub">
             未勾选的数据不进备份；恢复这份备份时，未包含的类别保持当前数据不变。
-            服务端身份和删除保护记录始终随备份保存，不在勾选项内。
+            系统必要的标识和删除保护记录会始终随备份保存，不在勾选项内。
           </span>
         </div>
 
         <div class="form-note" v-if="view?.meta?.source === 'explicit' || !editable">
-          备份配置当前由服务端环境变量或配置文件管理，客户端只能查看，不能修改。
+          备份配置由服务器统一管理，这里只能查看，不能修改。
         </div>
         <div class="backup-actions" style="margin-top: 14px">
           <button
@@ -897,7 +889,7 @@ watch(() => form.repositoryDir, () => {
       <!-- 历史卡 -->
       <section class="settings-card settings-section settings-card--wide" data-testid="backup-history-card">
         <div class="sec-head">
-          <div class="sec-title">备份历史与恢复<span class="sec-sub">恢复会替换选中类别并重启服务端，需要确认</span></div>
+          <div class="sec-title">备份历史与恢复<span class="sec-sub">恢复会替换选中的内容，并让服务器短暂重启，需要确认</span></div>
           <button type="button" class="btn-sm" :disabled="historyLoading || busy" @click="loadHistory">
             {{ historyLoading ? '读取中…' : '刷新历史' }}
           </button>
@@ -915,7 +907,6 @@ watch(() => form.repositoryDir, () => {
           >
             <div class="backup-snapshot-main">
               <strong>{{ fmtTime(snap.created_at) }}</strong>
-              <span class="backup-tag">{{ snap.tag }}</span>
               <span v-if="snap.is_latest" class="backup-badge">最新</span>
               <span v-if="snap.is_safety" class="backup-badge safety">恢复前自动保存</span>
               <span class="backup-sub">{{ categoryNames(snap.categories) }}</span>
@@ -937,8 +928,8 @@ watch(() => form.repositoryDir, () => {
         </div>
 
         <div class="form-note" style="margin-top: 14px">
-          每次成功备份都会在备份目录生成一个 Git 版本；恢复前会自动保存当前数据（恢复前自动保存），
-          恢复过程中服务端会短暂重启，桌面端会自动等待重连。恢复后请刷新应用读取新数据。
+          每次成功备份都会在备份目录里保存一份；恢复前会自动保存当前数据，
+          恢复时服务器会短暂重启，连上后会自动继续。恢复后请刷新应用读取新数据。
         </div>
       </section>
 
@@ -962,12 +953,11 @@ watch(() => form.repositoryDir, () => {
           <h3>确认恢复到此备份？</h3>
           <div class="backup-modal-info">
             <div><span>备份时间</span><strong>{{ fmtTime(restoreTarget.created_at) }}</strong></div>
-            <div><span>版本标签</span><strong>{{ restoreTarget.tag }}</strong></div>
             <div><span>将替换</span><strong data-testid="backup-restore-replace">{{ restoreReplacedNames }}</strong></div>
             <div><span>保持不变</span><strong data-testid="backup-restore-keep">{{ restoreKeptNames }}</strong></div>
           </div>
           <p>恢复后，上述被替换类别的数据会回到这份备份的时间点，之后的新数据会丢失。</p>
-          <p>恢复前会自动把当前数据保存为一份“恢复前安全备份”；服务端会短暂重启，期间连接中断，完成后桌面端会自动重连。</p>
+          <p>恢复前会自动把当前数据保存为一份“恢复前安全备份”；服务器会短暂重启，期间会断开连接，完成后会自动重新连接。</p>
           <p v-if="restoreTarget.is_safety" class="backup-warn">
             这是一份恢复前自动保存的数据；恢复到它等于回退到上一次恢复操作之前。
           </p>

@@ -119,8 +119,8 @@ describe('SettingsBackupPage 服务端备份', () => {
   it('展示状态、类别、历史，并可保存勾选的类别', async () => {
     const host = mountPage()
     await flush()
-    expect(host.textContent).toContain('服务端备份')
-    expect(host.textContent).toContain('backup-20261222-031700')
+    expect(host.textContent).toContain('服务器备份')
+    expect(host.textContent).not.toContain('backup-20261222-031700')
     const boxes = host.querySelectorAll<HTMLInputElement>('[data-testid^="backup-category-"]')
     expect(boxes).toHaveLength(7)
     expect([...boxes].every((box) => box.checked)).toBe(true)
@@ -164,7 +164,7 @@ describe('SettingsBackupPage 服务端备份', () => {
     host.querySelector<HTMLElement>('[data-testid="backup-save"]')?.click()
     await flush()
     expect(host.querySelector('[data-testid="backup-save-dialog"]')).not.toBeNull()
-    expect(host.querySelector('[data-testid="backup-save-dialog"]')?.textContent).toContain('初始化')
+    expect(host.querySelector('[data-testid="backup-save-dialog"]')?.textContent).toContain('备份目录')
     expect(mocked.saveBackupSettings).not.toHaveBeenCalled()
 
     host.querySelector<HTMLElement>('[data-testid="backup-save-confirm"]')?.click()

@@ -41,11 +41,10 @@ describe('StorageHealthCard', () => {
     await flush()
 
     expect(mockedRequest).toHaveBeenCalledWith('GET', 'monitor/storage')
-    expect(host.textContent).toContain('PostgreSQL 16.4')
-    expect(host.textContent).toContain('pgvector 0.8.0')
-    expect(host.textContent).toContain('本地资产目录')
+    expect(host.textContent).toContain('数据库')
+    expect(host.textContent).toContain('文件存储')
     expect(host.textContent).toContain('12 个文件')
-    expect(host.textContent).toContain('PostgreSQL / pgvector / 本地文件')
+    expect(host.textContent).not.toContain('PostgreSQL')
   })
 
   it('区分投影滞后与异常资产 ID，不显示为健康', async () => {
@@ -63,10 +62,10 @@ describe('StorageHealthCard', () => {
     const host = mountCard()
     await flush()
 
-    expect(host.textContent).toContain('投影滞后')
-    expect(host.textContent).toContain('落后 3 个事件')
-    expect(host.textContent).toContain('本地资产目录')
-    expect(host.textContent).toContain('重复资产 ID：ast_missing')
+    expect(host.textContent).toContain('数据同步')
+    expect(host.textContent).toContain('还有 3 条记录待处理')
+    expect(host.textContent).toContain('文件存储')
+    expect(host.textContent).toContain('有 1 个重复的文件记录')
   })
 
   it('单个服务异常时如实展示，不伪造健康', async () => {
@@ -79,7 +78,7 @@ describe('StorageHealthCard', () => {
     const host = mountCard()
     await flush()
 
-    expect(host.textContent).toContain('PostgreSQL')
+    expect(host.textContent).toContain('数据库')
     expect(host.textContent).toContain('异常')
     expect(host.textContent).not.toContain('全部健康')
   })

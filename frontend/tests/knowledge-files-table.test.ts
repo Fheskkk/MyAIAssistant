@@ -189,7 +189,7 @@ describe('KnowledgeFilesTable', () => {
     await flush()
 
     const head = host.querySelector('[data-testid="knowledge-files-table"] thead')?.textContent || ''
-    for (const label of ['文件名', '所属库', '类型', '大小', '更新时间', '索引状态']) {
+    for (const label of ['文件名', '所属库', '类型', '大小', '更新时间', '整理状态']) {
       expect(head).toContain(label)
     }
     const row = rows(host)[0]
@@ -202,7 +202,7 @@ describe('KnowledgeFilesTable', () => {
     expect(row.textContent).toContain('已就绪')
     // 只在真的有缺失时提示（旧服务端），不写死一句旧文案。
     expect(host.querySelector('[data-testid="files-updated-note"]')?.textContent)
-      .toContain('当前服务端未返回更新时间')
+      .toContain('有些资料没有更新时间')
     expect(summary(host)).toContain('共 1 件资料')
     expect(host.querySelector('[data-testid="knowledge-files-bytes"]')?.textContent)
       .toContain('占用 128 B')

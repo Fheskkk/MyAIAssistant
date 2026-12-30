@@ -56,9 +56,9 @@ describe('ImageServiceCard', () => {
     await flush()
 
     expect(host.textContent).toContain('bailian')
-    expect(host.textContent).toContain('bailian_wanx')
-    expect(host.textContent).toContain('当前绑定：bailian/wanx2.1-t2i-turbo')
-    expect(host.textContent).toContain('主对话模型在模型库里的输出勾了「图片」')
+    expect(host.textContent).toContain('百炼万相')
+    expect(host.textContent).toContain('当前使用：bailian · wanx2.1-t2i-turbo')
+    expect(host.textContent).toContain('主对话模型本身支持直接出图')
 
     const modelInput = host.querySelector('input[placeholder^="模型名"]') as HTMLInputElement
     modelInput.value = 'wanx-v1'
@@ -73,7 +73,7 @@ describe('ImageServiceCard', () => {
 
     expect(mockedRequest).toHaveBeenCalledWith(
       'PUT', 'config/image/binding', { model: 'bailian/wanx-v1' })
-    expect(host.textContent).toContain('当前绑定：bailian/wanx-v1')
+    expect(host.textContent).toContain('当前使用：bailian · wanx-v1')
   })
 
   it('添加生图渠道提交名称、厂商、地址与密钥', async () => {

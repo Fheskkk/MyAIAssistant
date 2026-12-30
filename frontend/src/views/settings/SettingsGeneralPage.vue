@@ -57,12 +57,12 @@ onMounted(() => {
           @click="setVoiceAutoplay(!voiceAutoplay)"
         ><span class="sr-only">{{ voiceAutoplay ? '已开启' : '已关闭' }}</span></button>
       </div>
-      <div class="form-note">此偏好只保存在当前设备，不会修改后端语音渠道配置。</div>
+      <div class="form-note">这个开关只在这台设备生效，不会修改服务器上的语音渠道设置。</div>
     </section>
 
     <section class="settings-card settings-section" data-testid="settings-updater">
       <div class="sec-head">
-        <div class="sec-title">关于与更新<span class="sec-sub">GitHub Release · 签名校验</span></div>
+        <div class="sec-title">关于与更新<span class="sec-sub">版本与自动更新</span></div>
         <button
           type="button"
           class="btn-sm"
@@ -93,7 +93,7 @@ onMounted(() => {
       </div>
 
       <div class="form-note" style="margin-top: 16px">
-        公开仓库的 Release 更新无需令牌：检查与下载均匿名进行，安装包仍做签名校验。
+        更新从公开的发布页面获取，不需要额外账号；安装包会校验签名。
       </div>
     </section>
   </div>

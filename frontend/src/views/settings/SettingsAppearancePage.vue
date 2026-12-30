@@ -28,6 +28,14 @@ import DefaultAvatarStatusCard from '../../components/DefaultAvatarStatusCard.vu
 import SettingsBrandAvatarCard from './SettingsBrandAvatarCard.vue'
 import SettingsBrandNamesCard from './SettingsBrandNamesCard.vue'
 
+function warningReason(reason: string): string {
+  if (reason.startsWith('unsupported_blend')) return '混合方式暂不支持'
+  if (reason.startsWith('unsupported_action')) return '动作暂不支持'
+  if (reason.startsWith('expression_unreadable')) return '表情文件无法读取'
+  if (reason === 'unreadable_model_entry') return '模型文件无法读取'
+  return '暂不支持'
+}
+
 const PREF_OPTIONS: Array<{ key: ThemePreference; label: string; en: string; desc: string }> = [
   { key: 'dawn', label: '薰衣草', en: 'dawn', desc: '薰衣草白瓷 · 日间默认' },
   { key: 'dusk', label: '夜紫', en: 'dusk', desc: '夜紫月雾 · 夜间模式' },
@@ -382,11 +390,11 @@ onBeforeUnmount(() => {
           @click="setThemePreference(opt.key)"
         >
           <span class="tc-prev" aria-hidden="true"><span class="bar b1"></span><span class="bar b2"></span><span class="bar b3"></span><span class="dot"></span></span>
-          <span class="tc-name"><span class="rd"></span>{{ opt.label }}<span v-if="opt.en !== 'system'" class="mono">{{ opt.en }}</span></span>
+          <span class="tc-name"><span class="rd"></span>{{ opt.label }}</span>
           <span class="tc-sub">{{ opt.desc }}</span>
         </button>
       </div>
-      <div class="form-note">「跟随系统」会读取 prefers-color-scheme；显式选择薰衣草或夜紫后，顶栏仍可直接切换。</div>
+      <div class="form-note">「跟随系统」会跟着电脑的深浅色设置自动切换；选了薰衣草或夜紫后，顶栏也可以直接切换。</div>
     </section>
 
     <SettingsBrandAvatarCard />
@@ -397,7 +405,7 @@ onBeforeUnmount(() => {
       data-testid="companion-avatars"
     >
       <div class="sec-head">
-        <div class="sec-title">形象<span class="sec-sub">来自当前后端 avatars/ 目录 · 切换无需重启</span></div>
+        <div class="sec-title">形象<span class="sec-sub">来自服务器 · 切换后立即生效</span></div>
         <div class="avatar-actions">
           <button
             type="button"
@@ -461,12 +469,11 @@ onBeforeUnmount(() => {
             @click="selectAvatar(avatar.id)"
           >
             <span class="tc-name">{{ avatar.display_name }}</span>
-            <span class="tc-sub mono">{{ avatar.id }}</span>
             <span v-if="avatar.id === activeAvatarId" class="tc-sub">当前使用</span>
           </button>
         </div>
         <div v-else class="form-note" data-testid="avatar-empty">
-          未发现形象目录——可直接导入原始 VTS 模型 ZIP（含 .vtube.json），也可在后端 avatars/&lt;id&gt;/ 放置模型与 avatar.json 后刷新。
+          还没有形象——点击「导入 ZIP」导入一个 Live2D 形象模型，或刷新再试。
         </div>
 
         <div v-if="currentAvatar" class="form-note" data-testid="avatar-current">
@@ -477,8 +484,6 @@ onBeforeUnmount(() => {
         <div v-if="previewError" class="form-note" data-testid="avatar-preview-error">{{ previewError }}</div>
         <div v-if="selected" class="avatar-preview" data-testid="avatar-preview">
           <div class="sec-title">{{ selected.display_name }}</div>
-          <div class="form-note">模型入口 {{ selected.model_entry }} · 画布缩放 {{ selected.canvas?.scale ?? 1 }}</div>
-          <div class="form-note mono" data-testid="avatar-preview-url">{{ selected.model_url }}</div>
           <div
             v-if="selected.capabilities?.length"
             class="form-note"
@@ -492,7 +497,7 @@ onBeforeUnmount(() => {
             class="form-note"
             data-testid="avatar-import-warning"
           >
-            未纳入：{{ warning.name || '未命名项' }}（{{ warning.reason || 'unsupported' }}）
+            未纳入：{{ warning.name || '未命名项' }}（{{ warningReason(String(warning.reason ?? '')) }}）
           </div>
           <div
             v-if="selectedIsDefaultAvatar"

@@ -44,6 +44,19 @@ const bindBusy = ref(false)
 const bindError = ref('')
 const bindOk = ref(false)
 
+/** 生图厂商名称（界面显示中文，不直接露出厂商键）。 */
+const VENDOR_LABELS: Record<string, string> = {
+  bailian_wanx: '百炼万相',
+  openai_images: 'OpenAI 生图',
+}
+function vendorLabel(vendor: string): string {
+  return VENDOR_LABELS[vendor] ?? vendor
+}
+function bindingLabel(value: string): string {
+  const split = splitRef(value)
+  return split.provider && split.model ? `${split.provider} · ${split.model}` : (value || '')
+}
+
 function errText(value: unknown): string {
   return value instanceof Error ? value.message : String(value)
 }
@@ -125,7 +138,7 @@ async function submitForm(): Promise<void> {
   const vendor = formVendor.value.trim()
   const baseUrl = formBaseUrl.value.trim()
   if (!/^[a-z0-9_]+$/.test(name)) {
-    formError.value = '渠道名只能用小写字母、数字和下划线。'
+    formError.value = '渠道代号只能用小写字母、数字和下划线。'
     return
   }
   if (formMode.value === 'add' && !vendor) {
@@ -133,11 +146,11 @@ async function submitForm(): Promise<void> {
     return
   }
   if (!/^https?:\/\//.test(baseUrl)) {
-    formError.value = 'Base URL 需要以 http(s):// 开头。'
+    formError.value = '接口地址需要以 http:// 或 https:// 开头。'
     return
   }
   if (formMode.value === 'add' && !formApiKey.value.trim()) {
-    formError.value = '请填写 API Key。'
+    formError.value = '请填写密钥。'
     return
   }
   formBusy.value = true
@@ -246,14 +259,14 @@ onUnmounted(() => {
 
     <div v-if="loading" class="mm-hint">正在读取生图渠道…</div>
     <div v-else-if="failed" class="mm-banner mm-banner--err">
-      生图渠道面板暂不可达：{{ error }}
+      暂时读不到生图渠道：{{ error }}
       <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="loadProviders">重试</button>
     </div>
     <template v-else>
       <div v-if="providers.length" class="mm-speech-list">
         <div v-for="row in providers" :key="row.name" class="mm-speech-row">
           <span class="mm-speech-name">{{ row.name }}</span>
-          <span class="mm-tag" :class="row.vendor_ok ? 'is-text' : 'is-warn'">{{ row.vendor }}</span>
+          <span class="mm-tag" :class="row.vendor_ok ? 'is-text' : 'is-warn'">{{ vendorLabel(row.vendor) }}</span>
           <span class="mm-speech-url" :title="row.base_url">{{ row.base_url }}</span>
           <span class="mm-status"><i class="mm-dot" :class="row.api_key_set ? 'is-ok' : 'is-warn'"></i>{{ row.api_key_set ? '密钥已设' : '密钥未设' }}</span>
           <div class="mm-row-actions">
@@ -271,7 +284,7 @@ onUnmounted(() => {
       <div v-if="formOpen" class="mm-inline-form">
         <div class="mm-form-grid">
           <div class="mm-field">
-            <label class="mm-label">渠道名</label>
+            <label class="mm-label">渠道代号</label>
             <input
               v-model="formName"
               class="mm-input mm-input--mono"
@@ -284,12 +297,12 @@ onUnmounted(() => {
             <label class="mm-label">厂商</label>
             <select v-model="formVendor" class="mm-input mm-input--select" :disabled="formMode === 'edit'">
               <option value="" disabled>选择厂商…</option>
-              <option v-for="vendor in availableVendors" :key="vendor" :value="vendor">{{ vendor }}</option>
+              <option v-for="vendor in availableVendors" :key="vendor" :value="vendor">{{ vendorLabel(vendor) }}</option>
             </select>
           </div>
         </div>
         <div class="mm-field">
-          <label class="mm-label">Base URL</label>
+          <label class="mm-label">接口地址</label>
           <input
             v-model="formBaseUrl"
             class="mm-input mm-input--mono"
@@ -298,12 +311,12 @@ onUnmounted(() => {
           />
         </div>
         <div class="mm-field">
-          <label class="mm-label">API Key</label>
+          <label class="mm-label">密钥</label>
           <input
             v-model="formApiKey"
             class="mm-input mm-input--mono"
             type="password"
-            :placeholder="formMode === 'edit' ? '留空 = 保留旧密钥' : '生图渠道密钥（只存本机）'"
+            :placeholder="formMode === 'edit' ? '留空 = 保留旧密钥' : '生图渠道密钥'"
             autocomplete="new-password"
           />
         </div>
@@ -341,10 +354,10 @@ onUnmounted(() => {
           <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" :disabled="bindBusy || !binding" @click="clearBinding">解除绑定</button>
           <span v-if="bindOk" class="mm-ok">✓ 已保存</span>
         </div>
-        <div v-if="binding" class="mm-hint">当前绑定：{{ binding }}</div>
+        <div v-if="binding" class="mm-hint">当前使用：{{ bindingLabel(binding) }}</div>
         <div v-if="bindError" class="mm-hint is-danger">{{ bindError }}</div>
         <div class="mm-hint">
-          配好渠道和生图模型后，AI 可在对话里调用生图工具出图。如果主对话模型在模型库里的输出勾了「图片」（模型自带生图），
+          配好渠道和生图模型后，AI 可在对话里调用生图工具出图。如果主对话模型本身支持直接出图（在它的「可输出」里勾了「图片」），
           会由主对话模型直接出图，不再使用这里的生图工具。
         </div>
       </div>

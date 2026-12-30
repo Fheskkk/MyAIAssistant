@@ -178,7 +178,7 @@ function originalUrl(item: GalleryItem): string {
 function itemTitle(item: GalleryItem): string {
   if (item.title) return item.title
   if (item.note) return item.note.slice(0, 40)
-  return item.filename || item.doc_id
+  return item.filename || '未命名照片'
 }
 
 function describeError(error: unknown): string {
@@ -454,7 +454,8 @@ async function runBatch(action: 'delete' | 'add_tags' | 'set_album'): Promise<vo
     }
     const result = await batchGalleryItems(GALLERY_LIBRARY, payload)
     for (const failure of result.failed || []) {
-      partialFailures.value.push(`${failure.doc_id}：${failure.error}`)
+      const item = items.value.find((entry) => entry.doc_id === failure.doc_id)
+      partialFailures.value.push(item ? itemTitle(item) : '有一张照片没有处理成功')
     }
     notice.value = result.failed?.length
       ? `批量完成：成功 ${result.succeeded} 个，失败 ${result.failed.length} 个`
@@ -822,23 +823,23 @@ onMounted(() => {
         </section>
 
         <section v-if="indexState" class="gallery-side-block" data-testid="gallery-index">
-          <div class="gallery-side-title">索引状态</div>
+          <div class="gallery-side-title">整理状态</div>
           <div class="gallery-index-line">
             <span class="gallery-index-state" :class="indexState.state">
               {{
-                indexState.state === 'ready' ? '已就绪'
-                  : indexState.state === 'partial' ? '部分待索引'
-                    : indexState.state === 'indexing' ? '索引中'
-                      : indexState.state === 'error' ? '索引异常' : '还没有图片'
+                indexState.state === 'ready' ? '已整理好'
+                  : indexState.state === 'partial' ? '部分待整理'
+                    : indexState.state === 'indexing' ? '整理中'
+                      : indexState.state === 'error' ? '整理失败' : '还没有图片'
               }}
             </span>
           </div>
           <div class="gallery-storage-row">
-            <span>图片 / 片段 / 向量</span>
+            <span>照片 / 已整理段落 / 可搜索</span>
             <span>{{ indexState.documents }} / {{ indexState.chunks }} / {{ indexState.vectors }}</span>
           </div>
           <div v-if="indexState.missing_vectors > 0" class="gallery-storage-row dim">
-            <span>待补向量</span>
+            <span>待整理</span>
             <span>{{ indexState.missing_vectors }}</span>
           </div>
           <div class="gallery-ai-note">{{ galleryAiText }}</div>
@@ -1088,8 +1089,8 @@ onMounted(() => {
           </div>
           <div v-else class="gallery-trash-list">
             <div class="gallery-trash-note">
-              这里的照片保留 {{ trash.retention_days }} 天，原件存放在回收目录（data/knowledge_trash/gallery/）；
-              到期自动清理，清空会永久删除照片、索引与原件并释放空间，不可恢复。
+              这里的照片保留 {{ trash.retention_days }} 天，原件会暂存在最近删除区；
+              到期自动清理，清空会永久删除照片和原件并释放空间，不可恢复。
             </div>
             <article v-for="item in trash.items" :key="item.doc_id" class="gallery-trash-row">
               <div class="gallery-thumb-small">

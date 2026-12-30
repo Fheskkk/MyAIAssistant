@@ -8,7 +8,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { apiRequest } from '../../api/client'
-import { formatHealthTime } from '../../stores/modelAdmin'
+import { formatHealthTime, modelRefLabel } from '../../stores/modelAdmin'
 
 type RerankStateValue = 'enabled' | 'cooldown' | 'failed_last' | 'unconfigured' | 'off'
 
@@ -62,10 +62,10 @@ const STATE_TONES: Record<RerankStateValue, string> = {
 }
 const REASON_TEXT: Record<string, string> = {
   unbound: '还没有绑定重排模型',
-  protocol_unconfigured: '重排服务的协议还没有配置（渠道缺少调用地址或协议类型）',
-  wrong_category: '绑定的模型分类不是「重排」',
+  protocol_unconfigured: '重排服务还没配置好（渠道缺少调用地址或类型）',
+  wrong_category: '绑定的模型不是「重排」类型',
   model_disabled: '绑定的渠道或模型已停用，请到「渠道管理」重新启用或改绑',
-  client_invalid: '重排客户端配置无效（地址、密钥或协议参数不可用）',
+  client_invalid: '重排服务配置无效（地址、密钥或类型不可用）',
 }
 
 const loading = ref(true)
@@ -142,13 +142,11 @@ const reasonText = computed(() => {
   const reason = status.value?.reason ?? ''
   return reason ? REASON_TEXT[reason] ?? reason : ''
 })
-const modelText = computed(() => status.value?.model || props.binding || '未绑定')
-const protocolText = computed(() => status.value?.protocol || '未配置')
+const modelText = computed(() => modelRefLabel(status.value?.model || props.binding || '') || '未绑定')
 const errorText = computed(() => {
   const error = status.value?.error
   if (!error) return ''
-  const message = error.message || '上游返回错误'
-  return error.code ? `${message}（${error.code}）` : message
+  return error.message || '模型服务返回了错误'
 })
 const errorTime = computed(() => formatHealthTime(status.value?.error?.at))
 
@@ -174,7 +172,7 @@ const description = computed(() => {
   switch (current.state) {
     case 'enabled':
       return current.model
-        ? `重排服务正常工作：检索结果会先交给 ${current.model} 重新排序。`
+        ? `重排服务正常工作：检索结果会先交给 ${modelRefLabel(current.model)} 重新排序。`
         : '重排服务正常工作：检索结果会先经过专用重排服务重新排序。'
     case 'cooldown':
       return `${reasonText.value || '重排服务暂时不可用'}；冷却期间检索按普通排序，不会报错。`
@@ -242,7 +240,7 @@ watch(() => props.refreshKey, () => {
             </span>
             <span v-if="status && !status.available && status.state !== 'off'" class="rr-unavailable">服务不可用</span>
           </div>
-          <div class="rr-sub">检索结果交给专用重排服务重新排序；没配或关闭时按普通排序，不报错。</div>
+          <div class="rr-sub">搜索资料时把更相关的结果排在前面；没配或关闭时按普通顺序显示，不影响使用。</div>
         </div>
       </div>
       <label class="rr-switch" :class="{ 'is-busy': busy }">
@@ -272,11 +270,7 @@ watch(() => props.refreshKey, () => {
         <div class="rr-grid">
           <div class="rr-item">
             <span class="rr-k">当前模型</span>
-            <span class="rr-v mono" data-testid="rerank-model">{{ modelText }}</span>
-          </div>
-          <div class="rr-item">
-            <span class="rr-k">协议</span>
-            <span class="rr-v mono" data-testid="rerank-protocol">{{ protocolText }}</span>
+            <span class="rr-v" data-testid="rerank-model">{{ modelText }}</span>
           </div>
         </div>
 

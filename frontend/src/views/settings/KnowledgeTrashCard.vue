@@ -59,7 +59,7 @@ const filterOptions = computed<LibraryOption[]>(() => {
   // 已删除的库不在库清单里：从回收站条目里补上它的标识与展示名，仍可按它筛选。
   for (const item of items.value) {
     if (!map.has(item.library_id)) {
-      map.set(item.library_id, item.library_name || item.library_id)
+      map.set(item.library_id, item.library_name || '其他库')
     }
   }
   return [...map.entries()].map(([library_id, name]) => ({ library_id, name }))
@@ -68,7 +68,7 @@ const filterOptions = computed<LibraryOption[]>(() => {
 const selectedFilterName = computed(() => {
   if (!filterLibrary.value) return ''
   const found = filterOptions.value.find((item) => item.library_id === filterLibrary.value)
-  return found?.name || filterLibrary.value
+  return found?.name || '其他库'
 })
 
 const isEmpty = computed(
@@ -104,8 +104,8 @@ function typeLabel(item: UnifiedTrashItem): string {
 }
 
 function itemTitle(item: UnifiedTrashItem): string {
-  if (item.item_type === 'library') return item.filename || item.library_name || item.library_id
-  return item.filename || item.doc_id || '未命名资料'
+  if (item.item_type === 'library') return item.filename || item.library_name || '未命名知识库'
+  return item.filename || '未命名资料'
 }
 
 function daysLeft(item: UnifiedTrashItem): number {
@@ -123,7 +123,7 @@ function describeError(error: unknown): string {
       return '这条最近删除记录已不存在（可能已恢复或已到期清理）'
     }
     if (code === 'confirm_required') return '清空最近删除需要显式确认，请重试'
-    if (code === 'unavailable') return '知识回收站暂不可用，请确认服务端已升级并可用'
+    if (code === 'unavailable') return '最近删除暂不可用，请稍后重试'
     return error.message
   }
   return error instanceof Error ? error.message : '操作失败，请稍后重试'
@@ -210,7 +210,7 @@ async function restoreItem(item: UnifiedTrashItem): Promise<void> {
     } else {
       if (!item.doc_id) throw new Error('缺少资料标识')
       await restoreKnowledgeTrashItem(item.doc_id)
-      notice.value = `已恢复「${itemTitle(item)}」到「${item.library_name || item.library_id}」`
+      notice.value = `已恢复「${itemTitle(item)}」到「${item.library_name || '其他库'}」`
     }
     items.value = items.value.filter((row) => row.trash_id !== item.trash_id)
     emit('changed')
@@ -348,7 +348,7 @@ defineExpose({ reload, loadMore, restoreItem, purgeAll })
               <span class="trash-filename">{{ itemTitle(item) }}</span>
             </div>
             <div class="trash-meta">
-              <span>{{ item.library_name || item.library_id }}</span>
+              <span>{{ item.library_name || '其他库' }}</span>
               <span v-if="item.item_type === 'library' && item.document_count">
                 · {{ item.document_count }} 份资料
               </span>

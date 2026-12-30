@@ -34,7 +34,7 @@ const active = computed<ActiveView | null>(() => {
     ?? entries.find(([, p]) => p.state === 'attention')
   if (!pick) return null
   const [key, pipeline] = pick
-  const label = LABELS[key] ?? key
+  const label = LABELS[key] ?? '其他整理'
   const percent = pipeline.state === 'running' && pipeline.total && pipeline.total > 0
     ? Math.min(100, Math.round((pipeline.processed / pipeline.total) * 100))
     : null
@@ -46,8 +46,7 @@ const active = computed<ActiveView | null>(() => {
   }
   const detail = entries.map(([name, item]) => {
     const progress = item.total ? `${item.processed}/${item.total}` : String(item.processed)
-    const tail = item.error ? ` · ${item.error}` : item.message ? ` · ${item.message}` : ''
-    return `${LABELS[name] ?? name}：${STATE_LABELS[item.state] ?? item.state} ${progress}${tail}`
+    return `${LABELS[name] ?? '其他整理'}：${STATE_LABELS[item.state] ?? '未知'} ${progress}`
   }).join('\n')
   return { state: pipeline.state, text, percent, detail }
 })

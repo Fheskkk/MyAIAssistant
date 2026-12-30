@@ -11,6 +11,8 @@ import type { RoleCandidateGroup } from '../stores/modelAdmin'
 
 const props = defineProps<{
   token: string
+  /** 给用户看的用途名称（如「主对话」）；缺省回落 token。 */
+  label?: string
   modelValue: string
   groups: RoleCandidateGroup[]
   disabled?: boolean
@@ -35,15 +37,37 @@ function providerOf(value: string): string {
   return value.split('/')[0] ?? ''
 }
 
+const purposeLabel = computed(() => props.label || props.token)
+
+/** 渠道展示名：优先用户起的名字，没有时回落内部标识。 */
+function groupName(group: RoleCandidateGroup | null | undefined): string {
+  return group?.displayName || group?.provider || ''
+}
+
+/** 下拉按钮上的当前值：渠道名 · 模型名，不显示原始引用串。 */
+const selectedText = computed(() => {
+  const value = props.modelValue
+  if (!value) return '选择渠道与模型'
+  const slash = value.indexOf('/')
+  if (slash <= 0) return value
+  const provider = value.slice(0, slash)
+  const model = value.slice(slash + 1)
+  const group = props.groups.find((item) => item.provider === provider)
+  const name = group ? groupName(group) : provider
+  return name === model ? name : `${name} · ${model}`
+})
+
 const totalModels = computed(() => props.groups.reduce((sum, group) => sum + group.models.length, 0))
 
-/** 搜索命中后的渠道（渠道名命中 → 全量模型；否则只留命中的模型）。 */
+/** 搜索命中后的渠道（渠道名或内部标识命中 → 全量模型；否则只留命中的模型）。 */
 const filteredGroups = computed<RoleCandidateGroup[]>(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return props.groups
   return props.groups
     .map((group) => {
-      if (group.provider.toLowerCase().includes(q)) return group
+      if (group.provider.toLowerCase().includes(q) || groupName(group).toLowerCase().includes(q)) {
+        return group
+      }
       return {
         ...group,
         models: group.models.filter((model) => model.toLowerCase().includes(q)),
@@ -83,8 +107,8 @@ function modelOff(group: RoleCandidateGroup | null | undefined, model: string): 
 }
 
 function offReason(group: RoleCandidateGroup | null | undefined, model?: string): string {
-  if (groupOff(group)) return `渠道 ${group?.provider ?? ''} 已停用`
-  if (group && model && modelOff(group, model)) return `模型 ${group.provider}/${model} 已停用`
+  if (groupOff(group)) return `渠道「${groupName(group)}」已停用`
+  if (group && model && modelOff(group, model)) return `模型「${model}」已停用`
   return ''
 }
 
@@ -188,7 +212,7 @@ defineExpose({ open: openDropdown })
       type="button"
       class="dd-btn"
       :data-testid="`role-select-${token}`"
-      :aria-label="`${token} 绑定`"
+      :aria-label="`${purposeLabel} 选择模型`"
       aria-haspopup="listbox"
       :aria-expanded="open ? 'true' : 'false'"
       :disabled="disabled"
@@ -196,7 +220,7 @@ defineExpose({ open: openDropdown })
       @keydown.down.prevent="openDropdown"
     >
       <span class="model-color-dot" aria-hidden="true"></span>
-      <span class="v">{{ modelValue || '选择渠道与模型' }}</span>
+      <span class="v">{{ selectedText }}</span>
       <span class="c">▾</span>
     </button>
 
@@ -209,7 +233,7 @@ defineExpose({ open: openDropdown })
           ref="searchEl"
           v-model="query"
           :data-testid="`role-search-${token}`"
-          placeholder="搜索渠道或模型 · 如 dashscope、vl、embed…"
+          placeholder="搜索渠道或模型"
           autocomplete="off"
           @keydown="onSearchKeydown"
         />
@@ -226,10 +250,10 @@ defineExpose({ open: openDropdown })
             :class="{ cur: group.provider === (currentGroup?.provider ?? ''), 'is-off': groupOff(group) }"
             :data-provider="group.provider"
             :disabled="groupOff(group)"
-            :title="groupOff(group) ? offReason(group) : group.provider"
+            :title="groupOff(group) ? offReason(group) : groupName(group)"
             @click="pickProvider(group.provider)"
           >
-            <span class="dd-channel-name">{{ group.provider }}</span>
+            <span class="dd-channel-name">{{ groupName(group) }}</span>
             <span v-if="groupOff(group)" class="dd-off-tag">已停用</span>
             <span class="dd-channel-count">{{ groupCount(group.provider) }}</span>
           </button>
@@ -241,11 +265,11 @@ defineExpose({ open: openDropdown })
         <div
           class="dd-col dd-col--models"
           role="listbox"
-          :aria-label="`${token} 模型候选`"
+          :aria-label="`${purposeLabel}模型候选`"
         >
           <div v-if="currentGroup" class="dd-grp">
             <span class="d ok" aria-hidden="true"></span>
-            <span>{{ currentGroup.provider }}</span>
+            <span>{{ groupName(currentGroup) }}</span>
             <span class="dd-grp-count">{{ rightModels.length }} 个模型</span>
           </div>
           <button

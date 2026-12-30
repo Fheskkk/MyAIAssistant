@@ -178,11 +178,11 @@ async function submitForm(): Promise<void> {
   const name = formVendor.value.trim()
   const baseUrl = formBaseUrl.value.trim()
   if (!name) {
-    formError.value = '请选择厂商（注册表内键）。'
+    formError.value = '请选择厂商。'
     return
   }
   if (!/^https?:\/\//.test(baseUrl)) {
-    formError.value = 'base_url 需要以 http(s):// 开头。'
+    formError.value = '接口地址需要以 http:// 或 https:// 开头。'
     return
   }
   formBusy.value = true
@@ -493,7 +493,7 @@ async function onAsrFileChange(event: Event): Promise<void> {
   if (!file || asrBusy.value || asrRecording.value) return
   resetAsrTestOutput()
   if (file.size > ASR_TEST_MAX_BYTES) {
-    asrError.value = '测试音频超过 10 MiB 上限，请选择更短的音频文件。'
+    asrError.value = '测试音频太大（上限 10 MB），请选择更短的音频文件。'
     return
   }
   const bytes = new Uint8Array(await file.arrayBuffer())
@@ -533,7 +533,7 @@ async function runAsrTest(bytes: Uint8Array<ArrayBuffer>, filename: string): Pro
       }
     } else {
       const detail = [data.detail, data.error].find((v): v is string => typeof v === 'string' && !!v)
-      asrError.value = detail || `识别测试失败（HTTP ${response.status}）`
+      asrError.value = detail || '识别测试没有成功，请检查语音识别渠道后重试。'
     }
   } catch (err) {
     console.warn('[speech-service] 识别测试请求失败', err)
@@ -575,14 +575,14 @@ onUnmounted(() => {
   <section class="mm-card mm-speech-card" data-testid="speech-admin-panel">
     <div class="mm-sec-head">
       <div>
-        <div class="mm-sec-title">语音服务<span class="mm-sec-sub">语音渠道 · tts/asr 用途 · 合成参数与试听</span></div>
+        <div class="mm-sec-title">语音服务<span class="mm-sec-sub">语音渠道 · 朗读与识别 · 合成参数与试听</span></div>
       </div>
       <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" :disabled="loading" @click="loadProviders">刷新渠道</button>
     </div>
 
     <div v-if="loading" class="mm-hint">正在读取语音渠道…</div>
     <div v-else-if="failed" class="mm-banner mm-banner--err">
-      语音渠道面板暂不可达：{{ error }}
+      暂时读不到语音渠道：{{ error }}
       <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="loadProviders">重试</button>
     </div>
     <template v-else>
@@ -590,7 +590,7 @@ onUnmounted(() => {
         <div v-for="row in providers" :key="row.name" class="mm-speech-row">
           <span class="mm-speech-name">{{ row.name }}</span>
           <span class="mm-speech-url" :title="row.base_url">{{ row.base_url }}</span>
-          <span class="mm-tag" :class="row.vendor_ok ? 'is-text' : 'is-warn'">{{ row.vendor_ok ? '注册表内' : '注册表外' }}</span>
+          <span class="mm-tag" :class="row.vendor_ok ? 'is-text' : 'is-warn'">{{ row.vendor_ok ? '可编辑' : '仅查看' }}</span>
           <span class="mm-status"><i class="mm-dot" :class="row.api_key_set ? 'is-ok' : 'is-warn'"></i>{{ row.api_key_set ? '密钥已设' : '密钥未设' }}</span>
           <div class="mm-row-actions">
             <button type="button" class="mm-icon-btn" title="编辑" :disabled="!row.vendor_ok" @click="openEdit(row)">✎</button>
@@ -598,7 +598,7 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <div v-else class="mm-hint">还没有语音渠道——点击「添加语音渠道」从厂商注册表接入。</div>
+      <div v-else class="mm-hint">还没有语音渠道——点击「添加语音渠道」接入厂商服务。</div>
 
       <div class="mm-speech-actions">
         <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" @click="openAdd">＋ 添加语音渠道</button>
@@ -614,12 +614,12 @@ onUnmounted(() => {
             </select>
           </div>
           <div class="mm-field">
-            <label class="mm-label">Base URL</label>
+            <label class="mm-label">接口地址</label>
             <input v-model="formBaseUrl" class="mm-input mm-input--mono" placeholder="https://…（DeepSeek 填 https://api.deepseek.com）" autocomplete="off" />
           </div>
         </div>
         <div class="mm-field">
-          <label class="mm-label">API Key</label>
+          <label class="mm-label">密钥</label>
           <input v-model="formApiKey" class="mm-input mm-input--mono" type="password" placeholder="留空 = 保留旧密钥 / 本地端点可不填" autocomplete="new-password" />
         </div>
         <div v-if="formError" class="mm-banner mm-banner--err">{{ formError }}</div>
@@ -632,7 +632,7 @@ onUnmounted(() => {
       </div>
 
       <div v-if="deleteTarget" class="mm-banner mm-banner--warn">
-        确认删除语音渠道 {{ deleteTarget }}？引用它的 tts/asr 绑定会一并失效。
+        确认删除语音渠道 {{ deleteTarget }}？正在使用它的语音合成或语音识别会一并失效。
         <div class="mm-banner-actions">
           <button type="button" class="mm-btn mm-btn--danger mm-btn--sm" :disabled="deleteBusy" @click="confirmDelete">
             {{ deleteBusy ? '删除中…' : '确认删除' }}
@@ -646,7 +646,7 @@ onUnmounted(() => {
       <div class="mm-form-sec-title">语音用途绑定</div>
       <div v-if="rolesLoaded" class="mm-speech-bind">
         <div class="mm-bind-row">
-          <span class="mm-bind-label">语音合成 tts</span>
+          <span class="mm-bind-label">语音合成</span>
           <select v-model="ttsProvider" class="mm-input mm-input--select mm-input--small">
             <option value="">选择渠道…</option>
             <option v-for="row in providers" :key="row.name" :value="row.name">{{ row.name }}</option>
@@ -657,7 +657,7 @@ onUnmounted(() => {
         </div>
         <div v-if="roleErrors.tts" class="mm-hint is-danger">{{ roleErrors.tts }}</div>
         <div class="mm-bind-row">
-          <span class="mm-bind-label">语音识别 asr</span>
+          <span class="mm-bind-label">语音识别</span>
           <select v-model="asrProvider" class="mm-input mm-input--select mm-input--small">
             <option value="">选择渠道…</option>
             <option v-for="row in providers" :key="row.name" :value="row.name">{{ row.name }}</option>
@@ -672,9 +672,9 @@ onUnmounted(() => {
       <div class="mm-divider"></div>
       <div class="mm-form-sec-title">合成参数</div>
       <div v-if="paramsLoaded" class="mm-param-row">
-        <input v-model="paramsVoice" class="mm-input mm-input--small" placeholder="voice 音色名" aria-label="voice" />
-        <input v-model="paramsFormat" class="mm-input mm-input--small" placeholder="format 音频格式" aria-label="format" />
-        <input v-model="paramsRate" class="mm-input mm-input--small" placeholder="sample_rate 采样率" aria-label="sample_rate" />
+        <input v-model="paramsVoice" class="mm-input mm-input--small" placeholder="音色名" aria-label="音色" />
+        <input v-model="paramsFormat" class="mm-input mm-input--small" placeholder="音频格式" aria-label="音频格式" />
+        <input v-model="paramsRate" class="mm-input mm-input--small" placeholder="采样率" aria-label="采样率" />
         <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" :disabled="paramsBusy" @click="saveParams">保存参数</button>
         <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" :disabled="paramsBusy" @click="restoreDefaultParams">恢复默认</button>
         <span v-if="paramsOk" class="mm-ok">✓ 已保存</span>
@@ -697,7 +697,7 @@ onUnmounted(() => {
       <div v-if="previewError" class="mm-hint is-danger">{{ previewError }}</div>
 
       <div class="mm-divider"></div>
-      <div class="mm-form-sec-title">识别测试<span class="mm-sec-sub">测当前 asr 绑定能否真实转写 · 不写入聊天记录、不触发 AI</span></div>
+      <div class="mm-form-sec-title">识别测试<span class="mm-sec-sub">试一下当前的语音识别配置能否正常转写 · 不写入聊天记录、不触发 AI</span></div>
       <div class="mm-param-row" data-testid="asr-test-controls">
         <button
           type="button"
@@ -720,7 +720,7 @@ onUnmounted(() => {
           />
         </label>
       </div>
-      <div v-if="asrBusy && !asrRecording" class="mm-hint" role="status">正在调用当前 asr 渠道识别，请稍候…</div>
+      <div v-if="asrBusy && !asrRecording" class="mm-hint" role="status">正在用当前的语音识别渠道识别，请稍候…</div>
       <div v-if="asrResultText" class="mm-ok" data-testid="asr-test-success">✓ 识别成功：{{ asrResultText }}</div>
       <div v-if="asrEmptyMessage" class="mm-hint" data-testid="asr-test-empty">{{ asrEmptyMessage }}</div>
       <div v-if="asrError" class="mm-banner mm-banner--err" data-testid="asr-test-error" role="alert">{{ asrError }}</div>

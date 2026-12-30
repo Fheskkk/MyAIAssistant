@@ -69,9 +69,9 @@ describe('语音服务卡', () => {
     expect(host.textContent, '应显示密钥已设状态').toContain('密钥已设')
     const field = (label: string): string =>
       (host.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement | null)?.value ?? '(没有这个输入框)'
-    expect(field('voice'), '合成参数 voice').toBe('longxiaochun')
-    expect(field('format'), '合成参数 format').toBe('mp3')
-    expect(field('sample_rate'), '合成参数 sample_rate').toBe('24000')
+    expect(field('音色'), '合成参数 音色').toBe('longxiaochun')
+    expect(field('音频格式'), '合成参数 音频格式').toBe('mp3')
+    expect(field('采样率'), '合成参数 采样率').toBe('24000')
 
     const addButton = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('添加语音渠道'))
     addButton?.dispatchEvent(new Event('click'))

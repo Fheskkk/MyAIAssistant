@@ -10,13 +10,8 @@ import {
   type LibraryModel,
   type ModelProviderRow,
 } from '../src/stores/modelAdmin'
-import ModelSelector from '../src/components/ModelSelector.vue'
 import ModelChannelsPanel from '../src/views/settings/ModelChannelsPanel.vue'
 import ModelPurposesPanel from '../src/views/settings/ModelPurposesPanel.vue'
-
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ name: 'chat' }),
-}))
 
 vi.mock('../src/api/client', () => ({
   apiRequest: vi.fn(),
@@ -340,87 +335,6 @@ describe('saveModelEnabled', () => {
   })
 })
 
-// ------------------------------------------------------------------ 顶栏选择器
-
-describe('ModelSelector 停用项不可选', () => {
-  function installSelectorApi(payload: {
-    providers: unknown[]
-    models: unknown[]
-    roles: Record<string, string>
-  }): void {
-    mockedRequest.mockImplementation(async (method: string, path: string) => {
-      if (method === 'PUT' && path.startsWith('config/roles/')) return {}
-      if (path === 'config/models') return { models: payload.models }
-      if (path === 'config/roles') return { roles: payload.roles }
-      if (path === 'config/providers') return { providers: payload.providers }
-      throw new Error(`unexpected ${method} ${path}`)
-    })
-  }
-
-  async function openPanel(host: HTMLElement): Promise<void> {
-    await flush()
-    ;(host.querySelector('.ms-btn') as HTMLButtonElement).click()
-    await flush()
-  }
-
-  it('停用渠道整组置灰、停用模型置灰不可选，当前绑定停用时给出原因', async () => {
-    installSelectorApi({
-      providers: [
-        providerRow('alpha'),
-        providerRow('beta', { enabled: false }),
-      ],
-      models: [
-        textModel('alpha/chat-model', true),
-        textModel('alpha/chat-off', false),
-        textModel('beta/beta-chat', true),
-      ],
-      roles: { chat: 'alpha/chat-off' },
-    })
-    const { host, app } = mount(ModelSelector)
-    await openPanel(host)
-
-    const labels = [...host.querySelectorAll('.ms-group-label')].map((item) =>
-      item.textContent?.replace(/\s+/g, ''))
-    expect(labels).toEqual(['alpha', 'beta渠道已停用·不可用'])
-
-    const off = [...host.querySelectorAll<HTMLButtonElement>('.ms-item')]
-      .find((item) => item.textContent?.includes('chat-off'))
-    expect(off?.disabled, '停用模型不可选').toBe(true)
-    expect(off?.classList.contains('is-off')).toBe(true)
-    expect(off?.textContent).toContain('已停用')
-    const beta = [...host.querySelectorAll<HTMLButtonElement>('.ms-item')]
-      .find((item) => item.textContent?.includes('beta-chat'))
-    expect(beta?.disabled, '停用渠道整组不可选').toBe(true)
-
-    const hint = host.querySelector('[data-testid="model-selector-disabled-current"]')
-    expect(hint?.textContent).toContain('当前绑定的模型 alpha/chat-off 已停用')
-
-    off?.click()
-    await flush()
-    expect(mockedRequest).not.toHaveBeenCalledWith('PUT', expect.anything(), expect.anything())
-
-    app.unmount()
-  })
-
-  it('当前绑定所在渠道已停用时明确提示渠道停用', async () => {
-    installSelectorApi({
-      providers: [providerRow('alpha', { enabled: false })],
-      models: [textModel('alpha/chat-model', true)],
-      roles: { chat: 'alpha/chat-model' },
-    })
-    const { host, app } = mount(ModelSelector)
-    await openPanel(host)
-
-    const hint = host.querySelector('[data-testid="model-selector-disabled-current"]')
-    expect(hint?.textContent).toContain('当前绑定的渠道 alpha 已停用')
-    const item = [...host.querySelectorAll<HTMLButtonElement>('.ms-item')]
-      .find((entry) => entry.textContent?.includes('chat-model'))
-    expect(item?.disabled).toBe(true)
-
-    app.unmount()
-  })
-})
-
 // ------------------------------------------------------------------ 用途配置
 
 describe('ModelPurposesPanel / RoleModelSelect 停用项不可选', () => {
@@ -450,7 +364,7 @@ describe('ModelPurposesPanel / RoleModelSelect 停用项不可选', () => {
     await flush()
 
     const alert = host.querySelector('[data-testid="purpose-disabled-alert-chat"]')
-    expect(alert?.textContent).toContain('当前绑定的渠道 alpha 已停用')
+    expect(alert?.textContent).toContain('当前选的渠道「alpha」已停用')
     expect(alert?.textContent).toContain('去渠道管理')
 
     ;(host.querySelector('[data-testid="role-select-chat"]') as HTMLButtonElement).click()
@@ -497,7 +411,7 @@ describe('ModelPurposesPanel / RoleModelSelect 停用项不可选', () => {
     await flush()
 
     const alert = host.querySelector('[data-testid="purpose-disabled-alert-chat"]')
-    expect(alert?.textContent).toContain('当前绑定的模型 beta/off-model 已停用')
+    expect(alert?.textContent).toContain('当前选的模型「beta · off-model」已停用')
 
     ;(host.querySelector('[data-testid="role-select-chat"]') as HTMLButtonElement).click()
     await flush()

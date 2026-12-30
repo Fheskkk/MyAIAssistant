@@ -103,7 +103,7 @@ describe('SettingsConnectionPage 连接档案', () => {
     expect(text).toContain('客厅后端')
     expect(text).toContain('书房后端')
     expect(text).toContain('当前')
-    expect(text).toContain('srv-shared')
+    expect(text).not.toContain('srv-shared')
     expect(text).not.toContain('token-a')
     expect(text).not.toContain('token-b')
     expect(localStorage.getItem('assistant.apiToken')).toBeNull()
@@ -189,7 +189,7 @@ describe('SettingsConnectionPage 连接档案', () => {
     await flush()
 
     const text = host.querySelector('[data-testid="connection-probe-result"]')?.textContent ?? ''
-    expect(text).toContain('后端不可达')
+    expect(text).toContain('连不上服务器')
     expect(text).not.toContain('后端返回错误')
   })
 

@@ -130,19 +130,19 @@ describe('后台监测页', () => {
     expect(textOf(host, 'monitor-es-total')).toBe('12')
     const block = textOf(host, 'monitor-block-eventstream')
     // 统计日总数读 day_count（有事件的全部天数），与 days 数组里只返回最近几天是两回事
-    expect(block, '统计日总数应显示后端的 day_count').toContain('45 个统计日')
-    expect(block, '按天分布应显示 days 数组里返回的天数').toContain('最近 2 个统计日')
-    expect(textOf(host, 'monitor-es-types')).toContain('soul_rewritten')
+    expect(block, '有记录的天数应显示后端的 day_count').toContain('45 天有记录')
+    expect(block, '按天分布应显示 days 数组里返回的天数').toContain('最近 2 天')
+    expect(host.querySelector('[data-testid="monitor-es-types"]')).toBeNull()
   })
 
   it('投影状态显示事件流头、灵魂提炼位点与时间线快照', async () => {
     const host = await mountPage()
 
     const table = textOf(host, 'monitor-pj-table')
-    expect(table).toContain('事件流头')
-    expect(table).toContain('灵魂提炼位点（事件）')
-    expect(table).toContain('2026-12-12 第 5 行 · 落后 2 条')
-    expect(table).toContain('时间线快照')
+    expect(table).toContain('记录更新到')
+    expect(table).toContain('灵魂提炼进度')
+    expect(table).toContain('已处理到 2026-12-12，还有 2 条待处理')
+    expect(table).toContain('聊天记录整理')
   })
 
   it('提炼健康度列出灵魂提炼、上下文压缩和定时任务', async () => {
@@ -223,7 +223,7 @@ describe('设置 → 监测：定时任务最近运行', () => {
     expect(host.textContent).toContain('2026-11-24 07:59:59')
     expect(host.textContent).toContain('2/8')
     expect(host.textContent).toContain('fake-task')
-    expect(host.textContent).toContain('evt_msg')
+    expect(host.textContent).not.toContain('evt_msg')
   })
 
   it('running 状态显示运行中', async () => {
@@ -235,7 +235,7 @@ describe('设置 → 监测：定时任务最近运行', () => {
     })
 
     expect(host.textContent).toContain('运行中')
-    expect(host.textContent).not.toContain('已完成')
+    expect(textOf(host, 'tasks-section')).not.toContain('已完成')
   })
 
   it('skipped 状态显示已跳过与理由', async () => {
@@ -256,7 +256,7 @@ describe('设置 → 监测：定时任务最近运行', () => {
     })
 
     expect(host.textContent).toContain('降级')
-    expect(host.textContent).toContain('evt_deg')
+    expect(host.textContent).not.toContain('evt_deg')
   })
 
   it('空数据展示独立空态', async () => {
@@ -313,7 +313,7 @@ describe('模型调用花费展示', () => {
     expect(cost).toContain('不是真实账单')
 
     const models = textOf(host, 'monitor-llm-models')
-    expect(models).toContain('deepseek/deepseek-v4-pro')
+    expect(models).toContain('deepseek · deepseek-v4-pro')
     expect(models).toContain('¥0.0338')
     expect(models).toContain('套餐 1 次')
   })

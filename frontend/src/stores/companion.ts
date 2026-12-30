@@ -68,10 +68,10 @@ export const companionUnavailableReason = ref('');
 function describeCompanionLoadError(error: unknown): string {
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   if (message.includes('webgl')) {
-    return '当前设备不支持 WebGL，形象无法渲染';
+    return '当前设备不支持显示形象';
   }
   if (message.includes('core_missing') || message.includes('core_timeout')) {
-    return '形象运行库缺失或加载超时（live2dcubismcore.min.js）';
+    return '形象显示组件没有加载成功，请稍后重试';
   }
   if (message.includes('unexpected token') || message.includes('json')) {
     return '形象资源返回异常，可能缺少模型文件';
@@ -454,7 +454,7 @@ export async function activateCompanionAvatar(id: string): Promise<CompanionDesc
   }>('POST', `companion/avatars/${encodeURIComponent(id)}/activate`);
   const descriptor = result?.descriptor;
   if (!descriptor || typeof descriptor.model_url !== 'string') {
-    throw new Error('切换失败：后端未返回形象 descriptor');
+    throw new Error('服务器没有返回形象信息');
   }
   // 后端 active_skin 已落盘：先广播，再重载本窗口运行时——其他窗口（overlay）
   // 收到 storage 事件后各自重载，避免「设置页切换成功但形象窗口无反应」。

@@ -86,7 +86,7 @@ describe('价格模型与摘要', () => {
       currency: 'CNY', input: 2, output: 8, cache_write: null,
       cache_hit_5m: 0.5, cache_hit_1h: null, off_peak: null,
     })
-    expect(priceSummary(legacy)).toContain('元/百万tok')
+    expect(priceSummary(legacy)).toContain('元/百万用量')
     expect(priceSummary(legacy)).not.toContain('含谷时价')
 
     const usd = normalizeModelPrice({
@@ -95,7 +95,7 @@ describe('价格模型与摘要', () => {
     })
     expect(usd.currency).toBe('USD')
     expect(usd.off_peak?.input).toBe(0.33)
-    expect(priceSummary(usd)).toContain('$/百万tok')
+    expect(priceSummary(usd)).toContain('$/百万用量')
     expect(priceSummary(usd)).toContain('含谷时价')
     expect(modelPriceSummary(usd, 'plan')).toBe('套餐 · 不计费')
     expect(modelPriceSummary(usd, 'api')).toBe(priceSummary(usd))

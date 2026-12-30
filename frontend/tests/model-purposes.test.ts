@@ -149,7 +149,7 @@ describe('ModelPurposesPanel', () => {
     expect(alert).not.toBeNull()
     expect(alert?.textContent).toContain('该模型当前不可用')
     expect(alert?.textContent).toContain('额度不足')
-    expect(alert?.textContent).toContain('恢复探测')
+    expect(alert?.textContent).toContain('自动恢复')
 
     app.unmount()
   })

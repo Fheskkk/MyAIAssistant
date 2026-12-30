@@ -189,7 +189,7 @@ describe('内置形象下载状态卡', () => {
     await flush()
 
     expect(host.querySelector('[data-testid="default-avatar-card"]')).not.toBeNull()
-    expect(text(host, 'default-avatar-auto-activated')).toContain('auto_activated')
+    expect(text(host, 'default-avatar-auto-activated')).toContain('系统已自动帮你启用默认形象')
     const activationCalls = mockedRequest.mock.calls.filter(([, path]) =>
       String(path).includes('/activate'),
     )
@@ -239,7 +239,7 @@ describe('内置形象下载状态卡', () => {
     await vi.advanceTimersByTimeAsync(2000)
     await flush()
     expect(pollCount).toBe(2)
-    expect(text(host, 'default-avatar-auto-activated')).toContain('auto_activated')
+    expect(text(host, 'default-avatar-auto-activated')).toContain('系统已自动帮你启用默认形象')
 
     await vi.advanceTimersByTimeAsync(6000)
     await flush()

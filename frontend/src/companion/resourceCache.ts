@@ -253,7 +253,7 @@ export function syncResourceCache(
       })
       if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return null
       if (response.status === 404) {
-        publish(profileId, { phase: 'unsupported', message: '后端不支持资源缓存，继续使用网络加载' })
+        publish(profileId, { phase: 'unsupported', message: '服务器不支持缓存，会直接在线加载' })
         return null
       }
       if (!response.ok) throw new Error(`manifest_http_${response.status}`)
@@ -263,7 +263,7 @@ export function syncResourceCache(
       offline = true
       const cachedManifest = readOfflineManifest(profileId, serverId)
       if (!cachedManifest) {
-        publish(profileId, { phase: 'error', message: '资源清单不可用，继续使用网络加载' })
+        publish(profileId, { phase: 'error', message: '暂时读不到缓存清单，会直接在线加载' })
         return null
       }
       manifest = cachedManifest
@@ -271,7 +271,7 @@ export function syncResourceCache(
     if (epoch !== currentConnectionEpoch() || baseUrl !== currentApiBase()) return null
     if (generation !== (clearGeneration.get(profileId) ?? 0)) return null
     if (safeId(manifest.server_id) !== serverId) {
-      publish(profileId, { phase: 'error', message: '后端身份已变化，请刷新连接身份后重试' })
+      publish(profileId, { phase: 'error', message: '服务器连接已变化，请先刷新连接再试' })
       return null
     }
     if (!offline) {
@@ -315,7 +315,7 @@ export function syncResourceCache(
             }
             publish(profileId, {
               phase: 'downloading',
-              message: `正在下载 ${entry.path.split('/').pop() ?? '资源'}…`,
+              message: '正在下载形象文件…',
             })
             resource = await bridge.invoke!<CachedResource>('resource_cache_ensure', {
               profileId,
@@ -358,7 +358,7 @@ export function syncResourceCache(
     let message = '资源均为最新'
     if (failed || !complete) {
       phase = offline ? 'offline' : 'error'
-      message = `${failed || entries.length - local.size} 个资源不可用，将回退网络加载`
+      message = `有 ${failed || entries.length - local.size} 个文件没有缓存，会改为在线加载`
     } else if (offline) {
       phase = 'offline'
       message = '离线：使用已缓存资源'

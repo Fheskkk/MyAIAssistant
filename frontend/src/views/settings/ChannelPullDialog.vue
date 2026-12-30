@@ -184,7 +184,7 @@ function validateChannel(): boolean {
   if (!channelSaved.value) {
     const name = formName.value.trim()
     if (!/^[a-z0-9_]+$/.test(name)) {
-      formError.value = '内部 ID 仅支持小写字母、数字与下划线（^[a-z0-9_]+$）。'
+      formError.value = '渠道代号只能用小写字母、数字和下划线（例如 siliconflow）。'
       return false
     }
   }
@@ -434,7 +434,7 @@ async function fillReferencePrices(): Promise<void> {
       priceLookupNote.value = result.note || '参考价暂不可用，可手动填写。'
     } else if (filled > 0) {
       const rest = unfilled.length - filled
-      priceLookupNote.value = `已从 ${result.source || 'models.dev'} 自动填入 ${filled} 个模型的参考价（美元标价，可修改）` +
+      priceLookupNote.value = `已自动填入 ${filled} 个模型的参考价（美元标价，可修改）` +
         (rest > 0 ? `；其余 ${rest} 个未找到，可手动补全。` : '。')
     } else {
       priceLookupNote.value = '未找到这些模型的公开参考价，可手动填写。'
@@ -509,7 +509,7 @@ async function finish(): Promise<void> {
   saveError.value = ''
   const invalid = drafts.value.find((draft) => !draft.inputs.length || !draft.outputs.length)
   if (invalid) {
-    saveError.value = `「${invalid.model}」至少需要选择一种输入模态和一种输出模态。`
+    saveError.value = `「${invalid.model}」至少要选一种能输入的内容和一种能输出的内容。`
     return
   }
   saving.value = true
@@ -601,7 +601,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
       <!-- 步骤 1 · 连接 -->
       <div v-if="step === 1">
         <div v-if="channelSaved" class="mm-banner mm-banner--info" data-testid="channel-edit-back-note">
-          渠道已创建，可以在这里修改连接信息；API Key 留空表示保留原密钥；取消会删除刚创建的渠道。
+          渠道已创建，可以在这里修改连接信息；密钥留空表示保留原来的密钥；取消会删除刚创建的渠道。
         </div>
         <div v-else class="mm-preset-grid" data-testid="channel-preset-grid">
           <button
@@ -624,7 +624,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         </div>
 
         <div class="mm-field">
-          <label class="mm-label">内部 ID<em v-if="!channelSaved">*</em></label>
+          <label class="mm-label">渠道代号<em v-if="!channelSaved">*</em></label>
           <input
             v-model="formName"
             class="mm-input mm-input--mono"
@@ -633,6 +633,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             :disabled="channelSaved"
             data-testid="channel-form-id"
           />
+          <div class="mm-hint">用来区分渠道，创建后不能修改。</div>
         </div>
         <div class="mm-field">
           <label class="mm-label">显示名称</label>
@@ -646,7 +647,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           />
         </div>
         <div class="mm-field">
-          <label class="mm-label">Base URL<em>*</em></label>
+          <label class="mm-label">接口地址<em>*</em></label>
           <input
             v-model="formBaseUrl"
             class="mm-input mm-input--mono"
@@ -657,7 +658,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           />
         </div>
         <div class="mm-field">
-          <label class="mm-label">API Key<em v-if="!channelSaved">*</em></label>
+          <label class="mm-label">密钥<em v-if="!channelSaved">*</em></label>
           <div class="mm-input-row">
             <input
               v-model="formApiKey"
@@ -692,7 +693,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             >套餐</button>
           </div>
           <div class="mm-hint">
-            套餐渠道（如 Kimi Code、Qwen Coding、GLM Coding）不按 token 计价，只统计调用次数与 token，不算花费。
+            套餐渠道（如 Kimi Code、Qwen Coding、GLM Coding）不按用量计价，只记录调用次数和用量，不估算花费。
           </div>
         </div>
 
@@ -755,7 +756,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           <input
             v-model="customName"
             class="mm-input mm-input--mono"
-            placeholder="自定义模型名（调用参数名）"
+            placeholder="其他模型名，填好后点添加"
             autocomplete="off"
             spellcheck="false"
             @keyup.enter="addCustom"
@@ -783,7 +784,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               @change="toggleModel(name)"
             />
             <span class="mm-pick-name" :title="name">{{ name }}</span>
-            <span v-if="inLibrary.has(name)" class="mm-tag is-text">已在库</span>
+            <span v-if="inLibrary.has(name)" class="mm-tag is-text">已添加</span>
             <span v-else class="mm-tag is-other">{{ guessCategory(name) }}</span>
           </label>
         </div>
@@ -806,14 +807,14 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
       <!-- 步骤 3 · 确认信息 -->
       <div v-else>
         <div v-if="activeBilling === 'plan'" class="mm-banner mm-banner--info" data-testid="pull-plan-billing-note">
-          该渠道计费方式为套餐：不填价格、不计算花费；添加后仍会统计调用次数与 token。
+          该渠道计费方式为套餐：不填价格、不计算花费；添加后仍会记录调用次数和用量。
         </div>
         <template v-else>
           <div class="mm-banner mm-banner--info">
-            补全类型、模态与价格（默认人民币，可切换美元；两币种分开统计、不换算）。留空显示「—」，不视为 0。
+            补全类型、输入输出内容和价格（默认人民币，可切换美元；两币种分开统计、不换算）。留空显示「—」，不视为 0。
           </div>
           <div v-if="priceLookupState === 'loading'" class="mm-hint" data-testid="pull-price-lookup-loading">
-            正在从 models.dev 获取参考价…
+            正在获取参考价…
           </div>
           <div v-else-if="priceLookupNote" class="mm-hint" data-testid="pull-price-lookup-note">{{ priceLookupNote }}</div>
         </template>
@@ -830,8 +831,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             <div class="mm-confirm-head">
               <span>模型</span>
               <span>类型</span>
-              <span>输入模态</span>
-              <span>输出模态</span>
+              <span>可输入</span>
+              <span>可输出</span>
               <template v-if="activeBilling !== 'plan'">
                 <span>币种</span>
                 <span v-for="field in PRICE_FIELDS" :key="field.key" class="mm-price">{{ field.label }}</span>
@@ -894,7 +895,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         <div class="mm-modal-foot">
           <button type="button" class="mm-btn mm-btn--ghost" :disabled="saving" @click="step = 2">上一步</button>
           <button type="button" class="mm-btn mm-btn--primary" :disabled="saving" @click="finish">
-            {{ saving ? '写入中…' : `添加 ${drafts.length} 个模型` }}
+            {{ saving ? '保存中…' : `添加 ${drafts.length} 个模型` }}
           </button>
         </div>
       </div>

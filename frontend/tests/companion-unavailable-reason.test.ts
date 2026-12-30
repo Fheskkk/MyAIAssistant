@@ -67,7 +67,7 @@ describe('companion unavailable reason', () => {
   it('keeps a displayable reason when runtime load fails', async () => {
     await initCompanion()
     expect(companionAvailability.value).toBe('unavailable')
-    expect(companionUnavailableReason.value).toContain('运行库')
+    expect(companionUnavailableReason.value).toContain('形象显示组件')
   })
 
   it('新错误契约下按错误体 error 判定 companion_disabled：永久缺席且不再重试', async () => {

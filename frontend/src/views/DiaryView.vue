@@ -104,7 +104,7 @@ const STATUS_CLASS: Record<string, string> = {
   pending_reread: 'badge-warn', failed: 'badge-warn',
 }
 function statusLabel(s: string): string {
-  return STATUS_LABEL[s] ?? s
+  return STATUS_LABEL[s] ?? '状态未知'
 }
 function statusClass(s: string): string {
   return STATUS_CLASS[s] ?? 'badge-purple'
@@ -196,7 +196,7 @@ async function save(): Promise<void> {
       },
     }
     if (result.index?.status === 'failed') {
-      noticeText.value = '原文已保存；检索索引同步失败，系统将自动重试。'
+      noticeText.value = '日记已保存；后台整理稍后会自动完成。'
     } else {
       noticeText.value = '已保存。'
     }
@@ -252,11 +252,11 @@ function applyImportNotices(): void {
   if (failed > 0) parts.push(`失败 ${failed} 个`)
   if (parts.length === 0) return
   if (succeeded === 1 && unchanged === 0 && failed === 0 && latest) {
-    noticeText.value = `已保存 ${latest}；检索索引和 AI 阅读将在后台进行。`
+    noticeText.value = `已保存 ${latest}；整理和 AI 阅读会在后台自动完成。`
   } else if (succeeded > 1 && unchanged === 0 && failed === 0) {
-    noticeText.value = `已保存 ${succeeded} 个文件；检索索引和 AI 阅读将在后台进行。`
+    noticeText.value = `已保存 ${succeeded} 个文件；整理和 AI 阅读会在后台自动完成。`
   } else {
-    noticeText.value = `导入完成：${parts.join('，')}。新保存内容的检索索引与 AI 阅读在后台进行。`
+    noticeText.value = `导入完成：${parts.join('，')}。整理和 AI 阅读会在后台自动完成。`
   }
 }
 
@@ -320,7 +320,7 @@ watch(() => diaryImport.finishedAt, (stamp) => {
         <div class="import-rule">
           导入文件名须为 <code>YYYY-MM-DD.md</code>（也支持 <code>.markdown</code> / <code>.txt</code>），
           例如 <code>2025-01-28.md</code>；不支持月度合订或其他名称。同日期、同正文重复导入会自动跳过。
-          导入只等待原文保存，检索索引与 AI 阅读在后台进行。
+          导入后会先保存日记，整理和 AI 阅读会在后台自动完成。
         </div>
       </div>
       <div class="page-header-actions">

@@ -29,8 +29,9 @@ import {
   subscribeRefineStatus,
   unsubscribeRefineStatus,
 } from '../../stores/refineStatus'
-import { interruptAckMs, interruptLatencyMs, lateAudioDropped, playbackMetrics } from '../../stores/voice'
+import { interruptLatencyMs, lateAudioDropped, playbackMetrics } from '../../stores/voice'
 import StorageHealthCard from './StorageHealthCard.vue'
+import { modelRefLabel, roleLabel } from '../../stores/modelAdmin'
 
 interface DayRow {
   date: string
@@ -236,7 +237,6 @@ function switchWindow(w: '24h' | '7d'): void {
 const dayBars = computed<BarItem[]>(() =>
   (es.data?.days ?? []).map((d) => ({ label: d.date.slice(5), value: d.count })),
 )
-const typeRows = computed(() => Object.entries(es.data?.by_type ?? {}))
 const roleRows = computed(() => Object.entries(lm.data?.by_role ?? {}))
 const modelRows = computed(() => {
   const refs = lm.data?.by_ref
@@ -256,13 +256,13 @@ function speechHasData(st: SpeechStat | undefined): boolean {
 }
 const speechRows = computed(() =>
   (['tts', 'asr'] as const)
-    .map((k) => ({ key: k, label: k === 'tts' ? 'TTS 合成' : 'ASR 转写', stat: sp.data?.[k] }))
+    .map((k) => ({ key: k, label: k === 'tts' ? '语音合成' : '语音识别', stat: sp.data?.[k] }))
     .filter((r) => speechHasData(r.stat)),
 )
 const speechModeBars = computed<BarItem[]>(() =>
   Object.entries(sp.data?.tts.by_mode ?? {}).map(([k, v]) => ({ label: MODE_LABELS[k] ?? k, value: v })),
 )
-const MODE_LABELS: Record<string, string> = { stream: 'stream 流式', whole: 'whole 整段', degraded: 'degraded 降级' }
+const MODE_LABELS: Record<string, string> = { stream: '流式', whole: '整段', degraded: '降级' }
 function fmtMs(v: number | null | undefined): string {
   return v === null || v === undefined ? '—' : `${Math.round(v)}`
 }
@@ -273,14 +273,13 @@ const PIPELINE_LABELS: Record<string, string> = {
   tasks: '定时任务',
 }
 const REASON_LABELS: Record<string, string> = {
-  approved: '放行',
-  cooldown_active: '冷却',
-  source_decayed: '衰减',
-  quiet_hours: '安静',
-  no_fresh_intent: '无意图',
-  budget_exhausted: '额度',
+  approved: '已发送',
+  cooldown_active: '冷却中',
+  source_decayed: '话题冷却',
+  quiet_hours: '安静时段',
+  no_fresh_intent: '没有新话题',
+  budget_exhausted: '次数到上限',
 }
-const ROLE_LABELS: Record<string, string> = { unlabeled: '未标注（chat/任务环）' }
 
 const pipelineRows = computed(() => Object.entries(rf.data?.pipelines ?? {}))
 const refineEmpty = computed(
@@ -297,7 +296,7 @@ const TASK_STATE_LABELS: Record<string, string> = {
 const taskRuns = computed(() => tk.data?.runs ?? [])
 function taskStateLabel(run: TaskRun): string {
   const key = run.state ?? run.verdict ?? ''
-  return TASK_STATE_LABELS[key] ?? (key || '未知')
+  return TASK_STATE_LABELS[key] ?? '未知'
 }
 function taskBudgetLabel(run: TaskRun): string {
   const used = run.rounds_used ?? 0
@@ -313,7 +312,7 @@ const RUNTIME_STATE_LABELS: Record<string, string> = {
 }
 const runtimeRows = computed(() =>
   Object.entries(refineStatus.value?.pipelines ?? {})
-    .map(([key, p]) => ({ key, label: RUNTIME_LABELS[key] ?? key, ...p }))
+    .map(([key, p]) => ({ key, label: RUNTIME_LABELS[key] ?? '其他整理', ...p }))
     .sort((a, b) => {
       const order = Object.keys(RUNTIME_LABELS)
       return order.indexOf(a.key) - order.indexOf(b.key)
@@ -333,8 +332,10 @@ function fmtTs(ts: string | null | undefined): string {
   return ts ? ts.replace('T', ' ').slice(0, 19) : '—'
 }
 function fmtCursor(c: CursorView | null): string {
-  if (!c) return '未跑过（位点缺席）'
-  return `${c.date} 第 ${c.line} 行 · 落后 ${c.lag_events ?? '?'} 条`
+  if (!c) return '还没有开始'
+  const lag = c.lag_events ?? 0
+  if (c.lag_events !== null && lag <= 0) return `已处理到 ${c.date}`
+  return `已处理到 ${c.date}，还有 ${c.lag_events ?? '?'} 条待处理`
 }
 function fmtPct(r: number): string {
   return `${(r * 100).toFixed(1)}%`
@@ -372,7 +373,7 @@ onUnmounted(unsubscribeRefineStatus)
   <div class="settings-page-body monitor-page" data-testid="monitor-page">
     <div class="settings-board">
       <div class="flex items-center justify-between mb-3 settings-board-head">
-        <div class="text-xs text-slate-500">这里都是本机的真实运行数据（只读）：提炼状态自动同步，其余点「刷新」更新。</div>
+        <div class="text-xs text-slate-500">这里是本机的真实运行情况（只读）：提炼状态会自动更新，其余点「刷新」查看最新情况。</div>
         <button
           type="button"
           class="send-btn"
@@ -389,7 +390,7 @@ onUnmounted(unsubscribeRefineStatus)
 
       <!-- ── 事件流统计 ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-eventstream">
-        <div class="text-sm font-semibold text-slate-200 mb-2">事件记录</div>
+        <div class="text-sm font-semibold text-slate-200 mb-2">记录统计</div>
         <ErrorBanner :message="es.error" />
         <div v-if="es.loading && !es.data" class="loading-skeleton" aria-hidden="true">
           <div class="loading-skeleton-bar"></div>
@@ -397,28 +398,22 @@ onUnmounted(unsubscribeRefineStatus)
         </div>
         <template v-else-if="es.data && es.data.total > 0">
           <div class="monitor-kpis">
-            <div><span class="monitor-kpi-value" data-testid="monitor-es-total">{{ es.data.total }}</span> 条事件</div>
-            <div><span class="monitor-kpi-value">{{ es.data.day_count }}</span> 个统计日</div>
-            <div><span class="monitor-kpi-value">{{ fmtBytes(es.data.total_bytes) }}</span> 体积</div>
+            <div><span class="monitor-kpi-value" data-testid="monitor-es-total">{{ es.data.total }}</span> 条记录</div>
+            <div><span class="monitor-kpi-value">{{ es.data.day_count }}</span> 天有记录</div>
+            <div><span class="monitor-kpi-value">{{ fmtBytes(es.data.total_bytes) }}</span> 占用</div>
             <div>最新 <span class="font-mono">{{ fmtTs(es.data.last_event_ts) }}</span></div>
           </div>
           <div class="text-xs text-slate-500 mb-1">
-            按天分布（最近 {{ es.data.days.length }} 个统计日）
+            按天分布（最近 {{ es.data.days.length }} 天）
           </div>
           <MiniBarChart :items="dayBars" label="事件按天分布" />
-          <table class="monitor-table mt-2" data-testid="monitor-es-types">
-            <thead><tr><th>事件类型</th><th>条数</th></tr></thead>
-            <tbody>
-              <tr v-for="[t, n] in typeRows" :key="t"><td class="font-mono">{{ t }}</td><td>{{ n }}</td></tr>
-            </tbody>
-          </table>
         </template>
-        <div v-else-if="es.data" class="empty-state" data-testid="monitor-es-empty">事件流还是空的——第一句话落下后，这里会开始计数。</div>
+        <div v-else-if="es.data" class="empty-state" data-testid="monitor-es-empty">还没有记录——开始聊天后这里会开始统计。</div>
       </section>
 
       <!-- ── 投影状态 ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-projections">
-        <div class="text-sm font-semibold text-slate-200 mb-2">后台同步进度</div>
+        <div class="text-sm font-semibold text-slate-200 mb-2">后台整理进度</div>
         <ErrorBanner :message="pj.error" />
         <div v-if="pj.loading && !pj.data" class="loading-skeleton" aria-hidden="true">
           <div class="loading-skeleton-line"></div>
@@ -427,37 +422,37 @@ onUnmounted(unsubscribeRefineStatus)
         <template v-else-if="pj.data && pj.data.head">
           <table class="monitor-table" data-testid="monitor-pj-table">
             <tbody>
-              <tr><td>事件流头</td><td class="font-mono">{{ pj.data.head.date }} 第 {{ pj.data.head.line }} 行</td></tr>
-              <tr><td>灵魂提炼位点（事件）</td><td>{{ fmtCursor(pj.data.soul_cursor.events) }}</td></tr>
+              <tr><td>记录更新到</td><td>{{ pj.data.head.date }}</td></tr>
+              <tr><td>灵魂提炼进度</td><td>{{ fmtCursor(pj.data.soul_cursor.events) }}</td></tr>
               <tr>
-                <td>时间线快照</td>
+                <td>聊天记录整理</td>
                 <td>
                   <template v-if="pj.data.snapshot.present">
-                    {{ fmtCursor(pj.data.snapshot.last_applied) }} · 物化 {{ fmtTs(pj.data.snapshot.mtime) }} · 时间线折叠态 {{ pj.data.folded_sessions_count ?? 0 }}
+                    已整理到 {{ fmtTs(pj.data.snapshot.mtime) }}
                   </template>
-                  <template v-else>无快照（启动走全量重放）</template>
+                  <template v-else>还没有整理记录</template>
                 </td>
               </tr>
               <tr>
-                <td>意图视图</td>
+                <td>安排同步</td>
                 <td>
-                  进行中 {{ pj.data.intention.open ?? '?' }} · 完成 {{ pj.data.intention.done ?? '?' }} · 取消 {{ pj.data.intention.cancelled ?? '?' }}
-                  · 水位 {{ fmtTs(pj.data.intention.watermark_ts) }}
+                  进行中 {{ pj.data.intention.open ?? '?' }} · 已完成 {{ pj.data.intention.done ?? '?' }} · 已取消 {{ pj.data.intention.cancelled ?? '?' }}
+                  · 更新到 {{ fmtTs(pj.data.intention.watermark_ts) }}
                 </td>
               </tr>
               <tr>
-                <td>主动性节流</td>
+                <td>主动关怀记录</td>
                 <td>
-                  累计放行 {{ pj.data.throttle.fires_total }}
+                  已主动发送 {{ pj.data.throttle.fires_total }} 次
                   <span v-if="pj.data.throttle.last_fire_per_topic.length">
-                    · 最近：{{ pj.data.throttle.last_fire_per_topic[0].topic_key }}（{{ fmtTs(pj.data.throttle.last_fire_per_topic[0].at) }}）
+                    · 最近一次：{{ fmtTs(pj.data.throttle.last_fire_per_topic[0].at) }}
                   </span>
                 </td>
               </tr>
             </tbody>
           </table>
         </template>
-        <div v-else-if="pj.data" class="empty-state" data-testid="monitor-pj-empty">还没有可投影的事件——位点与水位会在第一次提炼后出现。</div>
+        <div v-else-if="pj.data" class="empty-state" data-testid="monitor-pj-empty">还没有整理记录——第一次提炼完成后这里会有显示。</div>
       </section>
 
       <!-- ── 提炼运行状态（自动同步） ── -->
@@ -470,13 +465,13 @@ onUnmounted(unsubscribeRefineStatus)
         </div>
         <ErrorBanner :message="refineStatusError" />
         <table v-if="runtimeRows.length" class="monitor-table" data-testid="monitor-refine-runtime">
-          <thead><tr><th>管道</th><th>状态</th><th>进度</th><th>待处理</th><th>最近运行</th><th>备注</th></tr></thead>
+          <thead><tr><th>项目</th><th>状态</th><th>进度</th><th>待处理</th><th>最近运行</th><th>备注</th></tr></thead>
           <tbody>
             <tr v-for="row in runtimeRows" :key="row.key">
               <td>{{ row.label }}</td>
               <td>
                 <span class="runtime-state" :class="`is-${row.state}`">
-                  {{ RUNTIME_STATE_LABELS[row.state] ?? row.state }}
+                  {{ RUNTIME_STATE_LABELS[row.state] ?? '未知' }}
                 </span>
               </td>
               <td>
@@ -508,26 +503,26 @@ onUnmounted(unsubscribeRefineStatus)
           <div class="loading-skeleton-line"></div>
         </div>
         <template v-else-if="rf.data && !refineEmpty">
-          <div class="text-xs text-slate-500 mb-2">「最近运行」按落账推断（零产出的运行不落账）</div>
+          <div class="text-xs text-slate-500 mb-2">只统计有产出的运行</div>
           <table class="monitor-table" data-testid="monitor-rf-table">
-            <thead><tr><th>管道</th><th>最近运行</th><th>24h</th><th>7d</th><th>累计</th><th>备注</th></tr></thead>
+            <thead><tr><th>项目</th><th>最近运行</th><th>24小时</th><th>7天</th><th>累计</th><th>备注</th></tr></thead>
             <tbody>
               <tr v-for="[name, p] in pipelineRows" :key="name">
-                <td>{{ PIPELINE_LABELS[name] ?? name }}</td>
+                <td>{{ PIPELINE_LABELS[name] ?? '其他整理' }}</td>
                 <td class="font-mono">{{ fmtTs(p.last_run_ts) }}</td>
                 <td>{{ p.outputs_24h }}</td>
                 <td>{{ p.outputs_7d }}</td>
                 <td>{{ p.outputs_total }}</td>
                 <td class="text-xs">
-                  <span v-if="p.pending_intents">未销账意图 {{ p.pending_intents }}</span>
-                  <span v-if="p.verdicts">推送 {{ p.verdicts.message ?? 0 }} / 跳过 {{ p.verdicts.skip ?? 0 }} / 降级 {{ p.verdicts.degraded ?? 0 }}</span>
-                  <span v-if="p.last_skip_reason"> · 最近跳过：{{ p.last_skip_reason }}</span>
+                  <span v-if="p.pending_intents">待处理安排 {{ p.pending_intents }}</span>
+                  <span v-if="p.verdicts">已发送 {{ p.verdicts.message ?? 0 }} / 已跳过 {{ p.verdicts.skip ?? 0 }} / 降级 {{ p.verdicts.degraded ?? 0 }}</span>
+                  <span v-if="p.last_skip_reason"> · 最近跳过：{{ REASON_LABELS[p.last_skip_reason] ?? '其他原因' }}</span>
                 </td>
               </tr>
             </tbody>
           </table>
         </template>
-        <div v-else-if="rf.data" class="empty-state" data-testid="monitor-rf-empty">提炼链尚无落账——夜间提炼跑过之后这里会有记录。</div>
+        <div v-else-if="rf.data" class="empty-state" data-testid="monitor-rf-empty">还没有提炼记录——夜间提炼跑过之后这里会有记录。</div>
       </section>
 
       <!-- ── 定时任务最近运行（原观测看板块，A7 并入） ── -->
@@ -541,14 +536,12 @@ onUnmounted(unsubscribeRefineStatus)
         <template v-else-if="taskRuns.length">
           <div
             class="session-row header"
-            style="grid-template-columns: 150px 1.2fr 80px 70px 110px 1.3fr 80px"
+            style="grid-template-columns: 150px 1.4fr 100px 1fr 80px"
           >
             <div>触发时间</div>
-            <div>意图</div>
             <div>状态</div>
-            <div>轮次/预算</div>
+            <div>执行步数</div>
             <div>模型</div>
-            <div>结果引用</div>
             <div>耗时</div>
           </div>
           <div
@@ -556,23 +549,21 @@ onUnmounted(unsubscribeRefineStatus)
             :key="`${run.intention_ref ?? 'run'}-${run.ts}-${index}`"
             class="session-row"
             data-testid="task-run-row"
-            style="grid-template-columns: 150px 1.2fr 80px 70px 110px 1.3fr 80px"
+            style="grid-template-columns: 150px 1.4fr 100px 1fr 80px"
           >
             <div data-testid="task-run-time">{{ fmtTs(run.triggered_at || run.ts) }}</div>
-            <div>{{ run.intention_ref || '—' }}</div>
             <div data-testid="task-run-state">
               {{ taskStateLabel(run) }}
-              <div v-if="run.reason" class="text-xs text-slate-500">理由：{{ run.reason }}</div>
+              <div v-if="run.reason" class="text-xs text-slate-500">说明：{{ run.reason }}</div>
             </div>
             <div>{{ taskBudgetLabel(run) }}</div>
             <div>{{ run.model || '—' }}</div>
-            <div data-testid="task-run-result">{{ run.result_ref || '—' }}</div>
-            <div>{{ run.duration_ms == null ? '—' : `${run.duration_ms}ms` }}</div>
+            <div>{{ run.duration_ms == null ? '—' : `${run.duration_ms} 毫秒` }}</div>
           </div>
-          <div class="text-xs text-slate-500 mt-2">共 {{ tk.data?.total ?? taskRuns.length }} 次裁决（最近优先）</div>
+          <div class="text-xs text-slate-500 mt-2">共 {{ tk.data?.total ?? taskRuns.length }} 次运行（最近优先）</div>
         </template>
         <div v-else-if="tk.data" class="empty-state" data-testid="tasks-empty">
-          还没有定时任务运行记录——任务到点执行后，这里会显示触发时间、状态、预算与结果。
+          还没有定时任务运行记录——任务到点执行后，这里会显示触发时间、状态和耗时。
         </div>
       </section>
 
@@ -602,8 +593,8 @@ onUnmounted(unsubscribeRefineStatus)
           <div class="monitor-kpis">
             <div><span class="monitor-kpi-value" data-testid="monitor-llm-calls">{{ lm.data.calls }}</span> 次调用</div>
             <div><span class="monitor-kpi-value">{{ fmtPct(lm.data.error_rate) }}</span> 失败率</div>
-            <div><span class="monitor-kpi-value">{{ lm.data.avg_latency_ms ?? '—' }}</span> ms 平均时延</div>
-            <div><span class="monitor-kpi-value">{{ lm.data.tokens ?? '—' }}</span> tokens</div>
+            <div><span class="monitor-kpi-value">{{ lm.data.avg_latency_ms ?? '—' }}</span> 毫秒平均耗时</div>
+            <div><span class="monitor-kpi-value">{{ lm.data.tokens ?? '—' }}</span> 用量</div>
           </div>
           <div
             v-if="fmtCosts(lm.data.costs) || lm.data.plan_calls || lm.data.unpriced_calls || lm.data.no_usage_calls"
@@ -617,14 +608,14 @@ onUnmounted(unsubscribeRefineStatus)
             <span class="monitor-cost-note">按当前模型价格估算，不是真实账单；人民币与美元分开合计。</span>
           </div>
           <div v-if="lm.data.scan.truncated || lm.data.scan.malformed_lines" class="text-xs monitor-warn mb-2">
-            <span v-if="lm.data.scan.truncated">尾扫达到上限，统计为部分窗口；</span>
-            <span v-if="lm.data.scan.malformed_lines">跳过坏行 {{ lm.data.scan.malformed_lines }} 条</span>
+            <span v-if="lm.data.scan.truncated">统计范围不完整；</span>
+            <span v-if="lm.data.scan.malformed_lines">有 {{ lm.data.scan.malformed_lines }} 条记录无法读取</span>
           </div>
           <table class="monitor-table" data-testid="monitor-llm-roles">
-            <thead><tr><th>角色</th><th>调用</th><th>失败</th><th>平均时延</th><th>产出字数</th><th>Tokens</th><th>估算花费</th></tr></thead>
+            <thead><tr><th>用途</th><th>调用</th><th>失败</th><th>平均耗时(毫秒)</th><th>产出字数</th><th>用量</th><th>估算花费</th></tr></thead>
             <tbody>
               <tr v-for="[role, s] in roleRows" :key="role">
-                <td>{{ ROLE_LABELS[role] ?? role }}</td>
+                <td>{{ role === 'unlabeled' ? '未标注' : roleLabel(role) }}</td>
                 <td>{{ s.calls }}</td>
                 <td>{{ s.errors }}</td>
                 <td>{{ s.avg_latency_ms ?? '—' }}</td>
@@ -635,10 +626,10 @@ onUnmounted(unsubscribeRefineStatus)
             </tbody>
           </table>
           <table class="monitor-table mt-2" data-testid="monitor-llm-models">
-            <thead><tr><th>模型</th><th>调用</th><th>失败率</th><th>平均时延</th><th>Tokens</th><th>估算花费</th></tr></thead>
+            <thead><tr><th>模型</th><th>调用</th><th>失败率</th><th>平均耗时(毫秒)</th><th>用量</th><th>估算花费</th></tr></thead>
             <tbody>
               <tr v-for="[model, s] in modelRows" :key="model">
-                <td class="font-mono">{{ model }}</td>
+                <td>{{ modelRefLabel(model) }}</td>
                 <td>{{ s.calls }}</td>
                 <td>{{ fmtPct(s.error_rate) }}</td>
                 <td>{{ s.avg_latency_ms ?? '—' }}</td>
@@ -647,11 +638,11 @@ onUnmounted(unsubscribeRefineStatus)
               </tr>
             </tbody>
           </table>
-          <div class="text-xs text-slate-500 mt-2 mb-1">时延分布（ms）</div>
-          <MiniBarChart :items="latencyBars" label="LLM 时延分布" :height="96" />
+          <div class="text-xs text-slate-500 mt-2 mb-1">耗时分布（毫秒）</div>
+          <MiniBarChart :items="latencyBars" label="模型调用耗时分布" :height="96" />
         </template>
         <div v-else-if="lm.data" class="empty-state" data-testid="monitor-llm-empty">
-          {{ lm.data.source_present ? `近 ${lm.data.window} 没有 LLM 调用记录。` : '还没有 LLM 遥测日志（llm_calls.jsonl 缺席）。' }}
+          {{ lm.data.source_present ? `近 ${lm.data.window} 没有模型调用记录。` : '还没有模型调用记录。' }}
         </div>
       </section>
 
@@ -659,19 +650,19 @@ onUnmounted(unsubscribeRefineStatus)
       <section class="memory-card mb-3" data-testid="monitor-block-speech">
         <div class="text-sm font-semibold text-slate-200 mb-2">语音质量</div>
         <div v-if="sp.error" class="text-xs monitor-warn mb-2" role="status" data-testid="monitor-speech-error">
-          语音遥测暂不可用：{{ sp.error }}
+          语音统计暂不可用：{{ sp.error }}
         </div>
         <div class="text-xs text-slate-500 mb-2" data-testid="monitor-speech-local">
-          本机播放队列：首音 {{ fmtMs(playbackMetrics.firstAudioMs) }} ms · 最近句间空隙 {{ fmtMs(playbackMetrics.lastGapMs) }} ms · underrun {{ playbackMetrics.underruns }} / {{ playbackMetrics.sentences }} 句
-          · 本地打断 {{ fmtMs(interruptLatencyMs) }} ms · 确认等待 {{ fmtMs(interruptAckMs) }} ms · 迟到音频 {{ lateAudioDropped }} 块
+          本机播放：首音 {{ fmtMs(playbackMetrics.firstAudioMs) }} 毫秒 · 句间间隔 {{ fmtMs(playbackMetrics.lastGapMs) }} 毫秒 · 卡顿 {{ playbackMetrics.underruns }} / {{ playbackMetrics.sentences }} 句
+          · 打断反应 {{ fmtMs(interruptLatencyMs) }} 毫秒 · 迟到音频 {{ lateAudioDropped }} 块
         </div>
         <div v-if="sp.loading && !sp.data" class="loading-skeleton" aria-hidden="true">
           <div class="loading-skeleton-line"></div>
         </div>
         <template v-else-if="sp.data && (speechRows.length || sp.data.cancel?.count)">
-          <div class="text-xs text-slate-500 mb-2">最近 {{ sp.data.window }} 条调用 · 首响 = 提交到首块可交付（ms）</div>
+          <div class="text-xs text-slate-500 mb-2">最近 {{ sp.data.window }} 条语音调用 · 耗时单位：毫秒</div>
           <table v-if="speechRows.length" class="monitor-table" data-testid="monitor-speech-table">
-            <thead><tr><th>链路</th><th>首响 p50</th><th>首响 p90</th><th>降级率</th><th>按模式</th></tr></thead>
+            <thead><tr><th>类型</th><th>通常响应</th><th>较慢响应</th><th>降级比例</th><th>按方式</th></tr></thead>
             <tbody>
               <tr v-for="row in speechRows" :key="row.key">
                 <td>{{ row.label }}</td>
@@ -679,35 +670,34 @@ onUnmounted(unsubscribeRefineStatus)
                 <td>{{ fmtMs(row.stat!.p90_first_ms) }}</td>
                 <td>{{ row.stat!.degraded_rate === null ? '—' : fmtPct(row.stat!.degraded_rate) }}</td>
                 <td class="text-xs">
-                  <span v-for="(n, mode) in row.stat!.by_mode" :key="mode" class="mr-2">{{ mode }} {{ n }}</span>
+                  <span v-for="(n, mode) in row.stat!.by_mode" :key="mode" class="mr-2">{{ MODE_LABELS[mode] ?? '其他' }} {{ n }}</span>
                 </td>
               </tr>
             </tbody>
           </table>
           <div v-if="sp.data.persistence?.count" class="text-xs text-slate-500 mt-2" data-testid="monitor-speech-persist">
-            音频持久化：成功 {{ sp.data.persistence.ok }} / 失败 {{ sp.data.persistence.failed }} · p50 {{ fmtMs(sp.data.persistence.p50_ms) }} ms · p90 {{ fmtMs(sp.data.persistence.p90_ms) }} ms
+            音频保存：成功 {{ sp.data.persistence.ok }} / 失败 {{ sp.data.persistence.failed }} · 通常 {{ fmtMs(sp.data.persistence.p50_ms) }} 毫秒 · 较慢 {{ fmtMs(sp.data.persistence.p90_ms) }} 毫秒
           </div>
           <div v-if="sp.data.playback?.count" class="text-xs text-slate-500 mt-2" data-testid="monitor-speech-playback">
-            播放侧：首音 p50 {{ fmtMs(sp.data.playback.first_audio.p50_ms) }} / p95 {{ fmtMs(sp.data.playback.first_audio.p95_ms) }} ms
-            · 句间空隙 p50 {{ fmtMs(sp.data.playback.gaps.p50_ms) }} ms
-            · 预取滞后 p50 {{ fmtMs(sp.data.playback.prefetch_lag.p50_ms) }} ms
-            · underrun {{ sp.data.playback.underruns }}
+            播放：首音通常 {{ fmtMs(sp.data.playback.first_audio.p50_ms) }} / 较慢 {{ fmtMs(sp.data.playback.first_audio.p95_ms) }} 毫秒
+            · 句间间隔通常 {{ fmtMs(sp.data.playback.gaps.p50_ms) }} 毫秒
+            · 预取滞后通常 {{ fmtMs(sp.data.playback.prefetch_lag.p50_ms) }} 毫秒
+            · 卡顿 {{ sp.data.playback.underruns }} 次
             {{ sp.data.playback.underrun_rate === null ? '' : `（${fmtPct(sp.data.playback.underrun_rate)}）` }}
             <span v-if="!sp.data.playback.sequence_ok" class="monitor-warn">· 顺序异常</span>
           </div>
           <div v-if="sp.data.cancel?.count" class="text-xs text-slate-500 mt-2" data-testid="monitor-speech-cancel">
-            插话取消：耗时 p50 {{ fmtMs(sp.data.cancel.cancel_ms.p50_ms) }} / p95 {{ fmtMs(sp.data.cancel.cancel_ms.p95_ms) }} ms
+            插话取消：通常 {{ fmtMs(sp.data.cancel.cancel_ms.p50_ms) }} / 较慢 {{ fmtMs(sp.data.cancel.cancel_ms.p95_ms) }} 毫秒
             · 取消后迟到音频 {{ sp.data.cancel.late_audio_dropped }} 块
-            · 端点过早截断 {{ sp.data.cancel.endpoint_early_truncated }} 句
-            <span v-if="sp.data.cancel.last_generation !== null">· 最近代次 {{ sp.data.cancel.last_generation }}</span>
+            · 过早结束 {{ sp.data.cancel.endpoint_early_truncated }} 句
           </div>
           <template v-if="speechModeBars.length">
-            <div class="text-xs text-slate-500 mt-2 mb-1">TTS 模式分布</div>
-            <MiniBarChart :items="speechModeBars" label="TTS 模式分布" :height="96" />
+            <div class="text-xs text-slate-500 mt-2 mb-1">语音合成方式分布</div>
+            <MiniBarChart :items="speechModeBars" label="语音合成方式分布" :height="96" />
           </template>
         </template>
         <div v-else-if="sp.data" class="empty-state" data-testid="monitor-speech-empty">
-          还没有语音调用记录（speech_calls.jsonl 为空）——说一句话或开启语音合成后这里会出现首响统计。
+          还没有语音调用记录——说一句话或开启语音合成后这里会出现统计。
         </div>
       </section>
 
@@ -720,26 +710,25 @@ onUnmounted(unsubscribeRefineStatus)
         </div>
         <template v-else-if="pa.data">
           <div class="text-xs text-slate-500 mb-2" data-testid="monitor-pa-state">
-            {{ pa.data.enabled === true ? `已开启 · 巡检间隔 ${pa.data.interval_minutes ?? '?'} 分钟` : pa.data.enabled === false ? '未开启（出厂关闭）' : '开关状态未知' }}
-            <span v-if="pa.data.next_tick_eta"> · 下次巡检约 {{ fmtTs(pa.data.next_tick_eta) }}</span>
-            <span v-if="pa.data.last_allow_ts"> · 最近放行 {{ fmtTs(pa.data.last_allow_ts) }}</span>
+            {{ pa.data.enabled === true ? `已开启 · 检查间隔 ${pa.data.interval_minutes ?? '?'} 分钟` : pa.data.enabled === false ? '未开启' : '开关状态未知' }}
+            <span v-if="pa.data.next_tick_eta"> · 下次检查约 {{ fmtTs(pa.data.next_tick_eta) }}</span>
+            <span v-if="pa.data.last_allow_ts"> · 最近一次发送 {{ fmtTs(pa.data.last_allow_ts) }}</span>
           </div>
           <template v-if="pa.data.timeline.length">
-            <div class="text-xs text-slate-500 mb-1">近 24h 判定 {{ pa.data.decisions_24h.total }} 次（放行 {{ pa.data.decisions_24h.approved }}）</div>
-            <MiniBarChart :items="reasonBars" label="主动性判定原因分布" :height="96" />
+            <div class="text-xs text-slate-500 mb-1">近 24 小时记录 {{ pa.data.decisions_24h.total }} 次（已发送 {{ pa.data.decisions_24h.approved }}）</div>
+            <MiniBarChart :items="reasonBars" label="主动关怀原因分布" :height="96" />
             <table class="monitor-table mt-2" data-testid="monitor-pa-timeline">
-              <thead><tr><th>时刻</th><th>结果</th><th>原因</th><th>话题</th></tr></thead>
+              <thead><tr><th>时间</th><th>结果</th><th>原因</th></tr></thead>
               <tbody>
                 <tr v-for="row in pa.data.timeline" :key="row.ts + (row.reason_code ?? '')">
                   <td class="font-mono">{{ fmtTs(row.ts) }}</td>
                   <td>{{ row.approved ? '放行' : '拒绝' }}</td>
-                  <td>{{ REASON_LABELS[row.reason_code ?? ''] ?? row.reason_code ?? '—' }}</td>
-                  <td>{{ row.topic_key ?? '—' }}</td>
+                  <td>{{ REASON_LABELS[row.reason_code ?? ''] ?? '其他原因' }}</td>
                 </tr>
               </tbody>
             </table>
           </template>
-          <div v-else class="empty-state" data-testid="monitor-pa-empty">还没有主动性判定记录。</div>
+          <div v-else class="empty-state" data-testid="monitor-pa-empty">还没有主动关怀记录。</div>
         </template>
       </section>
     </div>

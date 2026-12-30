@@ -246,8 +246,8 @@ onMounted(() => {
       <div>
         <div class="page-title">记忆</div>
         <div class="page-desc">
-          对话原文与知识资料的运行时状态，数据来自服务端，接口不可用时显示「状态不可用」；
-          知识库与管理操作已移至左侧「知识库」页。
+          看看聊天记录和知识资料整理得怎么样；暂时读不到时会显示「状态不可用」。
+          知识库管理在左侧「知识库」页。
         </div>
       </div>
       <button
@@ -281,25 +281,25 @@ onMounted(() => {
             </div>
             <div class="stat-sub">
               <template v-if="conversationMessages !== null">
-                切块 {{ formatNumber(conversationChunks) }} 段 · 向量
-                {{ formatNumber(conversationVectors) }} 个
+                已整理 {{ formatNumber(conversationChunks) }} 段 · 可搜索
+                {{ formatNumber(conversationVectors) }} 条
               </template>
-              <template v-else>GET /recall/status 未返回 conversation_index</template>
+              <template v-else>暂时没有读到这份数据</template>
             </div>
             <div v-if="conversationPending" class="stat-flag">有新消息待处理</div>
           </article>
 
           <article class="stat-card" data-testid="stat-documents">
-            <div class="stat-label">知识文档（已入库）</div>
+            <div class="stat-label">知识资料</div>
             <div v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</div>
             <div v-else class="stat-value">
               {{ formatNumber(aggregate.documents) }}<span class="stat-unit">件</span>
             </div>
-            <div class="stat-sub">只统计已就绪的资料（失败的不计入）；不含日记与图库</div>
+            <div class="stat-sub">只统计已经整理好的资料（失败的没算）；不含日记与图库</div>
           </article>
 
           <article class="stat-card" data-testid="stat-chunks">
-            <div class="stat-label">片段 / 向量</div>
+            <div class="stat-label">资料整理</div>
             <div v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</div>
             <div v-else class="stat-pairs">
               <div class="stat-pair">
@@ -308,21 +308,21 @@ onMounted(() => {
               </div>
               <div class="stat-pair">
                 <span class="stat-number">{{ formatNumber(aggregate.vectors) }}</span>
-                <span class="stat-unit">个向量</span>
+                <span class="stat-unit">条可搜索</span>
               </div>
             </div>
-            <div class="stat-sub">已切块 / 已生成向量</div>
+            <div class="stat-sub">已拆分的段落 / 已可搜索的段落</div>
           </article>
 
           <article class="stat-card" data-testid="stat-pending">
-            <div class="stat-label">待补 / 失败</div>
+            <div class="stat-label">待处理 / 失败</div>
             <div v-if="!aggregate" class="stat-unavailable">{{ UNAVAILABLE }}</div>
             <div v-else class="stat-pairs">
               <div class="stat-pair">
                 <span class="stat-number" :class="{ warn: aggregate.missing > 0 }">
                   {{ formatNumber(aggregate.missing) }}
                 </span>
-                <span class="stat-unit">待补</span>
+                <span class="stat-unit">待处理</span>
               </div>
               <div class="stat-pair">
                 <span class="stat-number" :class="{ warn: aggregate.failed > 0 }">
@@ -331,7 +331,7 @@ onMounted(() => {
                 <span class="stat-unit">失败</span>
               </div>
             </div>
-            <div class="stat-sub">缺少向量的片段 / 处理失败的资料</div>
+            <div class="stat-sub">缺少搜索数据的段落 / 处理失败的资料</div>
           </article>
 
           <article class="stat-card" data-testid="stat-storage">
@@ -350,7 +350,7 @@ onMounted(() => {
         class="memory-banner warn"
         data-testid="memory-partial-failure"
       >
-        <span>部分数据暂时不可用：{{ failedSources.join('、') }}，对应数字已按「状态不可用」显示。</span>
+        <span>有些数据暂时读不到：{{ failedSources.join('、') }}，对应数字显示为「状态不可用」。</span>
         <button type="button" class="btn-sm" :disabled="refreshing" @click="refresh">重试</button>
       </div>
       <div
@@ -358,12 +358,12 @@ onMounted(() => {
         class="memory-banner warn"
         data-testid="memory-load-failure"
       >
-        <span>记忆状态读取失败：请确认后端可达后重试（不会用 0 冒充数据）。</span>
+        <span>暂时读不到记忆状态，请稍后重试。</span>
         <button type="button" class="btn-sm" :disabled="refreshing" @click="refresh">重试</button>
       </div>
 
       <div class="memory-note">
-        对话原文按时间线收录用户与 AI 的正文（含图片描述、语音转写），系统兜底回复、工具调用与运行状态不入库；
+        聊天记录按时间顺序保存你和 AI 的对话（含图片描述、语音转写）；系统自动回复、工具调用和运行状态不会记进来。
         本页不提供原文搜索。
       </div>
 

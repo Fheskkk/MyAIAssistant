@@ -38,18 +38,18 @@ const ASR_DISCARD_FALLBACK_TEXT: Record<string, string> = {
   asr_timeout: '语音识别超时了，请检查网络后重试。',
   asr_rejected: '语音识别服务拒收了这段音频（可能是音频格式不支持或内容未通过审核）。',
   asr_unreachable: '语音识别失败：连不上语音识别服务，请检查网络或渠道地址。',
-  asr_failed: '语音识别失败，请稍后重试或查看服务端日志。',
+  asr_failed: '语音识别失败，请稍后重试。',
   asr_empty: '没有识别到说话声，请靠近麦克风、说清楚一点再试。',
 }
 
 const CLOSE_REASON_TEXT: Record<string, string> = {
-  asr_not_configured: '尚未配置语音识别模型：请到「设置 → 模型设置 → 语音服务」绑定语音识别（asr）后重试。',
+  asr_not_configured: '尚未配置语音识别模型：请到「设置 → 模型设置 → 语音服务」绑定语音识别模型后重试。',
   asr_key_missing: '语音识别 API Key 未设置：请到「设置 → 模型设置 → 语音服务」为识别渠道填写密钥。',
   asr_config_invalid: '语音识别渠道配置无效：请到「设置 → 模型设置 → 语音服务」检查渠道地址、模型名或参数。',
-  asset_store_missing: '服务端资产存储未就绪，暂时无法保存语音，请检查服务端运行状态。',
+  asset_store_missing: '服务器暂时无法保存语音，请稍后重试。',
   uplink_busy: '另一处正在进行语音对话（如主窗口麦克风、悬浮窗或手机通话），请先结束那边的语音再试。',
-  uplink_frame_invalid: '语音数据帧格式不被服务端接受，请确认桌面端与服务端版本匹配。',
-  uplink_frame_too_large: '语音音频帧超过服务端长度限制，请确认桌面端与服务端版本匹配。',
+  uplink_frame_invalid: '服务器没有接受这段语音，请确认电脑端与服务器版本一致。',
+  uplink_frame_too_large: '这段语音太长，服务器没有接受，请确认电脑端与服务器版本一致。',
   cancelled: '语音输入已取消。',
   ...ASR_DISCARD_FALLBACK_TEXT,
 }
@@ -69,7 +69,7 @@ export function closeReasonText(reasonCode: string, closeCode?: number): VoiceEr
     return { code: code || 'uplink_frame_invalid', message: CLOSE_REASON_TEXT.uplink_frame_invalid }
   }
   if (code) {
-    return { code, message: `语音连接被服务端关闭（原因码：${code}）` }
+    return { code, message: '语音连接已断开，请重新尝试。' }
   }
   return { code: 'voice_closed', message: '语音连接已关闭，请重新尝试。' }
 }
@@ -123,7 +123,7 @@ export async function probeVoiceHttpFailure(): Promise<VoiceErrorInfo> {
         if (body?.error === 'token_not_configured') {
           return {
             code: 'token_not_configured',
-            message: '服务端未配置访问令牌（ASSISTANT_API_TOKEN），请先在服务端 .env 中配置。',
+            message: '服务器还没有设置访问令牌，请先在服务器上完成配置。',
           }
         }
       } catch {
@@ -133,12 +133,12 @@ export async function probeVoiceHttpFailure(): Promise<VoiceErrorInfo> {
     if (res.ok) {
       return {
         code: 'voice_ws_unreachable',
-        message: '实时语音通道未能建立（服务器本身可以访问）：请检查网络代理或反向代理的 WebSocket 设置后重试。',
+        message: '连不上语音服务，请检查网络后再试。',
       }
     }
     return {
       code: 'server_unreachable',
-      message: `服务器返回异常（HTTP ${res.status}），暂时无法建立语音连接，请检查服务端状态。`,
+      message: '服务器暂时无法响应，请稍后重试。',
     }
   } catch {
     return { code: 'server_unreachable', message: '连不上服务器：请检查服务器地址、网络连接或服务是否已启动。' }

@@ -106,8 +106,8 @@ export const PRICE_FIELDS: Array<{ key: PriceKey; label: string }> = [
   { key: 'input', label: '输入' },
   { key: 'output', label: '输出' },
   { key: 'cache_write', label: '缓存写入' },
-  { key: 'cache_hit_5m', label: '命中 5m' },
-  { key: 'cache_hit_1h', label: '命中 1h' },
+  { key: 'cache_hit_5m', label: '缓存命中（5分钟）' },
+  { key: 'cache_hit_1h', label: '缓存命中（1小时）' },
 ]
 
 export type PriceCurrency = 'CNY' | 'USD'
@@ -175,6 +175,8 @@ export interface LibrarySavePayload {
 /** 用途配置两级下拉的候选组（含启停信息：停用渠道整组不可选，停用模型置灰不可选）。 */
 export interface RoleCandidateGroup {
   provider: string
+  /** 渠道展示名（没有 display_name 时与 provider 相同）；界面优先显示它。 */
+  displayName?: string
   models: string[]
   /** 渠道已停用（整组不可选）。 */
   disabled?: boolean
@@ -316,15 +318,15 @@ const HEALTH_LABELS: Record<string, string> = {
   permission_denied: '渠道权限不足',
   model_not_found: '模型不存在',
   endpoint_not_found: '接口地址不存在',
-  rate_limited: '触发上游限流',
-  upstream_unavailable: '上游服务不可用',
-  upstream_server_error: '上游服务异常',
-  upstream_timeout: '上游超时',
-  upstream_http_error: '上游 HTTP 错误',
+  rate_limited: '调用太频繁，请稍后再试',
+  upstream_unavailable: '模型服务不可用',
+  upstream_server_error: '模型服务出错',
+  upstream_timeout: '模型服务超时',
+  upstream_http_error: '模型服务返回错误',
   request_invalid: '请求参数无效',
   context_length_exceeded: '上下文超长',
   connection_failed: '连接失败',
-  invalid_upstream_response: '上游响应格式异常',
+  invalid_upstream_response: '模型服务返回的内容无法识别',
   internal_error: '内部错误',
   unknown_error: '未知错误',
 }
@@ -333,12 +335,12 @@ const HEALTH_LABELS: Record<string, string> = {
 export function errorCodeLabel(code?: string | null): string {
   const key = typeof code === 'string' ? code.trim() : ''
   if (!key) return ''
-  return HEALTH_LABELS[key] ?? key
+  return HEALTH_LABELS[key] ?? ''
 }
 
 export function healthLabel(health?: ModelHealth | null): string {
   if (!health || health.status === 'ok') return ''
-  return errorCodeLabel(health.error_code || 'unknown_error')
+  return errorCodeLabel(health.error_code || 'unknown_error') || '模型服务异常'
 }
 
 export function formatHealthTime(value?: string | null): string {
@@ -348,18 +350,14 @@ export function formatHealthTime(value?: string | null): string {
   return date.toLocaleString('zh-CN', { hour12: false })
 }
 
-/** 渠道/模型卡片统一提示文案（零技术细节的短句 + 错误码）。 */
+/** 渠道/模型卡片统一提示文案：只显示中文原因和预计恢复时间。 */
 export function healthText(health?: ModelHealth | null): string {
   if (!health || health.status === 'ok') return ''
   const label = healthLabel(health)
-  const code = health.error_code ? `（${health.error_code}）` : ''
-  // 已知错误码用中文标签即可；未知码才回显上游短消息，避免英文长句干扰。
-  const known = health.error_code ? Boolean(HEALTH_LABELS[health.error_code]) : false
-  const message = !known && health.message ? `：${health.message}` : ''
   const retry = health.next_probe_at
-    ? `；预计 ${formatHealthTime(health.next_probe_at)} 恢复探测`
-    : health.status === 'paused' ? '；系统将在下次触发时恢复探测' : ''
-  return `${label}${code}${message}${retry}`
+    ? `；预计 ${formatHealthTime(health.next_probe_at)} 自动恢复`
+    : health.status === 'paused' ? '；下次使用时会自动重试' : ''
+  return `${label}${retry}`
 }
 
 function normalizeLibraryModel(raw: unknown): LibraryModel | null {
@@ -690,8 +688,16 @@ export async function fetchBalance(name: string): Promise<void> {
   }
 }
 
-export function providerOf(ref: string): string {
-  return ref.split('/')[0] ?? ''
+/** 给用户看的模型称呼：渠道展示名 · 模型名，不直接显示内部引用串。 */
+export function modelRefLabel(ref: string): string {
+  if (!ref) return ''
+  const slash = ref.indexOf('/')
+  const provider = slash > 0 ? ref.slice(0, slash) : ref
+  const modelName = slash > 0 ? ref.slice(slash + 1) : ''
+  const row = providers.value.find((item) => providerId(item) === provider)
+  const channel = row ? providerDisplayName(row) : provider
+  if (!modelName || channel === modelName) return channel
+  return `${channel} · ${modelName}`
 }
 
 export function findLibraryModel(ref: string): LibraryModel | null {
@@ -711,12 +717,12 @@ export const ROLE_LABELS: Record<string, string> = {
   injection_guard: '守卫',
   task_runner: '任务执行',
   vision: '识图',
-  embedding: 'embedding',
+  embedding: '向量',
   rerank: '重排',
 }
 
 export function roleLabel(token: string): string {
-  return ROLE_LABELS[token] ?? token
+  return ROLE_LABELS[token] ?? '其他用途'
 }
 
 /** 绑定到该模型的用途 token（删除保护用；顺序按 ROLE_LABELS 声明序）。 */
@@ -738,31 +744,6 @@ export function modelsOfProvider(provider: string): LibraryModel[] {
   return library.value.filter((model) => model.provider === provider)
 }
 
-/**
- * 对话类模型：输出含文本，且不是语音/向量/重排专用模型。
- * 顶栏切换只列这一类，避免把 embedding、TTS 之类绑到主对话。
- */
-export function isChatCapable(model: LibraryModel): boolean {
-  if (model.output_modalities && model.output_modalities.length) {
-    if (!model.output_modalities.includes('文本')) return false
-  }
-  if (model.category === '语音' || model.category === '向量' || model.category === '重排') return false
-  return true
-}
-
-/**
- * 渠道不可用原因（顶栏整组置灰与设置页展示共用）：渠道已停用 > 密钥未设 >
- * 运行期健康为 error/paused；空串 = 可用。
- */
-export function channelUnavailableReason(row: ModelProviderRow | undefined): string {
-  if (!row) return ''
-  if (row.enabled === false) return '渠道已停用'
-  if (!row.api_key_set) return '密钥未设'
-  const status = row.health?.status
-  if (status === 'error' || status === 'paused') return '渠道异常'
-  return ''
-}
-
 function groupByProvider(models: LibraryModel[]): RoleCandidateGroup[] {
   const providerRows = new Map(providers.value.map((row) => [providerId(row), row]))
   const grouped = new Map<string, RoleCandidateGroup>()
@@ -772,6 +753,7 @@ function groupByProvider(models: LibraryModel[]): RoleCandidateGroup[] {
       const row = providerRows.get(model.provider)
       group = {
         provider: model.provider,
+        displayName: row ? providerDisplayName(row) : model.provider,
         models: [],
         disabled: row ? row.enabled === false : false,
         disabledModels: [],
@@ -797,12 +779,12 @@ export function formatPrice(value: number | null | undefined): string {
 }
 
 export function priceUnit(price: ModelPrice): string {
-  return price.currency === 'USD' ? '$/百万tok' : '元/百万tok'
+  return price.currency === 'USD' ? '$/百万用量' : '元/百万用量'
 }
 
 export function priceSummary(price: ModelPrice): string {
   const suffix = price.off_peak ? ' · 含谷时价' : ''
-  return `输入 ${formatPrice(price.input)} · 输出 ${formatPrice(price.output)} · 命中5m ${formatPrice(price.cache_hit_5m)} ${priceUnit(price)}${suffix}`
+  return `输入 ${formatPrice(price.input)} · 输出 ${formatPrice(price.output)} · 缓存命中 ${formatPrice(price.cache_hit_5m)} ${priceUnit(price)}${suffix}`
 }
 
 /** 列表里的价格摘要：套餐渠道不展示价格，明确写「套餐 · 不计费」。 */

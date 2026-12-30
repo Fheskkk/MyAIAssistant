@@ -41,7 +41,6 @@ const initialized = ref(false)
 const ADDRESS_VALID_RE = /^https?:\/\//i
 
 const formTitle = computed(() => (editingId.value ? '编辑连接档案' : '新增连接档案'))
-const activeServerId = computed(() => activeProfile.value?.server_id || '未探测')
 const activeCacheProfileId = computed(() => activeProfile.value?.id ?? '')
 const activeCacheServerId = computed(() => activeProfile.value?.server_id ?? '')
 const cacheAvailable = ref(false)
@@ -224,22 +223,12 @@ async function confirmDelete(): Promise<void> {
 
 /** 把连接测试报告转成用户能看懂的一句话（成功也说明依据，失败带原因）。 */
 function describeProbe(report: ProbeReport): string {
-  const status = report.status ? `HTTP ${report.status}` : ''
-  if (report.result === 'connected') {
-    return status ? `已连接：后端服务可达（${status}）` : '已连接：后端服务可达'
-  }
-  if (report.result === 'auth-failed') {
-    return `令牌错误（${status || 'HTTP 401'}）：请检查访问令牌`
-      + (report.reason ? `；服务端说明：${report.reason}` : '')
-  }
-  // 代理/网关连不上后端：不管代理回的是 500 还是 502，都按「后端不可达」提示，
-  // 避免把代理层的 HTTP 500 误当成后端自身报错。
-  if (report.upstreamUnreachable) {
-    return `后端不可达：代理未能连到后端${status ? `（${status}）` : ''}`
-      + `：${report.reason || '请确认后端服务已启动'}`
-  }
-  const reason = report.reason || '请检查网络与服务器地址'
-  return status ? `后端返回错误（${status}）：${reason}` : `后端不可达：${reason}`
+  if (report.result === 'connected') return '已连接：服务器可以访问'
+  if (report.result === 'auth-failed') return '访问令牌不正确：请检查访问令牌'
+  // 代理/网关连不上后端：不管代理回的是 500 还是 502，都按「连不上服务器」提示，
+  // 避免把代理层的报错误当成服务器自身报错。
+  if (report.upstreamUnreachable) return '连不上服务器，请确认服务已经启动，或稍后再试'
+  return '连接失败：请检查网络与服务器地址'
 }
 
 async function onProbe(profile: ConnectionProfile): Promise<void> {
@@ -293,7 +282,7 @@ onBeforeUnmount(() => {
   <div class="settings-page-body settings-board">
     <section class="settings-card settings-section">
       <div class="sec-head">
-        <div class="sec-title">连接档案<span class="sec-sub">桌面客户端 ↔ 多个常驻后端</span></div>
+        <div class="sec-title">连接档案<span class="sec-sub">可以保存多个服务器连接</span></div>
       </div>
 
       <div class="connection-actions" data-testid="connection-profile-list">
@@ -304,7 +293,7 @@ onBeforeUnmount(() => {
           data-testid="connection-identity-refresh"
           class="btn-sm"
           @click="onRefreshIdentity"
-        >刷新身份</button>
+        >刷新连接</button>
       </div>
 
       <p v-if="connectionProfileError" data-testid="connection-profile-error" class="f-hint err">
@@ -334,10 +323,6 @@ onBeforeUnmount(() => {
               >当前</span>
             </div>
             <div class="connection-profile-url mono">{{ profile.base_url || '未配置地址' }}</div>
-            <div class="connection-profile-identity">
-              server_id：
-              <span data-testid="connection-server-id">{{ profile.id === activeProfileId ? activeServerId : (profile.server_id || '未探测') }}</span>
-            </div>
           </div>
           <div class="connection-profile-actions">
             <button
@@ -407,17 +392,17 @@ onBeforeUnmount(() => {
     <section class="settings-card settings-section">
       <div class="sec-head"><div class="sec-title">{{ formTitle }}<span class="sec-sub">令牌只存系统安全存储</span></div></div>
       <div class="f-row">
-        <label class="f-label" for="conn-name">档案名称<span class="mono">name</span></label>
+        <label class="f-label" for="conn-name">档案名称</label>
         <input id="conn-name" v-model="draftName" data-testid="connection-profile-name" type="text" class="input" placeholder="例如：家里的后端" @input="saved = false" />
       </div>
       <div class="f-row">
-        <label class="f-label" for="conn-address">服务器地址<span class="mono">server_address</span></label>
+        <label class="f-label" for="conn-address">服务器地址</label>
         <input id="conn-address" v-model="draftAddress" data-testid="connection-server-address" type="text" class="input mono" placeholder="http://你的服务器地址:8800" @input="saved = false" />
         <p v-if="saveError" data-testid="connection-address-error" class="f-hint err">{{ saveError }}</p>
-        <p v-else class="f-hint">必须填写 http(s) 绝对地址；保存时自动去除尾部斜杠。</p>
+        <p v-else class="f-hint">填写以 http:// 或 https:// 开头的服务器地址。</p>
       </div>
       <div class="f-row">
-        <label class="f-label" for="conn-token">访问令牌<span class="mono">token</span></label>
+        <label class="f-label" for="conn-token">访问令牌</label>
         <div class="f-ctrl">
           <input
             id="conn-token"
@@ -425,13 +410,13 @@ onBeforeUnmount(() => {
             data-testid="connection-api-token"
             :type="showToken ? 'text' : 'password'"
             class="input mono"
-            :placeholder="editingId ? '留空 = 保留已存令牌（不可查看）' : '后端开启认证时填写'"
+            :placeholder="editingId ? '留空 = 保留已存令牌（不可查看）' : '服务器要求填写时再填'"
             autocomplete="off"
             @input="saved = false"
           />
           <button type="button" data-testid="connection-token-toggle" class="btn-sm eye" :aria-pressed="showToken ? 'true' : 'false'" @click="showToken = !showToken">{{ showToken ? '隐藏' : '显示' }}</button>
         </div>
-        <p class="f-hint">令牌只写入操作系统安全存储（桌面客户端），不进入 localStorage、日志或地址栏。</p>
+        <p class="f-hint">访问令牌只安全保存在这台设备上，不会显示在别处。</p>
       </div>
       <div class="connection-actions">
         <button type="button" data-testid="connection-save" class="send-btn settings-primary" :disabled="saving" @click="onSave">
@@ -460,7 +445,7 @@ onBeforeUnmount(() => {
         <p class="mm-modal-text">
           确定删除连接档案 <span class="mm-mono">{{ deleteTarget.name }}</span>？该连接在本机保存的服务器地址、访问令牌、草稿和模型/头像缓存会一并删除，且不可恢复。
         </p>
-        <div class="mm-hint">只清除这台设备上属于该连接的内容；后端服务器上的数据不受影响。</div>
+        <div class="mm-hint">只清除这台设备上属于该连接的内容；服务器上的数据不受影响。</div>
         <div v-if="deleteError" class="mm-banner mm-banner--err" role="alert" data-testid="connection-delete-error">{{ deleteError }}</div>
         <div class="mm-modal-foot">
           <button type="button" class="mm-btn mm-btn--ghost" :disabled="deleteBusy" data-testid="connection-delete-cancel" @click="cancelDelete">取消</button>

@@ -274,7 +274,7 @@ watch(connectionEpoch, () => {
     <div class="page-header">
       <div class="page-header-copy">
         <div class="page-title" data-testid="notes-title">{{ title }}</div>
-        <div class="page-desc">AI 自己维护的 Markdown 笔记。这里只看不改，想让他改就在对话里说。</div>
+        <div class="page-desc">AI 自己整理和维护的笔记。这里只看不改，想让它改就在对话里说。</div>
       </div>
       <div class="page-header-actions">
         <span class="badge badge-purple notes-readonly" title="你在对话里让他改">只读 · 由 AI 维护</span>
@@ -381,7 +381,7 @@ watch(connectionEpoch, () => {
               >{{ row.name }}</span>
             </li>
           </ul>
-          <p v-if="!rows.length" class="notes-tree-hint">这个文档区还没有可显示的 Markdown 文件。</p>
+          <p v-if="!rows.length" class="notes-tree-hint">这个文档区还没有可显示的笔记。</p>
         </aside>
 
         <section class="notes-preview-pane page-card" aria-label="笔记内容">
@@ -427,7 +427,7 @@ watch(connectionEpoch, () => {
 
           <div v-else-if="!note" class="page-state page-state--plain notes-idle" data-testid="notes-idle">
             <strong>从左侧目录选一篇笔记</strong>
-            <span>这里显示 Markdown 预览，内容由 AI 自己维护。</span>
+            <span>这里显示笔记内容，由 AI 自己维护。</span>
           </div>
 
           <template v-else>

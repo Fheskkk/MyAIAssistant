@@ -22,7 +22,7 @@ import { ref } from 'vue'
 import { authHeaders, currentApiBase, joinUrl, noteUnauthorized } from '../api/client'
 import { registerProfileResetHandler } from '../stores/profileActivity'
 import '../audio/blobCompat'
-import { buildMultipartBody, readErrorDetail } from './useVoiceInput'
+import { buildMultipartBody } from './useVoiceInput'
 
 export type ImageUploadState = 'idle' | 'uploading' | 'error'
 /** 错误条分型（消费侧按 vision-absent 渲染 /settings 链接） */
@@ -109,16 +109,13 @@ export function useImageUpload(opts: ImageUploadOptions) {
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return
       noteUnauthorized(res)
       if (!res.ok) {
-        const detail = await readErrorDetail(res)
         if (res.status === 503) {
           fail(
             'vision-absent',
-            detail
-              ? `图片理解未装配：请到设置页绑定 vision 角色后重试（${detail}）`
-              : '图片理解未装配：请到设置页绑定 vision 角色后重试',
+            '图片理解功能还没配置好：请到「设置 → 模型设置 → 用途配置」给「识图」选一个模型后重试',
           )
         } else {
-          fail('upload', `图片未送达：${detail || `HTTP ${res.status}`}，请重新选择图片重试`)
+          fail('upload', '图片没有发送成功，请重新选择图片重试')
         }
         return
       }
@@ -130,7 +127,7 @@ export function useImageUpload(opts: ImageUploadOptions) {
       state.value = 'idle'
     } catch {
       if (disposed || seq !== uploadSeq || controller.signal.aborted) return
-      fail('upload', '图片未送达：网络错误，请确认服务可达后重试')
+      fail('upload', '图片没有发送成功，请检查网络后重试')
     } finally {
       if (uploadAbort === controller) uploadAbort = null
     }

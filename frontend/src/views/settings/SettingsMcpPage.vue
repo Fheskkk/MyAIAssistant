@@ -138,6 +138,18 @@ async function submitAdd(): Promise<void> {
   }
 }
 
+function transportLabel(transport: string): string {
+  if (transport === 'stdio') return '本地程序'
+  if (transport === 'http' || transport === 'sse') return '网络服务'
+  return ''
+}
+function stateLabel(state: string): string {
+  if (state === 'ok') return '正常'
+  if (state === 'error') return '出错'
+  if (state === 'disabled') return '已停用'
+  return '未知状态'
+}
+
 function toggleExpand(name: string): void {
   mcpExpanded.value = mcpExpanded.value === name ? '' : name
 }
@@ -159,13 +171,13 @@ onMounted(probeMcp)
             class="flex flex-wrap items-center gap-3 py-2"
           >
             <span class="text-sm text-slate-200">{{ row.name }}</span>
-            <span class="text-xs text-slate-400">{{ row.transport }}</span>
+            <span class="text-xs text-slate-400">{{ transportLabel(row.transport) }}</span>
             <span
               class="text-xs"
               :style="{
                 color: row.state === 'ok' ? 'var(--success)' : row.state === 'error' ? 'var(--danger)' : 'var(--text-dim)',
               }"
-              >{{ row.state }}</span
+              >{{ stateLabel(row.state) }}</span
             >
             <span class="text-xs text-slate-400">工具数 {{ row.tool_count }}</span>
             <span v-if="row.error" class="text-xs" style="color: var(--danger)">{{ row.error }}</span>
@@ -209,19 +221,19 @@ onMounted(probeMcp)
               v-model="mcpAddName"
               data-testid="mcp-add-name"
               type="text"
-              placeholder="name（^[a-z0-9_]+$）"
+              placeholder="服务名称（小写字母/数字/下划线）"
               class="model-select"
             />
             <input
               v-model="mcpAddCommand"
               data-testid="mcp-add-command"
               type="text"
-              placeholder="command（stdio 启动命令）"
+              placeholder="启动命令（如 npx）"
               class="model-select"
             />
             <label class="flex items-center gap-1 text-xs text-slate-300">
               <input v-model="mcpAddConfirm" data-testid="mcp-add-confirm" type="checkbox" />
-              confirm（调用前需确认）
+              调用前需要确认
             </label>
             <button
               type="button"
@@ -238,21 +250,21 @@ onMounted(probeMcp)
               v-model="mcpAddArgs"
               data-testid="mcp-add-args"
               rows="2"
-              placeholder="args（每行一个参数）"
+              placeholder="启动参数（每行一个）"
               class="model-select"
             ></textarea>
             <textarea
               v-model="mcpAddEnv"
               data-testid="mcp-add-env"
               rows="2"
-              placeholder="env（每行 KEY=VALUE，密钥写 ${'$'}{ENV_VAR} 引用）"
+              placeholder="环境变量（每行一个 名称=值）"
               class="model-select"
             ></textarea>
             <ErrorBanner :message="mcpFormError" />
           </div>
         </template>
         <div v-else-if="mcpTried && !mcpReady" class="placeholder-hint">
-          MCP 服务管理暂未开放（当前后端不可达或未启用该能力）。
+          MCP 服务管理暂不可用（服务器没有启用这项功能，或暂时连不上）。
         </div>
       </div>
     </div>

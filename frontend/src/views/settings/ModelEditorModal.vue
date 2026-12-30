@@ -24,6 +24,7 @@ import {
   sanitizePriceText,
   providerBilling,
   providerId,
+  providerDisplayName,
   providers,
   saveLibraryModel,
   type BillingMode,
@@ -41,7 +42,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; saved: [] }>()
 
 const editing = props.model ?? null
-const provider = ref(editing?.provider ?? props.defaultProvider ?? providers.value[0]?.name ?? '')
+const provider = ref(editing?.provider ?? props.defaultProvider ?? (providers.value[0] ? providerId(providers.value[0]) : ''))
 const modelName = ref(editing?.model ?? '')
 const category = ref(editing?.category ?? '文本')
 const inputs = ref<string[]>([...(editing?.input_modalities?.length ? editing.input_modalities : defaultModalities(category.value).input)])
@@ -158,7 +159,7 @@ async function fetchReference(auto = false): Promise<void> {
       showOffPeak.value = Boolean(price.value.off_peak)
       autoFilledModel.value = auto ? name : ''
       const currencyLabel = price.value.currency === 'USD' ? '美元' : '人民币'
-      lookupNote.value = `已从 ${result.source || 'models.dev'} 填入参考价（${currencyLabel}），可修改。`
+      lookupNote.value = `已填入参考价（${currencyLabel}），可修改。`
     } else if (result.available === false) {
       lookupNote.value = result.note || '参考价暂不可用，可手动填写。'
     } else if (!auto) {
@@ -218,7 +219,7 @@ async function save(): Promise<void> {
     return
   }
   if (!inputs.value.length || !outputs.value.length) {
-    error.value = '请至少选择一种输入模态和一种输出模态。'
+    error.value = '请至少选择一种能输入的内容和一种能输出的内容。'
     return
   }
   const refValue = `${provider.value}/${name}`
@@ -269,11 +270,11 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           <label class="mm-label">所属渠道<em>*</em></label>
           <select v-model="provider" class="mm-input" :disabled="!!editing">
             <option value="" disabled>选择渠道…</option>
-            <option v-for="item in providers" :key="item.name" :value="item.name">{{ item.name }}</option>
+            <option v-for="item in providers" :key="item.name" :value="providerId(item)">{{ providerDisplayName(item) }}</option>
           </select>
         </div>
         <div class="mm-field">
-          <label class="mm-label">模型名（调用参数名）<em>*</em></label>
+          <label class="mm-label">模型名<em>*</em></label>
           <input
             v-model="modelName"
             class="mm-input mm-input--mono"
@@ -288,7 +289,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
         </div>
       </div>
       <div class="mm-hint" style="margin-top: -8px">
-        模型名即调用参数名，展示与调用同名、不做映射{{ editing ? '；创建后不可改名' : '' }}。
+        填写服务商提供的模型名称（如 qwen3-vl-plus）{{ editing ? '；添加后不能改名' : '' }}。
       </div>
 
       <div class="mm-field" style="margin-top: 14px">
@@ -306,7 +307,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
       </div>
 
       <div class="mm-field">
-        <label class="mm-label">输入模态<em>*</em></label>
+        <label class="mm-label">可输入<em>*</em></label>
         <div class="mm-chips">
           <button
             v-for="item in INPUT_MODALITIES"
@@ -320,7 +321,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
       </div>
 
       <div class="mm-field">
-        <label class="mm-label">输出模态<em>*</em></label>
+        <label class="mm-label">可输出<em>*</em></label>
         <div class="mm-chips">
           <button
             v-for="item in OUTPUT_MODALITIES"
@@ -335,11 +336,11 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
       <div v-if="billing === 'plan'" class="mm-form-sec" data-testid="model-plan-billing-note">
         <div class="mm-form-sec-title">价格</div>
-        <div class="mm-hint">该渠道计费方式为套餐：不按 token 计价，不计算花费；调用仍统计次数与 token。</div>
+        <div class="mm-hint">该渠道计费方式为套餐：不按用量计价，不计算花费；仍会记录调用次数和用量。</div>
       </div>
 
       <div v-else class="mm-form-sec">
-        <div class="mm-form-sec-title">价格 · 每百万 tokens（留空显示 —，不视为 0）</div>
+        <div class="mm-form-sec-title">价格 · 每百万用量单位（留空显示 —，不视为 0）</div>
         <div class="mm-price-toolbar">
           <div class="mm-chips">
             <button
@@ -361,7 +362,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           >{{ lookupBusy ? '获取中…' : '获取参考价' }}</button>
         </div>
         <div class="mm-hint">
-          币种只改单位，不换算数字；人民币与美元分开统计。参考价来自 models.dev（美元标价）。
+          币种只改单位，不换算数字；人民币与美元分开统计。参考价来自公开价目表（美元标价）。
         </div>
         <div v-if="lookupNote" class="mm-hint" data-testid="model-price-lookup-note">{{ lookupNote }}</div>
         <div class="mm-price-grid">

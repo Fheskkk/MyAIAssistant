@@ -294,7 +294,7 @@ async function toggleOverlayVoice(): Promise<void> {
   if (connectionState.value !== 'connected') {
     overlayVoiceHint.value = connectionState.value === 'auth-failed'
       ? '语音不可用：访问令牌无效，请在主窗口「设置 → 连接」里检查令牌。'
-      : '语音不可用：连不上后端服务器，请检查网络或服务器地址。'
+      : '语音不可用：连不上服务器，请检查网络或服务器地址。'
     return
   }
   if (voiceActionBusy.value || overlayVoice.starting.value) return

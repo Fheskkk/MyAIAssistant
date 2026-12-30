@@ -139,7 +139,7 @@ function statusClass(item: IntentionItem): string {
  */
 function sourceLabel(item: IntentionItem): string {
   const parts: string[] = []
-  const horizon = HORIZON_LABELS[item.horizon] ?? (item.horizon || '')
+  const horizon = HORIZON_LABELS[item.horizon] ?? ''
   if (horizon) parts.push(horizon)
   if (item.recur) parts.push('重复')
   return parts.join(' · ') || '—'

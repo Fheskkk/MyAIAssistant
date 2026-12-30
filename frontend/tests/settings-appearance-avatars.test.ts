@@ -98,7 +98,7 @@ describe('SettingsAppearancePage 形象目录', () => {
     expect(host.querySelectorAll('[data-testid="avatar-item"]')).toHaveLength(2)
     expect(mockedRequest).toHaveBeenCalledWith('GET', 'companion/avatars/alpha')
     const preview = host.querySelector('[data-testid="avatar-preview"]')
-    expect(preview?.textContent ?? '').toContain('/companion/avatars/alpha/files/')
+    expect(preview?.textContent ?? '').not.toContain('/companion/avatars/alpha/files/')
   })
 
   it('展示 VTS 能力统计与未支持项', async () => {
@@ -129,7 +129,7 @@ describe('SettingsAppearancePage 形象目录', () => {
     expect(host.querySelector('[data-testid="avatar-capability-summary"]')?.textContent)
       .toContain('1 个表情含暂不支持')
     expect(host.querySelector('[data-testid="avatar-import-warning"]')?.textContent)
-      .toContain('unsupported_blend:Multiply')
+      .toContain('混合方式暂不支持')
   })
 
   it('点击预览其他形象并切换到该形象', async () => {
@@ -150,9 +150,8 @@ describe('SettingsAppearancePage 形象目录', () => {
     betaItem.dispatchEvent(new Event('click'))
     await flush()
     expect(mockedRequest).toHaveBeenCalledWith('GET', 'companion/avatars/beta')
-    expect(host.querySelector('[data-testid="avatar-preview"]')?.textContent).toContain(
-      'beta.model3.json',
-    )
+    expect(host.querySelector('[data-testid="avatar-preview"]')?.textContent).toContain('贝塔')
+    expect(host.querySelector('[data-testid="avatar-preview"]')?.textContent).not.toContain('beta.model3.json')
 
     const switchButton = host.querySelector(
       '[data-testid="avatar-switch"]',

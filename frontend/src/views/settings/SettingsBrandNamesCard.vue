@@ -212,7 +212,7 @@ async function save(): Promise<void> {
   <section class="settings-card settings-section" data-testid="brand-names-settings">
     <div class="sec-head">
       <div class="sec-title">
-        AI 与用户名称<span class="sec-sub">独立名称记录 · 改名只在此处生效</span>
+        AI 与用户名称<span class="sec-sub">改名只在这里生效</span>
       </div>
     </div>
 

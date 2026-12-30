@@ -115,7 +115,7 @@ const spacesPayload = {
   ],
   remote_egress: {
     enabled: true,
-    notice: '构建或切换时，知识片段正文会发送到远程 embedding 服务商。',
+    notice: '构建或切换时，知识片段正文会发送到远程向量模型服务商。',
   },
 }
 
@@ -304,11 +304,11 @@ describe('EmbeddingSpacesCard', () => {
 
     expect(mockedRequest).toHaveBeenCalledWith('GET', 'knowledge/embeddings/spaces')
     const text = host.textContent ?? ''
-    expect(text).toContain('当前激活')
+    expect(text).toContain('当前使用')
     expect(text).toContain('fake-8')
     expect(text).toContain('构建中')
     expect(text).toContain('25%')
-    expect(text).toContain('远程 embedding 服务商')
+    expect(text).toContain('远程向量模型服务商')
   })
 
   it('三个控件都有可见标签，批大小默认 1 并写明只影响本次构建', async () => {
@@ -320,8 +320,8 @@ describe('EmbeddingSpacesCard', () => {
     const modelLabel = host.querySelector('label[for="embedding-model"]')
     const batchLabel = host.querySelector('label[for="embedding-batch"]')
     expect(providerLabel?.textContent?.trim()).toBe('渠道')
-    expect(modelLabel?.textContent?.trim()).toBe('embedding 模型')
-    expect(batchLabel?.textContent?.trim()).toBe('批大小')
+    expect(modelLabel?.textContent?.trim()).toBe('向量模型')
+    expect(batchLabel?.textContent?.trim()).toBe('每次发送数量')
 
     const batchInput = host.querySelector(
       '[data-testid="embedding-batch-input"]',
@@ -331,8 +331,8 @@ describe('EmbeddingSpacesCard', () => {
     expect(batchInput.getAttribute('placeholder')).toBeNull()
     const batchNote = host.querySelector('[data-testid="embedding-batch-note"]')?.textContent ?? ''
     expect(batchNote).toContain('默认 1')
-    expect(batchNote).toContain('只影响本次构建或切换补齐每次请求发送多少片段')
-    expect(batchNote).toContain('越大越快但更容易超时或触发上游长度限制')
+    expect(batchNote).toContain('只影响本次构建或切换时每次请求发送多少条资料')
+    expect(batchNote).toContain('越大越快，但更容易超时或触发服务限制')
     expect(batchNote).toContain('不影响向量结果')
   })
 
@@ -357,7 +357,7 @@ describe('EmbeddingSpacesCard', () => {
     expect(activeLine?.textContent).toContain('8 维')
     expect(row?.textContent).not.toContain('fake-8')
     expect(row?.textContent).not.toContain('8 维')
-    expect(row?.textContent).toContain('1 个片段向量')
+    expect(row?.textContent).toContain('1 条资料的向量')
     expect(row?.textContent).toContain('当前使用')
     expect(row?.textContent).not.toContain('0/0')
     expect(row?.textContent).not.toContain('0%')
@@ -489,7 +489,7 @@ describe('EmbeddingSpacesCard', () => {
     const result = host.querySelector('[data-testid="embedding-probe-result"]') as HTMLElement
     const visible = bodyTextWithoutDetails(result)
     expect(visible).toContain('检测失败')
-    expect(visible).toContain('上游超时')
+    expect(visible).toContain('模型服务超时')
     expect(visible).toContain('耗时 4200 ms')
     expect(visible).not.toContain('TimeoutError')
     expect(result.querySelector('details')?.textContent).toContain('upstream_timeout')
@@ -546,7 +546,7 @@ describe('EmbeddingSpacesCard', () => {
 
     const rowError = host.querySelector('[data-testid="embedding-job-error"]') as HTMLElement
     const visible = bodyTextWithoutDetails(rowError)
-    expect(visible).toContain('上游超时')
+    expect(visible).toContain('模型服务超时')
     expect(visible).not.toContain('TimeoutError')
     expect(visible).not.toContain('upstream_timeout')
     const row = rowError.closest('[data-testid="embedding-space-row"]') as HTMLElement
@@ -573,7 +573,7 @@ describe('EmbeddingSpacesCard', () => {
 
     const alert = host.querySelector('[data-testid="embedding-action-error"]') as HTMLElement
     const visible = bodyTextWithoutDetails(alert)
-    expect(visible).toContain('批大小无效')
+    expect(visible).toContain('每次发送数量无效')
     expect(visible).not.toContain('invalid_batch_size')
     expect(alert.querySelector('details')?.textContent).toContain('invalid_batch_size')
   })
@@ -634,7 +634,7 @@ describe('EmbeddingSpacesCard', () => {
 
     const hint = host.querySelector('[data-testid="embedding-batch-hint"]')?.textContent ?? ''
     expect(hint).toContain('取消旧任务')
-    expect(hint).toContain('批大小 8')
+    expect(hint).toContain('每次发送数量 8')
     expect(hint).toContain('继续未完成部分')
 
     ;(host.querySelector('[data-testid="embedding-build"]') as HTMLButtonElement).click()
@@ -646,7 +646,7 @@ describe('EmbeddingSpacesCard', () => {
     expect(buildCall?.[2]).toEqual(expect.objectContaining({ batch_size: 8 }))
     const note = host.querySelector('[data-testid="embedding-build-note"]')?.textContent ?? ''
     expect(note).toContain('旧任务已取消')
-    expect(note).toContain('批大小 8')
+    expect(note).toContain('每次发送数量 8')
   })
 
   it('被取消的作业显示「已取消」而不是旧进度', async () => {
@@ -736,8 +736,8 @@ describe('EmbeddingSpacesCard', () => {
     await flush()
 
     const text = host.textContent ?? ''
-    expect(text).toContain('未提供向量空间管理')
-    expect(text).toContain('远程 embedding 服务商')
+    expect(text).toContain('不支持管理向量空间')
+    expect(text).toContain('远程向量模型服务商')
   })
 })
 

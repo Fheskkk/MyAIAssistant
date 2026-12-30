@@ -97,7 +97,7 @@ describe('提炼状态徽标', () => {
 
     const badge = host.querySelector('[data-testid="refine-status-badge"]')
     expect(badge?.textContent).toContain('灵魂提炼异常')
-    expect(badge?.getAttribute('title')).toContain('batch_failed')
+    expect(badge?.getAttribute('title')).toContain('灵魂提炼：异常')
   })
 
   it('完全没有 pipelines 字段时不渲染徽标也不报错', async () => {

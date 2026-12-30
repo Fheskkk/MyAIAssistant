@@ -115,7 +115,7 @@ describe('灵魂页（纯只读）', () => {
     retry?.dispatchEvent(new Event('click'))
     await flush()
 
-    expect(host.textContent).toContain('注入概览')
+    expect(host.textContent).toContain('灵魂概览')
     expect(host.textContent).not.toContain('后端不可达')
   })
 
@@ -128,7 +128,7 @@ describe('灵魂页（纯只读）', () => {
     await flush()
 
     expect(host.textContent).toContain('近期对话里多次确认了这条身份描述。')
-    expect(host.textContent).toContain('identity.md')
+    expect(host.textContent).toContain('身份')
     expect([...host.querySelectorAll('button')].map((b) => b.textContent?.trim()))
       .not.toContain('撤销此操作')
   })

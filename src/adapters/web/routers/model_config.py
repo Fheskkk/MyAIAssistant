@@ -28,7 +28,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         """GET /config/providers（端点族）：合并视图台账（local > tracked，影删吞同名）——每行含 enabled 启停（缺省 true）与健康，零密钥值。
         行形态 {name, id, display_name, base_url, api_key_set, env_var, api_key_ref,
         source, enabled, health}（api_key_set 是布尔不是值；enabled=false 仅表示
-        已停用，渠道仍在台账，运行期拒绝调用并在状态/顶栏给出停用原因）。
+        已停用，渠道仍在台账，运行期拒绝调用并在状态接口与设置页给出停用原因）。
         `name`/`id` 是同一个内部标识（创建后不可改，继续决定密钥键、模型 ref、
         健康键与向量空间身份）；`display_name` 可中文可改、缺席回落 id。
         顶层另附只读 `registry_vendors`（服务商注册表厂商行 {id, display,
@@ -64,7 +64,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         {base_url?, api_key?, display_name?, enabled?, billing?}（缺席 = 保留旧值）——
         tracked 声明以 local 同名覆盖条目表达（tracked 逐字不动）。`enabled` 只接受
         布尔（非布尔 400，不静默转换）；`billing` 为 api（按量，缺省）/ plan（套餐）；
-        允许停用被角色绑定的渠道（运行期失败关闭、不回退其他渠道，状态接口与顶栏
+        允许停用被角色绑定的渠道（运行期失败关闭、不回退其他渠道，状态接口与设置页
         给出原因），启停变化触发热载并清渠道健康状态。`display_name`/`billing` 只改
         展示与计费方式：不触发热载、不清健康状态、不动模型绑定与向量空间；报体若带
         `name`/`id` 且与路径不一致 → 400（渠道 ID 不可修改）。状态码/报文桥直译。"""

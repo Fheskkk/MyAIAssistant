@@ -60,7 +60,7 @@ const rows = computed<SetupRow[]>(() => {
     const label = SETUP_ROLE_LABELS[role] || item?.label || role
     const copy = ROW_TEXT[role]
     const disabled = isDisabledItem(item)
-    const reason = (item?.reason || '').trim() || '绑定的渠道或模型已停用'
+    const reason = '绑定的渠道或模型已停用'
     return {
       role,
       label,

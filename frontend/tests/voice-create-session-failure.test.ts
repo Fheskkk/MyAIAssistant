@@ -117,8 +117,7 @@ describe('单时间线语音', () => {
     voice.stopAndSend()
     await vi.waitFor(() => expect(voice.state.value).toBe('error'))
     expect(voice.errorKind.value).toBe('upload')
-    expect(voice.errorText.value).toContain('录音未送达')
-    expect(voice.errorText.value).toContain('ASR 挂了')
+    expect(voice.errorText.value).toContain('录音没有发送成功')
     voice.dispose()
   })
 

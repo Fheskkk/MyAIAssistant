@@ -62,7 +62,7 @@ onMounted(() => {
             <span class="mm-nav-hint">{{ item.hint }}</span>
           </span>
         </button>
-        <div class="mm-nav-foot">模型名 = 调用参数名<br />标签与价格落本机配置</div>
+        <div class="mm-nav-foot">这些设置保存在后端，所有设备共用</div>
       </nav>
 
       <div class="mm-main">

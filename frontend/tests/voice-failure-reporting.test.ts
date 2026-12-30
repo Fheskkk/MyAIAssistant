@@ -134,7 +134,7 @@ describe('useVoiceSession：关闭原因码翻译成具体中文原因', () => {
     ['asr_not_configured', 1013, '尚未配置语音识别模型'],
     ['asr_key_missing', 1013, 'API Key'],
     ['asr_config_invalid', 1013, '配置无效'],
-    ['asset_store_missing', 1013, '资产存储'],
+    ['asset_store_missing', 1013, '无法保存语音'],
     ['uplink_busy', 1008, '另一处'],
   ])('服务端以 reason=%s 关闭时，onError 收到对应原因且不触发 onFinal', async (reasonCode, closeCode, expectedPart) => {
     const onError = vi.fn()

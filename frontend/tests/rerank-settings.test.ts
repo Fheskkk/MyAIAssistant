@@ -133,8 +133,8 @@ describe('重排用途与状态卡', () => {
     const warning = host.querySelector('[data-testid="rerank-wrong-category"]')
     expect(warning).not.toBeNull()
     expect(warning?.textContent).toContain('当前绑定的模型不是重排模型，重排不会生效')
+    expect(warning?.textContent).toContain('系统不会自动改动你的选择')
     expect(warning?.textContent).toContain('「文本」')
-    expect(warning?.textContent).toContain('系统不会自动改动你的绑定')
     expect(
       mockedRequest.mock.calls.some(
         (call) => call[0] === 'PUT' && String(call[1]).startsWith('config/roles/'),
@@ -156,7 +156,7 @@ describe('重排用途与状态卡', () => {
     await flush()
 
     expect(host.querySelector('[data-testid="rerank-no-models"]')?.textContent)
-      .toContain('重排下拉只接受分类为「重排」的模型')
+      .toContain('重排下拉只接受类型为「重排」的模型')
 
     app.unmount()
   })
@@ -188,8 +188,8 @@ describe('重排用途与状态卡', () => {
 
     expect(host.querySelector('[data-testid="rerank-state-label"]')?.textContent?.trim()).toBe(label)
     expect(host.querySelector('[data-testid="rerank-model"]')?.textContent?.trim())
-      .toBe((payload as { model?: string }).model || 'jina/reranker-v2')
-    expect(host.querySelector('[data-testid="rerank-protocol"]')?.textContent?.trim()).toBe('jina')
+      .toBe('jina · reranker-v2')
+    expect(host.querySelector('[data-testid="rerank-protocol"]')).toBeNull()
     expect(host.querySelector('[data-testid="rerank-state-desc"]')?.textContent).toBeTruthy()
 
     app.unmount()
@@ -207,22 +207,22 @@ describe('重排用途与状态卡', () => {
     await flush()
 
     expect(host.querySelector('[data-testid="rerank-state-desc"]')?.textContent)
-      .toContain('重排客户端配置无效')
+      .toContain('重排服务配置无效')
     expect(host.querySelector('[data-testid="rerank-retry"]')?.textContent).toContain('恢复')
     expect(host.querySelector('[data-testid="rerank-error"]')?.textContent)
       .toContain('触发上游限流')
     expect(host.querySelector('[data-testid="rerank-error"]')?.textContent)
-      .toContain('rate_limited')
+      .not.toContain('rate_limited')
 
     app.unmount()
   })
 
   it.each([
     ['unbound', '还没有绑定重排模型'],
-    ['protocol_unconfigured', '协议还没有配置'],
-    ['wrong_category', '分类不是「重排」'],
+    ['protocol_unconfigured', '重排服务还没配置好'],
+    ['wrong_category', '绑定的模型不是「重排」类型'],
     ['model_disabled', '绑定的渠道或模型已停用'],
-    ['client_invalid', '客户端配置无效'],
+    ['client_invalid', '重排服务配置无效'],
   ])('未配置原因 %s 给出对应中文说明', async (reason, expected) => {
     rerankPayload = baseStatus({ model: '', state: 'unconfigured', reason })
     const { host, app } = mountPanel()
@@ -302,9 +302,9 @@ describe('重排用途与状态卡', () => {
     await flush()
 
     const error = host.querySelector('[data-testid="role-save-error"]')?.textContent ?? ''
-    expect(error).toContain('保存被拒绝')
-    expect(error).toContain('分类是「文本」')
-    expect(error).toContain('重排只能绑定分类为「重排」的模型')
+    expect(error).toContain('没有保存')
+    expect(error).toContain('这个模型的类型是「文本」')
+    expect(error).toContain('重排只能选类型为「重排」的模型')
 
     app.unmount()
   })
@@ -325,7 +325,7 @@ describe('重排用途与状态卡', () => {
 
     expect(host.querySelector('[data-testid="rerank-state-label"]')?.textContent?.trim()).toBe('冷却中')
     expect(host.querySelector('[data-testid="rerank-state-desc"]')?.textContent)
-      .toContain('重排客户端配置无效')
+      .toContain('重排服务配置无效')
     expect(host.textContent).toContain('状态刷新失败')
 
     app.unmount()

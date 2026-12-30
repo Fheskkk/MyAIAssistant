@@ -94,8 +94,8 @@ export function createAppRouter() {
     const redirect = shouldRedirectCompanion({ name: to.name, query: to.query })
     return redirect ? { path: '/' } : true
   })
-  router.onError((error) => {
-    reportAppError(`路由装载失败：${error.message}`)
+  router.onError(() => {
+    reportAppError('页面加载失败，请刷新后重试')
   })
   return router
 }

@@ -102,10 +102,10 @@ interface ErrorView {
 }
 
 const DEFAULT_EGRESS_NOTICE =
-  '构建或切换时，知识片段正文会发送到所绑定的远程 embedding 服务商；请确认文本外发符合你的隐私要求。'
+  '构建或切换时，知识片段正文会发送到所绑定的远程向量模型服务商；请确认文本外发符合你的隐私要求。'
 const DEFAULT_BATCH_SIZE = '1'
 const BATCH_HINT =
-  '默认 1，只影响本次构建或切换补齐每次请求发送多少片段，越大越快但更容易超时或触发上游长度限制，不影响向量结果'
+  '默认 1，只影响本次构建或切换时每次请求发送多少条资料：越大越快，但更容易超时或触发服务限制，不影响向量结果'
 const STATUS_LABELS: Record<string, string> = {
   building: '构建中',
   ready: '已就绪',
@@ -118,23 +118,23 @@ const STATUS_LABELS: Record<string, string> = {
 }
 /** 向量构建/检测常见错误码补充分类；通用码回落到渠道健康同一份标签。 */
 const EMBED_ERROR_LABELS: Record<string, string> = {
-  invalid_model: '这个渠道里没有该 embedding 模型',
-  invalid_batch_size: '批大小无效（需要 1 以上的整数）',
-  invalid_dimensions: '该模型无法确定向量维度',
-  dimensions_unavailable: '读不到该模型的向量维度',
-  embedder_unavailable: 'embedding 服务不可用（渠道未配置或密钥缺失）',
+  invalid_model: '这个渠道里没有可用的向量模型',
+  invalid_batch_size: '每次发送数量无效（需要 1 以上的整数）',
+  invalid_dimensions: '这个模型无法确定向量维度',
+  dimensions_unavailable: '读不到这个模型的向量维度',
+  embedder_unavailable: '向量模型不可用（渠道未配置或缺少密钥）',
   space_archived: '这个空间已归档，只能读不能重建',
   space_in_use: '这个向量空间仍被知识库使用，不能归档或清理',
   embedding_space_incompatible: '目标向量空间不可用或不兼容',
   space_identity_mismatch: '同名模型的向量维度与已有空间不一致',
-  space_paused: '空间已暂停：上游连续失败',
+  space_paused: '空间已暂停：模型服务连续出错',
   embedding_paused: '向量空间已暂停：请先点「检测」',
-  job_running: '已有任务在运行，请等待完成',
-  interrupted_by_restart: '服务重启，任务已中断，请重试',
+  job_running: '已有任务在运行，请等它完成',
+  interrupted_by_restart: '服务重启，任务中断了，请重试',
   switch_failed: '向量空间切换失败，请重试',
-  batch_too_large: '单批片段太多，上游拒绝了请求',
-  payload_too_large: '单批片段太多，请求体超过上游限制',
-  embedding_timeout: '上游超时：这一批片段太久没有返回',
+  batch_too_large: '一次发送的资料太多，模型服务拒绝了请求',
+  payload_too_large: '一次发送的资料太多，超过了模型服务的限制',
+  embedding_timeout: '模型服务超时：这一批资料太久没有返回',
   auth_invalid: '密钥无效或没有调用权限',
   invalid_api_key: '密钥无效',
   quota_exceeded: '额度不足或已用完',
@@ -241,16 +241,16 @@ const batchChangeHint = computed(() => {
   const known = sizes.filter((size): size is number => size !== null)
   const changed = known.length ? known.some((size) => size !== batchValue.value) : true
   if (!changed) return ''
-  return `当前有构建任务在跑：点「开始构建」会取消旧任务，新任务按批大小 ${batchValue.value} 继续未完成部分，已完成的片段不重算。`
+  return `当前有整理任务在跑：点「开始构建」会取消旧任务，新任务按每次发送数量 ${batchValue.value} 继续未完成部分，已完成的资料不重算。`
 })
 
 const canProbe = computed(() => !!targetSpace.value && !probing.value && !busy.value)
 const probeDisabledHint = computed(() => {
   if (probing.value) return '正在检测…'
   if (busy.value) return '有操作正在进行，稍候再检测'
-  if (!form.value.model.trim()) return '先选择渠道与 embedding 模型，再检测'
+  if (!form.value.model.trim()) return '先选择渠道与向量模型，再检测'
   if (!targetSpace.value) return '这套渠道与模型还没有空间，先构建一次再检测'
-  return '发一次最小请求，确认渠道、密钥与向量维度是否可用'
+  return '发一次最小请求，确认渠道、密钥和向量维度是否可用'
 })
 const buildDisabled = computed(() => (
   !!busy.value || probing.value || targetPause.value.paused
@@ -306,8 +306,7 @@ function retryable(space: SpaceRow): boolean {
 /** 错误码 → 中文；未收录返回空串（调用方改用兜底文案，把码放详情）。 */
 function embedErrorLabel(code: string): string {
   if (!code) return ''
-  const mapped = EMBED_ERROR_LABELS[code] ?? errorCodeLabel(code)
-  return mapped && mapped !== code ? mapped : ''
+  return EMBED_ERROR_LABELS[code] ?? errorCodeLabel(code)
 }
 
 /** 暂停态归一化：对象 / 布尔 / 字符串三种形态都读得懂。 */
@@ -328,7 +327,7 @@ function pauseOf(space: SpaceRow): PauseInfo {
   return {
     paused: true,
     code,
-    reason: readable || label || reason || '上游连续失败，构建已自动暂停',
+    reason: readable || label || reason || '模型服务连续出错，整理已自动暂停',
   }
 }
 
@@ -344,7 +343,7 @@ function jobErrorOf(space: SpaceRow): ErrorView | null {
   const readableLabel = label && CJK_RE.test(label) ? label : ''
   const readableMessage = message && CJK_RE.test(message) ? message : ''
   const textValue = mapped || readableLabel || readableMessage
-    || '这次构建没有完成：上游返回了错误。可以先点「检测」看看渠道是否可用，再重试。'
+    || '这次整理没有完成：模型服务返回了错误。可以先点「检测」看看渠道是否可用，再重试。'
   const detail = [code && `错误码 ${code}`, message && message !== code ? message : '']
     .filter(Boolean)
     .join(' · ')
@@ -379,7 +378,7 @@ function probeOf(data: ProbePayload | null): ProbeResult {
   const readable = rawReason && CJK_RE.test(rawReason) ? rawReason : ''
   const reason = ok
     ? readable
-    : (readable || mapped || (rawReason || code ? '检测失败，服务端没有给出可读原因' : '检测失败'))
+    : (readable || mapped || '检测失败')
   const detail = [code && `错误码 ${code}`, rawReason && rawReason !== code ? rawReason : '']
     .filter(Boolean)
     .join(' · ')
@@ -469,7 +468,7 @@ async function startBuild(): Promise<void> {
     return
   }
   if (!model) {
-    actionError.value = { text: '请选择 embedding 模型。', detail: '' }
+    actionError.value = { text: '请选择向量模型。', detail: '' }
     return
   }
   if (targetSpace.value && pauseOf(targetSpace.value).paused) {
@@ -482,7 +481,7 @@ async function startBuild(): Promise<void> {
   }
   const batchSize = Number(batchText() || DEFAULT_BATCH_SIZE)
   if (!Number.isInteger(batchSize) || batchSize <= 0) {
-    actionError.value = { text: '批大小需要 1 以上的整数（默认 1）。', detail: '' }
+    actionError.value = { text: '每次发送数量需要是 1 以上的整数（默认 1）。', detail: '' }
     return
   }
   const replacing = runningJobs.value.length > 0
@@ -495,7 +494,7 @@ async function startBuild(): Promise<void> {
       batch_size: batchSize,
     })
     if (replacing) {
-      buildNote.value = `旧任务已取消，新任务按批大小 ${batchSize} 从缺口继续，已完成的片段不重算。`
+      buildNote.value = `旧任务已取消，新任务按每次发送数量 ${batchSize} 从缺口继续，已完成的资料不重算。`
     }
     await load()
     if (job.status === 'queued' || job.status === 'running') schedulePoll()
@@ -544,7 +543,7 @@ async function switchSpace(spaceId: string): Promise<void> {
   buildNote.value = ''
   const batchSize = Number(batchText() || DEFAULT_BATCH_SIZE)
   if (!Number.isInteger(batchSize) || batchSize <= 0) {
-    actionError.value = { text: '批大小需要 1 以上的整数（默认 1）。', detail: '' }
+    actionError.value = { text: '每次发送数量需要是 1 以上的整数（默认 1）。', detail: '' }
     return
   }
   busy.value = `switch:${spaceId}`
@@ -598,7 +597,7 @@ onUnmounted(() => {
   <section class="settings-card embedding-space-card" data-testid="embedding-space-panel">
     <div class="sec-head">
       <div class="sec-title">
-        向量空间<span class="sec-sub">embedding 构建 · 切换 · 旧空间只读保留</span>
+        向量空间<span class="sec-sub">整理搜索资料 · 更换模型 · 旧资料只读保留</span>
       </div>
       <div class="spacer"></div>
       <button type="button" class="btn-sm" :disabled="loading" @click="reload">刷新</button>
@@ -609,15 +608,15 @@ onUnmounted(() => {
     <!-- 首次读取才占位；刷新/轮询时保留内容，避免输入框被卸载丢焦点 -->
     <div v-if="loading && !payload" class="hint">正在读取向量空间…</div>
     <div v-else-if="unavailable" class="placeholder-hint">
-      当前后端未提供向量空间管理（需要 PG 检索装配）。
+      当前服务不支持管理向量空间。
     </div>
     <template v-else>
       <ErrorBanner v-if="failed" :message="error" />
 
       <div class="active-line" data-testid="embedding-active-model">
-        <span class="hint">当前激活</span>
+        <span class="hint">当前使用</span>
         <b class="mono">
-          {{ activeSpace ? `${activeSpace.model} · ${activeSpace.dimensions} 维` : '未激活（BM25 单路）' }}
+          {{ activeSpace ? `${activeSpace.model} · ${activeSpace.dimensions} 维` : '还没有启用' }}
         </b>
       </div>
 
@@ -637,7 +636,7 @@ onUnmounted(() => {
               <span class="hint">{{ space.dimensions }} 维</span>
             </template>
             <span v-if="isDefaultSpace(space)" class="badge badge-default" data-testid="embedding-default-badge">默认空间</span>
-            <span class="hint">已保存 {{ space.chunks ?? 0 }} 个片段向量</span>
+            <span class="hint">已存 {{ space.chunks ?? 0 }} 条资料的向量</span>
             <span class="badge" :data-status="space.status">{{ statusLabel(space.status) }}</span>
             <span
               v-if="space.model_available === false"
@@ -661,7 +660,7 @@ onUnmounted(() => {
             class="hint sr-warn"
             data-testid="embedding-model-unavailable-hint"
           >
-            该空间绑定的模型渠道已不存在或已停用：检索会退回关键词（BM25），
+            这个空间用的模型渠道已删除或已停用，搜索会改用关键词匹配；
             可在「知识库」里把相关库改回跟随默认空间，或重新绑定可用空间后重建。
           </div>
 
@@ -715,7 +714,7 @@ onUnmounted(() => {
       </ul>
 
       <div v-if="!vectorModels.length && !channelOptions.length" class="hint">
-        渠道里还没有「向量」类型的模型——先到「渠道管理」展开渠道添加模型，并把 embedding 模型的类型标为「向量」。
+        渠道里还没有「向量」类型的模型——先到「渠道管理」展开渠道添加模型，并把向量模型的类型标为「向量」。
       </div>
 
       <div class="build-grid">
@@ -730,10 +729,10 @@ onUnmounted(() => {
             <option value="" disabled>选择渠道</option>
             <option v-for="name in channelOptions" :key="name" :value="name">{{ name }}</option>
           </select>
-          <p class="mm-hint">提供 embedding 服务的渠道，来自「渠道管理」。</p>
+          <p class="mm-hint">提供向量模型的渠道，来自「渠道管理」。</p>
         </div>
         <div class="build-field">
-          <label class="mm-label" for="embedding-model">embedding 模型</label>
+          <label class="mm-label" for="embedding-model">向量模型</label>
           <select
             id="embedding-model"
             v-model="form.model"
@@ -747,7 +746,7 @@ onUnmounted(() => {
           <p class="mm-hint">候选是该渠道里「向量」类型的模型；向量维度由它自动探测。</p>
         </div>
         <div class="build-field build-field--batch">
-          <label class="mm-label" for="embedding-batch">批大小</label>
+          <label class="mm-label" for="embedding-batch">每次发送数量</label>
           <input
             id="embedding-batch"
             v-model="form.batch_size"

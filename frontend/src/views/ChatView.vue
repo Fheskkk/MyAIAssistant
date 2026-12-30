@@ -260,8 +260,7 @@ const chatBlockedText = computed(() => {
     ?? status.items.chat
     ?? null
   if (item && (item.code === 'provider_disabled' || item.code === 'model_disabled')) {
-    const reason = item.reason || '绑定的渠道或模型已停用'
-    return `${reason}，先在设置中启用或改绑其他模型，再发送消息。`
+    return '对话模型或渠道已停用，先在设置中启用或改绑其他模型，再发送消息。'
   }
   return '先在设置中配置对话模型，再发送消息。'
 })
@@ -447,8 +446,8 @@ const HIGHLIGHT_MS = 2200
 const slashCommands = [
   { cmd: '/continue', desc: '回到当前对话时间线', example: '/continue' },
   { cmd: '/remember', desc: '添加长期偏好（暂未开放）', example: '/remember 安全 > 效率' },
-  { cmd: '/ingest-status', desc: '查看摄取状态与最近一轮报告', example: '/ingest-status' },
-  { cmd: '/model', desc: '切换 Chat 模型（全局生效）', example: '/model p/unit-model' },
+  { cmd: '/ingest-status', desc: '查看资料整理状态和最近一次结果', example: '/ingest-status' },
+  { cmd: '/model', desc: '切换对话模型：请到「设置 → 模型设置 → 用途配置 → 主对话」', example: '' },
   { cmd: '/soul', desc: '查看灵魂层', example: '/soul' },
 ]
 
@@ -1589,9 +1588,7 @@ async function sendText(text: string, retryOf?: ChatEntry): Promise<void> {
       // 重拉状态让顶部同一条提示条显形，原消息就地标未发出（带具体原因）。
       void refreshSetupStatus(true)
       const reason = modelNotConfiguredReason(e)
-      optimistic.sendFailed = reason
-        ? `对话模型不可用：${reason}。这条消息没有发出。`
-        : MODEL_NOT_CONFIGURED_TEXT
+      optimistic.sendFailed = reason ? '对话模型暂时不可用，这条消息没有发出。请到设置里检查对话模型或渠道。' : MODEL_NOT_CONFIGURED_TEXT
       notifyCompanionFailed()
       return
     }
@@ -1723,14 +1720,13 @@ async function handleSlashCommand(text: string): Promise<void> {
   inputText.value = ''
   showSlashPopover.value = false
   const cmd = text.split(/\s+/)[0]
-  const arg = text.slice(cmd.length).trim()
   const echo = (content: string): void => {
     transcript.value.push({ id: nextEntryId(), role: 'assistant', content, timestamp: nowISO(), channel: 'web' })
   }
   if (cmd === '/soul') {
     void router.push('/soul')
   } else if (cmd === '/model') {
-    echo(arg ? '请用顶栏的模型选择器切换（与「设置 · 模型」同一处生效）。' : '请用顶栏的模型选择器切换对话模型。')
+    echo('请到「设置 → 模型设置 → 用途配置 → 主对话」切换对话模型。')
   } else if (cmd === '/continue') {
     echo('当前对话就在这条时间线里——向上滚动即可回看更早的内容。')
   } else if (cmd === '/ingest-status') {
@@ -2021,7 +2017,6 @@ onUnmounted(() => {
             <div class="msg-content">
               <div class="msg-name">
                 {{ msg.role === 'user' ? brand.user_name : msg.role === 'system' ? '系统' : brand.ai_name }}
-                <span class="channel-badge web">🌐Web</span>
                 <span v-if="msg.incomplete" class="incomplete-badge" data-testid="incomplete-badge">未完成</span>
               </div>
               <!-- eslint-disable-next-line vue/no-v-html ——内容经 renderMarkdown 转义 -->
@@ -2054,30 +2049,22 @@ onUnmounted(() => {
                   v-for="tc in msg.toolCalls"
                   :key="tc.id"
                   class="tool-call-card"
-                  :class="{ expanded: tc.open }"
-                  :aria-expanded="tc.open ? 'true' : 'false'"
-                  @click="tc.open = !tc.open"
                 >
                   <div class="tool-call-header">
-                    <span>🔧 {{ tc.tool_name }}</span>
-                    <span class="tool-expand-icon">{{ tc.open ? '▴' : '▾' }}</span>
+                    <span>🔧 执行了一步操作</span>
                   </div>
-                  <!-- ：生成资产缩略图（点击新窗口看原图；不随参数区收起） -->
+                  <!-- ：生成资产缩略图（点击新窗口看原图） -->
                   <div v-if="tc.assets && tc.assets.length" class="tool-assets" data-testid="tool-assets">
                     <button
                       v-for="assetId in tc.assets"
                       :key="assetId"
                       type="button"
                       class="tool-asset-link"
-                      :aria-label="`查看生成的图片（${assetId}）`"
+                      aria-label="查看生成的图片"
                       @click.stop="openAssetPreview(assetSrc(assetId))"
                     >
                       <AuthedImage class="tool-asset-thumb" :src="assetSrc(assetId)" alt="生成的图片" loading="lazy" />
                     </button>
-                  </div>
-                  <div v-if="tc.open" class="tool-call-body">
-                    <div class="tool-section-label">参数</div>
-                    <pre class="tool-pre">{{ tc.args }}</pre>
                   </div>
                 </div>
               </div>
@@ -2099,7 +2086,7 @@ onUnmounted(() => {
                 <div v-if="msg.interactive.status" class="cc-result">{{ msg.interactive.resultText }}</div>
                 <div v-else class="cc-actions">
                   <div v-if="msg.interactive.submitted" class="cc-hint" data-testid="confirm-pending-hint">
-                    已提交，正在等服务器回执。若一直没有变化，可以再点一次确认（重复提交不会重复执行）。
+                    已提交，正在等待结果。如果没有变化，可以再点一次确认（不会重复执行）。
                   </div>
                   <button
                     v-for="opt in msg.interactive.options"
@@ -2151,7 +2138,7 @@ onUnmounted(() => {
                 <audio
                   :ref="(el) => onAudioEl(el, msg.audioAssets![0], msg.audioAutoplay !== false)"
                   :src="assetSrc(msg.audioAssets[0].assetId)"
-                  :title="msg.audioAssets[0].assetId"
+                  :title="'语音消息'"
                   :aria-label="`语音回复（${msg.audioAssets[0].format}）`"
                   preload="none"
                   class="voice-replay-audio"
@@ -2174,7 +2161,7 @@ onUnmounted(() => {
                     class="tool-asset-link"
                     data-testid="chat-image-asset"
                     :data-asset-id="astId"
-                    :aria-label="`查看图片（${astId}）`"
+                    aria-label="查看图片"
                     @click="openAssetPreview(assetSrc(astId))"
                   >
                     <AuthedImage class="tool-asset-thumb" :src="assetSrc(astId)" alt="发送的图片" loading="lazy" />
@@ -2190,7 +2177,7 @@ onUnmounted(() => {
                 class="voice-clip mt-2"
                 data-testid="voice-clip"
                 :data-asset-id="astId"
-                :aria-label="`语音消息，点击回听（${astId}）`"
+                aria-label="语音消息，点击回听"
                 @click="playVoiceAsset(astId)"
               >
                 🎤 语音
@@ -2408,7 +2395,7 @@ onUnmounted(() => {
         <div v-if="imageState === 'error'" data-testid="chat-image-error" class="chat-image-error" role="alert">
           <p class="mic-error-bar">{{ imageErrorText }}</p>
           <router-link v-if="imageErrorKind === 'vision-absent'" class="mic-settings-link" to="/settings">
-            前往设置绑定 vision
+            去设置里配置识图模型
           </router-link>
           <span v-else class="mic-retry-hint">重新选择图片即可重试</span>
         </div>

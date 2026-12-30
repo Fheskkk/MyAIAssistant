@@ -139,7 +139,8 @@ describe('渠道列表：显示名与内部 ID', () => {
     expect(row?.textContent).toContain('Kimi 主力')
     expect(row?.textContent, '内部 ID 不做常驻副标题').not.toContain('kimi ·')
     const title = host.querySelector('.mm-ch-title')
-    expect(title?.getAttribute('title')).toContain('内部 ID：kimi')
+    expect(title?.getAttribute('title')).toBe('Kimi 主力')
+    expect(title?.getAttribute('title')).not.toContain('内部 ID')
     expect(host.querySelector('[data-testid="channel-models-toggle-kimi"]'), '测试 id 仍用内部 id').not.toBeNull()
 
     app.unmount()

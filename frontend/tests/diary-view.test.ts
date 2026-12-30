@@ -201,7 +201,7 @@ describe('DiaryView', () => {
       '2026-12-01.md', '2026-12-02.md',
     ])
     expect(host.querySelector('.diary-notice')?.textContent).toContain('已保存 2 个文件')
-    expect(host.querySelector('.diary-notice')?.textContent).toContain('后台进行')
+    expect(host.querySelector('.diary-notice')?.textContent).toContain('后台自动完成')
   })
 
   it('某个文件导入失败后继续处理其余文件，并显示失败明细', async () => {

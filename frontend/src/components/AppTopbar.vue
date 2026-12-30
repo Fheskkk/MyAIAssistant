@@ -2,7 +2,6 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import AuthedImage from './AuthedImage.vue'
-import ModelSelector from './ModelSelector.vue'
 import RefineStatusBadge from './RefineStatusBadge.vue'
 import { avatars, brand } from '../stores/brand'
 import { connectionState, probeConnection } from '../stores/connection'
@@ -66,7 +65,6 @@ function retryConnection(): void {
       <span v-else class="peach" aria-hidden="true">🍑</span>
       <span>{{ brand.ai_name }}</span>
     </div>
-    <ModelSelector />
     <div class="top-spacer"></div>
     <RefineStatusBadge />
     <div class="top-connection">

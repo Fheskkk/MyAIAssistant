@@ -70,7 +70,7 @@ _PAUSE_KEYS = (
     "detail", "paused_at", "last_probe_at", "last_probe_ok",
 )
 REMOTE_EGRESS_NOTICE = (
-    "构建或切换向量空间时，知识片段正文会发送到所绑定的远程 embedding 服务商；"
+    "构建或切换向量空间时，知识片段正文会发送到所绑定的远程向量模型服务商；"
     "请确认文本外发符合你的隐私要求。"
 )
 _RERANK_KEY = "rerank"

@@ -232,7 +232,7 @@ watch(typeFilter, () => { void reload() })
     <div class="page-header">
       <div class="page-header-copy">
         <div class="page-title">账本</div>
-        <div class="page-desc">收支保存在后端 SQLite 账本；桌面与安卓共享同一本账，AI 可查询并按明确指令新增。</div>
+        <div class="page-desc">收支保存在服务器上，电脑和手机共用同一本账；AI 可以查询，并在你明确要求时帮你记录。</div>
       </div>
       <div class="page-header-actions">
         <button type="button" class="btn-sm btn-primary" @click="openCreate">＋ 记一笔</button>

@@ -28,7 +28,7 @@ const STATE_LABELS: Record<string, string> = {
 }
 
 function stateLabel(state: string): string {
-  return STATE_LABELS[state] ?? state
+  return STATE_LABELS[state] ?? '未知状态'
 }
 
 function isTerminal(state: string): boolean {

@@ -264,7 +264,7 @@ onBeforeUnmount(() => {
       class="form-note"
       data-testid="default-avatar-auto-activated"
     >
-      服务端返回 auto_activated = true；如果你此前手动选择过其他形象，以当前设置为准。
+      系统已自动帮你启用默认形象；如果你此前手动选过其他形象，以当前设置为准。
     </div>
 
     <div v-if="actionError" class="form-note default-avatar-failure" data-testid="default-avatar-action-error">

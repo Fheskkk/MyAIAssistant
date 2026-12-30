@@ -356,14 +356,14 @@ describe('KnowledgeView 骨架', () => {
     const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="knowledge-library-row"]'))
     expect(rows[0].querySelector('[data-testid="knowledge-library-builtin-badge"]')).not.toBeNull()
     expect(rows[0].textContent).toContain('内置')
-    expect(rows[0].textContent).toContain('文本 · 已就绪')
-    expect(rows[1].textContent).toContain('图片 · 部分待索引')
+    expect(rows[0].textContent).toContain('文本 · 已整理好')
+    expect(rows[1].textContent).toContain('图片 · 部分待整理')
     expect(rows[2].textContent).not.toContain('内置')
     expect(rows[2].textContent).toContain('文本 · 还没有资料')
 
     const detail = detailText(host)
     expect(detail).toContain('日记')
-    expect(detail).toContain('diary')
+    expect(detail).not.toContain('diary')
     expect(detail).toContain('日记原文与索引')
     expect(detail).toContain('AI 可以读这个库')
     expect(detail).toContain('2026-12-20')
@@ -437,7 +437,7 @@ describe('KnowledgeView AI 访问授权', () => {
     const pending = mountView()
     await flush()
     const pendingBanner = pending.host.querySelector('[data-testid="knowledge-access-unready"]')
-    expect(pendingBanner?.textContent).toContain('会自动重试')
+    expect(pendingBanner?.textContent).toContain('还在准备中')
     expect(pendingBanner?.textContent).not.toContain('library_access.json')
     expect((el(pending.host, 'knowledge-row-access-diary') as HTMLButtonElement).disabled).toBe(true)
     expect((el(pending.host, 'library-ai-access') as HTMLButtonElement).disabled).toBe(true)
@@ -448,8 +448,8 @@ describe('KnowledgeView AI 访问授权', () => {
     const unavailable = mountView()
     await flush()
     const banner = unavailable.host.querySelector('[data-testid="knowledge-access-unready"]')
-    expect(banner?.textContent).toContain('state/library_access.json')
-    expect(banner?.textContent).toContain('不会自动重试')
+    expect(banner?.textContent).toContain('暂时读不到')
+    expect(banner?.textContent).not.toContain('library_access.json')
     expect((el(unavailable.host, 'knowledge-row-access-diary') as HTMLButtonElement).disabled).toBe(true)
     expect((el(unavailable.host, 'library-ai-access') as HTMLButtonElement).disabled).toBe(true)
   })
@@ -596,7 +596,7 @@ describe('KnowledgeView 库管理', () => {
     expect(callsTo('POST', 'knowledge/libraries')[0].body).toMatchObject({ name: '周报', type: 'text' })
     expect(callsTo('PUT', 'knowledge/access/')).toHaveLength(0)
     expect(rowIds(host)).toContain('lib_new_1')
-    expect(detailText(host)).toContain('lib_new_1')
+    expect(detailText(host)).toContain('周报')
 
     // 2) 勾选 AI 访问：开启成功
     el(host, 'library-create-open').click()
@@ -726,7 +726,7 @@ describe('KnowledgeView 库管理', () => {
     await flush()
     const patch = callsTo('PATCH', 'knowledge/libraries/')[0]
     expect(patch.body).toEqual({ embedding_space_id: 'vsp_b', expected_revision: 1 })
-    expect(el(host, 'library-embedding-state').textContent).toContain('单独指定模型')
+    expect(el(host, 'library-embedding-state').textContent).toContain('单独指定')
 
     // 失败：保留原值（回到跟随全局）并提示
     backend.patchImpl = () => {
@@ -747,7 +747,7 @@ describe('KnowledgeView 库管理', () => {
     clickRow(host, 'diary')
     await flush()
     expect(el(host, 'library-embedding-rebuild-hint').textContent)
-      .toContain('日记会在下次保存或夜间对账时按新模型重建')
+      .toContain('日记会在下次保存时自动按新模型重新整理')
   })
 
   it('重建索引需二次确认并按所选模式提交', async () => {
@@ -764,7 +764,7 @@ describe('KnowledgeView 库管理', () => {
     await flush()
     const post = callsTo('POST', 'knowledge/libraries/gallery/index/rebuild')[0]
     expect(post.body).toEqual({ mode: 'full' })
-    expect(el(host, 'knowledge-notice').textContent).toContain('全量重嵌')
+    expect(el(host, 'knowledge-notice').textContent).toContain('全部重新整理')
   })
 
   it('重建超过 60 秒仍持续轮询直到结束；完成后停止轮询', async () => {
@@ -872,7 +872,7 @@ describe('KnowledgeView 资料区与最近删除', () => {
     const { host } = mountView()
     await flush()
 
-    expect(el(host, 'library-diary-summary').textContent).toContain('已索引 10 篇日记')
+    expect(el(host, 'library-diary-summary').textContent).toContain('已收录 10 篇日记')
     expect(host.textContent).toContain('日记正文只在日记页创建、修改和删除')
     expect(maybe(host, 'knowledge-diary-link')).not.toBeNull()
     expect(maybe(host, 'knowledge-file-input')).toBeNull()
@@ -902,7 +902,7 @@ describe('KnowledgeView 资料区与最近删除', () => {
     await flush()
     const summary = el(host, 'library-diary-summary').textContent
     expect(summary).toContain('暂时读取不到')
-    expect(summary).not.toContain('已索引')
+    expect(summary).not.toContain('已收录')
   })
 
   it('左栏底部「最近删除」显示统一回收站；恢复已删自建库后左栏立即出现该库', async () => {

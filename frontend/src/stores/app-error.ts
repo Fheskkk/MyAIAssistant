@@ -7,7 +7,7 @@ import { ref } from 'vue'
 export const appError = ref('')
 
 export const AUTH_APP_ERROR =
-  '连接后端失败（HTTP 401）：访问令牌缺失或已被拒绝——请在「设置 · 连接」页检查访问令牌'
+  '访问令牌缺失或已被拒绝——请在「设置 · 连接」页检查访问令牌'
 
 export function reportAppError(message: string): void {
   appError.value = message

@@ -109,8 +109,8 @@ describe('记忆页数字卡', () => {
     // 知识文档：只汇总普通库 2+3，不含日记 100 与图库 40；标明是「已入库」口径
     expect(statValue(host, 'stat-documents')).toContain('5')
     expect(statValue(host, 'stat-documents')).not.toContain('105')
-    expect(statValue(host, 'stat-documents')).toContain('已入库')
-    expect(statValue(host, 'stat-documents')).toContain('只统计已就绪的资料')
+    expect(statValue(host, 'stat-documents')).toContain('知识资料')
+    expect(statValue(host, 'stat-documents')).toContain('只统计已经整理好的资料')
     // 片段/向量：9+7 / 8+7
     expect(statValue(host, 'stat-chunks')).toContain('16')
     expect(statValue(host, 'stat-chunks')).toContain('15')
@@ -169,7 +169,7 @@ describe('记忆页数字卡', () => {
     await flush()
 
     expect(host.querySelector('[data-testid="memory-load-failure"]')?.textContent)
-      .toContain('不会用 0 冒充数据')
+      .toContain('暂时读不到记忆状态')
     expect(host.querySelectorAll('[data-testid="memory-overview"] .stat-unavailable')).toHaveLength(5)
   })
 

@@ -49,14 +49,11 @@ async function reload(): Promise<void> {
   }
 }
 
-// 权威后端固定为：事件 PostgreSQL、向量 pgvector、资产本地文件。
-const AUTHORITY_TEXT = 'PostgreSQL / pgvector / 本地文件'
-
 const assetWarning = computed(() => {
   const assets = data.value?.assets
   if (!assets) return ''
-  if (assets.duplicate_asset_ids?.length) return `重复资产 ID：${assets.duplicate_asset_ids.join('、')}`
-  if (assets.invalid_names?.length) return `异常路径：${assets.invalid_names.join('、')}`
+  if (assets.duplicate_asset_ids?.length) return `有 ${assets.duplicate_asset_ids.length} 个重复的文件记录`
+  if (assets.invalid_names?.length) return `有 ${assets.invalid_names.length} 个文件名异常`
   return ''
 })
 
@@ -79,7 +76,7 @@ defineExpose({ reload })
 
 <template>
   <section class="memory-card mb-3" data-testid="monitor-block-storage">
-    <div class="text-sm font-semibold text-slate-200 mb-2">存储服务</div>
+    <div class="text-sm font-semibold text-slate-200 mb-2">数据存储</div>
     <ErrorBanner :message="error" />
     <div v-if="loading && !data" class="loading-skeleton" aria-hidden="true">
       <div class="loading-skeleton-line"></div>
@@ -89,33 +86,31 @@ defineExpose({ reload })
       <div class="storage-grid">
         <div class="storage-service" data-testid="storage-postgres">
           <div class="storage-title">
-            <span>PostgreSQL</span>
+            <span>数据库</span>
             <span :class="data.postgres.status === 'ok' ? 'storage-ok' : 'monitor-warn'">
               {{ statusText(data.postgres.status) }}
             </span>
           </div>
-          <div v-if="data.postgres.version" class="storage-detail">{{ data.postgres.version }}</div>
-          <div v-if="data.postgres.pgvector" class="storage-detail">
-            <template v-if="data.postgres.pgvector.installed">pgvector {{ data.postgres.pgvector.version }}</template>
-            <template v-else>pgvector 未安装</template>
+          <div v-if="data.postgres.pgvector && !data.postgres.pgvector.installed" class="monitor-warn storage-detail">
+            搜索组件未安装
           </div>
-          <div v-if="data.postgres.error" class="monitor-warn storage-detail">健康检查失败</div>
+          <div v-if="data.postgres.error" class="monitor-warn storage-detail">检查失败</div>
         </div>
         <div v-if="data.projection" class="storage-service" data-testid="storage-projection">
           <div class="storage-title">
-            <span>投影滞后</span>
+            <span>数据同步</span>
             <span :class="data.projection.status === 'ok' ? 'storage-ok' : 'monitor-warn'">
-              {{ data.projection.status === 'ok' ? '健康' : '滞后' }}
+              {{ data.projection.status === 'ok' ? '健康' : '落后' }}
             </span>
           </div>
           <div v-if="data.projection.status === 'lagging'" class="storage-detail">
-            落后 {{ data.projection.lag_events ?? 0 }} 个事件
+            还有 {{ data.projection.lag_events ?? 0 }} 条记录待处理
           </div>
           <div v-if="data.projection.error" class="monitor-warn storage-detail">检查失败</div>
         </div>
         <div v-if="data.assets" class="storage-service" data-testid="storage-assets">
           <div class="storage-title">
-            <span>本地资产目录</span>
+            <span>文件存储</span>
             <span :class="data.assets.status === 'ok' ? 'storage-ok' : 'monitor-warn'">
               {{ data.assets.status === 'ok' ? '健康' : '异常' }}
             </span>
@@ -124,13 +119,12 @@ defineExpose({ reload })
             {{ data.assets.files ?? 0 }} 个文件 · {{ formatBytes(data.assets.bytes) }}
           </div>
           <div v-if="data.assets.stale_incoming" class="storage-detail">
-            未完成临时文件 {{ data.assets.stale_incoming }} 个
+            未完成的临时文件 {{ data.assets.stale_incoming }} 个
           </div>
           <div v-if="assetWarning" class="monitor-warn storage-detail">{{ assetWarning }}</div>
           <div v-if="data.assets.error" class="monitor-warn storage-detail">检查失败</div>
         </div>
       </div>
-      <div class="storage-authority">当前权威后端：{{ AUTHORITY_TEXT }}</div>
     </template>
   </section>
 </template>

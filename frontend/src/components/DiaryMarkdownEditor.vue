@@ -92,7 +92,7 @@ function onFallbackInput(event: Event): void {
       @input="onFallbackInput"
     ></textarea>
     <div v-if="failed" class="fallback-note">
-      即时渲染编辑器加载失败，当前为纯 Markdown 编辑；保存与日记数据不受影响。
+      富文本编辑暂时没加载出来，当前可以继续按普通文字编辑；保存和日记内容不受影响。
     </div>
   </div>
 </template>

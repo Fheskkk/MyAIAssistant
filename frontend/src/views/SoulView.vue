@@ -5,7 +5,7 @@
  * 身份、价值观与关系文本按段落展示；注入概览、文件状态与演化历史都来自 /soul。
  * 这里不提供编辑、撤销或重跑：改名在外观设置，灵魂文本只由自动演化低频更新。
  */
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { apiRequest } from '../api/client'
 import ErrorBanner from '../components/ErrorBanner.vue'
 
@@ -33,23 +33,55 @@ const notice = ref('')
 const busy = ref(false)
 const loading = ref(true)
 const render = ref<Render | null>(null)
-const injection = ref<Render | null>(null)
-const fileStates = ref<Record<string, { state: string; error: string | null }>>({})
 const history = ref<History[]>([])
 const historyCursor = ref<string | null>(null)
 const showHistory = ref(false)
 
-const placeholderAi = '{{ai_name}}'
-const placeholderUser = '{{user_name}}'
-const paragraphCount = computed(() =>
-  files.value.reduce((total, file) => total + file.paragraphs.length, 0))
+const FILE_LABELS: Record<string, string> = {
+  identity: '身份',
+  values: '价值观',
+  relationship: '关系',
+  principles: '相处原则',
+}
+const ACTOR_LABELS: Record<string, string> = {
+  refine: '自动提炼',
+  user: '用户修改',
+  system: '系统初始化',
+}
+const TRIGGER_LABELS: Record<string, string> = {
+  nightly: '夜间整理',
+  manual: '手动触发',
+  init: '首次初始化',
+}
+const BODY_STATE_LABELS: Record<string, string> = {
+  available: '可查看',
+  restricted: '部分内容不可查看',
+  unavailable: '不可查看',
+}
+function fileLabel(file: { key?: string; file?: string }): string {
+  const key = file.key ?? ''
+  if (FILE_LABELS[key]) return FILE_LABELS[key]
+  const name = file.file ?? key
+  return FILE_LABELS[name.replace(/\.md$/, '')] ?? (name.replace(/\.md$/, '') || '灵魂内容')
+}
+function actorText(item: History): string {
+  const actor = ACTOR_LABELS[item.actor] ?? ''
+  const trigger = TRIGGER_LABELS[item.trigger] ?? ''
+  return [actor, trigger].filter(Boolean).join(' · ') || '自动演化'
+}
+function bodyStateText(value: string): string {
+  return BODY_STATE_LABELS[value] ?? '状态未知'
+}
+function displayContent(content: string): string {
+  const ai = render.value?.names?.ai_name ?? names.value?.ai_name ?? 'AI'
+  const user = render.value?.names?.user_name ?? names.value?.user_name ?? '用户'
+  return content.split('{{ai_name}}').join(ai).split('{{user_name}}').join(user)
+}
 
 async function fetchSoul(): Promise<void> {
-  const data = await apiRequest<{ files: SoulFile[]; render: Render; last_injection: Render | null; file_states: typeof fileStates.value; names: Names }>('GET', 'soul')
+  const data = await apiRequest<{ files: SoulFile[]; render: Render; last_injection: Render | null; file_states: Record<string, { state: string; error: string | null }>; names: Names }>('GET', 'soul')
   files.value = Array.isArray(data.files) ? data.files : []
   render.value = data.render ?? null
-  injection.value = data.last_injection ?? null
-  fileStates.value = data.file_states ?? {}
   names.value = data.names ?? null
   const page = await apiRequest<{ items: History[]; next_cursor: string | null }>('GET', 'soul/history')
   history.value = Array.isArray(page.items) ? page.items : []
@@ -93,19 +125,6 @@ function reasonText(item: History): string {
   return Array.isArray(item.reason) ? item.reason.join('；') : (item.reason ?? '')
 }
 
-function fileState(key: string): string {
-  return fileStates.value[key]?.state || '状态不可用'
-}
-
-const LINEAGE_LABELS: Record<string, string> = {
-  known: '来源已记录',
-  mixed: '部分来源不明',
-  unknown: '来源不明',
-}
-
-function lineageText(value: string): string {
-  return LINEAGE_LABELS[value] ?? (value || '状态不可用')
-}
 
 onMounted(() => { void loadAll() })
 </script>
@@ -159,53 +178,23 @@ onMounted(() => { void loadAll() })
       <template v-else-if="render">
         <section class="page-card" data-testid="soul-overview">
           <div class="page-card-head">
-            <h2 class="page-card-title">注入概览</h2>
-            <span class="badge" :class="render.state === 'ok' ? 'badge-accent' : 'badge-warn'">
-              {{ render.state === 'ok' ? '渲染正常' : `渲染状态：${render.state || '状态不可用'}` }}
-            </span>
+            <h2 class="page-card-title">灵魂概览</h2>
           </div>
+          <p class="soul-names">
+            当前名称：AI「{{ render.names?.ai_name ?? names?.ai_name ?? '未命名' }}」 ·
+            用户「{{ render.names?.user_name ?? names?.user_name ?? '未命名' }}」
+          </p>
           <div class="soul-kpis">
             <div class="soul-kpi">
               <span class="soul-kpi-value">{{ render.total_chars }}</span>
               <span class="soul-kpi-label">总字数</span>
             </div>
             <div class="soul-kpi">
-              <span class="soul-kpi-value">{{ render.files.length }}</span>
-              <span class="soul-kpi-label">文件</span>
-            </div>
-            <div class="soul-kpi">
-              <span class="soul-kpi-value">{{ paragraphCount }}</span>
-              <span class="soul-kpi-label">段落</span>
+              <span class="soul-kpi-value">{{ files.length }}</span>
+              <span class="soul-kpi-label">部分</span>
             </div>
           </div>
-          <ul class="soul-file-stats">
-            <li v-for="stat in render.files" :key="stat.file">
-              <span>{{ stat.file }}</span>
-              <span class="soul-stat-track" aria-hidden="true">
-                <span :style="{ width: `${Math.min(100, stat.capacity ? (stat.chars / stat.capacity) * 100 : 0)}%` }"></span>
-              </span>
-              <span class="soul-stat-num">{{ stat.chars }} / {{ stat.capacity }} 字</span>
-            </li>
-          </ul>
-          <p class="soul-names">
-            当前名称：AI「{{ render.names?.ai_name ?? names?.ai_name ?? '状态不可用' }}」 ·
-            用户「{{ render.names?.user_name ?? names?.user_name ?? '状态不可用' }}」
-          </p>
-          <p class="soul-hint">
-            {{ injection
-              ? `最近实际渲染：${injection.state} · 总字数 ${injection.total_chars}。`
-              : '尚无本进程实际注入报告；以上为最近一次预览渲染。' }}
-          </p>
-          <details v-if="render.read_errors.length" class="soul-details">
-            <summary>读取异常详情（{{ render.read_errors.length }}）</summary>
-            <pre>{{ JSON.stringify({ read_errors: render.read_errors, file_states: fileStates }, null, 2) }}</pre>
-          </details>
         </section>
-
-        <p class="soul-hint soul-placeholder-hint">
-          占位符 <code v-text="placeholderAi"></code> / <code v-text="placeholderUser"></code>
-          会在实际注入时替换为当前名称，下方正文按存档原样显示。
-        </p>
 
         <section
           v-for="file in files"
@@ -214,31 +203,20 @@ onMounted(() => { void loadAll() })
           :data-testid="`soul-file-${file.key}`"
         >
           <div class="page-card-head">
-            <h2 class="page-card-title">{{ file.file }}</h2>
-            <span class="page-card-meta">{{ file.paragraphs.length }} 段 · {{ file.chars }} / {{ file.capacity }} 字</span>
-          </div>
-          <div class="soul-file-meta">
-            <code>{{ file.path }}</code>
-            <span class="badge" :class="fileState(file.key) === 'readable' ? 'badge-accent' : 'badge-warn'">
-              {{ fileState(file.key) }}
-            </span>
+            <h2 class="page-card-title">{{ fileLabel(file) }}</h2>
+            <span class="page-card-meta">{{ file.chars }} 字</span>
           </div>
           <div v-if="file.paragraphs.length" class="soul-paragraphs">
             <article v-for="paragraph in file.paragraphs" :key="paragraph.target.start" class="soul-paragraph">
-              <pre>{{ paragraph.content || '空文件插入锚' }}</pre>
-              <p class="soul-lineage">来源：{{ lineageText(paragraph.lineage) }}</p>
-              <details class="soul-details">
-                <summary>来源引用</summary>
-                <pre>{{ JSON.stringify({ added: paragraph.added_refs, inherited: paragraph.inherited_refs }, null, 2) }}</pre>
-              </details>
+              <pre>{{ displayContent(paragraph.content) }}</pre>
             </article>
           </div>
-          <p v-else class="page-state page-state--plain">这个文件暂无段落。</p>
+          <p v-else class="page-state page-state--plain">这部分暂时没有内容。</p>
         </section>
 
         <div v-if="!files.length" class="page-state">
           <strong>还没有灵魂正文</strong>
-          <span>渲染概览可读，但文件列表为空；稍后刷新再试。</span>
+          <span>稍后刷新再试。</span>
         </div>
       </template>
 
@@ -247,16 +225,11 @@ onMounted(() => { void loadAll() })
           <h2 class="page-card-title">演化历史</h2>
           <span class="page-card-meta">只读展示，这里不提供编辑或撤销操作</span>
         </div>
-        <p v-if="!history.length" class="page-state page-state--plain">尚无受控版本历史；不倒推旧正文。</p>
+        <p v-if="!history.length" class="page-state page-state--plain">还没有演化记录。</p>
         <article v-for="item in history" :key="item.version" class="soul-history-item">
-          <h3>{{ item.file }} · {{ item.actor }} / {{ item.trigger }}</h3>
+          <h3>{{ fileLabel({ file: item.file }) }} · {{ actorText(item) }}</h3>
           <p>{{ reasonText(item) }}</p>
-          <p class="soul-history-state">正文状态：{{ item.body_state }}</p>
-          <pre v-if="item.diff !== null" class="soul-diff">{{ item.diff }}</pre>
-          <details class="soul-details">
-            <summary>来源</summary>
-            <pre>{{ JSON.stringify(item.source_refs, null, 2) }}</pre>
-          </details>
+          <p class="soul-history-state">状态：{{ bodyStateText(item.body_state) }}</p>
         </article>
         <div v-if="historyCursor" class="soul-history-more">
           <button type="button" class="btn-sm" :disabled="busy" @click="moreHistory">

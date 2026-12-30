@@ -61,8 +61,12 @@ const TYPE_BY_VALUE: Record<string, string> = {
 }
 
 const INDEX_TEXT: Record<string, string> = {
-  empty: '还没有资料', ready: '已就绪', partial: '部分待索引',
-  indexing: '索引中', error: '索引异常',
+  empty: '还没有资料', ready: '已整理好', partial: '部分待整理',
+  indexing: '整理中', error: '整理失败',
+}
+const JOB_STATE_TEXT: Record<string, string> = {
+  queued: '等待中', running: '进行中', ready: '已完成', completed: '已完成',
+  failed: '失败', cancelled: '已取消', canceled: '已取消',
 }
 
 const REBUILD_POLL_MS = 600
@@ -121,18 +125,17 @@ const galleryDocuments = computed(() => {
 const showsFilesTable = computed(() => !isDiary.value && props.library.library_id !== 'gallery')
 
 function spaceLabel(space: EmbeddingSpaceInfo): string {
-  const provider = space.provider ? `${space.provider}/` : ''
-  const model = space.model || space.space_id
+  const model = space.model || '向量模型'
   const dims = typeof space.dimensions === 'number' && space.dimensions > 0
     ? ` · ${space.dimensions} 维` : ''
-  return `${provider}${model}${dims}`
+  return `${model}${dims}`
 }
 
 const defaultSpace = computed<EmbeddingSpaceInfo | null>(() => (
   spaces.value.find((space) => space.is_default === true) || null))
 const defaultSpaceLabel = computed(() => (
   defaultSpace.value
-    ? `（默认：${defaultSpace.value.model || defaultSpace.value.space_id}）` : ''))
+    ? `（当前默认：${defaultSpace.value.model || '默认模型'}）` : ''))
 const spaceOptions = computed<EmbeddingSpaceInfo[]>(() => {
   const list = spaces.value.filter((space) => (
     space.status === 'active' || space.status === 'ready'))
@@ -157,10 +160,10 @@ const embeddingStateText = computed(() => {
     const dims = typeof emb.dimensions === 'number' && emb.dimensions > 0
       ? ` · ${emb.dimensions} 维` : ''
     return model
-      ? `跟随全局（继承默认空间）：${model}${dims}`
-      : '跟随全局（继承默认空间）'
+      ? `跟随全局：${model}${dims}`
+      : '跟随全局'
   }
-  return `单独指定模型（覆盖默认空间）：${emb.display || emb.model || emb.space_id || ''}`
+  return `单独指定：${emb.display || emb.model || '自定义模型'}`
 })
 
 function describeError(error: unknown): string {
@@ -180,20 +183,20 @@ function describeError(error: unknown): string {
       return '已有同名知识库，请先给在用的同名库改名后再恢复'
     }
     if (code === 'library_not_found') return '这个知识库已经不存在（可能已被删除）'
-    if (code === 'index_job_running') return '这个库正在重建索引，等它完成后再删除'
+    if (code === 'index_job_running') return '这个库正在重新整理，等它完成后再删除'
     if (code === 'catalog_unavailable') return '知识库目录暂不可用，资料没有被删除，请稍后重试'
     if (code === 'library_access_unavailable') {
       return 'AI 访问授权暂不可用，库本身没问题，稍后可在「AI 开关」上重试'
     }
     if (code === 'unknown_library') return 'AI 授权目录里暂时找不到这个库，稍后可在「AI 开关」上重试'
     if (code === 'embedding_space_incompatible') {
-      return '目标向量模型不可用或不兼容（需要已构建完成且模型可用的向量空间）'
+      return '目标向量模型不可用或不兼容（需要已经可用的向量模型）'
     }
     if (code === 'library_embedding_binding_locked') {
-      return '这个库正在重建索引，等完成后再更换向量模型'
+      return '这个库正在重新整理，等完成后再更换向量模型'
     }
     if (code === 'space_in_use') return '这个向量空间仍被知识库使用，不能归档或清理'
-    if (code === 'embedding_unavailable') return '向量空间未就绪，暂时不能更换向量模型'
+    if (code === 'embedding_unavailable') return '向量模型还没准备好，暂时不能更换'
     return error.message
   }
   return error instanceof Error ? error.message : '操作失败，请稍后重试'
@@ -319,9 +322,9 @@ async function changeEmbedding(event: Event): Promise<void> {
     embeddingChoice.value = next
     let message = next === ''
       ? `「${updated.name}」已改回跟随全局向量模型`
-      : `「${updated.name}」已改用 ${updated.embedding?.display || next}`
+      : `「${updated.name}」已改用 ${updated.embedding?.display || '新的向量模型'}`
     if (updated.embedding?.requires_rebuild) {
-      message += '；该库还需要重建索引，检索才会用新模型'
+      message += '；还需要重新整理这个库，完成后搜索才会用新模型'
     }
     emit('notice', message)
     emit('changed')
@@ -414,7 +417,7 @@ async function submitRebuild(): Promise<void> {
     confirmRebuild.value = false
     emit(
       'notice',
-      `已开始重建「${row.name}」（${job.mode === 'full' ? '全量重嵌' : '补缺失向量'}），只影响这个库`,
+      `已开始重新整理「${row.name}」（${job.mode === 'full' ? '全部重新整理' : '只整理新增内容'}），只影响这个库`,
     )
     await refreshAfterRebuild(row.library_id, job.job_id)
   } catch (error) {
@@ -482,7 +485,6 @@ onUnmounted(() => {
           <span v-if="library.builtin" class="library-badge">内置</span>
           <span v-if="isDirectoryManaged" class="library-badge">目录同步</span>
         </div>
-        <div class="library-detail-id">{{ library.library_id }}</div>
       </div>
       <div class="library-actions">
         <template v-if="!editing && canEdit">
@@ -562,7 +564,7 @@ onUnmounted(() => {
     <div class="library-facts">
       <div class="library-fact">
         <span class="library-fact-label">类型</span>
-        <span>{{ library.type_label || TYPE_BY_VALUE[library.type] || library.type }}</span>
+        <span>{{ library.type_label || TYPE_BY_VALUE[library.type] || '其他' }}</span>
       </div>
       <div class="library-fact">
         <span class="library-fact-label">向量模型</span>
@@ -572,7 +574,7 @@ onUnmounted(() => {
         <span class="library-fact-label">来源</span>
         <span>
           {{
-            library.source_kind === 'ingest' ? '目录摄取'
+            library.source_kind === 'ingest' ? '目录同步'
               : library.source_kind === 'diary' ? '日记'
                 : library.source_kind === 'gallery' ? '图库' : '上传'
           }}
@@ -608,8 +610,8 @@ onUnmounted(() => {
         data-testid="library-embedding-rebuild-hint"
       >
         {{ isDiary
-          ? '换模型后，日记会在下次保存或夜间对账时按新模型重建。'
-          : '该库还没按当前向量模型重建，请用下方「重建索引」重算（只影响这个库）。' }}
+          ? '换模型后，日记会在下次保存时自动按新模型重新整理。'
+          : '这个库还没按当前向量模型重新整理，请点下方「重新整理」（只影响这个库）。' }}
       </em>
     </div>
 
@@ -636,7 +638,7 @@ onUnmounted(() => {
       图库默认关闭；保持关闭时 AI 看不到图库，也不能帮你写照片备注。
     </em>
     <em v-if="accessState !== 'ready'" class="library-hint" data-testid="library-access-disabled-hint">
-      授权记录未就绪，暂时不能切换 AI 访问开关。
+      授权信息还没准备好，暂时不能切换 AI 访问开关。
     </em>
 
     <div class="library-data" data-testid="library-data-section">
@@ -644,7 +646,7 @@ onUnmounted(() => {
       <template v-if="library.library_id === 'diary'">
         <div class="library-data-summary" data-testid="library-diary-summary">
           <template v-if="diaryDocuments !== null">
-            已索引 {{ diaryDocuments }} 篇日记
+            已收录 {{ diaryDocuments }} 篇日记
           </template>
           <template v-else>日记数量暂时读取不到</template>
         </div>
@@ -678,7 +680,7 @@ onUnmounted(() => {
 
     <div class="library-index" data-testid="library-index">
       <div class="library-index-head">
-        <span class="text-xs font-semibold text-slate-200">索引状态</span>
+        <span class="text-xs font-semibold text-slate-200">整理状态</span>
         <span v-if="detailLoading" class="library-hint">读取中…</span>
         <span class="library-index-state" :class="selectedIndex?.state || 'empty'">
           {{ INDEX_TEXT[selectedIndex?.state || 'empty'] || '未知' }}
@@ -686,22 +688,21 @@ onUnmounted(() => {
       </div>
       <div v-if="selectedIndex" class="library-index-grid">
         <span>资料 {{ selectedIndex.documents }}</span>
-        <span>片段 {{ selectedIndex.chunks }}</span>
-        <span>向量 {{ selectedIndex.vectors }}</span>
-        <span v-if="selectedIndex.missing_vectors">待补 {{ selectedIndex.missing_vectors }}</span>
+        <span>已整理段落 {{ selectedIndex.chunks }}</span>
+        <span>已可搜索 {{ selectedIndex.vectors }}</span>
+        <span v-if="selectedIndex.missing_vectors">待整理 {{ selectedIndex.missing_vectors }}</span>
         <span v-if="selectedIndex.failed_documents">失败 {{ selectedIndex.failed_documents }}</span>
       </div>
       <div v-if="selectedIndex?.job" class="library-hint">
-        最近作业：{{ selectedIndex.job.state }} · {{ selectedIndex.job.processed }}/{{ selectedIndex.job.total }}
-        <template v-if="selectedIndex.job.error"> · {{ selectedIndex.job.error }}</template>
+        最近一次整理：{{ JOB_STATE_TEXT[selectedIndex.job.state] ?? '进行中' }} · {{ selectedIndex.job.processed }}/{{ selectedIndex.job.total }}
       </div>
       <div v-if="isDiary" class="library-hint" data-testid="library-diary-index-hint">
-        日记索引由日记保存与夜间对账自动维护。
+        日记的整理由保存日记时自动完成。
       </div>
       <div v-else-if="canRebuild" class="library-actions library-rebuild">
         <select v-model="rebuildMode" class="library-input library-mode" data-testid="library-rebuild-mode">
-          <option value="missing">补缺失向量（只补没有向量的片段）</option>
-          <option value="full">全量重嵌（先清本库向量再重嵌）</option>
+          <option value="missing">只整理新增内容（已有内容不动）</option>
+          <option value="full">全部重新整理（先清掉本库旧结果再整理）</option>
         </select>
         <button
           v-if="!confirmRebuild"
@@ -709,16 +710,16 @@ onUnmounted(() => {
           class="btn-sm"
           data-testid="library-rebuild"
           @click="confirmRebuild = true"
-        >重建索引</button>
+        >重新整理</button>
         <template v-else>
-          <span class="library-confirm">重建会占用后台算力，只影响这个库。确认？</span>
+          <span class="library-confirm">重新整理会在后台运行，只影响这个库。确认？</span>
           <button
             type="button"
             class="btn-sm"
             :disabled="rebuilding"
             data-testid="library-rebuild-confirm"
             @click="submitRebuild"
-          >{{ rebuilding ? '已提交…' : '确认重建' }}</button>
+          >{{ rebuilding ? '已提交…' : '确认重新整理' }}</button>
           <button type="button" class="btn-sm" @click="confirmRebuild = false">取消</button>
         </template>
       </div>

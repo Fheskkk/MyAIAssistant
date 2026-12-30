@@ -27,11 +27,8 @@ import LibraryDetailPanel from './knowledge/LibraryDetailPanel.vue'
 
 const route = useRoute()
 
-const PENDING_TEXT = '授权记录尚未初始化：首次初始化还没有完成，后端会自动重试，请稍候再试。'
-  + '在此之前所有知识库均不可被 AI 访问。'
-const UNAVAILABLE_TEXT = '授权记录暂不可读，所有知识库均不可被 AI 访问。'
-  + '记录文件（后端的 state/library_access.json）损坏或格式不合法时，后端不会自动重试，'
-  + '需要先修复这个文件，再重新打开本页；只是库目录暂时读不到时，稍后重新打开本页即可。'
+const PENDING_TEXT = 'AI 访问设置还在准备中，请稍后再试。在此之前 AI 暂时看不到任何知识库。'
+const UNAVAILABLE_TEXT = 'AI 访问设置暂时读不到，请稍后再试。在此之前 AI 暂时看不到任何知识库。'
 
 const TYPE_OPTIONS: { value: LibraryType; label: string; hint: string }[] = [
   { value: 'text', label: '文本', hint: '放文档、笔记（上传 txt / md / pdf）' },
@@ -44,12 +41,12 @@ const TYPE_BY_VALUE: Record<string, string> = {
 }
 
 const INDEX_TEXT: Record<string, string> = {
-  empty: '还没有资料', ready: '已就绪', partial: '部分待索引',
-  indexing: '索引中', error: '索引异常',
+  empty: '还没有资料', ready: '已整理好', partial: '部分待整理',
+  indexing: '整理中', error: '整理失败',
 }
 
 const STATUS_TEXT: Record<LibraryStatus, string> = {
-  active: '正常', indexing: '索引中', error: '索引异常', archived: '已删除',
+  active: '正常', indexing: '整理中', error: '整理失败', archived: '已删除',
 }
 
 const libraries = ref<KnowledgeLibrary[]>([])
@@ -93,7 +90,7 @@ const accessUnreadyText = computed(() => {
 })
 
 function typeLabel(lib: KnowledgeLibrary): string {
-  return lib.type_label || TYPE_BY_VALUE[lib.type] || lib.type || ''
+  return lib.type_label || TYPE_BY_VALUE[lib.type] || '其他'
 }
 
 function indexLabel(lib: KnowledgeLibrary): string {
@@ -282,7 +279,7 @@ defineExpose({
       <div>
         <div class="page-title">知识库</div>
         <div class="page-desc">
-          管理各知识库的简介、AI 访问、索引与文字资料；日记正文和图库照片仍在「日记」「图库」页维护。
+          管理各知识库的简介、AI 访问、整理状态与文字资料；日记正文和图库照片仍在「日记」「图库」页维护。
         </div>
       </div>
     </div>

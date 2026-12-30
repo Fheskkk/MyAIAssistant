@@ -201,7 +201,7 @@ describe('图库主界面', () => {
     expect(host.textContent).toContain('旅行')
     expect(host.textContent).toContain('风景')
     expect(host.querySelector('[data-testid="gallery-storage"]')?.textContent).toContain('2 张')
-    expect(host.querySelector('[data-testid="gallery-index"]')?.textContent).toContain('已就绪')
+    expect(host.querySelector('[data-testid="gallery-index"]')?.textContent).toContain('已整理好')
   })
 
   it('标签对象与纯字符串两种形状都渲染成名字，不出现 [object Object]', async () => {
@@ -467,7 +467,7 @@ describe('图库主界面', () => {
       doc_ids: ['kdoc_a', 'kdoc_b'],
     })
     expect(host.querySelector('[data-testid="gallery-partial-failures"]')?.textContent)
-      .toContain('item_not_found')
+      .toContain('cat.png')
     expect(host.querySelector('[data-testid="gallery-notice"]')?.textContent)
       .toContain('成功 1 个')
   })
