@@ -221,6 +221,7 @@ def save_diary_transition(root, transition, *, committed=False):
             current.pop('parked_source_version', None)
             current.pop('parked_error', None)
             current.pop('parked_at', None)
+            current.pop('parked_rules_revision', None)
         durable.write_state(root, 'diary_versions', ledger)
     if committed:
         durable.stage('diary', 'consumer_committed', transition_id=key)
@@ -235,13 +236,14 @@ async def save_diary_transition_async(root, transition, *, committed=False):
             await asyncio.sleep(0.05)
 
 
-def park_diary_transition(root, transition, *, error):
+def park_diary_transition(root, transition, *, error, rules_revision=None):
     """同一单元连续失败达到上限：把这篇日记的当前版本搁置（不是提交）。
 
     清空 pending_transition_id、记录 parked_source_version = 本次失败的版本，状态记
     'parked'、error 留痕；needs_consumer 对相同版本返回 False（不再被领取），版本一变
     （日记内容改了）视图里的 source_version 跟着变，needs_consumer 自动重新放行
     （即“再臂”，不需要额外的解除动作）。原文仍在原文库/快照里，只是本消费者暂不再处理。
+    ``rules_revision`` 给出时记下搁置时的规则修订号，供规则升级后自动解除旧搁置。
     """
     with durable.domain_lock(root, 'diary_versions'):
         ledger = durable.read_state(root, 'diary_versions')
@@ -255,15 +257,18 @@ def park_diary_transition(root, transition, *, error):
                        parked_source_version=transition['source_version'],
                        parked_error=error,
                        parked_at=datetime.now(timezone.utc).isoformat())
+        if rules_revision is not None:
+            current['parked_rules_revision'] = int(rules_revision)
         durable.write_state(root, 'diary_versions', ledger)
     durable.stage('diary', 'consumer_parked', transition_id=key)
 
 
-async def park_diary_transition_async(root, transition, *, error):
+async def park_diary_transition_async(root, transition, *, error, rules_revision=None):
     """异步落账（口径同 save_diary_transition_async）。"""
     while True:
         try:
-            return park_diary_transition(root, transition, error=error)
+            return park_diary_transition(
+                root, transition, error=error, rules_revision=rules_revision)
         except BlockingIOError:
             await asyncio.sleep(0.05)
 
@@ -297,17 +302,31 @@ def _parse_parked_at(value) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
+def _parked_revision_outdated(state: dict, rules_revision) -> bool:
+    """搁置时记录的规则修订号是否早于当前修订号（旧账本没有该字段按更早处理）。"""
+    if rules_revision is None:
+        return False
+    stored = state.get('parked_rules_revision')
+    if isinstance(stored, bool) or not isinstance(stored, int):
+        return True
+    return stored < int(rules_revision)
+
+
 def auto_rearm_parked(root, *, error_codes, cooldown_seconds: float,
-                      now: datetime | None = None, consumer: str = 'soul') -> list[str]:
-    """把因可自愈原因搁置的日记重新放行（解除搁置，等下一轮重新领取）。
+                      now: datetime | None = None, consumer: str = 'soul',
+                      rules_revision=None) -> list[str]:
+    """把搁置的日记重新放行（解除搁置，等下一轮重新领取）。
 
     ``error_codes`` = 允许自动重试的搁置原因（模型配置/服务暂时性问题）；
     确定性内容失败（如 plan_rejected）不在其中，保持搁置直到日记内容变化。
     同一篇再次搁置后有 ``cooldown_seconds`` 冷却，避免每轮重复失败烧调用；
     旧账本（没有 parked_at / parked_error）按可立即重试处理一次。
+    另：``rules_revision`` 给出当前规则修订号时，搁置时记录着更早修订号（或旧账本
+    没有修订号）的搁置也解除一次，让按已修复的流程规则重新评估（确定性内容失败
+    同样适用）；按当前修订号重新搁置后不会再次因修订号被解除。
     """
     allowed = {str(code) for code in (error_codes or ()) if str(code)}
-    if not allowed:
+    if not allowed and rules_revision is None:
         return []
     moment = now if now is not None else datetime.now(timezone.utc)
     if moment.tzinfo is None:
@@ -321,17 +340,19 @@ def auto_rearm_parked(root, *, error_codes, cooldown_seconds: float,
             state = record.get(consumer)
             if not isinstance(state, dict) or not state.get('parked_source_version'):
                 continue
-            error = _parked_error(ledger, str(source_path), state, consumer)
-            if error not in allowed:
-                continue
-            parked_at = _parse_parked_at(state.get('parked_at'))
-            if parked_at is not None:
-                elapsed = (moment - parked_at).total_seconds()
-                if elapsed < max(0.0, float(cooldown_seconds)):
+            if not _parked_revision_outdated(state, rules_revision):
+                error = _parked_error(ledger, str(source_path), state, consumer)
+                if error not in allowed:
                     continue
+                parked_at = _parse_parked_at(state.get('parked_at'))
+                if parked_at is not None:
+                    elapsed = (moment - parked_at).total_seconds()
+                    if elapsed < max(0.0, float(cooldown_seconds)):
+                        continue
             state.pop('parked_source_version', None)
             state.pop('parked_error', None)
             state.pop('parked_at', None)
+            state.pop('parked_rules_revision', None)
             state.update(status='pending', outcome=None)
             rearmed.append(str(source_path))
         if rearmed:
@@ -341,13 +362,14 @@ def auto_rearm_parked(root, *, error_codes, cooldown_seconds: float,
 
 async def auto_rearm_parked_async(root, *, error_codes, cooldown_seconds: float,
                                   now: datetime | None = None,
-                                  consumer: str = 'soul') -> list[str]:
+                                  consumer: str = 'soul',
+                                  rules_revision=None) -> list[str]:
     """异步面：账本锁争用时等待重试（口径同 claim_diary_async）。"""
     while True:
         try:
             return auto_rearm_parked(
                 root, error_codes=error_codes, cooldown_seconds=cooldown_seconds,
-                now=now, consumer=consumer)
+                now=now, consumer=consumer, rules_revision=rules_revision)
         except BlockingIOError:
             await asyncio.sleep(0.05)
 

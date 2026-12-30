@@ -18,7 +18,10 @@
 方面与方案：一个单元最多 3 次 LLM 调用，每次只评估一个方面，返回
 no_change 或恰一个改写方案；有改动或被复核拒绝后，再问一次「除已处理的方面外还有
 没有」，附上已处理清单（aspect, file, outcome）；连续 no_change 结束单元。每次有
-改动的调用都是独立的一次预览/复核/提交（独立的账本操作）。
+改动的调用都是独立的一次预览/复核/提交（独立的账本操作）。日记改版后被替代的旧版
+引用段落（受影响段落）可能跨多个文件或超过一次方案 3 条改写的上限：每次评估只
+要求处理方案所在文件里的受影响段落，清理轮在单元内继续评估直到清空（不占上述
+3 次额度，上限为开始时受影响段落数），清空之前不会以 no_change 正常收尾。
 
 证据规则：每条 replace/append 至少一条 evidence 或 inherit；evidence 里
 的 u*/d* 是材料里给的引用编号，服务端换算成 added_refs；一个裸 event_id 只在它在
@@ -43,8 +46,9 @@ precheck）、异常类型、渠道错误码、HTTP 状态、上游错误码与�
 或对话批次首条事件 id，绝不写材料正文、模型原文与密钥（上游 message 过密钥形串
 脱敏）。异常链随 logger.opt(exception=…) 落盘，不吞堆栈。满 3 次：对话批次跳过（位点推进到其 cursor_to，记录进
 ledger['skipped_batches']，至多保留 20 条）；日记过渡搁置
-（diary_source.park_diary_transition_async，ai_status 显示 failed；模型/服务暂时性
-失败冷却 24 小时后自动解除搁置重试，确定性内容失败在日记内容变化时自动重新放行）。
+（diary_source.park_diary_transition_async，ai_status 显示 failed；搁置时记录当前
+规则修订号 REFINE_RULES_REVISION；模型/服务暂时性失败冷却 24 小时后自动解除搁置
+重试，确定性内容失败在日记内容变化或规则修订号升级后自动重新放行一次）。
 同一轮内一个事件批次只尝试一次：失败就停止处理
 本轮剩余的事件批次，交给下一轮重新尝试，不在同一轮里把同一批次反复重取评估到
 3 次；部分成功后失败：这次尝试里已有方面真的提交了改动，后面
@@ -91,6 +95,8 @@ from src.storage.state_store import read_soul_cursor, write_soul_cursor  # noqa:
 # 每单元最多评估的方面数（一次 LLM 调用只评一个方面）；每单元同一方面的结构性
 # 失败重试上限；同一单元（对话批次按起点游标、日记按过渡）累计失败的搁置/跳过上限。
 MAX_ASPECTS_PER_UNIT = 3
+# 一次方案最多改写的条数（一个方案只能改一个文件；见系统提示与 map_plan_to_request）。
+MAX_REWRITES_PER_PLAN = 3
 _FEEDBACK_RETRIES = 1
 MAX_ATTEMPTS_BEFORE_PARK = 3
 # 可自动重试的搁置原因：模型/服务暂时性失败，以及旧版 unknown_lineage 策略迁移
@@ -100,6 +106,11 @@ AUTO_RETRY_PARKED_ERRORS = frozenset({
     "review_failed", "extraction_failed", "submit_incomplete", "unknown_lineage",
 })
 PARKED_RETRY_COOLDOWN_SECONDS = 24 * 60 * 60
+# 演化流程规则修订号：搁置时记下当时的修订号；修订号升级后，记录着更早修订号
+# （或没有修订号）的旧搁置会在下一轮自动解除并重试一次；按当前修订号重新搁置后
+# 不再因修订号被解除。修复"受影响段落"这类流程缺陷后递增，让按旧规则被搁置的
+# 日记也能按新规则再读一次，而不必改日记正文。
+REFINE_RULES_REVISION = 2
 
 # 每轮最多新开始的单元数；运行总时长上限（秒，time.monotonic，可注入）。
 MAX_EVENT_BATCHES_PER_RUN = 3
@@ -404,7 +415,7 @@ def map_plan_to_request(plan: dict, *, view: dict, numbered: dict, event_ref_map
     if file not in FILES:
         raise PlanMappingError("invalid_target", {"file": file})
     rewrites = plan.get("rewrites")
-    if not isinstance(rewrites, list) or not 1 <= len(rewrites) <= 3:
+    if not isinstance(rewrites, list) or not 1 <= len(rewrites) <= MAX_REWRITES_PER_PLAN:
         raise PlanMappingError("invalid_content", {"count": len(rewrites) if isinstance(rewrites, list) else None})
     reason = plan.get("reason") if isinstance(plan.get("reason"), str) and plan.get("reason").strip() else None
     out = []
@@ -820,7 +831,8 @@ class SoulRefiner:
             rearmed = await diary.auto_rearm_parked_async(
                 self._root, error_codes=AUTO_RETRY_PARKED_ERRORS,
                 cooldown_seconds=PARKED_RETRY_COOLDOWN_SECONDS,
-                now=datetime.now(timezone.utc))
+                now=datetime.now(timezone.utc),
+                rules_revision=REFINE_RULES_REVISION)
         except Exception as exc:  # noqa: BLE001 — 自动解除搁置失败不阻断本轮
             logger.warning("灵魂演化：自动解除搁置失败（{}），本轮继续",
                            type(exc).__name__)
@@ -910,7 +922,9 @@ class SoulRefiner:
         logger.warning("灵魂演化：日记单元失败（{}，第 {} 次）：{}",
                        transition["source_path"], attempts, code)
         if attempts >= MAX_ATTEMPTS_BEFORE_PARK:
-            await diary.park_diary_transition_async(self._root, transition, error=code)
+            await diary.park_diary_transition_async(
+                self._root, transition, error=code,
+                rules_revision=REFINE_RULES_REVISION)
         else:
             transition.update(status="running")
             await diary.save_diary_transition_async(self._root, transition)
@@ -919,7 +933,8 @@ class SoulRefiner:
 
     async def _run_unit(self, operations, ledger, *, kind: str, cursor, events, diary_parts,
                         transition, cursor_to, attempts_key) -> tuple[int, bool]:
-        """一个来源单元（一个对话批次或一篇日记）：最多 MAX_ASPECTS_PER_UNIT 次方面评估。
+        """一个来源单元（一个对话批次或一篇日记）：最多 MAX_ASPECTS_PER_UNIT 次方面评估，
+        另加受影响段落的清理额度（见下）。
 
         每次评估要么 no_change（结束单元），要么是一次独立的预览/复核/提交；成功或
         被复核拒绝都继续问下一个方面；失败（结构性拒绝、预览冲突、复核失败、提交
@@ -928,6 +943,16 @@ class SoulRefiner:
         一次方面评估成功提交，失败那次不计入单元失败次数——改为按成功收尾（推进
         位点/提交过渡），把失败记成问题（status 带 error），不留下「已落地的改动
         但账本显示仍待处理」的不一致。
+
+        受影响段落（引用了被替代旧版日记的段落）可能跨多个文件，或单文件超过一次
+        方案 MAX_REWRITES_PER_PLAN 条改写的上限：一次评估只要求处理方案所在文件里的
+        受影响段落（_require_affected_replaced），由本循环继续评估直到清空；清理轮
+        不计入常规的 MAX_ASPECTS_PER_UNIT 次方面评估额度（清理额度 = 开始时受影响
+        段落数，每次成功提交至少清掉一个）。受影响段落存在时 no_change 不是合法
+        结果，所以有受影响段落时不会以 no_change 正常结束。清空前无法收尾（例如清理
+        方案被复核反复拒绝、清理额度用尽）：有改动落地时不计入单元失败次数、只记
+        问题并保留过渡待下一轮继续；没有改动时按 plan_rejected 记一次单元失败。
+        绝不在旧版引用还没清完时按成功收尾（否则日记会被标成已读而旧引用还在）。
 
         返回 (applied, failed_without_progress)：后者为真时表示本单元是因为失败
         结束且没有任何改动落地（调用方据此决定是否继续同一轮的下一个单元）。
@@ -938,8 +963,16 @@ class SoulRefiner:
         applied = 0
         handled: list[dict] = []
         changed_any = False
-        for _ in range(MAX_ASPECTS_PER_UNIT):
-            view = committed_view(self._root)
+        view = committed_view(self._root)
+        cleanup_passes_left = len(self._remaining_affected(view, transition))
+        aspect_passes = 0
+        while True:
+            has_affected = bool(self._remaining_affected(view, transition))
+            if has_affected:
+                if cleanup_passes_left <= 0:
+                    break
+            elif aspect_passes >= MAX_ASPECTS_PER_UNIT:
+                break
             try:
                 outcome = await self._run_aspect_pass(
                     operations, view, ledger=ledger, events=events, diary_parts=diary_parts,
@@ -962,26 +995,41 @@ class SoulRefiner:
                     durable.write_state(self._root, "soul_consumption", ledger)
                     return applied, True
                 if changed_any:
-                    # 部分成功：这次尝试里已经有至少一个方面真的提交了改动，
-                    # 后面方面失败不能让整单元看起来「毫无进展」——按成功收尾（推进
-                    # 位点/提交过渡），只把这次失败计成问题，不计入单元失败次数。
-                    # 即使这次失败的 code 恰好是 extraction_failed，运行状态也要是
-                    # needs_review 而不是 failed——已经有真实改动落地，不是「纯粹
-                    # 都没提炼出来」。
+                    remaining = self._remaining_affected(
+                        committed_view(self._root), transition)
+                    if not remaining:
+                        # 部分成功：这次尝试里已经有至少一个方面真的提交了改动，
+                        # 后面方面失败不能让整单元看起来「毫无进展」——按成功收尾（推进
+                        # 位点/提交过渡），只把这次失败计成问题，不计入单元失败次数。
+                        # 即使这次失败的 code 恰好是 extraction_failed，运行状态也要是
+                        # needs_review 而不是 failed——已经有真实改动落地，不是「纯粹
+                        # 都没提炼出来」。
+                        logger.opt(exception=exc.__cause__).warning(
+                            "灵魂演化单元部分成功后失败（{}）code={} {}（按已提交的改动收尾，"
+                            "本次失败不计入失败次数）", kind, exc.code,
+                            _kv({**self._unit_context(events=events, transition=transition),
+                                 **_detail_fields(exc.detail)}))
+                        await self._finish_consumption(ledger, dict(
+                            cursor_to=_serialize_cursor(cursor_to),
+                            transitions=[transition] if transition is not None else []))
+                        self._record_recent_unit(ledger, kind=kind, outcome="changed",
+                                                 handled=handled, error=exc.code)
+                        self._run_issues.append(exc.code)
+                        self._any_partial_success_issue = True
+                        durable.write_state(self._root, "soul_consumption", ledger)
+                        return applied, False
+                    # 有改动落地但旧版日记的引用还没清完：不能按成功收尾（会把日记
+                    # 标成已读而旧引用还在），也不计入单元失败次数——记一条问题，
+                    # 保留过渡待下一轮继续清理。
                     logger.opt(exception=exc.__cause__).warning(
-                        "灵魂演化单元部分成功后失败（{}）code={} {}（按已提交的改动收尾，"
-                        "本次失败不计入失败次数）", kind, exc.code,
+                        "灵魂演化单元部分成功后失败且受影响段落未清完（{}）code={} {}"
+                        "（保留过渡待下一轮继续，本次失败不计入失败次数）", kind, exc.code,
                         _kv({**self._unit_context(events=events, transition=transition),
                              **_detail_fields(exc.detail)}))
-                    await self._finish_consumption(ledger, dict(
-                        cursor_to=_serialize_cursor(cursor_to),
-                        transitions=[transition] if transition is not None else []))
-                    self._record_recent_unit(ledger, kind=kind, outcome="changed",
-                                             handled=handled, error=exc.code)
-                    self._run_issues.append(exc.code)
-                    self._any_partial_success_issue = True
-                    durable.write_state(self._root, "soul_consumption", ledger)
-                    return applied, False
+                    await self._keep_pending_after_partial_progress(
+                        ledger, kind=kind, transition=transition, handled=handled,
+                        error=exc.code)
+                    return applied, True
                 await self._record_unit_failure(
                     ledger, kind=kind, code=exc.code, cursor=cursor, cursor_to=cursor_to,
                     transition=transition, attempts_key=attempts_key, events=events,
@@ -994,12 +1042,44 @@ class SoulRefiner:
                 # 复核拒绝/缩到空不是改动，但也不是模型的 no_change——
                 # 继续问下一个方面（不 break），只是不计入 applied/changed_any。
                 handled.append(dict(aspect=outcome["aspect"], file=None, outcome="rejected"))
+                if has_affected:
+                    cleanup_passes_left -= 1
+                else:
+                    aspect_passes += 1
+                view = committed_view(self._root)
                 continue
             applied += outcome["rewrite_count"]
             changed_any = True
             handled.append(dict(aspect=outcome["aspect"], file=outcome["file"],
                                 outcome=outcome["review"]))
             self._reset_attempts(transition, attempts_key)
+            if has_affected:
+                cleanup_passes_left -= 1
+            else:
+                aspect_passes += 1
+            view = committed_view(self._root)
+        remaining = self._remaining_affected(view, transition)
+        if remaining:
+            # 受影响段落没清完（清理方案被复核反复拒绝，或清理额度已用尽）：
+            # 不能按成功收尾。有改动落地时保留过渡待下一轮继续、不计失败次数；
+            # 没有改动时按 plan_rejected 记一次单元失败。
+            detail = {"stage": "affected_cleanup",
+                      "code": "source_replacement_missing",
+                      "file": remaining[0]["file"]}
+            if changed_any:
+                logger.warning(
+                    "灵魂演化：受影响段落未清完（{}）{}（保留过渡待下一轮继续）", kind,
+                    _kv({**self._unit_context(events=events, transition=transition),
+                         **detail}))
+                await self._keep_pending_after_partial_progress(
+                    ledger, kind=kind, transition=transition, handled=handled,
+                    error="plan_rejected")
+                return applied, True
+            await self._record_unit_failure(
+                ledger, kind=kind, code="plan_rejected", cursor=cursor,
+                cursor_to=cursor_to, transition=transition, attempts_key=attempts_key,
+                events=events, detail=detail)
+            return applied, True
         await self._finish_consumption(ledger, dict(
             cursor_to=_serialize_cursor(cursor_to),
             transitions=[transition] if transition is not None else []))
@@ -1007,6 +1087,22 @@ class SoulRefiner:
                                   handled=handled, error=None)
         durable.write_state(self._root, "soul_consumption", ledger)
         return applied, False
+
+    async def _keep_pending_after_partial_progress(self, ledger, *, kind, transition,
+                                                   handled, error) -> None:
+        """部分成功但单元还不能收尾（受影响段落未清完）：保留过渡待下一轮继续。
+
+        成功评估已经把尝试计数清零，这里把更新后的过渡记录落账；只记问题和最近
+        单元，不计入单元失败次数（有真实改动落地，不是毫无进展）。"""
+        from src.storage import diary_source as diary, governance as durable
+
+        if transition is not None:
+            await diary.save_diary_transition_async(self._root, transition)
+        self._record_recent_unit(ledger, kind=kind, outcome="changed",
+                                 handled=handled, error=error)
+        self._run_issues.append(error)
+        self._any_partial_success_issue = True
+        durable.write_state(self._root, "soul_consumption", ledger)
 
     def _reset_attempts(self, transition, attempts_key) -> None:
         """一次成功的方面评估后清零本单元的失败计数（成功即重置）。"""
@@ -1247,17 +1343,48 @@ class SoulRefiner:
         return affected
 
     def _affected_material(self, affected: list[dict]) -> str:
-        ids = [f"{item['file']}#{item['tag']}" for item in affected]
-        return ("必须在这次评估里 replace 或 remove 以下段落（它们引用了已被替换的旧版"
-               "日记，不能继续沿用那一版）：" + "、".join(ids))
+        grouped: dict[str, list[str]] = {}
+        for item in affected:
+            grouped.setdefault(item["file"], []).append(f"{item['file']}#{item['tag']}")
+        lines = ["必须在这次评估里 replace 或 remove 以下段落（它们引用了已被替换的旧版"
+                 "日记，不能继续沿用那一版）："]
+        for file, ids in grouped.items():
+            lines.append(f"- {file}：" + "、".join(ids))
+        lines.append(
+            "一次方案只能改一个文件、最多 3 条改写：请选其中一个文件，把该文件里列出的"
+            "受影响段落 replace 或 remove；本次没处理完的段落和其他文件会在后续评估里"
+            "继续要求处理，全部处理完之前不能返回 no_change。")
+        return "\n".join(lines)
+
+    def _remaining_affected(self, view: dict, transition) -> list[dict]:
+        """当前已提交视图里仍引用被替代旧版日记的段落（无过渡或首次读取时为空）。"""
+        if transition is None or not transition.get("previous_version"):
+            return []
+        return self._affected_paragraphs(view, _paragraph_numbers(view),
+                                         self._superseded_versions(transition))
 
     def _require_affected_replaced(self, plan: dict, request: dict, affected: list[dict]) -> None:
-        touched_targets = {rw["target"]["start"] for rw in request["rewrites"]
-                           if rw["action"] in ("replace", "remove")}
-        for item in affected:
-            if item["paragraph"]["target"]["start"] not in touched_targets:
-                raise PlanMappingError("source_replacement_missing",
-                                       {"file": item["file"]})
+        """本次方案必须处理它所在文件里的受影响段落。
+
+        一次方案只能改一个文件、最多 MAX_REWRITES_PER_PLAN 条改写；受影响段落可能
+        分布在多个文件，或同一文件超过改写上限。这里只对本方案所在的文件提要求：
+        没改受影响文件、或没 replace/remove 该文件里任何受影响段落，直接拒绝；
+        该文件的受影响段落不超过一次方案的上限时要求一次全部处理，超过时要求至少
+        处理其中一段（剩下的由后续评估继续，_run_unit 在清空之前不会收尾）。"""
+        file = request["rewrites"][0]["file"]
+        in_file = [item for item in affected if item["file"] == file]
+        if not in_file:
+            raise PlanMappingError("source_replacement_missing",
+                                   {"file": affected[0]["file"]})
+        tags = {item["paragraph"]["target"]["start"]: item["tag"] for item in in_file}
+        touched = {rw["target"]["start"] for rw in request["rewrites"]
+                   if rw["action"] in ("replace", "remove")} & set(tags)
+        if not touched:
+            raise PlanMappingError("source_replacement_missing", {"file": file})
+        missing = [f"{file}#{tags[start]}" for start in tags if start not in touched]
+        if missing and len(in_file) <= MAX_REWRITES_PER_PLAN:
+            raise PlanMappingError("source_replacement_missing",
+                                   {"file": file, "missing": missing})
 
     def _allowed_refs(self, rewrites: list[dict]) -> list[dict]:
         refs: list[dict] = []

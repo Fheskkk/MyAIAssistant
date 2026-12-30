@@ -160,6 +160,61 @@ def test_auto_rearm_parked_recovers_legacy_parked_entries_without_timestamps(tmp
         root, error_codes={"review_failed"}, cooldown_seconds=86400) == ["2026-10.md"]
 
 
+def test_auto_rearm_parked_retries_stale_rules_revision_once(tmp_path):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+
+    root = tmp_path / "data"
+    root.mkdir()
+    source = tmp_path / "diary"
+    source.mkdir()
+    (source / "2026-10.md").write_text("# 十月\n\n正文。\n", encoding="utf-8")
+    transition = asyncio.run(
+        diary_source.claim_diary_async(root, source, "2026-10.md", "soul"))
+    asyncio.run(diary_source.park_diary_transition_async(
+        root, transition, error="plan_rejected", rules_revision=1))
+    # 确定性内容失败不在可自愈名单里：没有修订号升级时保持搁置
+    assert diary_source.auto_rearm_parked(
+        root, error_codes={"review_failed"}, cooldown_seconds=0,
+        now=datetime.now(timezone.utc) + timedelta(days=30)) == []
+    # 规则修订号升级：旧修订号的搁置解除一次（不等待冷却）
+    assert diary_source.auto_rearm_parked(
+        root, error_codes={"review_failed"}, cooldown_seconds=86400,
+        now=datetime.now(timezone.utc), rules_revision=2) == ["2026-10.md"]
+    consumer = diary_source.durable.read_state(
+        root, "diary_versions")["sources"]["2026-10.md"]["soul"]
+    assert "parked_source_version" not in consumer
+    assert "parked_rules_revision" not in consumer
+
+    # 按当前修订号重新搁置后，不再因修订号被解除
+    transition = asyncio.run(
+        diary_source.claim_diary_async(root, source, "2026-10.md", "soul"))
+    asyncio.run(diary_source.park_diary_transition_async(
+        root, transition, error="plan_rejected", rules_revision=2))
+    assert diary_source.auto_rearm_parked(
+        root, error_codes={"review_failed"}, cooldown_seconds=0,
+        now=datetime.now(timezone.utc) + timedelta(days=3), rules_revision=2) == []
+
+
+def test_auto_rearm_parked_retries_legacy_parked_entries_once_on_rules_revision(tmp_path):
+    import asyncio
+    from datetime import datetime
+
+    root = tmp_path / "data"
+    root.mkdir()
+    source = tmp_path / "diary"
+    source.mkdir()
+    (source / "2026-10.md").write_text("# 十月\n\n正文。\n", encoding="utf-8")
+    transition = asyncio.run(
+        diary_source.claim_diary_async(root, source, "2026-10.md", "soul"))
+    asyncio.run(diary_source.park_diary_transition_async(
+        root, transition, error="plan_rejected"))
+    # 旧账本没有修订号字段：按更早的规则处理，修订号升级后解除一次
+    assert diary_source.auto_rearm_parked(
+        root, error_codes=set(), cooldown_seconds=86400,
+        now=datetime.now(), rules_revision=2) == ["2026-10.md"]
+
+
 def test_list_diary_assets_reads_ledger_once(monkeypatch, tmp_path):
     version = "a" * 64
     relative = f"diary_versions/{'b' * 64}/{version}.bin"

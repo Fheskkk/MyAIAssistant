@@ -65,6 +65,20 @@ class RejectOnceReviewLLM:
             {'decision': decision, 'reason': 'ok', 'keep_indices': []}))
 
 
+class RejectAllReviewLLM:
+    """复核角色客户端：固定拒绝（钉住清理方案被反复拒绝时不收尾）。"""
+
+    model = 'fake-review'
+
+    def __init__(self):
+        self.calls = 0
+
+    async def chat(self, _ctx):
+        self.calls += 1
+        yield types.SimpleNamespace(delta=json.dumps(
+            {'decision': 'reject', 'reason': 'ok', 'keep_indices': []}))
+
+
 def _root(tmp_path):
     root = tmp_path / 'data'
     (root / 'soul').mkdir(parents=True)
@@ -514,10 +528,15 @@ AFFECTED_MARKER = '必须在这次评估里 replace 或 remove 以下段落'
 
 
 def _affected_tags(materials: str) -> list[str]:
-    """从「必须替换/移除」指令行里取出受影响的段落 id 列表（file#Pn，用顿号分隔）。"""
-    line = next(ln for ln in materials.splitlines() if AFFECTED_MARKER in ln)
-    tail = line.split('：', 1)[1]
-    return tail.split('、')
+    """从「必须替换/移除」指令块里取出受影响的段落 id 列表（file#Pn）。"""
+    lines = materials.splitlines()
+    start = next(i for i, line in enumerate(lines) if AFFECTED_MARKER in line)
+    tags: list[str] = []
+    for line in lines[start + 1:]:
+        if not line.startswith('- '):
+            break
+        tags.extend(line.split('：', 1)[1].split('、'))
+    return tags
 
 
 def _cite_diary(_index, materials):
@@ -781,3 +800,246 @@ def test_soul_channel_pause_stops_the_run_and_a_later_run_reads_the_diaries(tmp_
     assert asyncio.run(refiner.refine()) == 0
     assert len(llm.calls) == 3  # 续跑：先补上暂停时领到的那篇，再读第二篇（各一次 no_change）
     assert [svc.read(day)['ai_status'] for day in days] == ['read', 'read']
+
+
+def test_soul_rereads_edited_diary_and_clears_affected_paragraphs_across_files(tmp_path):
+    """日记改版后受影响段落分布在两个文件：按文件逐轮清理（一个方案只改一个文件），
+    全部清完才收尾——日记变回已读，两个文件里的旧版引用都换掉。"""
+    root = _root(tmp_path)
+    svc = DiaryService(root)
+    svc.save(DAY, '# 12-03\n\n今天很开心。\n')
+
+    def first(index, materials):
+        if index == 0:
+            return _change(text='今天很开心。', reason='日记', evidence=('d1',))
+        if index == 1:
+            return json.dumps({
+                'decision': 'change', 'aspect': '价值观补充', 'file': 'values.md',
+                'reason': '日记', 'rewrites': [{
+                    'action': 'append', 'paragraph': 'values.md#P2',
+                    'text': '记下这条原则。', 'reason': '日记', 'evidence': ['d1']}]})
+        return _no_change(index, materials)
+
+    llm = FakeLLM(first)
+    refiner = SoulRefiner(MemoryEventStore(root), llm, svc.directory,
+                          llm_review=FakeReviewLLM())
+    assert asyncio.run(refiner.refine()) == 2
+    assert svc.read(DAY)['ai_status'] == 'read'
+
+    svc.save(DAY, '# 12-03\n\n今天不太开心。\n')
+    assert svc.read(DAY)['ai_status'] == 'pending_reread'
+
+    def second(index, materials):
+        if AFFECTED_MARKER not in materials:
+            return _no_change(index, materials)
+        tag = _affected_tags(materials)[0]
+        file = tag.split('#', 1)[0]
+        text = '今天不太开心。' if file == 'relationship.md' else '换成新的原则。'
+        return json.dumps({
+            'decision': 'change', 'aspect': '清理旧引用', 'file': file,
+            'reason': '日记改了', 'rewrites': [{
+                'action': 'replace', 'paragraph': tag, 'text': text,
+                'reason': '日记改了', 'evidence': ['d1']}]})
+
+    llm2 = FakeLLM(second)
+    refiner2 = SoulRefiner(MemoryEventStore(root), llm2, svc.directory,
+                           llm_review=FakeReviewLLM())
+    assert asyncio.run(refiner2.refine()) == 2
+    assert len(llm2.calls) == 3  # 两个文件各一次清理 + 收尾 no_change
+    assert svc.read(DAY)['ai_status'] == 'read'
+    relationship = (root / 'soul' / 'relationship.md').read_text(encoding='utf-8')
+    values = (root / 'soul' / 'values.md').read_text(encoding='utf-8')
+    assert '今天不太开心。' in relationship and '今天很开心。' not in relationship
+    assert '换成新的原则。' in values and '记下这条原则。' not in values
+    assert durable.read_state(root, 'soul_consumption')['error'] is None
+
+
+def test_soul_rereads_edited_diary_and_clears_more_than_three_affected_paragraphs(tmp_path):
+    """同一文件里受影响段落超过一次方案的 3 条改写上限：分批清理，清完为止。"""
+    root = tmp_path / 'data'
+    (root / 'soul').mkdir(parents=True)
+    (root / 'soul' / 'identity.md').write_text('# 身份\n\n名字：小晴\n', encoding='utf-8')
+    (root / 'soul' / 'values.md').write_text('# 价值观\n\n保持真诚。\n', encoding='utf-8')
+    (root / 'soul' / 'relationship.md').write_text(
+        '# 关系\n\n一段。\n\n二段。\n\n三段。\n\n四段。\n', encoding='utf-8')
+    svc = DiaryService(root)
+    svc.save(DAY, '# 12-03\n\n今天很开心。\n')
+
+    def first(index, materials):
+        if index == 0:
+            rewrites = [
+                {'action': 'append', 'paragraph': f'relationship.md#P{n}',
+                 'text': text, 'reason': '日记', 'evidence': ['d1']}
+                for n, text in ((2, '甲。'), (3, '乙。'), (4, '丙。'))]
+            return json.dumps({'decision': 'change', 'aspect': '近期事实',
+                               'file': 'relationship.md', 'reason': '日记',
+                               'rewrites': rewrites})
+        if index == 1:
+            return json.dumps({'decision': 'change', 'aspect': '又一方面',
+                               'file': 'relationship.md', 'reason': '日记',
+                               'rewrites': [{'action': 'append',
+                                             'paragraph': 'relationship.md#P8',
+                                             'text': '丁。', 'reason': '日记',
+                                             'evidence': ['d1']}]})
+        return _no_change(index, materials)
+
+    llm = FakeLLM(first)
+    refiner = SoulRefiner(MemoryEventStore(root), llm, svc.directory,
+                          llm_review=FakeReviewLLM())
+    assert asyncio.run(refiner.refine()) == 4  # 3 + 1 条引用旧版日记的新段落
+    assert svc.read(DAY)['ai_status'] == 'read'
+
+    svc.save(DAY, '# 12-03\n\n今天不太开心。\n')
+
+    def replace_planned(index, materials):
+        if AFFECTED_MARKER not in materials:
+            return _no_change(index, materials)
+        tags = _affected_tags(materials)
+        rewrites = [{'action': 'replace', 'paragraph': tag,
+                     'text': f'新版{tag.split("#", 1)[1]}。', 'reason': '日记改了',
+                     'evidence': ['d1']} for tag in tags[:3]]
+        return json.dumps({'decision': 'change', 'aspect': '清理旧引用',
+                           'file': 'relationship.md', 'reason': '日记改了',
+                           'rewrites': rewrites})
+
+    llm2 = FakeLLM(replace_planned)
+    refiner2 = SoulRefiner(MemoryEventStore(root), llm2, svc.directory,
+                           llm_review=FakeReviewLLM())
+    assert asyncio.run(refiner2.refine()) == 4
+    assert len(llm2.calls) == 3  # 3 条 + 1 条 + 收尾 no_change
+    assert svc.read(DAY)['ai_status'] == 'read'
+    relationship = (root / 'soul' / 'relationship.md').read_text(encoding='utf-8')
+    assert relationship.count('新版') == 4
+    for old in ('甲。', '乙。', '丙。', '丁。'):
+        assert old not in relationship
+
+
+def test_soul_does_not_mark_edited_diary_read_while_affected_paragraphs_remain(tmp_path):
+    """清理方案被复核拒绝、受影响段落没清掉：不能把日记误标为已读，保留过渡并按失败记账。"""
+    root = _root(tmp_path)
+    svc = DiaryService(root)
+    svc.save(DAY, '# 12-03\n\n今天很开心。\n')
+
+    def first(index, materials):
+        if index == 0:
+            return json.dumps({
+                'decision': 'change', 'aspect': '价值观补充', 'file': 'values.md',
+                'reason': '日记', 'rewrites': [{
+                    'action': 'append', 'paragraph': 'values.md#P2',
+                    'text': '记下这条原则。', 'reason': '日记', 'evidence': ['d1']}]})
+        return _no_change(index, materials)
+
+    llm = FakeLLM(first)
+    refiner = SoulRefiner(MemoryEventStore(root), llm, svc.directory,
+                          llm_review=FakeReviewLLM())
+    assert asyncio.run(refiner.refine()) == 1
+    assert svc.read(DAY)['ai_status'] == 'read'
+
+    svc.save(DAY, '# 12-03\n\n今天不太开心。\n')
+    review = RejectAllReviewLLM()
+    llm2 = FakeLLM(_replace_derived)
+    refiner2 = SoulRefiner(MemoryEventStore(root), llm2, svc.directory,
+                           llm_review=review)
+    assert asyncio.run(refiner2.refine()) == 0
+
+    assert len(llm2.calls) == 1  # 清理额度 = 受影响段落数（1）：拒绝一次后停手
+    assert review.calls == 1
+    assert svc.read(DAY)['ai_status'] == 'pending_reread'  # 没被误标为已读
+    ledger = durable.read_state(root, 'diary_versions')
+    record = ledger['sources'][DAY + '.md']['soul']
+    assert record['status'] == 'running' and record['pending_transition_id']
+    transition = ledger['transitions'][record['pending_transition_id']]
+    assert transition['attempts'] == 1
+    consumption = durable.read_state(root, 'soul_consumption')
+    assert consumption['error'] == 'plan_rejected'
+
+
+def test_soul_keeps_pending_after_partial_cleanup_failure_and_finishes_next_run(tmp_path):
+    """清理一轮成功、下一轮失败且受影响段落还没清完：有改动落地不计失败次数、
+    不标已读、保留过渡；下一轮接着把剩下的受影响段落清完才变回已读。"""
+    root = _root(tmp_path)
+    svc = DiaryService(root)
+    svc.save(DAY, '# 12-03\n\n今天很开心。\n')
+
+    def first(index, materials):
+        if index == 0:
+            return _change(text='今天很开心。', reason='日记', evidence=('d1',))
+        if index == 1:
+            return json.dumps({
+                'decision': 'change', 'aspect': '价值观补充', 'file': 'values.md',
+                'reason': '日记', 'rewrites': [{
+                    'action': 'append', 'paragraph': 'values.md#P2',
+                    'text': '记下这条原则。', 'reason': '日记', 'evidence': ['d1']}]})
+        return _no_change(index, materials)
+
+    llm = FakeLLM(first)
+    refiner = SoulRefiner(MemoryEventStore(root), llm, svc.directory,
+                          llm_review=FakeReviewLLM())
+    assert asyncio.run(refiner.refine()) == 2
+    svc.save(DAY, '# 12-03\n\n今天不太开心。\n')
+
+    state = {'fail_remaining': True}
+
+    def second(index, materials):
+        if AFFECTED_MARKER not in materials:
+            return _no_change(index, materials)
+        tags = _affected_tags(materials)
+        tag = next((t for t in tags if t.startswith('relationship.md#')), tags[0])
+        file = tag.split('#', 1)[0]
+        if state['fail_remaining'] and file == 'values.md':
+            return '不是JSON'
+        text = '今天不太开心。' if file == 'relationship.md' else '换成新的原则。'
+        return json.dumps({
+            'decision': 'change', 'aspect': '清理旧引用', 'file': file,
+            'reason': '日记改了', 'rewrites': [{
+                'action': 'replace', 'paragraph': tag, 'text': text,
+                'reason': '日记改了', 'evidence': ['d1']}]})
+
+    llm2 = FakeLLM(second)
+    refiner2 = SoulRefiner(MemoryEventStore(root), llm2, svc.directory,
+                           llm_review=FakeReviewLLM())
+    assert asyncio.run(refiner2.refine()) == 1  # relationship 已清，values 那轮失败
+
+    assert len(llm2.calls) == 3  # 1 次成功 + values 的 JSON 解析重试 2 次
+    assert svc.read(DAY)['ai_status'] == 'pending_reread'  # 没被误标为已读
+    ledger = durable.read_state(root, 'diary_versions')
+    record = ledger['sources'][DAY + '.md']['soul']
+    assert record['status'] == 'running' and record['pending_transition_id']
+    transition = ledger['transitions'][record['pending_transition_id']]
+    assert transition['attempts'] == 0  # 有改动落地：不计入单元失败次数
+    consumption = durable.read_state(root, 'soul_consumption')
+    assert consumption['status'] == 'needs_review'
+    assert consumption['error'] == 'extraction_failed'
+
+    state['fail_remaining'] = False
+    assert asyncio.run(refiner2.refine()) == 1  # 下一轮把剩下的 values 清完
+    assert svc.read(DAY)['ai_status'] == 'read'
+    values = (root / 'soul' / 'values.md').read_text(encoding='utf-8')
+    assert '换成新的原则。' in values and '记下这条原则。' not in values
+    assert durable.read_state(root, 'soul_consumption')['error'] is None
+
+
+def test_soul_auto_rearms_a_parked_diary_when_rules_revision_is_older(tmp_path):
+    """旧规则修订号下搁置的日记（如 plan_rejected）在修订号升级后自动解除并重读，
+    不需要改动日记正文。"""
+    from src.soul.refine import REFINE_RULES_REVISION
+    from src.storage import diary_source
+
+    root = _root(tmp_path)
+    svc = DiaryService(root)
+    svc.save(DAY, '# 12-03\n\n今天很开心。\n')
+    transition = asyncio.run(
+        diary_source.claim_diary_async(root, svc.directory, DAY + '.md', 'soul'))
+    asyncio.run(diary_source.park_diary_transition_async(
+        root, transition, error='plan_rejected',
+        rules_revision=REFINE_RULES_REVISION - 1))
+    assert svc.read(DAY)['ai_status'] == 'failed'
+
+    llm = FakeLLM(_no_change)
+    refiner = SoulRefiner(MemoryEventStore(root), llm, svc.directory,
+                          llm_review=FakeReviewLLM())
+    assert asyncio.run(refiner.refine()) == 0
+
+    assert len(llm.calls) == 1
+    assert svc.read(DAY)['ai_status'] == 'read'
+    assert durable.read_state(root, 'soul_consumption')['error'] is None
