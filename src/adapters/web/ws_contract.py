@@ -37,6 +37,7 @@ FRAME_ASR_DISCARDED = "asr_discarded"
 FRAME_USER_ACTIVITY = "user_activity"
 FRAME_AVATAR_ACTION = "avatar_action"
 FRAME_SPEECH_NOTICE = "speech_notice"
+FRAME_INTENTION_NOTICE = "intention_notice"
 
 # 下行数据帧全集（黄金帧列表测试以此为准）
 DOWNLINK_FRAME_TYPES = frozenset({
@@ -58,6 +59,7 @@ DOWNLINK_FRAME_TYPES = frozenset({
     FRAME_USER_ACTIVITY,
     FRAME_AVATAR_ACTION,
     FRAME_SPEECH_NOTICE,
+    FRAME_INTENTION_NOTICE,
 })
 
 # 壳控制帧（服务端 → 壳，走同一条下行连接；壳收到后回 capture_result/capture_error）
@@ -91,10 +93,17 @@ FRAME_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
         "session_id", "request_id", "avatar_id", "action", "fade_ms",
     ),
     FRAME_SPEECH_NOTICE: ("session_id", "kind", "code", "message"),
+    FRAME_INTENTION_NOTICE: (
+        "session_id", "action", "intention_id", "title", "horizon",
+    ),
     FRAME_CAPTURE_REQUEST: ("request_id",),
 }
 
 SPEECH_NOTICE_KINDS = ("asr", "tts")
+
+# 意图通知卡片帧的 action 取值：created = 添加安排，cancelled = 取消安排。
+# 可选字段：due_at / recur（添加时）、reason（取消时）。
+INTENTION_NOTICE_ACTIONS = ("created", "cancelled")
 
 # 形象动作帧的 action 取值（表达式开/关、清空、播动作）；expression/motion 必须
 # 带 capability_id（客户端在自己已加载的 descriptor 里查，帧里不下发文件路径），
@@ -199,6 +208,9 @@ def frame_spec_errors(frame: object) -> list[str]:
     if kind == FRAME_SPEECH_NOTICE:
         if frame.get("kind") not in SPEECH_NOTICE_KINDS:
             errors.append(f"speech_notice.kind 非法：{frame.get('kind')!r}")
+    if kind == FRAME_INTENTION_NOTICE:
+        if frame.get("action") not in INTENTION_NOTICE_ACTIONS:
+            errors.append(f"intention_notice.action 非法：{frame.get('action')!r}")
     if kind == FRAME_AVATAR_ACTION:
         action = frame.get("action")
         if action not in AVATAR_ACTIONS:

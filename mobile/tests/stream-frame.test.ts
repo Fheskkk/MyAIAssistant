@@ -178,4 +178,37 @@ describe('parseStreamFrame', () => {
     expect(parsed.delta).toBeUndefined()
     expect(parsed.speechNotice).toEqual({ kind: 'tts', code: 'tts_auth_failed', message: '语音播报失败：密钥无效' })
   })
+
+  it('intention_notice 解析为安排变更通知（action/title/horizon 与可选字段）', () => {
+    const created = parseStreamFrame(JSON.stringify({
+      type: 'intention_notice', session_id: 'timeline', action: 'created',
+      intention_id: 'int_1', title: '买牛奶', horizon: 'today',
+      due_at: '2026-12-28T18:00:00+08:00', recur: 'daily',
+    }))
+    expect(created.done).toBeUndefined()
+    expect(created.intentionNotice).toEqual({
+      action: 'created', intentionId: 'int_1', title: '买牛奶', horizon: 'today',
+      dueAt: '2026-12-28T18:00:00+08:00', recur: 'daily',
+    })
+
+    const cancelled = parseStreamFrame(JSON.stringify({
+      type: 'intention_notice', action: 'cancelled', intention_id: 'int_2',
+      title: '医保方案', horizon: 'month', reason: '不需要了',
+    }))
+    expect(cancelled.intentionNotice).toEqual({
+      action: 'cancelled', intentionId: 'int_2', title: '医保方案', horizon: 'month',
+      reason: '不需要了',
+    })
+
+    // 未知 action / 缺关键字段：忽略整帧
+    expect(parseStreamFrame(JSON.stringify({
+      type: 'intention_notice', action: 'updated', intention_id: 'int_1', title: 'x', horizon: 'today',
+    }))).toEqual({})
+    expect(parseStreamFrame(JSON.stringify({
+      type: 'intention_notice', action: 'created', title: 'x', horizon: 'today',
+    }))).toEqual({})
+    expect(parseStreamFrame(JSON.stringify({
+      type: 'intention_notice', action: 'created', intention_id: 'int_1', title: 'x',
+    }))).toEqual({})
+  })
 })

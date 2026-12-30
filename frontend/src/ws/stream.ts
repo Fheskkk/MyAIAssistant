@@ -171,6 +171,18 @@ export interface UserActivityEvent {
   generation?: number
 }
 
+/**intention_notice（安排变更通知卡片：AI 添加/取消安排成功后广播；
+ *  非收尾元数据帧，不落事件流——展示提示，依据服务端落账事件） */
+export interface IntentionNoticeEvent {
+  action: 'created' | 'cancelled'
+  intentionId: string
+  title: string
+  horizon: string
+  dueAt?: string
+  recur?: string
+  reason?: string
+}
+
 /**指令结果帧：斜杠命令的用户可读回显 + 结构化 args（状态快照等）。
  *  命令不落 message。 */
 export interface CommandFrameEvent {
@@ -221,6 +233,7 @@ export interface ParsedStreamFrame {
   command?: CommandFrameEvent
   runState?: RunStateEvent
   speechNotice?: SpeechNoticeEvent
+  intentionNotice?: IntentionNoticeEvent
 }
 
 export interface StreamHandlers {
@@ -261,6 +274,8 @@ export interface StreamHandlers {
   onRunState?: (event: RunStateEvent) => void
   /**speech_notice（语音失败原因通知；非收尾元数据帧——可选挂接，不挂即忽略） */
   onSpeechNotice?: (event: SpeechNoticeEvent) => void
+  /**intention_notice（安排变更通知卡片；非收尾元数据帧——可选挂接，不挂即忽略） */
+  onIntentionNotice?: (event: IntentionNoticeEvent) => void
 }
 
 const RECONNECT_BASE_DELAY_MS = 500
@@ -567,6 +582,22 @@ export function parseStreamFrame(text: string): ParsedStreamFrame {
           if (!kind || !code || !message) return {}
           return { speechNotice: { kind, code, message } }
         }
+        if (type === 'intention_notice') {
+          // 安排变更通知卡片：action 白名单 + 必填字段校验；畸形忽略整帧
+          // 且不触发收尾（忽略 ≠ 收尾）。
+          const action = frame.action === 'created' || frame.action === 'cancelled'
+            ? frame.action
+            : null
+          const intentionId = typeof frame.intention_id === 'string' ? frame.intention_id : ''
+          const title = typeof frame.title === 'string' ? frame.title : ''
+          const horizon = typeof frame.horizon === 'string' ? frame.horizon : ''
+          if (!action || !intentionId || !horizon) return {}
+          const notice: IntentionNoticeEvent = { action, intentionId, title, horizon }
+          if (typeof frame.due_at === 'string' && frame.due_at) notice.dueAt = frame.due_at
+          if (typeof frame.recur === 'string' && frame.recur) notice.recur = frame.recur
+          if (typeof frame.reason === 'string' && frame.reason) notice.reason = frame.reason
+          return { intentionNotice: notice }
+        }
         return {}
       }
     } catch {
@@ -724,6 +755,7 @@ export class StreamConnection {
       if (frame.command) this.handlers.onCommand?.(frame.command)
       if (frame.runState) this.handlers.onRunState?.(frame.runState)
       if (frame.speechNotice) this.handlers.onSpeechNotice?.(frame.speechNotice)
+      if (frame.intentionNotice) this.handlers.onIntentionNotice?.(frame.intentionNotice)
       if (frame.done) this.handlers.onDone?.()
     })
     socket.addEventListener('error', () => {

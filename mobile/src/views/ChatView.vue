@@ -7,6 +7,11 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 
 import { renderMarkdown } from '../core/markdown'
+import {
+  intentionNoticeHeading,
+  intentionNoticeHorizon,
+  intentionNoticeMeta,
+} from '../core/intentionNotice'
 import type { DisplayEntry } from '../core/merge'
 import { avatars, brand } from '../stores/brand'
 import { call } from '../call'
@@ -24,6 +29,7 @@ import {
   dismissBanner,
   dismissCommandNotice,
   dismissConfirmCard,
+  dismissIntentionNotice,
   discardFailed,
   jumpToAnchor,
   loadOlderTimeline,
@@ -599,6 +605,29 @@ onMounted(() => {
           <button class="command-close" aria-label="关闭命令结果" @click="dismissCommandNotice(notice.id)">✕</button>
         </div>
         <div class="command-text">{{ notice.summary || '命令已受理' }}</div>
+      </div>
+
+      <div
+        v-for="notice in chat.intentionNotices"
+        :key="notice.id"
+        class="intention-notice-card"
+        :class="`is-${notice.action}`"
+        data-testid="intention-notice-card"
+        :data-notice-action="notice.action"
+      >
+        <div class="intention-notice-head">
+          <span class="intention-notice-icon">{{ notice.action === 'created' ? '+' : '−' }}</span>
+          <strong class="intention-notice-title">{{ intentionNoticeHeading(notice.action) }}</strong>
+          <span class="intention-notice-badge">{{ intentionNoticeHorizon(notice.horizon) }}</span>
+          <button
+            class="intention-notice-close"
+            type="button"
+            aria-label="关闭安排通知"
+            @click="dismissIntentionNotice(notice.id)"
+          >✕</button>
+        </div>
+        <div class="intention-notice-name">{{ notice.title || '（未命名安排）' }}</div>
+        <div v-if="intentionNoticeMeta(notice)" class="intention-notice-meta">{{ intentionNoticeMeta(notice) }}</div>
       </div>
 
       <div v-if="chat.confirmCard" class="confirm-card" :data-status="chat.confirmCard.status || 'pending'">

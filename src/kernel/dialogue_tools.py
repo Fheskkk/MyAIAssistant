@@ -8,9 +8,9 @@ A8 起直调集合分两层：
 - 只读直调：对话原文、知识检索/续读、意图列表、定时任务列表、只读文件、
   预算延期、看图/看屏、形象表情/动作、生图——执行后不刷新待办视图；
 - 写直调：账本写入、意图 create/update/complete/cancel、定时任务
-  create/cancel——写事件后刷新对应视图。其中 month/year create 与任何
-  intention cancel 的工具内部仍走确认流，未确认零落账；定时任务
-  create/cancel 不走确认流（技术性自动化开关，006-scheduled-task-decouple）。
+  create/cancel——写事件后刷新对应视图。意图的创建与取消直接落账（不经确认流），
+  落账后推一张通知卡片给在线对话窗口；定时任务 create/cancel 也不走确认流
+  （006-scheduled-task-decouple）。
 
 本模块只做常量聚合（导入工具包即读其工具名），零业务逻辑、零状态。
 """

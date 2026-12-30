@@ -68,6 +68,17 @@ export interface CommandFrameEvent {
   summary: string
 }
 
+/** 安排变更通知卡片帧：AI 添加/取消安排落账后广播（展示提示，不落事件流）。 */
+export interface IntentionNoticeEvent {
+  action: 'created' | 'cancelled'
+  intentionId: string
+  title: string
+  horizon: string
+  dueAt?: string
+  recur?: string
+  reason?: string
+}
+
 export interface AudioChunkHeader {
   speechId: string
   seq: number
@@ -113,6 +124,7 @@ export interface ParsedFrame {
   asrDiscarded?: boolean
   userActivity?: UserActivityEvent
   speechNotice?: { kind: 'asr' | 'tts'; code: string; message: string }
+  intentionNotice?: IntentionNoticeEvent
 }
 
 export interface StreamHandlers {
@@ -132,6 +144,7 @@ export interface StreamHandlers {
   onAsrDiscarded?: () => void
   onUserActivity?: (event: UserActivityEvent) => void
   onSpeechNotice?: (event: { kind: 'asr' | 'tts'; code: string; message: string }) => void
+  onIntentionNotice?: (event: IntentionNoticeEvent) => void
   onStatus?: (status: StreamStatus) => void
   onAuthFailed?: () => void
   /** 契约关闭码（§6）：给用户可读原因；willRetry=false 表示不再自动重连。 */
@@ -330,6 +343,20 @@ export function parseStreamFrame(text: string): ParsedFrame {
       if (!kind || !code || !message) return {}
       return { speechNotice: { kind, code, message } }
     }
+    case 'intention_notice': {
+      const action = frame.action === 'created' || frame.action === 'cancelled'
+        ? frame.action
+        : null
+      const intentionId = typeof frame.intention_id === 'string' ? frame.intention_id : ''
+      const title = typeof frame.title === 'string' ? frame.title : ''
+      const horizon = typeof frame.horizon === 'string' ? frame.horizon : ''
+      if (!action || !intentionId || !horizon) return {}
+      const notice: IntentionNoticeEvent = { action, intentionId, title, horizon }
+      if (typeof frame.due_at === 'string' && frame.due_at) notice.dueAt = frame.due_at
+      if (typeof frame.recur === 'string' && frame.recur) notice.recur = frame.recur
+      if (typeof frame.reason === 'string' && frame.reason) notice.reason = frame.reason
+      return { intentionNotice: notice }
+    }
     default:
       return {}
   }
@@ -434,6 +461,7 @@ export class StreamConnection {
       if (frame.asrDiscarded) this.handlers.onAsrDiscarded?.()
       if (frame.userActivity) this.handlers.onUserActivity?.(frame.userActivity)
       if (frame.speechNotice) this.handlers.onSpeechNotice?.(frame.speechNotice)
+      if (frame.intentionNotice) this.handlers.onIntentionNotice?.(frame.intentionNotice)
       if (frame.done) this.handlers.onDone?.()
     })
     socket.addEventListener('error', () => {

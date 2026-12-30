@@ -50,6 +50,11 @@ import {
   parseConfirmOutcome,
 } from '../chat/confirmCard'
 import type { ConfirmOutcome, ConfirmStatus } from '../chat/confirmCard'
+import {
+  intentionNoticeHeading,
+  intentionNoticeHorizon,
+  intentionNoticeMeta,
+} from '../chat/intentionNotice'
 import { filterAuthorisedLibraries } from '../chat/libraryAccess'
 // 语音输入状态机（composable 抽取——录音面采集/计时/编码/上传全在此）
 import { useVoiceInput } from '../composables/useVoiceInput'
@@ -120,6 +125,7 @@ import type {
   CommandFrameEvent,
   ConfirmRequestEvent,
   ConfirmResultEvent,
+  IntentionNoticeEvent,
   RunStateEvent,
   StreamStatus,
   ToolResultFrameEvent,
@@ -167,6 +173,8 @@ interface ChatEntry {
   streaming?: boolean
   toolCalls?: ToolCallEntry[]
   interactive?: InteractiveEntry
+  /**安排变更通知卡片（intention_notice 帧：AI 添加/取消安排落账后的结果提示） */
+  intentionNotice?: IntentionNoticeEvent
   /** wire event_id（历史条目才有；/history/voice 资产映射的关联键） */
   eventId?: string
   /** 本轮语音资产（live audio 帧 / history 回放映射）；一句一资产，组内按 seq 升序 */
@@ -392,6 +400,7 @@ const visibleEntries = computed(() =>
     (m) =>
       m.content ||
       m.interactive ||
+      m.intentionNotice ||
       (m.toolCalls && m.toolCalls.length) ||
       (m.audioAssets && m.audioAssets.length) ||
       (m.assets && m.assets.length),
@@ -730,6 +739,25 @@ function handleConfirmResult(event: ConfirmResultEvent): void {
   }
 }
 
+/** intention_notice → 加一张安排变更通知卡片（同一意图同一动作重复到达不重复开卡）。 */
+function handleIntentionNotice(event: IntentionNoticeEvent): void {
+  hasAssistantReplied.value = true
+  awaitingReply.value = false
+  const duplicate = transcript.value.some((entry) => entry.intentionNotice
+    && entry.intentionNotice.intentionId === event.intentionId
+    && entry.intentionNotice.action === event.action)
+  if (duplicate) return
+  transcript.value.push({
+    id: nextEntryId(),
+    role: 'system',
+    content: '',
+    timestamp: nowISO(),
+    channel: 'web',
+    intentionNotice: { ...event },
+  })
+  if (following.value) void scrollToBottom()
+}
+
 /** 确认卡状态徽标（'' = 待确认，其余为服务端终态）。 */
 function confirmBadge(interactive: InteractiveEntry): string {
   return interactive.status ? confirmStatusLabel(interactive.status) : '待确认'
@@ -891,6 +919,7 @@ function connectStream(): void {
       onCommand: handleCommand, // 指令结果帧 → 命令回显 + 遗忘提案卡
       onRunState: handleRunState, // 真实运行终态（已停止只认它）
       onSpeechNotice: handleSpeechNotice, // 语音播报失败原因（非收尾通知，不改对话状态）
+      onIntentionNotice: handleIntentionNotice, // 安排变更通知卡片（添加/取消安排落账后的提示）
     }),
   )
   connection.connect()
@@ -1950,7 +1979,31 @@ onUnmounted(() => {
         <div v-if="loadingMore" class="history-edge">正在加载更早的消息…</div>
         <div v-else-if="noMore" class="history-edge">——已经到最早的消息了 ——</div>
         <template v-for="msg in visibleEntries" :key="msg.id">
+          <!-- 安排变更通知卡片（intention_notice 帧）：独立卡片，与确认卡同一视觉族，
+               不做成一条聊天气泡 -->
           <div
+            v-if="msg.intentionNotice"
+            class="confirm-card intention-notice-card"
+            :class="msg.intentionNotice.action === 'created' ? 'cc-executed' : 'cc-rejected'"
+            data-testid="intention-notice-card"
+            :data-notice-action="msg.intentionNotice.action"
+          >
+            <div class="cc-head">
+              <span class="cc-icon">{{ msg.intentionNotice.action === 'created' ? '+' : '−' }}</span>
+              <span class="cc-title">{{ intentionNoticeHeading(msg.intentionNotice.action) }}</span>
+              <span class="cc-badge">{{ intentionNoticeHorizon(msg.intentionNotice.horizon) }}</span>
+            </div>
+            <div class="cc-body">
+              <div class="intention-notice-name">{{ msg.intentionNotice.title || '（未命名安排）' }}</div>
+              <div
+                v-if="intentionNoticeMeta(msg.intentionNotice)"
+                class="intention-notice-meta"
+                data-testid="intention-notice-meta"
+              >{{ intentionNoticeMeta(msg.intentionNotice) }}</div>
+            </div>
+          </div>
+          <div
+            v-else
             class="msg"
             :class="[
               msg.role === 'user' ? 'msg-user' : 'msg-ai',
@@ -2924,6 +2977,22 @@ onUnmounted(() => {
 }
 .cc-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .cc-btn:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
+
+/* 安排变更通知卡片（intention_notice 帧）：独立卡片，与确认卡同一视觉族；
+ * 左侧留出头像列宽（32 + 间距 10），与消息内容列对齐 */
+.intention-notice-card {
+  margin: 0 0 12px 42px;
+  max-width: min(560px, calc(100% - 42px));
+}
+.intention-notice-name {
+  color: var(--text-bright);
+  font-weight: 600;
+}
+.intention-notice-meta {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
 
 /* 知识引用条：一排小条目，来源档/文件名/定位/摘录 */
 .answer-citations {

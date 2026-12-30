@@ -12,17 +12,18 @@ web_search、claude_code，以及知识库目录（knowledge_libraries）与知�
 哈希链全量生效；read_file/list_files 只读。
 
 intention_create/update/complete/cancel/list 执行即 append intention_* 领域事件。
-today/week 的 create 与 complete/update 直接执行；year/month 的 create 与任何
-cancel 经确认流 dangerous_op 场景，未确认不落账。intention_create 的
+create/update/complete/cancel 全部直接生效落账，不经用户确认（任何时间尺度的
+添加与取消都一样）；create/cancel 落账后经运行时面注入的 notice_publisher
+推一张通知卡片给在线对话窗口（未挂接/推送失败只记日志，不影响落账）。
+intention_create 的
 intention_id 由 _prepare_intention_create 在 tool_call 落盘前注入 args，
 工具消费注入值，不重复生成。intention_create 不再接受 exec_mode/instruction/
 max_rounds——"安排"（待办/日程/目标）与"定时 LLM 任务"是两个完全独立的实体
 （006-scheduled-task-decouple），不共用存储，定时任务改走下面这族。
 
 scheduled_task_create/cancel/list 执行即 append scheduled_task_* 领域事件，
-task_id 前缀 sch_，与 intention_id 的 int_ 并列、互不借用。create 不走确认
-流（技术性自动化开关，不是放弃长期承诺）；cancel 同理直接执行（与
-intention_cancel 的高危面不同）。task_id 由 _prepare_scheduled_task_create
+task_id 前缀 sch_，与 intention_id 的 int_ 并列、互不借用。create/cancel 都
+直接执行，不走确认流，也不推通知卡片。task_id 由 _prepare_scheduled_task_create
 在 tool_call 落盘前注入 args，同 intention 族机制。
 
 白名单：read_file/list_files 先经 registry.path_within_whitelist 判定物理根（ToolExecutor
@@ -96,7 +97,8 @@ _UNSET = object()
 
 
 def bind(root=None, allowed_roots=None, base=None, writer=None, model=None,
-         confirm_flow=None, task_service=None, task_supervisor=None,
+         confirm_flow=None, notice_publisher=None, task_service=None,
+         task_supervisor=None,
          asset_store=None, access_policy=_UNSET) -> None:
     """ToolExecutor 装配时注入运行时面（数据根 + 已解析白名单根 + 解析基点）。
     重复绑定以最后一次为准（幂等）；实参 None 不覆盖对应槽位（access_policy
@@ -108,9 +110,10 @@ def bind(root=None, allowed_roots=None, base=None, writer=None, model=None,
     model=：当轮 chat 客户端自述（main 装配在客户端建成后补绑）——
     补偿事件 model 键的真值来源；缺席时回退工具自身执行身份。
     confirm_flow=：确认流实例（kernel 供给——tools 不 import kernel；
-    确认流对象只能从合法依赖方向注入）。intention 高危面（year/month
-    create 与任何 cancel）经此 propose（dangerous_op 场景）；执行落账归确认流
-    执行器（kernel 闭包）。
+    确认流对象只能从合法依赖方向注入；当前没有工具发起提案，保留注入缝）。
+    notice_publisher=：意图变更通知卡片发布回调（main 装配注入 web 适配器的
+    publish_intention_notice；同步/异步调用皆容忍）。未挂接 = 不发卡片
+    （无 web 面时没有可推的连接），落账照常。
     access_policy=：read_file/list_files 的库授权 allow-list
     （LibraryReadGate 鸭子面）。与 allowed_roots/base 同口径——每个 ToolExecutor
     构造都显式传入自己的 access_policy（可能是 None），最后构造的 executor
@@ -131,6 +134,8 @@ def bind(root=None, allowed_roots=None, base=None, writer=None, model=None,
         _RUNTIME["model"] = str(model)
     if confirm_flow is not None:
         _RUNTIME["confirm_flow"] = confirm_flow
+    if notice_publisher is not None:
+        _RUNTIME["notice_publisher"] = notice_publisher
     if task_service is not None:
         _RUNTIME["task_service"] = task_service
     if task_supervisor is not None:
@@ -180,12 +185,6 @@ def _current_access_policy():
 
 # ========================================================== intention 工具族
 
-# 高危 horizon（权限分级）：year/month 的 create 经确认流
-_HIGH_RISK_HORIZONS = frozenset({"year", "month"})
-
-# 确认场景（三场景注册表当前唯一使用的场景）
-_INTENTION_SCENE = "dangerous_op"
-
 
 class IntentionRejected(Exception):
     """intention 工具的入参契约拒绝（horizon 非法 / due_at 不可解析 / changes
@@ -217,42 +216,21 @@ async def _append_intention_event(kind: str, payload: dict) -> None:
     await writer.append(new_event(kind, None, **payload))
 
 
-def _active_confirm_flow():
-    """当前确认流（kernel 供给，bind 注入）；未绑定 = None——高危工具降级为
-    未接入文案（宁不动作不落账，绝不默认放行）。"""
-    return _RUNTIME.get("confirm_flow")
-
-
-async def _propose_intention_event(kind: str, payload: dict, subject: str) -> str:
-    """高危面提案（确认流，dangerous_op 场景）：登记提案 → 返回携带
-    proposal_id 的待确认说明（tool_result 文本可检索——用户确认通道的配对键）。
-    确认后的落账归确认流执行器（kernel 闭包，确认时经写边界 append 同一
-    payload）。场景未开通（执行器未注册）= 提案零副作用 + 说明文案。"""
-    flow = _active_confirm_flow()
-    if flow is None:
-        return (
-            "（确认流未接入：该操作属高危面，未经用户确认不落账。"
-            "请告知用户手动处理后重试。）"
+async def _publish_intention_notice(notice: dict) -> None:
+    """意图变更通知卡片（展示面，非裁决面）：落账后经装配注入的 publisher
+    推给在线对话窗口（WS 帧 intention_notice）。未挂接 = 不发卡（无 web 面时
+    没有可推的连接）；推送失败只记日志——落账已完成，通知失败不连坐工具结果。"""
+    publisher = _RUNTIME.get("notice_publisher")
+    if publisher is None:
+        return
+    try:
+        result = publisher(dict(notice))
+        if asyncio.iscoroutine(result):
+            await result
+    except Exception as exc:  # noqa: BLE001 — 展示面故障不影响已完成的落账
+        logger.bind(intention_id=notice.get("intention_id")).warning(
+            "意图变更通知卡片推送失败（落账已完成，仅缺展示）：{!r}", exc,
         )
-    proposal = {"kind": kind, "payload": dict(payload),
-                # 会话锚点：确认请求要能推回发起这轮对话的客户端（确认卡数据源）
-                "session_id": current_session_id()}
-    pid = await flow.propose(_INTENTION_SCENE, proposal)
-    if not (isinstance(pid, str) and pid.startswith("prop_")):
-        # 场景未开通字面（占位语义，零副作用）——原样说明
-        return f"（{pid}）该操作未经用户确认，未落账。"
-    return json.dumps(
-        {
-            "ok": True,
-            "pending_confirmation": True,
-            "proposal_id": pid,
-            "message": (
-                f"已提出{subject}提案（proposal_id={pid}）：待用户确认后生效，"
-                "确认前不落账。"
-            ),
-        },
-        ensure_ascii=False,
-    )
 
 
 def _intention_t0_entries(root: Path) -> dict[str, dict]:
@@ -298,8 +276,8 @@ def _intention_t0_entries(root: Path) -> dict[str, dict]:
     "workday=每个工作日（节假日跳过）/ weekly:<N,…>=每周指定星期（0=周一…6=周日，"
     "如 weekly:1,3,5）/ monthly:<D>=每月某日（如 monthly:31，月尾自动钳到月末）/ "
     "yearly:<MM-DD>=每年某日）。"
-    "权限规则：today/week 直接创建生效；month/year 属长周期承诺，会先生成待用户"
-    "确认的提案（proposal_id），用户确认后才真正生效。"
+    "创建后立即生效（四种时间尺度都一样，不需要用户确认）；完成后对话里会自动"
+    "显示一张「已添加安排」通知卡片，你只需用自然口语简短说明结果。"
     "这是事项管理工具，只负责记录与提醒；需要到点自动生成内容、自主判断该不该"
     "通知的定时任务请用 scheduled_task_create，不要把这类需求塞进这里。",
     {
@@ -324,9 +302,8 @@ async def intention_create(title: str, horizon: str, due_at: str | None = None,
     append intention_created → tool_result 配对）。
 
     horizon 白名单校验（year/month/week/today 枚举外拒绝）；due_at 归一化
-    （prepare 已归一，此处兜底拒绝自由文本）。权限分级：
-    today/week 直接落账；year/month 经确认流（未确认零落账——提案携带完整
-    payload，确认后由执行器原样落账）。
+    （prepare 已归一，此处兜底拒绝自由文本）。四种时间尺度都直接落账，
+    不经确认流；落账后推一张「已添加安排」通知卡片（见 _publish_intention_notice）。
 
      校验闸（工具层落点——事件层只加不改保持读侧容忍）：
     recur 五形态白名单逐字匹配（非法拒绝，结果指名 recur）。拒绝一律
@@ -359,9 +336,18 @@ async def intention_create(title: str, horizon: str, due_at: str | None = None,
         payload["parent_id"] = parent_id  # 写入侧不校验（append-only 不拒事实）
     if recur is not None:
         payload["recur"] = recur
-    if horizon in _HIGH_RISK_HORIZONS:
-        return await _propose_intention_event("intention_created", payload, "目标")
     await _append_intention_event("intention_created", payload)
+    notice: dict = {
+        "action": "created",
+        "intention_id": iid,
+        "title": title,
+        "horizon": horizon,
+    }
+    if "due_at" in payload:
+        notice["due_at"] = payload["due_at"]
+    if recur is not None:
+        notice["recur"] = recur
+    await _publish_intention_notice(notice)
     line = f"已创建意图 {iid}：{title}（horizon={horizon}）"
     if due_at:
         line += f"（截止：{payload['due_at']}）"
@@ -662,8 +648,8 @@ async def intention_complete(intention_id: str) -> str:
     "intention_cancel",
     "取消一条意图（补偿语义：条目保留可见但不再触发提醒，永不物理删除）。"
     "参数：intention_id（意图 ID，必填）；reason（取消原因，必填——随事件"
-    "留痕可追溯）。任何取消属高危操作：会先生成待用户确认的提案"
-    "（proposal_id），用户确认后才生效。",
+    "留痕可追溯）。取消立即生效，不需要用户确认；完成后对话里会自动显示一张"
+    "「已取消安排」通知卡片，你只需用自然口语简短说明结果。",
     {
         "type": "object",
         "properties": {
@@ -674,19 +660,32 @@ async def intention_complete(intention_id: str) -> str:
     },
 )
 async def intention_cancel(intention_id: str, reason: str) -> str:
-    """取消意图（高危面：任何 cancel 经确认流，未确认零落账）。"""
+    """取消意图：直接落账（不经确认流），落账后推一张「已取消安排」通知卡片。"""
     if not (isinstance(intention_id, str) and intention_id.startswith("int_")):
         return f"intention_cancel 只适用于 int_ 前缀的意图（收到：{intention_id!r}）。"
     root = _RUNTIME.get("root")
     if root is None:
         return "（意图存储未接入，无法定位目标，未做任何修改）"
-    if intention_id not in _intention_t0_entries(Path(root)):
+    entries = _intention_t0_entries(Path(root))
+    entry = entries.get(intention_id)
+    if entry is None:
         return f"未找到意图 {intention_id}，未做任何修改（可用 intention_list 查看现有条目）。"
-    return await _propose_intention_event(
+    await _append_intention_event(
         "intention_cancelled",
         {"intention_id": intention_id, "reason": str(reason or "")},
-        "取消",
     )
+    title = str(entry.get("title") or "")
+    await _publish_intention_notice({
+        "action": "cancelled",
+        "intention_id": intention_id,
+        "title": title,
+        "horizon": str(entry.get("horizon") or ""),
+        "reason": str(reason or ""),
+    })
+    line = f"已取消意图：{intention_id}"
+    if title:
+        line += f"（{title}）"
+    return line
 
 
 @tool(

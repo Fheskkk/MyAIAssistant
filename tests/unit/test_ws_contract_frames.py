@@ -22,7 +22,7 @@ GOLDEN_DOWNLINK_TYPES = {
 
 # 旧客户端已依赖的下行帧全集（加法演进红线：一个都不许删、不许改名）
 LEGACY_DOWNLINK_TYPES = set(GOLDEN_DOWNLINK_TYPES)
-GOLDEN_DOWNLINK_TYPES = LEGACY_DOWNLINK_TYPES | {"speech_notice"}
+GOLDEN_DOWNLINK_TYPES = LEGACY_DOWNLINK_TYPES | {"speech_notice", "intention_notice"}
 
 GOLDEN_SHELL_TYPES = {"capture_request"}
 
@@ -65,6 +65,12 @@ VALID_FRAMES = [
     {"type": "capture_request", "request_id": "cap_1"},
     {"type": "speech_notice", "session_id": None, "kind": "tts",
      "code": "tts_auth_failed", "message": "语音播报失败：密钥无效"},
+    {"type": "intention_notice", "session_id": "ses_1", "action": "created",
+     "intention_id": "int_1", "title": "买牛奶", "horizon": "today",
+     "due_at": "2026-12-28T18:00:00+08:00", "recur": "daily"},
+    {"type": "intention_notice", "session_id": "ses_1", "action": "cancelled",
+     "intention_id": "int_1", "title": "买牛奶", "horizon": "today",
+     "reason": "不需要了"},
 ]
 
 
@@ -96,6 +102,7 @@ def test_adapter_frame_constants_alias_contract():
     assert web_adapter._FRAME_KIND_USER_ACTIVITY == ws_contract.FRAME_USER_ACTIVITY
     assert web_adapter._FRAME_KIND_AVATAR_ACTION == ws_contract.FRAME_AVATAR_ACTION
     assert web_adapter._FRAME_KIND_SPEECH_NOTICE == ws_contract.FRAME_SPEECH_NOTICE
+    assert web_adapter._FRAME_KIND_INTENTION_NOTICE == ws_contract.FRAME_INTENTION_NOTICE
     assert tuple(web_adapter._CONFIRM_OPTIONS) == ws_contract.CONFIRM_REQUEST_OPTIONS
 
 
@@ -119,6 +126,17 @@ def test_speech_notice_frame_validation():
     assert ws_contract.frame_spec_errors({**good, "kind": "other"})
     assert ws_contract.frame_spec_errors({k: v for k, v in good.items() if k != "code"})
     assert ws_contract.frame_spec_errors({k: v for k, v in good.items() if k != "message"})
+
+
+def test_intention_notice_frame_validation():
+    """安排通知卡片帧必须带 action/intention_id/title/horizon，action 只认 created / cancelled。"""
+    good = {"type": "intention_notice", "session_id": "ses_1", "action": "created",
+            "intention_id": "int_1", "title": "买牛奶", "horizon": "today"}
+    assert ws_contract.frame_spec_errors(good) == []
+    assert ws_contract.frame_spec_errors({**good, "action": "updated"})
+    for key in ("action", "intention_id", "title", "horizon"):
+        assert ws_contract.frame_spec_errors({k: v for k, v in good.items() if k != key})
+    assert ws_contract.INTENTION_NOTICE_ACTIONS == ("created", "cancelled")
 
 
 def test_tool_call_is_not_a_contract_frame():

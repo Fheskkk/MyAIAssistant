@@ -2592,3 +2592,78 @@ textarea:focus {
   border-radius: 3px;
   padding: 0 1px;
 }
+
+/* ── 安排变更通知卡片（intention_notice：AI 添加/取消安排后的提示） ── */
+
+.intention-notice-card {
+  align-self: stretch;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+
+.intention-notice-card.is-cancelled {
+  border-left-color: var(--text-dim);
+}
+
+.intention-notice-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.intention-notice-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.intention-notice-card.is-cancelled .intention-notice-icon {
+  color: var(--text-dim);
+}
+
+.intention-notice-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.intention-notice-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.intention-notice-close {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--text-faint);
+}
+
+.intention-notice-name {
+  margin-top: 6px;
+  font-size: 13.5px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.intention-notice-meta {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--text-faint);
+  word-break: break-word;
+}

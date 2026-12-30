@@ -465,6 +465,9 @@ _FRAME_KIND_ASR_DISCARDED = ws_contract.FRAME_ASR_DISCARDED
 _FRAME_KIND_SPEECH_NOTICE = ws_contract.FRAME_SPEECH_NOTICE
 _FRAME_KIND_CONFIRM_REQUEST = ws_contract.FRAME_CONFIRM_REQUEST
 _FRAME_KIND_CONFIRM_RESULT = ws_contract.FRAME_CONFIRM_RESULT
+# 意图变更通知卡片帧（添加/取消安排后给用户看的结果提示；旧客户端按未知帧忽略）
+_FRAME_KIND_INTENTION_NOTICE = ws_contract.FRAME_INTENTION_NOTICE
+_INTENTION_NOTICE_ACTIONS = ws_contract.INTENTION_NOTICE_ACTIONS
 _FRAME_KIND_TOOL_RESULT = ws_contract.FRAME_TOOL_RESULT
 _FRAME_KIND_RUN_STATE = ws_contract.FRAME_RUN_STATE
 # 形象动作帧（模型显式选表情/动作；追加式契约，旧客户端按未知帧忽略）
@@ -2865,6 +2868,56 @@ class WebAdapter:
                     logger.bind(session_id=TIMELINE_SESSION_ID).debug(
                         "web 确认回执补发失败，注销连接：{}", exc)
                     self.hub.unregister(ws)
+
+    # ------------------------------------------------- 意图变更通知卡片
+
+    async def publish_intention_notice(self, notice: dict) -> bool:
+        """意图变更通知卡片帧（intention_notice）：广播给全部下行连接。
+
+        添加/取消安排的工具直接落账后，经运行时面回调（builtin notice_publisher）
+        触发本方法。帧只作展示提示，不落事件流、不改变落账结果：零连接即丢
+        （下次刷新以历史消息与「安排」页为准）、发送失败只注销连接。
+        返回是否至少送达一条连接。"""
+        data = notice if isinstance(notice, dict) else {}
+        action = str(data.get("action") or "")
+        intention_id = str(data.get("intention_id") or "")
+        title = str(data.get("title") or "")
+        horizon = str(data.get("horizon") or "")
+        if action not in _INTENTION_NOTICE_ACTIONS or not intention_id or not horizon:
+            logger.bind(session_id=TIMELINE_SESSION_ID).warning(
+                "意图通知卡片帧字段不合法，跳过：action={} intention_id={}",
+                action, intention_id,
+            )
+            return False
+        frame: dict = {
+            "type": _FRAME_KIND_INTENTION_NOTICE,
+            "session_id": TIMELINE_SESSION_ID,
+            "action": action,
+            "intention_id": intention_id,
+            "title": title,
+            "horizon": horizon,
+        }
+        for key in ("due_at", "recur", "reason"):
+            value = data.get(key)
+            if isinstance(value, str) and value:
+                frame[key] = value
+        payload = json.dumps(frame, ensure_ascii=False)
+        delivered = False
+        async with self._frame_lock():
+            for ws in self.hub.connections():
+                try:
+                    await ws.send_text(payload)
+                    delivered = True
+                except Exception as exc:  # noqa: BLE001 — 断连竞态：注销即丢
+                    logger.bind(session_id=TIMELINE_SESSION_ID).debug(
+                        "web 意图通知帧推送失败，注销连接：{}", exc)
+                    self.hub.unregister(ws)
+        if not delivered:
+            logger.bind(session_id=TIMELINE_SESSION_ID).info(
+                "web 意图通知帧跳过（无活动下行连接）：{} {}",
+                action, intention_id,
+            )
+        return delivered
 
     async def render(self, chunk, session_id: str | None = None,
                      channel: str | None = None) -> None:

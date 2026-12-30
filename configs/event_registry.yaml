@@ -162,7 +162,7 @@ events:
       # 分离出去（006-scheduled-task-decouple），intention_create 不再写它们
       # ——历史事件可能仍带这三键，读侧按未知字段容忍（只加不改，不抹历史）。
       optional: [due_at, parent_id, due_text, recur]
-    producer: tools   # 唯一写者：intention_create 工具（today/week 直接落账；year/month 经确认流 dangerous_op 执行器落账——执行器闭包归 kernel，落账通道仍是工具域提案的 tool-append 模式）
+    producer: tools   # 唯一写者：intention_create 工具（四种时间尺度都直接落账，不经确认流；落账后推 intention_notice 通知卡片帧）
     side_effects: [intention_view]  # IntentionView 投影（待办/日程/目标树三视图渲染源）
     idempotency_key: content_hash
 
@@ -191,7 +191,7 @@ events:
     payload:
       required: [intention_id, reason]
       optional: []
-    producer: tools   # 唯一写者：intention_cancel 工具（高危面——经确认流 dangerous_op 场景，未确认零落账；确认后执行器落账）
+    producer: tools   # 唯一写者：intention_cancel 工具（直接落账，不经确认流；落账后推 intention_notice 通知卡片帧）
     side_effects: [intention_view]  # 状态机 open→cancelled（条目保留可见，永不物理删除）；退出提醒集合
     idempotency_key: content_hash
 

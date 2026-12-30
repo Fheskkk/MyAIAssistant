@@ -188,6 +188,53 @@ describe('连接层分发与容错', () => {
   })
 })
 
+describe('intention_notice 帧（安排变更通知卡片）', () => {
+  it('解析为结构化事件：action / intention_id / title / horizon 与可选字段', () => {
+    const created = parseStreamFrame(JSON.stringify({
+      type: 'intention_notice', session_id: 'timeline', action: 'created',
+      intention_id: 'int_1', title: '买牛奶', horizon: 'today',
+      due_at: '2026-12-28T18:00:00+08:00', recur: 'daily',
+    }))
+    expect(created.done).toBeUndefined()
+    expect(created.intentionNotice).toEqual({
+      action: 'created', intentionId: 'int_1', title: '买牛奶', horizon: 'today',
+      dueAt: '2026-12-28T18:00:00+08:00', recur: 'daily',
+    })
+
+    const cancelled = parseStreamFrame(JSON.stringify({
+      type: 'intention_notice', session_id: 'timeline', action: 'cancelled',
+      intention_id: 'int_2', title: '医保方案', horizon: 'month', reason: '不需要了',
+    }))
+    expect(cancelled.intentionNotice).toEqual({
+      action: 'cancelled', intentionId: 'int_2', title: '医保方案', horizon: 'month',
+      reason: '不需要了',
+    })
+  })
+
+  it.each([
+    ['未知 action', { type: 'intention_notice', action: 'updated', intention_id: 'int_1', title: 'x', horizon: 'today' }],
+    ['缺 intention_id', { type: 'intention_notice', action: 'created', title: 'x', horizon: 'today' }],
+    ['缺 horizon', { type: 'intention_notice', action: 'created', intention_id: 'int_1', title: 'x' }],
+    ['字段类型不符', { type: 'intention_notice', action: 'created', intention_id: 1, title: 'x', horizon: 'today' }],
+  ])('畸形帧（%s）忽略整帧，不误判为 done', (_label, frame) => {
+    expect(parseStreamFrame(JSON.stringify(frame))).toEqual({})
+  })
+
+  it('连接层只回调一次，且不触发 done', () => {
+    const onIntentionNotice = vi.fn()
+    const { socket, done } = openStream({ onIntentionNotice })
+    emitFrame(socket, {
+      type: 'intention_notice', session_id: 'timeline', action: 'created',
+      intention_id: 'int_1', title: '买牛奶', horizon: 'today',
+    })
+    expect(onIntentionNotice).toHaveBeenCalledTimes(1)
+    expect(onIntentionNotice).toHaveBeenCalledWith({
+      action: 'created', intentionId: 'int_1', title: '买牛奶', horizon: 'today',
+    })
+    expect(done).not.toHaveBeenCalled()
+  })
+})
+
 describe('关闭码处理', () => {
   it('关闭码有可读说明（契约 §6）', () => {
     expect(describeStreamClose(1000)).toContain('正常')

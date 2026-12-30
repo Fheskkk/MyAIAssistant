@@ -86,6 +86,7 @@ beforeEach(() => {
     banner: '',
     authError: false,
     confirmCard: null,
+    intentionNotices: [],
   })
 })
 
@@ -255,6 +256,34 @@ describe('ChatView 消息操作行与查找入口', () => {
     await flush()
 
     expect(host.querySelector('.status')?.textContent).toContain('离线')
+  })
+
+  it('安排变更通知卡片：显示「已添加安排」与「已取消安排」卡片（名称/徽标/原因）', async () => {
+    chat.intentionNotices = [
+      {
+        id: 'notice-1', action: 'created', intentionId: 'int_1', title: '买牛奶',
+        horizon: 'today', dueAt: '2026-12-28T18:00:00+08:00', recur: 'daily',
+      },
+      {
+        id: 'notice-2', action: 'cancelled', intentionId: 'int_2', title: '医保方案',
+        horizon: 'month', reason: '不需要了',
+      },
+    ]
+    const host = mount()
+    await flush()
+
+    const cards = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="intention-notice-card"]'))
+    expect(cards).toHaveLength(2)
+    expect(cards[0].dataset.noticeAction).toBe('created')
+    expect(cards[0].textContent).toContain('已添加安排')
+    expect(cards[0].textContent).toContain('今日')
+    expect(cards[0].textContent).toContain('买牛奶')
+    expect(cards[0].textContent).toContain('截止 2026-12-28 18:00')
+    expect(cards[0].textContent).toContain('重复')
+    expect(cards[1].dataset.noticeAction).toBe('cancelled')
+    expect(cards[1].textContent).toContain('已取消安排')
+    expect(cards[1].textContent).toContain('本月目标')
+    expect(cards[1].textContent).toContain('原因：不需要了')
   })
 
 })

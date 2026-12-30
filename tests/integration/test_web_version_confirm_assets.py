@@ -226,6 +226,74 @@ def test_post_chat_interactive_action_with_unknown_proposal_reports_expired(tmp_
     assert adapter._queue.qsize() == 0   # 失效确认不折成用户发言进对话环
 
 
+# ------------------------------------------------------- 安排变更通知卡片帧
+
+
+def test_publish_intention_notice_broadcasts_created_card_to_all_connections(tmp_path):
+    """添加安排的通知卡片：广播给全部下行连接，字段按契约（含可选 due_at/recur）。"""
+    adapter = _adapter(tmp_path)
+    ws1 = FakeWS()
+    ws2 = FakeWS()
+    adapter.hub.register(ws1)
+    adapter.hub.register(ws2)
+
+    delivered = asyncio.run(adapter.publish_intention_notice({
+        "action": "created", "intention_id": "int_1", "title": "买牛奶",
+        "horizon": "today", "due_at": "2026-12-28T18:00:00+08:00", "recur": "daily",
+    }))
+
+    assert delivered is True
+    assert ws1.sent == ws2.sent
+    frame = json.loads(ws1.sent[0])
+    assert frame == {
+        "type": "intention_notice",
+        "session_id": "timeline",
+        "action": "created",
+        "intention_id": "int_1",
+        "title": "买牛奶",
+        "horizon": "today",
+        "due_at": "2026-12-28T18:00:00+08:00",
+        "recur": "daily",
+    }
+
+
+def test_publish_intention_notice_cancelled_card_carries_reason(tmp_path):
+    adapter = _adapter(tmp_path)
+    ws = FakeWS()
+    adapter.hub.register(ws)
+
+    delivered = asyncio.run(adapter.publish_intention_notice({
+        "action": "cancelled", "intention_id": "int_1", "title": "医保方案",
+        "horizon": "today", "reason": "不需要了",
+    }))
+
+    assert delivered is True
+    frame = json.loads(ws.sent[0])
+    assert frame["action"] == "cancelled"
+    assert frame["reason"] == "不需要了"
+    assert "due_at" not in frame and "recur" not in frame
+
+
+def test_publish_intention_notice_skips_invalid_notice_and_no_connections(tmp_path):
+    adapter = _adapter(tmp_path)
+    ws = FakeWS()
+    adapter.hub.register(ws)
+
+    # 非法 action：不推任何帧
+    assert asyncio.run(adapter.publish_intention_notice({
+        "action": "updated", "intention_id": "int_1", "title": "买牛奶",
+        "horizon": "today",
+    })) is False
+    assert ws.sent == []
+
+    # 零连接：零送达、零异常（通知只是展示面，不阻塞落账）
+    adapter.hub.unregister(ws)
+    assert asyncio.run(adapter.publish_intention_notice({
+        "action": "created", "intention_id": "int_1", "title": "买牛奶",
+        "horizon": "today",
+    })) is False
+
+
 # ------------------------------------------------------------ /assets 认证
 
 

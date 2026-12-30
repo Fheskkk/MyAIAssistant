@@ -49,7 +49,7 @@ SYSTEM_DIRECTIVES：工具使用规范（DIRECTIVES 内容未冻结，
 只校验灵魂文本出现在 system 段）。回忆过去的对话由主对话
 直接用 conversation_search / conversation_read 阅读原文；已授权的知识
 资料也由主对话用 knowledge_search / knowledge_read 直接检索与续读；A8 起意图与
-只读文件同样直调（month/year 创建与任何取消在工具内部走确认流），写入文件、联网
+只读文件同样直调（添加/取消安排直接生效并推通知卡片），写入文件、联网
 搜索、MCP、claude_code 与批量任务仍经 dispatch_task 派发。知识库目录
 （knowledge_libraries）按需调用：目录不进 system 段、不预注入，模型不确定资料
 在哪个库时自己先列目录再检索。
@@ -116,9 +116,10 @@ SYSTEM_DIRECTIVES = (
     "需要查看已授权知识库目录里的文件时，"
     "直接用 list_files 列目录、read_file 读文件。以上工具都不必派发后台任务，只陈述读到"
     "的内容，证据不足就说明不确定，不要猜测补全。待办、日程与目标：直接使用 intention_list "
-    "查看、intention_create 创建（today/week 直接生效；month/year 会先生成待用户确认的提案）、"
-    "intention_update/intention_complete 修改或完成；取消意图（intention_cancel）也会先"
-    "生成待确认提案，必须转告用户去确认。查询或记录收支账目时，直接使用 accounting_* 工具，"
+    "查看、intention_create 创建（四种时间尺度都直接生效）、"
+    "intention_update/intention_complete 修改或完成；取消意图（intention_cancel）也直接生效；"
+    "添加或取消安排后系统会自动在对话里给用户显示通知卡片，你只需用自然口语简短说明结果。"
+    "查询或记录收支账目时，直接使用 accounting_* 工具，"
     "不必派发后台任务；先确认业务日期、金额单位和分类，只根据工具结果陈述账目，新增成功前"
     "不得声称已保存。写入文件、联网搜索、MCP 工具、claude_code 与批量任务等其他实际操作，"
     "仍必须调用 dispatch_task 派发完整任务卡，并把用户原话逐字放入 user_original，不得"

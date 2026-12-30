@@ -3126,6 +3126,11 @@ def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
         ]
         if companion_cfg is not None:
             web_sensory.companion_config = companion_cfg  # 形象面注入（落流钩子接线复判幂等 + descriptor/帧数据面）
+        # 意图变更通知卡片：添加/取消安排落账后经工具运行时面推 WS 帧到在线连接
+        #（web 未启用/适配器无该能力时没有可推的连接，不绑也不影响落账）
+        notice_publisher = getattr(web_sensory, "publish_intention_notice", None)
+        if callable(notice_publisher):
+            tools_builtin.bind(notice_publisher=notice_publisher)
         renderer_pairs.append(("web", web_sensory))
 
         def web_factory() -> asyncio.Task:
