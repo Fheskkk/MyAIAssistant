@@ -36,8 +36,6 @@ SUMMARY_MAX_CHARS = 2_000       # 结构化摘要上限（injected 预算保护�
 SUMMARY_MAX_SECTIONS = 24       # 摘要收录的节 headings 上限
 PENDING_LIMIT = 50              # 待注入态条数上限（洪泛保护，超出淘汰最旧）
 FILE_SEARCH_K = 3               # file_search 每文件召回数
-INGEST_BACKFILL_LIMIT = 50      # backfill 每轮最多摄取文件数
-INGEST_PREWARM_MONTHS = 3       # 首次 backfill 近 N 月预热窗口（0=关）
 TRASH_RETENTION_DAYS = 30       # 最近删除保留天数（正整数；到期清理）
 
 # 逐库策略覆盖键（缺省继承全局 chunk_target_chars /
@@ -100,27 +98,6 @@ class KnowledgeConfig:
     file_search_k: int = FILE_SEARCH_K
     # A8：中档资料摘要改用模型（默认关闭；关闭 = 纯规则摘要，行为不变）。
     summary_model: bool = False
-
-
-@dataclass(frozen=True)
-class IngestConfig:
-    """摄取面配置（knowledge.yaml `knowledge.ingest` 子段）。
-
-    `backfill_limit` 只被调度/装配面消费；`prewarm_months` 决定调度 backfill
-    摄取序（近窗段先行），0 = 关闭；装载 `KnowledgeConfig`
-    时忽略 ingest 子段。
-
-    `libraries` = `knowledge.libraries` 逐库策略（已继承全局
-    chunk_target_chars / chunk_hard_max_chars 的完整策略映射；空 = 无逻辑库
-    覆盖）。键集 `{library_id: {chunk_target_chars, chunk_hard_max_chars}}`。
-    """
-
-    root: str = ""
-    whitelist: tuple[str, ...] = ()
-    blacklist: tuple[str, ...] = ()
-    backfill_limit: int = INGEST_BACKFILL_LIMIT
-    prewarm_months: int = INGEST_PREWARM_MONTHS
-    libraries: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -336,70 +313,11 @@ def _merged_knowledge_section(tracked_path: Path,
     return section
 
 
-def load_ingest_config(environ=None, *, tracked_path: Path | None = None,
-                       local_path: Path | None = None) -> IngestConfig:
-    """knowledge.ingest 子段装载（调度/装配面消费）。
-
-    与 `load_knowledge_config` 同一 tracked ⊕ local 路径解析与逐键覆盖语义：
-    `root` / `whitelist` / `blacklist` / `backfill_limit` / `prewarm_months`
-    均带出厂默认，非法值逐键回落并落日志（只报键名不回显值）。
-    `prewarm_months` 允许 0（关闭），负数/非整数回落出厂默认。
-    `KnowledgeConfig` 字段集不受影响。
-    """
-    tracked_path, local_path = _resolve_config_paths(
-        environ, tracked_path, local_path)
-    if tracked_path is None or local_path is None:
-        return IngestConfig()
-    knowledge_section = _merged_knowledge_section(tracked_path, local_path)
-    ingest = knowledge_section.get("ingest")
-    section: dict = dict(ingest) if isinstance(ingest, dict) else {}
-
-    root = section.get("root", "")
-    if not isinstance(root, str):
-        logger.warning("知识库配置 knowledge.ingest.root 非法，回落出厂默认")
-        root = ""
-    whitelist = _string_list(section.get("whitelist", []))
-    if whitelist is None:
-        logger.warning("知识库配置 knowledge.ingest.whitelist 非法，回落出厂默认")
-        whitelist = ()
-    blacklist = _string_list(section.get("blacklist", []))
-    if blacklist is None:
-        logger.warning("知识库配置 knowledge.ingest.blacklist 非法，回落出厂默认")
-        blacklist = ()
-    limit = section.get("backfill_limit", INGEST_BACKFILL_LIMIT)
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
-        logger.warning("知识库配置 knowledge.ingest.backfill_limit 非法，回落出厂默认")
-        limit = INGEST_BACKFILL_LIMIT
-    prewarm = section.get("prewarm_months", INGEST_PREWARM_MONTHS)
-    if isinstance(prewarm, bool) or not isinstance(prewarm, int) or prewarm < 0:
-        logger.warning(
-            "知识库配置 knowledge.ingest.prewarm_months 非法（非负整数；0=关闭），"
-            "回落出厂默认"
-        )
-        prewarm = INGEST_PREWARM_MONTHS
-    return IngestConfig(
-        root=root.strip(),
-        whitelist=whitelist,
-        blacklist=blacklist,
-        backfill_limit=int(limit),
-        prewarm_months=int(prewarm),
-        libraries=_library_policies(
-            knowledge_section.get("libraries"),
-            default_target=_positive_int_or_default(
-                knowledge_section.get("chunk_target_chars"),
-                CHUNK_TARGET_CHARS),
-            default_hard=_positive_int_or_default(
-                knowledge_section.get("chunk_hard_max_chars"),
-                CHUNK_HARD_MAX_CHARS),
-        ),
-    )
-
-
 def load_trash_config(environ=None, *, tracked_path: Path | None = None,
                       local_path: Path | None = None) -> TrashConfig:
     """knowledge.trash 子段装载（回收站保留天数）。
 
-    与 `load_ingest_config` 同一 tracked ⊕ local 路径解析与逐键覆盖语义：
+    与 `load_knowledge_config` 同一 tracked ⊕ local 路径解析与逐键覆盖语义：
     `retention_days` 必须是正整数，非法/缺席回落出厂默认 30（只报键名不回显值）。
     """
     tracked_path, local_path = _resolve_config_paths(

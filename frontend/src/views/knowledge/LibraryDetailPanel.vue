@@ -8,7 +8,7 @@
  *
  * 边界：
  * - 内置库（日记、图库）名称与类型固定，只能改「AI 检索简介」与 AI 访问；
- * - 目录同步库（source_kind='directory'）不显示删除按钮；还没有库表行的合成库
+ * - 目录同步库（source_kind='directory'；目录摄取已下线，只剩历史行）不显示删除按钮；
  *   还没有库表行的配置方案合成库（source_kind='directory' 且没有 updated_at）不支持
  *   在这里改简介；
  * - 重建轮询：作业处于 queued/running 时持续轮询到结束；组件卸载/切库后停止，
@@ -465,7 +465,7 @@ onUnmounted(() => {
         <span class="library-fact-label">来源</span>
         <span>
           {{
-            library.source_kind === 'ingest' ? '目录同步'
+            library.source_kind === 'directory' ? '历史目录同步'
               : library.source_kind === 'diary' ? '日记'
                 : library.source_kind === 'gallery' ? '图库' : '上传'
           }}

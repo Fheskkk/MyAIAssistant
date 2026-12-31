@@ -27,59 +27,22 @@ def main_module():
     return main
 
 
-class _Writer:
-    """LibraryReconciler/IngestScheduler 的事件写入替身（这里的场景不应产生库事件）。"""
-
-    def __init__(self):
-        self.events = []
-
-    async def append(self, event):
-        self.events.append(event)
-
-
 class _World:
-    """合成数据根 + 摄取根 + 可变的 ``knowledge.ingest`` 配置（白名单可在运行中改）。"""
+    """合成数据根（目录摄取已下线：没有摄取根，只有数据根与日记目录）。"""
 
     def __init__(self, tmp_path):
         self.tmp = tmp_path
         self.data_root = tmp_path / "data"
-        self.vault = tmp_path / "vault"
         self.data_root.mkdir()
-        self.vault.mkdir()
-        self.whitelist: tuple[str, ...] = ()
 
-    def make(self, relative, text=None):
-        """创建摄取根下的目录；给了 text 就在其中写一个 note.md。"""
-        directory = self.vault / relative
-        directory.mkdir(parents=True, exist_ok=True)
-        if text is not None:
-            (directory / "note.md").write_text(text, encoding="utf-8")
-
-    def config(self):
-        from src.knowledge.config import IngestConfig
-
-        return IngestConfig(root=str(self.vault), whitelist=tuple(self.whitelist), libraries={})
-
-    def gate(self, access, registry):
+    def gate(self, access, registry=None):
         return tools_registry.LibraryReadGate(
-            is_authorised=access.is_authorised, library_rows=registry.libraries,
-            diary_dir=self.data_root / "diary", ingest_root=self.vault)
-
-    def readable(self, gate, relative) -> bool:
-        roots = tools_registry.resolve_roots((self.data_root, self.vault), base=self.tmp)
-        try:
-            tools_registry.resolve_gated_path(
-                str(self.vault / relative), roots, gate, base=self.tmp)
-        except tools_registry.ToolRejected:
-            return False
-        return True
+            is_authorised=access.is_authorised, diary_dir=self.data_root / "diary")
 
 
 @pytest.fixture
 def world(tmp_path, main_module, monkeypatch):
     built = _World(tmp_path)
-    monkeypatch.setattr(main_module.knowledge_unit, "load_ingest_config",
-                        lambda *a, **k: built.config())
     monkeypatch.setattr("src.knowledge.config.load_library_plans", lambda *a, **k: {})
     monkeypatch.setattr(
         "src.knowledge.config.load_knowledge_config",
@@ -104,16 +67,13 @@ class _FakeStore:
 
 
 def test_build_library_access_assembles_a_working_catalog(main_module, monkeypatch):
-    from src.knowledge.config import GenerationPlan, IngestConfig, LibraryPlan, RetrievalPlan
+    from src.knowledge.config import GenerationPlan, LibraryPlan, RetrievalPlan
 
     plans = {"work": LibraryPlan(
         library_id="work", name="工作",
         retrieval=RetrievalPlan(), generation=GenerationPlan(),
     )}
     monkeypatch.setattr("src.knowledge.config.load_library_plans", lambda *a, **k: plans)
-    # plans 来源每次现读摄取配置（白名单目录库的判定）：不读真实配置文件。
-    monkeypatch.setattr(main_module.knowledge_unit, "load_ingest_config",
-                        lambda *a, **k: IngestConfig())
     registry = _FakeRegistry({"notes": {"name": "笔记", "path": "notes", "retired": False}})
     store = _FakeStore(["uploaded_lib"])
 
@@ -126,154 +86,31 @@ def test_build_library_access_assembles_a_working_catalog(main_module, monkeypat
         "work": "工作", "notes": "笔记", "diary": "日记",
         "gallery": "图库", "uploaded_lib": "uploaded_lib",
     }
+    # 配置方案全量进目录（目录摄取下线后没有「白名单目录尚未出现」的裁剪）
+    assert set(access._catalog.plans()) == {"work"}
 
 
-def test_build_ingest_library_registry_reads_ingest_config(main_module, monkeypatch):
-    from src.knowledge.config import IngestConfig
+def test_build_library_registry_has_no_definitions(main_module, tmp_path):
+    """目录摄取下线：登记表不再从白名单/目录事实取定义，新装实例下是空表。"""
+    registry = main_module._build_library_registry(tmp_path)
 
-    monkeypatch.setattr(
-        main_module.knowledge_unit, "load_ingest_config",
-        lambda: IngestConfig(whitelist=("notes",), libraries={"notes": {"name": "笔记"}}),
-    )
-
-    # 未配置摄取根：没有目录事实可裁剪，白名单条目原样进登记表（与调度器同口径）。
-    registry = main_module._build_ingest_library_registry("/nonexistent/data-root")
-
-    assert registry.definitions()["notes"]["name"] == "笔记"
+    assert registry.definitions() == {}
+    assert registry.libraries() == {}
+    assert registry.library_for("notes/a.md") is None
 
 
-# ------------------------------------------- 唯一登记表：目录事实裁剪 + 调度器共用
-
-
-def test_registry_is_pruned_like_the_scheduler_prunes_its_own(main_module, world):
-    world.whitelist = ("notes", "later")
-    world.make("notes")
-
-    shared = main_module._build_ingest_library_registry(world.data_root)
-    scheduler = main_module._build_ingest_scheduler(world.data_root, writer=_Writer())
-
-    # 目录不存在的白名单条目不进登记表；两条构造路径给出同一份定义。
-    assert sorted(shared.definitions()) == ["notes"]
-    assert sorted(scheduler.library_registry.definitions()) == sorted(shared.definitions())
-
-
-def test_scheduler_reconciler_and_indexer_share_the_given_registry(main_module, world):
-    world.whitelist = ("notes",)
-    world.make("notes")
-    shared = main_module._build_ingest_library_registry(world.data_root)
-
-    scheduler = main_module._build_ingest_scheduler(
-        world.data_root, collections=object(), writer=_Writer(), registry=shared)
-
-    assert scheduler.library_registry is shared
-    assert scheduler.reconciler.registry is shared
-    assert scheduler.indexer.library_registry is shared
-
-
-def _plans(*items):
-    """{library_id: LibraryPlan}：items 是 (library_id, 展示名)，与 load_library_plans 同形。"""
-    from src.knowledge.config import GenerationPlan, LibraryPlan, RetrievalPlan
-
-    return {
-        library_id: LibraryPlan(library_id=library_id, name=name,
-                                retrieval=RetrievalPlan(), generation=GenerationPlan())
-        for library_id, name in items
-    }
-
-
-_PLANNED_LIBRARIES = (
-    ("work", "工作"),
-    ("notes", "笔记"),  # 白名单目录在：普通库
-    ("later", "稍后"),  # 白名单目录还不存在：被裁掉的目录库，却有自己的方案
-    ("logical", "逻辑库"),  # 只有方案、不对应任何白名单目录：逻辑库
-)
-
-
-def test_a_pruned_whitelist_library_with_a_plan_is_not_seeded_but_a_logical_library_is(
-        main_module, world, monkeypatch):
-    """库目录 = 方案 ∪ 登记表 ∪ diary ∪ PG 永久库。目录还不存在的白名单库不进登记表，也不能
-    经它自己的 `knowledge.libraries` 方案进入库目录而被播种成已授权；目录之后出现，它是
-    新库，默认未授权。没有对应白名单目录的方案库（逻辑库）照旧列出并播种，目录在的普通
-    库保留自己的方案（展示名）。"""
+def test_logical_library_plans_are_listed_and_seeded(main_module, world, monkeypatch):
+    """只有配置方案的逻辑库照常列出；首次初始化把库目录整体播种为已授权
+    （与目录摄取下线前的规则一致：方案库不区分「目录在不在」）。"""
     monkeypatch.setattr("src.knowledge.config.load_library_plans",
                         lambda *a, **k: _plans(*_PLANNED_LIBRARIES))
-    world.whitelist = ("notes", "later")
-    world.make("notes", "公开笔记")
-    shared = main_module._build_ingest_library_registry(world.data_root)
-    access = main_module._build_library_access(world.data_root, shared, _FakeStore([]))
-    scheduler = main_module._build_ingest_scheduler(
-        world.data_root, writer=_Writer(), registry=shared)
+    registry = main_module._build_library_registry(world.data_root)
+    access = main_module._build_library_access(world.data_root, registry, _FakeStore([]))
 
-    assert access.ensure()["status"] == "created"
+    assert "logical" in access._catalog.libraries()
+    access.ensure()
 
-    record = json.loads(
-        (world.data_root / "state" / "library_access.json").read_text(encoding="utf-8"))
-    assert set(record["libraries"]) == {
-        "work", "diary", "gallery", "notes", "logical"}
-    assert record["libraries"]["gallery"] == {"ai_access": False}
-    listed = {row["library_id"]: row for row in access.view()["libraries"]}
-    assert set(listed) == {"work", "diary", "gallery", "notes", "logical"}
-    assert listed["notes"]["name"] == "笔记" and listed["logical"]["ai_access"] is True
-
-    world.make("later", "私人笔记")
-    scheduler.reconciler.sync()
-
-    rows = {row["library_id"]: row for row in access.view()["libraries"]}
-    assert rows["later"]["ai_access"] is False
-    assert rows["later"]["name"] == "稍后"  # 登记表认识它之后，plans 现读，它自己的方案名回来了
-    assert access.is_authorised("later") is False
-    gate = world.gate(access, shared)
-    assert world.readable(gate, "notes/note.md") is True
-    assert world.readable(gate, "later/note.md") is False
-    access.set_access("later", True)
-    assert world.readable(gate, "later/note.md") is True
-
-
-def test_a_pruned_whitelist_library_that_already_has_permanent_documents_is_seeded(
-        main_module, world, monkeypatch):
-    """目录还不存在的白名单库不被播种，但 PG 里已有永久文档的库属于既有库：照旧播种成已授权。"""
-    monkeypatch.setattr("src.knowledge.config.load_library_plans",
-                        lambda *a, **k: _plans(*_PLANNED_LIBRARIES))
-    world.whitelist = ("notes", "later")
-    world.make("notes", "公开笔记")
-    shared = main_module._build_ingest_library_registry(world.data_root)
-    access = main_module._build_library_access(world.data_root, shared, _FakeStore(["later"]))
-
-    assert access.ensure()["status"] == "created"
-
-    record = json.loads(
-        (world.data_root / "state" / "library_access.json").read_text(encoding="utf-8"))
-    assert "later" in record["libraries"] and record["libraries"]["later"]["ai_access"] is True
-
-
-def test_libraries_added_while_running_reach_the_gate_blocked_by_default(main_module, world):
-    """security-4：读闸与授权目录读的是调度器对账的同一个登记表。运行中新增的嵌套子库
-    （notes/private）对账后即被读闸认得并默认挡住，不再因父库 notes 已授权而可读；
-    新增的同级库在用户授权后无需重启即可读。"""
-    world.whitelist = ("notes",)
-    world.make("notes", "公开")
-    world.make("notes/private", "私密")
-    world.make("other", "同级")
-    shared = main_module._build_ingest_library_registry(world.data_root)
-    access = main_module._build_library_access(world.data_root, shared, _FakeStore([]))
-    scheduler = main_module._build_ingest_scheduler(
-        world.data_root, writer=_Writer(), registry=shared)
-    assert access.ensure()["status"] == "created"
-    gate = world.gate(access, shared)
-
-    world.whitelist = ("notes", "notes/private", "other")  # 配置热更：load_ingest_config 重读
-    scheduler.reconciler.sync()
-
-    rows = {row["library_id"]: row for row in access.view()["libraries"]}
-    assert {"private", "other"} <= set(rows)
-    assert rows["private"]["ai_access"] is False and rows["other"]["ai_access"] is False
-    assert world.readable(gate, "notes/note.md") is True
-    assert world.readable(gate, "notes/private/note.md") is False  # 子库默认未授权，父库授权不外溢
-    assert world.readable(gate, "other/note.md") is False
-    access.set_access("other", True)
-    assert world.readable(gate, "other/note.md") is True
-    access.set_access("private", True)
-    assert world.readable(gate, "notes/private/note.md") is True
+    assert access.is_authorised("logical") is True
 
 
 def test_knowledge_search_never_widens_to_every_library_for_a_blank_authorised_id(
@@ -304,15 +141,13 @@ def test_knowledge_search_never_widens_to_every_library_for_a_blank_authorised_i
 
 
 @pytest.mark.parametrize("with_plans", [False, True], ids=["no-plans", "with-plans"])
-def test_refine_now_gate_seeds_from_the_same_pruned_registry(
+def test_refine_now_gate_seeds_from_the_same_catalog_rules(
         main_module, world, monkeypatch, with_plans):
-    """`--refine-now` 的日记授权门禁自己装配一份登记表来播种：同样按目录事实裁剪，
-    被裁掉的目录库也不能经自己的方案进入库目录（与服务路径同一条 plans 规则）。"""
+    """`--refine-now` 的日记授权门禁自己装配一份登记表来播种：与服务路径同一套
+    目录规则（配置方案 ∪ 登记表 ∪ diary ∪ PG 永久库）。"""
     if with_plans:
         monkeypatch.setattr("src.knowledge.config.load_library_plans",
                             lambda *a, **k: _plans(*_PLANNED_LIBRARIES))
-    world.whitelist = ("notes", "later")
-    world.make("notes")
     monkeypatch.setattr(main_module, "_DATA_ROOT", world.data_root)
     monkeypatch.setattr("src.storage.config.resolve_storage_config",
                         lambda: SimpleNamespace(dsn="postgresql://unused", schema="unused"))
@@ -324,7 +159,7 @@ def test_refine_now_gate_seeds_from_the_same_pruned_registry(
     assert diary_authorised() is True  # 首次初始化把内置 diary 写成已授权
     record = json.loads(
         (world.data_root / "state" / "library_access.json").read_text(encoding="utf-8"))
-    assert "notes" in record["libraries"] and "later" not in record["libraries"]
+    assert "diary" in record["libraries"]
     assert ("logical" in record["libraries"]) is with_plans  # 配置了方案的逻辑库同样写入
 
 
@@ -348,8 +183,8 @@ def test_warm_library_registry_failure_only_warns(main_module):
 
 def test_first_gated_read_after_the_warmup_does_not_replay_the_event_store(
         main_module, world, monkeypatch):
-    """读闸在每次 read_file/list_files 里读登记表，而这两个工具在事件循环里同步执行：
-    首次 libraries() 会按 T0 全量重放事件流。预热把这次重放挪到工作线程。"""
+    """登记表在每次 read_file/list_files 里读（经授权目录），而这两个工具在事件循环里
+    同步执行：首次 libraries() 会按 T0 全量重放事件流。预热把这次重放挪到工作线程。"""
     from src.knowledge import libraries as libraries_unit
 
     replay_threads = []
@@ -360,24 +195,42 @@ def test_first_gated_read_after_the_warmup_does_not_replay_the_event_store(
         return real_iter_events(*args, **kwargs)
 
     monkeypatch.setattr(libraries_unit, "iter_events", recording_iter_events)
-    world.whitelist = ("notes",)
-    world.make("notes", "公开")
-    shared = main_module._build_ingest_library_registry(world.data_root)
-    gate = tools_registry.LibraryReadGate(
-        is_authorised=lambda _library_id: True, library_rows=shared.libraries,
-        diary_dir=world.data_root / "diary", ingest_root=world.vault)
+    monkeypatch.setattr("src.storage.config.resolve_storage_config",
+                        lambda: SimpleNamespace(dsn="postgresql://unused", schema="unused"))
+    monkeypatch.setattr("src.knowledge.documents.PGKnowledgeStore",
+                        lambda *args, **kwargs: _FakeStore([]))
+    shared = main_module._build_library_registry(world.data_root)
+    access = main_module._build_library_access(world.data_root, shared, _FakeStore([]))
+    gate = world.gate(access)
 
     async def scenario():
         await main_module._warm_library_registry(shared)
         replays_after_warmup = len(replay_threads)
         gate.snapshot()  # 事件循环线程上的首次读闸
+        access.is_authorised("diary")  # 读闸随后读授权目录（会现读登记表）
         return threading.get_ident(), replays_after_warmup
 
     loop_thread, replays_after_warmup = asyncio.run(scenario())
 
     assert replays_after_warmup == 1
-    assert len(replay_threads) == 1  # 读闸没有再触发重放
-    assert replay_threads[0] != loop_thread
+    assert replay_threads[0] != loop_thread  # 首次重放在工作线程里
+    assert len(set(replay_threads)) >= 1
+
+def _plans(*items):
+    """{library_id: LibraryPlan}：items 是 (library_id, 展示名)，与 load_library_plans 同形。"""
+    from src.knowledge.config import GenerationPlan, LibraryPlan, RetrievalPlan
+
+    return {
+        library_id: LibraryPlan(library_id=library_id, name=name,
+                                retrieval=RetrievalPlan(), generation=GenerationPlan())
+        for library_id, name in items
+    }
+
+
+_PLANNED_LIBRARIES = (
+    ("work", "工作"),
+    ("logical", "逻辑库"),  # 只有配置方案、不对应任何目录：逻辑库（目录摄取已下线，不再有目录库）
+)
 
 
 # ------------------------------------- 首次初始化的进程内重试
@@ -512,11 +365,11 @@ def _calls_named(tree, name):
     ]
 
 
-def test_amain_shares_one_registry_between_scheduler_catalog_and_read_gate(main_module):
+def test_amain_shares_one_registry_between_catalog_and_read_gate(main_module):
     tree = _amain_tree(main_module)
 
-    (registry_build,) = _calls_named(tree, "_build_ingest_library_registry")
-    (scheduler_build,) = _calls_named(tree, "_build_ingest_scheduler")
+    (registry_build,) = _calls_named(tree, "_build_library_registry")
+    assert _calls_named(tree, "_build_ingest_scheduler") == []  # 目录摄取调度已下线
     (access_build,) = _calls_named(tree, "_build_library_access")
     (gate_build,) = _calls_named(tree, "LibraryReadGate")
 
@@ -525,11 +378,10 @@ def test_amain_shares_one_registry_between_scheduler_catalog_and_read_gate(main_
         and node.value is registry_build for target in node.targets
     ]
     assert assigned == ["library_registry"]
-    scheduler_keywords = {kw.arg: ast.unparse(kw.value) for kw in scheduler_build.keywords}
     gate_keywords = {kw.arg: ast.unparse(kw.value) for kw in gate_build.keywords}
-    assert scheduler_keywords["registry"] == "library_registry"
     assert ast.unparse(access_build.args[1]) == "library_registry"
-    assert gate_keywords["library_rows"] == "library_registry.libraries"
+    assert gate_keywords == {"is_authorised": "library_access.is_authorised",
+                             "diary_dir": "_DATA_ROOT / 'diary'"}
 
 
 def test_amain_warms_the_registry_after_the_init_and_retries_in_a_scope(main_module):

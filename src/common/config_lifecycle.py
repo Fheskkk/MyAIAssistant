@@ -695,7 +695,8 @@ def _memory_problems(doc: dict) -> list[str]:
 def _knowledge_problems(doc: dict) -> list[str]:
     """knowledge: 段键域体检（与 knowledge/config.load_knowledge_config 同口径
     ——非法值运行时逐键回落出厂默认，体检如实报告键名；common 不反向依赖
-    器官，校验表在此复刻）。含 `ingest` 子段（摄取目录接入面）。"""
+    器官，校验表在此复刻）。`knowledge.ingest` 子段已随目录摄取下线（2026-12）：
+    配置里残留该段按未知键报告。"""
     section = doc.get("knowledge")
     if section is None:
         return []
@@ -714,9 +715,7 @@ def _knowledge_problems(doc: dict) -> list[str]:
     }
     out: list[str] = []
     for key, value in section.items():
-        if key == "ingest":
-            out.extend(_knowledge_ingest_problems(value))
-        elif key == "trash":
+        if key == "trash":
             out.extend(_knowledge_trash_problems(value))
         elif key == "libraries":
             out.extend(_knowledge_libraries_problems(value))
@@ -842,39 +841,6 @@ def _knowledge_generation_problems(value, *, where: str) -> list[str]:
             ok = isinstance(raw, int) and not isinstance(raw, bool) and raw > 0
         if not ok:
             out.append(f"{where}.{key} {allowed[key]}")
-    return out
-
-
-def _knowledge_ingest_problems(value) -> list[str]:
-    """knowledge.ingest 子段体检（root 字符串 / 名单字符串列表 / backfill_limit
-    正整数；prewarm_months 非负整数 = 近窗预热月数，0 = 关闭）。"""
-    if not isinstance(value, dict):
-        return ["knowledge.ingest 必须是映射"]
-    allowed = {"root", "whitelist", "blacklist", "backfill_limit", "prewarm_months"}
-    out: list[str] = []
-    unknown = sorted(set(value) - allowed)
-    out.extend(f"knowledge.ingest 含未知键 {key}" for key in unknown)
-    root = value.get("root")
-    if root is not None and not isinstance(root, str):
-        out.append("knowledge.ingest.root 必须是字符串")
-    for key in ("whitelist", "blacklist"):
-        items = value.get(key)
-        if items is None:
-            continue
-        if not isinstance(items, list) or not all(
-            isinstance(item, str) for item in items
-        ):
-            out.append(f"knowledge.ingest.{key} 必须是字符串列表")
-    limit = value.get("backfill_limit")
-    if limit is not None and (
-        isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0
-    ):
-        out.append("knowledge.ingest.backfill_limit 必须是正整数")
-    prewarm = value.get("prewarm_months")
-    if prewarm is not None and (
-        isinstance(prewarm, bool) or not isinstance(prewarm, int) or prewarm < 0
-    ):
-        out.append("knowledge.ingest.prewarm_months 必须是非负整数")
     return out
 
 

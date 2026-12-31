@@ -903,7 +903,7 @@ class WebAdapter:
                  sentence_splitter=None, sentence_remainder=None,
                  render_buffer_s: float = _RENDER_BUFFER_S_DEFAULT,
                  render_buffer_frames: int = _RENDER_BUFFER_FRAMES_DEFAULT,
-                 asr_params=None, ingest_scheduler=None,
+                 asr_params=None,
                  confirm_flow=None, asset_store=None, knowledge_store=None,
                  task_service=None, task_supervisor=None,
                  avatars_root=None, companion_configs_dir=None,
@@ -918,10 +918,6 @@ class WebAdapter:
         self._queue = queue
         self._kernel_ref = kernel_ref if kernel_ref is not None else kernel
         # 对话指令面注入缝（装配根 main 接线；鸭子面消费）：
-        # ingest_scheduler = IngestScheduler.status() 只读源（None = 状态命令
-        # 声明式空态）；confirm_flow = 同一确认流（interactive_action 配对
-        # 确认消费面）。全部 None = 指令面缺席——斜杠命令回落普通消息。
-        self.ingest_scheduler = ingest_scheduler
         self._confirm_flow = None
         self.confirm_flow = confirm_flow  # 同一条确认流 + 观察缝接线（见 setter）
         # 后台任务注入缝（装配根构造 BackgroundTaskService /
@@ -1923,65 +1919,11 @@ class WebAdapter:
             }
         return event, consumed, confirmation
 
-    def _status_snapshot(self):
-        """`IngestScheduler.status()` 只读快照（None = 指令面缺席/不可读）。"""
-        status_of = getattr(self.ingest_scheduler, "status", None)
-        if not callable(status_of):
-            return None
-        value = status_of()
-        if inspect.isawaitable(value) and not isinstance(value, str):
-            logger.warning("摄取状态命令：status() 返回 awaitable（按空态处理）")
-            return None
-        return value if isinstance(value, dict) else None
-
-    def _status_summary(self, status) -> str:
-        """状态命令用户可读回显（计数/跳过分型/backfill 进度与快照同源）。"""
-        if status is None:
-            return "摄取状态：未配置（指令面未装配摄取调度器，尚无数据；零动作）。"
-        progress = status.get("backfill")
-        progress = progress if isinstance(progress, dict) else {}
-        total = progress.get("total", 0) or 0
-        consumed = progress.get("consumed", 0) or 0
-        attempted = progress.get("attempted", 0) or 0
-        paused = bool(progress.get("paused", False))
-        batch_id = progress.get("batch_id")
-        report = status.get("last_report")
-        mode = str(status.get("mode") or "").strip() or "unknown"
-        if not isinstance(report, dict):
-            configured = getattr(self.ingest_scheduler, "ingest_root", None)
-            if configured is None:
-                return (
-                    "摄取状态：未配置摄取目录；尚无摄取报告（声明式空态，零动作）。"
-                )
-            return (
-                f"摄取状态：模式 {mode}；总量 {int(total)}，已消化 {int(consumed)}；"
-                "尚无摄取报告（尚未运行任何摄取轮）。"
-            )
-        parts = [
-            f"摄取状态：模式 {mode}",
-            f"总量 {int(total)}，已消化 {int(consumed)}，已尝试 {int(attempted)}",
-        ]
-        if isinstance(batch_id, str) and batch_id.strip():
-            parts.append(f"批次 {batch_id.strip()}")
-        parts.append(f"暂停 {'是' if paused else '否'}")
-        line = "；".join(parts) + "。"
-        head = (
-            f"最近一轮：成功 {int(report.get('ingested', 0) or 0)} / "
-            f"更新 {int(report.get('updated', 0) or 0)} / "
-            f"删除 {int(report.get('deleted', 0) or 0)}"
-        )
-        failed = int(report.get("failed", 0) or 0)
-        if failed > 0:
-            head += f" / 失败 {failed}"
-        skipped = report.get("skipped_reasons")
-        if isinstance(skipped, dict):
-            rows = [f"{key}={value}" for key, value in sorted(skipped.items()) if value]
-            if rows:
-                head += "；跳过 " + "，".join(str(row) for row in rows)
-        return line + head + "。"
-
     async def _emit_command_frame(self, event) -> None:
-        """command 结果帧下发（全部下行连接；零连接即丢——结果同时已落 T0）。"""
+        """command 结果帧下发（全部下行连接；零连接即丢——结果同时已落 T0）。
+
+    目录摄取下线后服务端不再主动产生 command 事件（原唯一来源是
+    `/ingest-status` 斜杠指令）；帧类型保留在 WS 契约里供历史事件回放。"""
         payload = event.payload if isinstance(event.payload, dict) else {}
         sid = getattr(event, "session_id", None) or TIMELINE_SESSION_ID
         frame = json.dumps(
@@ -2002,32 +1944,6 @@ class WebAdapter:
                     logger.bind(session_id=sid).debug(
                         "command 帧推送失败，注销连接：{}", exc)
                     self.hub.unregister(ws)
-
-    async def _run_slash_command(self, text: str) -> bool:
-        """已知斜杠指令分派（True = 已受理；False = 非本指令面，按普通消息处理）。
-
-        当前只认 ``/ingest-status``；未识别指令回落普通消息，
-        不产生 command/破坏性事件。
-        """
-        parts = text.strip().split(maxsplit=1)
-        command = parts[0].lstrip("/").strip().lower().replace("_", "-")
-        if command == "ingest-status":
-            status = self._status_snapshot()
-            args: dict = {"status": status}
-            summary = self._status_summary(status)
-            name = "ingest-status"
-        else:
-            return False
-        event = new_event(
-            "command", TIMELINE_SESSION_ID, name=name, args=args,
-            result_summary=summary,
-        )
-        await self._append_fact(event)
-        await self._emit_command_frame(event)
-        logger.bind(session_id=TIMELINE_SESSION_ID, command=name).info(
-            "web 斜杠指令已受理（command 事件已落账，零摄取动作）"
-        )
-        return True
 
     async def _ingest_chat(self, text: str,
                            library_id: str | None = None,

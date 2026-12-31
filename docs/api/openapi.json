@@ -2284,7 +2284,7 @@
     },
     "/chat": {
       "post": {
-        "description": "POST /chat {text} → 先落盘 → 后入队 → 202（\"收到\"即返回，处理是\n异步的）。单时间线：事件来源标记恒为服务端常量，请求不再接受\nsession_id（携带 → 400 deprecated_parameter）。降级态：主日志写失败 →\n事件已 spool 保全，响应体带 degraded=true（渠道可区分\"已入主日志\"与\n\"已降级保全\"），状态码仍 202——降级保全非失败；正常路径响应体无\ndegraded 键。响应 = {status, turn_ref}（+ duplicate / degraded）。\n\n同端点扩展（不新增 HTTP 端点族）：\n- {interactive_action: {...}} → 落 interactive_action T0 事件并\n  进入真实 ConfirmFlow（配对确认；普通文本「是/否」不确认）。\n  确认请求由服务端经 WS confirm_request 帧下发（id=proposal_id /\n  question / options，桌面端确认卡既有解析面），客户端回传\n  {\"payload\": {\"value\": {\"proposal_id\": \"prop_…\",\n  \"accepted\": true|false}}}；响应体带 consumed（是否命中已知\n  提案）。确认后执行、拒绝/超时零执行，重复确认幂等无效；\n- text 以 `/` 开头的已知指令（当前仅 `/ingest-status`）→ 落\n  command 事件（不落 message、不触发摄取/索引/提炼），结果经既有\n  WS 下发 command 帧；未知斜杠前缀按普通消息处理。",
+        "description": "POST /chat {text} → 先落盘 → 后入队 → 202（\"收到\"即返回，处理是\n异步的）。单时间线：事件来源标记恒为服务端常量，请求不再接受\nsession_id（携带 → 400 deprecated_parameter）。降级态：主日志写失败 →\n事件已 spool 保全，响应体带 degraded=true（渠道可区分\"已入主日志\"与\n\"已降级保全\"），状态码仍 202——降级保全非失败；正常路径响应体无\ndegraded 键。响应 = {status, turn_ref}（+ duplicate / degraded）。\n\n同端点扩展（不新增 HTTP 端点族）：\n- {interactive_action: {...}} → 落 interactive_action T0 事件并\n  进入真实 ConfirmFlow（配对确认；普通文本「是/否」不确认）。\n  确认请求由服务端经 WS confirm_request 帧下发（id=proposal_id /\n  question / options，桌面端确认卡既有解析面），客户端回传\n  {\"payload\": {\"value\": {\"proposal_id\": \"prop_…\",\n  \"accepted\": true|false}}}；响应体带 consumed（是否命中已知\n  提案）。确认后执行、拒绝/超时零执行，重复确认幂等无效。\n  （斜杠指令面已随目录摄取下线：`/` 开头的文本按普通消息处理。）",
         "operationId": "chat_chat_post",
         "requestBody": {
           "content": {

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import re
 from pathlib import Path
 
@@ -17,7 +18,6 @@ import pytest
 from loguru import logger
 
 from src.events import TOOL_RESULT_MAX_CHARS
-from src.knowledge.libraries import LibraryRegistry, build_library_definitions
 from src.tools import builtin
 from src.tools.registry import (
     _ACCESS_DENIED_TEXT,
@@ -47,24 +47,17 @@ def _restore_runtime():
     builtin._RUNTIME.update(snapshot)
 
 
-def _executor(tmp_path, *, authorised=(), libraries=None, library_rows=None):
-    """library_rows：登记表来源的零参 callable（main.py 传 LibraryRegistry.libraries）；
-    缺省用 libraries 这份静态行。"""
+def _executor(tmp_path, *, authorised=()):
+    """日记目录闸执行器（目录摄取已下线：读取闸只剩日记子树，白名单根只有数据根）。"""
     data_root = tmp_path / "data"
-    ingest_root = tmp_path / "ingest"
     data_root.mkdir(exist_ok=True)
     authorised_set = set(authorised)
     gate = LibraryReadGate(
         is_authorised=lambda library_id: library_id in authorised_set,
-        library_rows=library_rows or (lambda: libraries or {}),
         diary_dir=data_root / "diary",
-        ingest_root=ingest_root,
     )
     storage = MemoryStorage(data_root)
-    return ToolExecutor(
-        storage, base=tmp_path, allowed_roots=(data_root, ingest_root),
-        access_policy=gate,
-    )
+    return ToolExecutor(storage, base=tmp_path, allowed_roots=(data_root,), access_policy=gate)
 
 
 def _ungated_executor(tmp_path):
@@ -132,24 +125,6 @@ def test_read_file_denies_internal_state_directory_even_without_access_policy(tm
     event = asyncio.run(_call(executor, "read_file", path=str(state_dir / "library_access.json")))
 
     assert event.payload["ok"] is False
-
-
-def test_list_files_without_subdir_excludes_unauthorised_library(tmp_path):
-    diary_dir = tmp_path / "data" / "diary"
-    diary_dir.mkdir(parents=True)
-    (diary_dir / "2026-10.md").write_text("日记", encoding="utf-8")
-    lib_dir = tmp_path / "ingest" / "notes"
-    lib_dir.mkdir(parents=True)
-    (lib_dir / "a.md").write_text("笔记", encoding="utf-8")
-    executor = _executor(
-        tmp_path, authorised={"diary"},  # notes 未授权
-        libraries={"notes": {"path": "notes", "retired": False}},
-    )
-
-    event = asyncio.run(_call(executor, "list_files"))
-
-    assert "a.md" not in event.payload["result"]
-    assert "2026-10.md" in event.payload["result"]
 
 
 # ------------------------------------------------- 每个执行器用自己的文件作用域
@@ -336,10 +311,12 @@ def _mentions_a_server_path(text, tmp_path):
     return any(root in text for root in (str(tmp_path), str(tmp_path.resolve()), tmp_path.as_posix()))
 
 
+def _mentions_a_server_path(text, tmp_path):
+    return any(root in text for root in (str(tmp_path), str(tmp_path.resolve()), tmp_path.as_posix()))
+
+
 # ------------------------------------------------ 嵌套库：最深的登记库决定可读性
 #
-# 与 LibraryRegistry.library_for（最长路径前缀）同一条规则。登记表来源用真实的
-# LibraryRegistry（main.py 同接法 library_rows=registry.libraries），不是手写的行。
 
 
 def _registry_rows(tmp_path, *library_paths):
@@ -349,91 +326,11 @@ def _registry_rows(tmp_path, *library_paths):
 
 
 def _make_nested_world(tmp_path):
-    notes_dir = tmp_path / "ingest" / "notes"
+    notes_dir = tmp_path / "data" / "diary" / "notes"
     (notes_dir / "private").mkdir(parents=True)
     (notes_dir / "public.md").write_text("公开正文", encoding="utf-8")
     (notes_dir / "private" / "secret.md").write_text("私密正文", encoding="utf-8")
     return notes_dir
-
-
-def test_unauthorised_nested_library_is_unreadable_through_an_authorised_parent(tmp_path):
-    notes_dir = _make_nested_world(tmp_path)
-    executor = _executor(tmp_path, authorised={"notes"},
-                         library_rows=_registry_rows(tmp_path, "notes", "notes/private"))
-
-    public = asyncio.run(_call(executor, "read_file", path="ingest/notes/public.md"))
-    assert public.payload["ok"] is True and "公开正文" in public.payload["result"]
-    for path in ("ingest/notes/private/secret.md", str(notes_dir / "private" / "secret.md")):
-        _assert_denied(asyncio.run(_call(executor, "read_file", path=path)), path)
-    _assert_denied(asyncio.run(_call(executor, "list_files", subdir="ingest/notes/private")))
-    for args in ({"subdir": "ingest/notes"}, {}):
-        listing = asyncio.run(_call(executor, "list_files", **args))
-        assert _lines(listing) == ["ingest/notes/public.md"], args
-
-
-def test_authorised_nested_library_is_the_only_reachable_part_of_an_unauthorised_parent(
-        tmp_path):
-    _make_nested_world(tmp_path)
-    executor = _executor(tmp_path, authorised={"private"},
-                         library_rows=_registry_rows(tmp_path, "notes", "notes/private"))
-
-    _assert_denied(asyncio.run(_call(executor, "read_file", path="ingest/notes/public.md")))
-    secret = asyncio.run(_call(executor, "read_file", path="ingest/notes/private/secret.md"))
-    assert secret.payload["ok"] is True and "私密正文" in secret.payload["result"]
-    _assert_denied(asyncio.run(_call(executor, "list_files", subdir="ingest/notes")))
-    assert _lines(asyncio.run(_call(executor, "list_files"))) == [
-        "ingest/notes/private/secret.md"]
-    private_listing = asyncio.run(_call(executor, "list_files", subdir="ingest/notes/private"))
-    assert _lines(private_listing) == ["ingest/notes/private/secret.md"]
-
-
-def test_unauthorised_nested_library_stays_unreadable_under_another_letter_case(tmp_path):
-    """大小写不敏感的文件系统（WSL 下的 /mnt/c 等）上 notes/Private 就是 notes/private。
-    这里的文件系统区分大小写，目标并不存在：必须由读闸按路径拒绝（统一文案），而不是
-    放行后落到"文件不存在"的异常文案。"""
-    _make_nested_world(tmp_path)
-    executor = _executor(tmp_path, authorised={"notes"},
-                         library_rows=_registry_rows(tmp_path, "notes", "notes/private"))
-
-    for path in ("ingest/notes/Private/secret.md", "ingest/notes/PRIVATE/secret.md"):
-        _assert_denied(asyncio.run(_call(executor, "read_file", path=path)), path)
-    _assert_denied(asyncio.run(_call(executor, "list_files", subdir="ingest/notes/Private")))
-
-
-def test_a_library_nested_inside_a_blocked_one_is_listed_through_its_own_entry(tmp_path):
-    notes_dir = _make_nested_world(tmp_path)
-    (notes_dir / "private" / "shared").mkdir()
-    (notes_dir / "private" / "shared" / "x.md").write_text("共享正文", encoding="utf-8")
-    executor = _executor(
-        tmp_path, authorised={"notes", "shared"},  # 中间一层 private 未授权
-        library_rows=_registry_rows(
-            tmp_path, "notes", "notes/private", "notes/private/shared"))
-
-    # 列父库时 private 整支跳过；shared 在无 subdir 的列表里经自己的条目出现，各一次
-    parent = asyncio.run(_call(executor, "list_files", subdir="ingest/notes"))
-    assert _lines(parent) == ["ingest/notes/public.md"]
-    everything = asyncio.run(_call(executor, "list_files"))
-    assert _lines(everything) == ["ingest/notes/public.md", "ingest/notes/private/shared/x.md"]
-    shared = asyncio.run(_call(executor, "read_file", path="ingest/notes/private/shared/x.md"))
-    assert shared.payload["ok"] is True and "共享正文" in shared.payload["result"]
-    secret = asyncio.run(_call(executor, "read_file", path="ingest/notes/private/secret.md"))
-    _assert_denied(secret)
-
-
-def test_a_file_under_two_nested_authorised_libraries_is_listed_once(tmp_path):
-    notes_dir = tmp_path / "ingest" / "notes"
-    (notes_dir / "extra").mkdir(parents=True)
-    (notes_dir / "a.md").write_text("甲", encoding="utf-8")
-    (notes_dir / "extra" / "b.md").write_text("乙", encoding="utf-8")
-    executor = _executor(
-        tmp_path, authorised={"notes", "extra"},
-        libraries={"notes": {"path": "notes", "retired": False},
-                   "extra": {"path": "notes/extra", "retired": False}},
-    )
-
-    event = asyncio.run(_call(executor, "list_files"))
-
-    assert _lines(event) == ["ingest/notes/a.md", "ingest/notes/extra/b.md"]
 
 
 # ------------------------------------------------------- list_files 的输出写法
@@ -444,73 +341,38 @@ def test_a_file_under_two_nested_authorised_libraries_is_listed_once(tmp_path):
 
 def test_list_files_prints_paths_relative_to_the_executor_base(tmp_path):
     diary_dir = tmp_path / "data" / "diary"
-    lib_dir = tmp_path / "ingest" / "notes"
+    lib_dir = tmp_path / "data" / "diary" / "notes"
     diary_dir.mkdir(parents=True)
     lib_dir.mkdir(parents=True)
     (diary_dir / "2026-10.md").write_text("日记", encoding="utf-8")
     (lib_dir / "a.md").write_text("笔记", encoding="utf-8")
     executor = _executor(
-        tmp_path, authorised={"diary", "notes"},
-        libraries={"notes": {"path": "notes", "retired": False}},
-    )
+        tmp_path, authorised={"diary"})
 
     assert _lines(asyncio.run(_call(executor, "list_files"))) == [
-        "data/diary/2026-10.md", "ingest/notes/a.md"]
-    for subdir, expected in (("data/diary", ["data/diary/2026-10.md"]),
-                             (str(lib_dir), ["ingest/notes/a.md"])):
+        "data/diary/2026-10.md", "data/diary/notes/a.md"]
+    for subdir, expected in (("data/diary", ["data/diary/2026-10.md", "data/diary/notes/a.md"]),
+                             (str(lib_dir), ["data/diary/notes/a.md"])):
         event = asyncio.run(_call(executor, "list_files", subdir=subdir))
         assert _lines(event) == expected, subdir
 
 
-def test_list_files_gives_absolute_paths_for_libraries_outside_the_base(tmp_path):
-    """摄取根配成仓库根（base）之外的绝对路径是常见配置：这种库的行写绝对路径，
-    read_file 同样接受。"""
-    app_dir = tmp_path / "app"
-    diary_dir = app_dir / "data" / "diary"
-    lib_dir = tmp_path / "ingest" / "notes"
-    diary_dir.mkdir(parents=True)
-    lib_dir.mkdir(parents=True)
-    (diary_dir / "2026-10.md").write_text("日记", encoding="utf-8")
-    (lib_dir / "a.md").write_text("笔记", encoding="utf-8")
-    gate = LibraryReadGate(
-        is_authorised=lambda library_id: True,
-        library_rows=lambda: {"notes": {"path": "notes", "retired": False}},
-        diary_dir=diary_dir, ingest_root=tmp_path / "ingest",
-    )
-    executor = ToolExecutor(
-        MemoryStorage(app_dir / "data"), base=app_dir,
-        allowed_roots=(app_dir / "data", tmp_path / "ingest"), access_policy=gate,
-    )
-
-    lines = _lines(asyncio.run(_call(executor, "list_files")))
-
-    assert lines == ["data/diary/2026-10.md", (lib_dir / "a.md").resolve().as_posix()]
-    for line in lines:
-        read = asyncio.run(_call(executor, "read_file", path=line))
-        assert read.payload["ok"] is True, (line, read.payload)
-
-
 def test_every_listed_line_is_accepted_by_read_file(tmp_path):
-    notes_dir = _make_nested_world(tmp_path)  # notes/public.md、notes/private/secret.md
     diary_dir = tmp_path / "data" / "diary"
-    for directory in (diary_dir, notes_dir / "sub" / ".cache", notes_dir / ".git" / "objects",
-                      notes_dir / "empty"):
+    for directory in (diary_dir / "sub" / ".cache", diary_dir / ".git" / "objects", diary_dir / "empty"):
         directory.mkdir(parents=True)
-    for file in (diary_dir / "2026-10.md", diary_dir / ".hidden", notes_dir / "sub" / "b.md",
-                 notes_dir / "sub" / ".cache" / "c", notes_dir / ".git" / "objects" / "o1",
-                 notes_dir / ".env"):
+    for file in (diary_dir / "2026-10.md", diary_dir / ".hidden", diary_dir / "sub" / "b.md",
+                 diary_dir / "sub" / ".cache" / "c", diary_dir / ".git" / "objects" / "o1",
+                 diary_dir / ".env"):
         file.write_text("正文", encoding="utf-8")
     if os.name != "nt":  # 符号链接在 Windows 需要额外权限
-        (notes_dir / "link.md").symlink_to(diary_dir / "2026-10.md")
-    executor = _executor(
-        tmp_path, authorised={"diary", "notes"},  # private 子库未授权
-        library_rows=_registry_rows(tmp_path, "notes", "notes/private"))
-    expected = {"data/diary/2026-10.md", "ingest/notes/public.md", "ingest/notes/sub/b.md"}
+        (diary_dir / "link.md").symlink_to(diary_dir / "2026-10.md")
+    executor = _executor(tmp_path, authorised={"diary"})
+    expected = {"data/diary/2026-10.md", "data/diary/sub/b.md"}
 
     listed = _lines(asyncio.run(_call(executor, "list_files")))
     assert set(listed) == expected and len(listed) == len(expected)
-    for args in ({}, {"subdir": "data/diary"}, {"subdir": "ingest/notes"},
-                 {"subdir": "ingest/notes/sub"}):
+    for args in ({}, {"subdir": "data/diary"}, {"subdir": "data/diary/sub"}):
         lines = _lines(asyncio.run(_call(executor, "list_files", **args)))
         assert lines and set(lines) <= expected, (args, lines)
         for line in lines:
@@ -519,49 +381,17 @@ def test_every_listed_line_is_accepted_by_read_file(tmp_path):
 
 
 def test_dotted_directories_do_not_crowd_real_files_out_of_the_cap(tmp_path):
-    lib_dir = tmp_path / "ingest" / "notes"
+    lib_dir = tmp_path / "data" / "diary" / "notes"
     objects = lib_dir / ".git" / "objects"
     objects.mkdir(parents=True)
     for index in range(210):  # 排在 real.md 前面，若不过滤点目录，200 条上限全被它占满
         (objects / f"o{index:03d}").write_text("x", encoding="utf-8")
     (lib_dir / "real.md").write_text("正文", encoding="utf-8")
-    executor = _executor(tmp_path, authorised={"notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
+    executor = _executor(tmp_path, authorised={"diary"})
 
-    event = asyncio.run(_call(executor, "list_files", subdir="ingest/notes"))
+    event = asyncio.run(_call(executor, "list_files", subdir="data/diary/notes"))
 
-    assert _lines(event) == ["ingest/notes/real.md"]
-
-
-def test_list_files_without_subdir_skips_authorised_subtrees_read_file_would_deny(tmp_path):
-    """已授权但读不到的子树不列：库在执行器的物理根之外，或库目录本身是点开头。"""
-    diary_dir = tmp_path / "data" / "diary"
-    diary_dir.mkdir(parents=True)
-    (diary_dir / "2026-10.md").write_text("日记", encoding="utf-8")
-    (tmp_path / "ingest" / "notes").mkdir(parents=True)
-    (tmp_path / "ingest" / "notes" / "a.md").write_text("笔记", encoding="utf-8")
-    (tmp_path / "ingest" / ".vault").mkdir()
-    (tmp_path / "ingest" / ".vault" / "v.md").write_text("保险库", encoding="utf-8")
-    rows = {"notes": {"path": "notes", "retired": False},
-            "vault": {"path": ".vault", "retired": False}}
-    gate = LibraryReadGate(
-        is_authorised=lambda library_id: True, library_rows=lambda: rows,
-        diary_dir=diary_dir, ingest_root=tmp_path / "ingest",
-    )
-    # 摄取根不在执行器的物理根里：notes 和 .vault 都不在 read_file 的可达范围内
-    data_only = ToolExecutor(
-        MemoryStorage(tmp_path / "data"), base=tmp_path,
-        allowed_roots=(tmp_path / "data",), access_policy=gate)
-    with_ingest = ToolExecutor(
-        MemoryStorage(tmp_path / "data"), base=tmp_path,
-        allowed_roots=(tmp_path / "data", tmp_path / "ingest"), access_policy=gate)
-
-    assert _lines(asyncio.run(_call(data_only, "list_files"))) == ["data/diary/2026-10.md"]
-    _assert_denied(asyncio.run(_call(data_only, "read_file", path="ingest/notes/a.md")))
-    # 摄取根在物理根里：notes 列出，点开头的 .vault 库仍然不列（read_file 拒绝它）
-    assert _lines(asyncio.run(_call(with_ingest, "list_files"))) == [
-        "data/diary/2026-10.md", "ingest/notes/a.md"]
-    _assert_denied(asyncio.run(_call(with_ingest, "read_file", path="ingest/.vault/v.md")))
+    assert _lines(event) == ["data/diary/notes/real.md"]
 
 
 def test_list_files_without_an_access_policy_denies_a_subdir_and_lists_nothing_otherwise(
@@ -611,17 +441,16 @@ def test_roots_and_base_come_from_the_executing_executor(tmp_path):
     """上面按构造顺序的用例只区分"有没有访问闸"：缺省根（data/data、data/diary）恰好
     也盖住日记文件。这里用一个缺省根盖不到的摄取库：只有读本执行器自己的根和基点，
     绝对路径与相对路径（按 base=tmp_path 解析）才都读得到。"""
-    lib_dir = tmp_path / "ingest" / "notes"
+    lib_dir = tmp_path / "data" / "diary" / "notes"
     lib_dir.mkdir(parents=True)
     (lib_dir / "a.md").write_text("笔记", encoding="utf-8")
-    gated = _executor(tmp_path, authorised={"notes"},
-                      libraries={"notes": {"path": "notes", "retired": False}})
+    gated = _executor(tmp_path, authorised={"diary"})
     # 后建的无闸执行器独占 builtin._RUNTIME：根 = data/data、data/diary，基点 = data/
     _ungated_executor(tmp_path)
 
     absolute = asyncio.run(_call(gated, "read_file", path=str(lib_dir / "a.md")))
-    relative = asyncio.run(_call(gated, "read_file", path="ingest/notes/a.md"))
-    listing = asyncio.run(_call(gated, "list_files", subdir="ingest/notes"))
+    relative = asyncio.run(_call(gated, "read_file", path="data/diary/notes/a.md"))
+    listing = asyncio.run(_call(gated, "list_files", subdir="data/diary/notes"))
 
     for event in (absolute, relative):
         assert event.payload["ok"] is True, event.payload
@@ -680,15 +509,14 @@ def test_a_resolution_error_is_logged_with_its_detail_bound_to_the_call(tmp_path
 def test_read_failures_inside_an_authorised_library_say_so_without_a_server_path(tmp_path):
     """已授权目录里的读取失败（不存在、是目录、名字过长）：ok=false，一句不带路径、
     不带异常类型的固定文案；异常细节只写 warning 日志（绑定本次调用的 call_id）。"""
-    lib_dir = tmp_path / "ingest" / "notes"
+    lib_dir = tmp_path / "data" / "diary" / "notes"
     (lib_dir / "sub").mkdir(parents=True)
-    executor = _executor(tmp_path, authorised={"notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
+    executor = _executor(tmp_path, authorised={"diary"})
     directory_error = "PermissionError" if os.name == "nt" else "IsADirectoryError"
-    cases = [("ingest/notes/nope.md", "FileNotFoundError", "nope.md"),
+    cases = [("data/diary/notes/nope.md", "FileNotFoundError", "nope.md"),
              (str(lib_dir / "nope.md"), "FileNotFoundError", "nope.md"),
-             ("ingest/notes/sub", directory_error, "sub"),
-             ("ingest/notes/" + "a" * 300 + ".md", "Error", "a" * 100)]  # Linux: [Errno 36]
+             ("data/diary/notes/sub", directory_error, "sub"),
+             ("data/diary/notes/" + "a" * 300 + ".md", "Error", "a" * 100)]  # Linux: [Errno 36]
 
     for path, error, name in cases:
         with _captured_warnings() as records:
@@ -703,15 +531,14 @@ def test_read_failures_inside_an_authorised_library_say_so_without_a_server_path
 
 
 def test_a_readable_file_is_still_returned_after_the_read_failure_handling(tmp_path):
-    lib_dir = tmp_path / "ingest" / "notes"
+    lib_dir = tmp_path / "data" / "diary" / "notes"
     lib_dir.mkdir(parents=True)
     (lib_dir / "a.md").write_text("正文\n", encoding="utf-8")
     (lib_dir / "bad.md").write_bytes(b"ok \xff\xfe tail")  # 非法 UTF-8 仍按 replace 读出
-    executor = _executor(tmp_path, authorised={"notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
+    executor = _executor(tmp_path, authorised={"diary"})
 
-    good = asyncio.run(_call(executor, "read_file", path="ingest/notes/a.md"))
-    odd = asyncio.run(_call(executor, "read_file", path="ingest/notes/bad.md"))
+    good = asyncio.run(_call(executor, "read_file", path="data/diary/notes/a.md"))
+    odd = asyncio.run(_call(executor, "read_file", path="data/diary/notes/bad.md"))
 
     assert good.payload["ok"] is True and good.payload["result"] == "正文\n"
     assert odd.payload["ok"] is True and odd.payload["result"].startswith("ok ")
@@ -727,11 +554,10 @@ def test_a_readable_file_is_still_returned_after_the_read_failure_handling(tmp_p
 
 def test_a_failed_read_inside_an_authorised_library_is_not_logged_as_a_whitelist_rejection(
         tmp_path):
-    (tmp_path / "ingest" / "notes" / "sub").mkdir(parents=True)
-    executor = _executor(tmp_path, authorised={"notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
+    (tmp_path / "data" / "diary" / "notes" / "sub").mkdir(parents=True)
+    executor = _executor(tmp_path, authorised={"diary"})
 
-    for path in ("ingest/notes/nope.md", "ingest/notes/sub"):  # 不存在、是目录
+    for path in ("data/diary/notes/nope.md", "data/diary/notes/sub"):  # 不存在、是目录
         with _captured_logs() as records:
             event = asyncio.run(_call(executor, "read_file", path=path))
 
@@ -768,12 +594,11 @@ def test_a_real_denial_is_still_logged_as_a_whitelist_rejection(tmp_path):
 
 def test_list_files_of_a_missing_subdir_inside_an_authorised_area_says_it_does_not_exist(tmp_path):
     (tmp_path / "data" / "diary").mkdir(parents=True)
-    (tmp_path / "ingest" / "notes").mkdir(parents=True)
-    executor = _executor(tmp_path, authorised={"diary", "notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
+    (tmp_path / "data" / "diary" / "notes").mkdir(parents=True)
+    executor = _executor(tmp_path, authorised={"diary"})
 
-    for subdir in ("ingest/notes/nope", "data/diary/nope", "ingest/notes/nope/deeper",
-                   "ingest/notes/" + "a" * 300):
+    for subdir in ("data/diary/notes/nope", "data/diary/nope", "data/diary/notes/nope/deeper",
+                   "data/diary/notes/" + "a" * 300):
         event = asyncio.run(_call(executor, "list_files", subdir=subdir))
 
         assert event.payload["ok"] is True, subdir
@@ -781,13 +606,12 @@ def test_list_files_of_a_missing_subdir_inside_an_authorised_area_says_it_does_n
 
 
 def test_list_files_of_an_existing_empty_directory_or_a_file_still_says_empty(tmp_path):
-    notes_dir = tmp_path / "ingest" / "notes"
+    notes_dir = tmp_path / "data" / "diary" / "notes"
     (notes_dir / "empty").mkdir(parents=True)
     (notes_dir / "a.md").write_text("正文", encoding="utf-8")
-    executor = _executor(tmp_path, authorised={"notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
+    executor = _executor(tmp_path, authorised={"diary"})
 
-    for subdir in ("ingest/notes/empty", "ingest/notes/a.md"):
+    for subdir in ("data/diary/notes/empty", "data/diary/notes/a.md"):
         event = asyncio.run(_call(executor, "list_files", subdir=subdir))
 
         assert event.payload["ok"] is True, subdir
@@ -811,22 +635,21 @@ def test_list_files_does_not_tell_missing_from_existing_outside_the_authorised_a
 
 
 def _make_deep_library(tmp_path, count, pad):
-    """count 个文件，每行 = "ingest/notes/" + pad 个 x + 3 位序号 + ".md"。"""
-    lib_dir = tmp_path / "ingest" / "notes"
+    """count 个文件，每行 = "data/diary/notes/" + pad 个 x + 3 位序号 + ".md"。"""
+    lib_dir = tmp_path / "data" / "diary" / "notes"
     lib_dir.mkdir(parents=True)
     for index in range(count):
         (lib_dir / f"{'x' * pad}{index:03d}.md").write_text("正文", encoding="utf-8")
-    return _executor(tmp_path, authorised={"notes"},
-                     libraries={"notes": {"path": "notes", "retired": False}})
+    return _executor(tmp_path, authorised={"diary"})
 
 
-# 行长 80（约 97 行装满）和 99（每行连换行正好 100，最后一行落在末行交代需要的空间里：
-# 不给交代留位的话总长会超过上限）
+# 行长 84（pad 61 + 23）和 103（pad 80 + 23，每行连换行正好 104，最后一行落在末行
+# 交代需要的空间里：不给交代留位的话总长会超过上限）
 @pytest.mark.parametrize("pad", [61, 80], ids=["80-char-lines", "99-char-lines"])
 def test_list_files_never_exceeds_the_result_cap_with_a_partial_last_line(tmp_path, pad):
     executor = _make_deep_library(tmp_path, 200, pad)
 
-    event = asyncio.run(_call(executor, "list_files", subdir="ingest/notes"))
+    event = asyncio.run(_call(executor, "list_files", subdir="data/diary/notes"))
 
     assert event.payload["ok"] is True
     text = event.payload["result"]
@@ -837,49 +660,47 @@ def test_list_files_never_exceeds_the_result_cap_with_a_partial_last_line(tmp_pa
     assert matched, notice
     assert 70 <= len(listed) < 200 and len(listed) + int(matched.group(1)) == 200
     # 列出的是排序后的前缀（中间不缺），且每一行都能原样交给 read_file
-    assert listed == [f"ingest/notes/{'x' * pad}{index:03d}.md" for index in range(len(listed))]
+    assert listed == [f"data/diary/notes/{'x' * pad}{index:03d}.md" for index in range(len(listed))]
     for line in listed:
         read = asyncio.run(_call(executor, "read_file", path=line))
         assert read.payload["ok"] is True, (line, read.payload)
 
 
 def test_list_files_result_of_exactly_the_cap_length_is_not_shortened(tmp_path):
-    """63 行 x 126 个字符 + 62 个换行 = 8000：恰好等于上限，不算超限，不加交代。"""
-    executor = _make_deep_library(tmp_path, 63, 107)
+    """63 行 x 126 个字符（"data/diary/notes/" 17 + 103 个 x + 序号与后缀 6）+ 62 个换行
+    = 8000：恰好等于上限，不算超限，不加交代。"""
+    executor = _make_deep_library(tmp_path, 63, 103)
 
-    text = asyncio.run(_call(executor, "list_files", subdir="ingest/notes")).payload["result"]
+    text = asyncio.run(_call(executor, "list_files", subdir="data/diary/notes")).payload["result"]
 
     assert len(text) == TOOL_RESULT_MAX_CHARS
     assert len(text.split("\n")) == 63 and not _NOTICE_PATTERN.search(text)
 
 
-def test_the_two_hundred_entry_cap_is_global_across_authorised_libraries(tmp_path):
-    rows = {}
-    for library in ("alpha", "beta"):
-        (tmp_path / "ingest" / library).mkdir(parents=True)
+def test_the_two_hundred_entry_cap_is_global_across_subdirectories(tmp_path):
+    diary_dir = tmp_path / "data" / "diary"
+    for name in ("alpha", "beta"):
+        (diary_dir / name).mkdir(parents=True)
         for index in range(150):
-            (tmp_path / "ingest" / library / f"f{index:03d}.md").write_text("x", encoding="utf-8")
-        rows[library] = {"path": library, "retired": False}
-    executor = _executor(tmp_path, authorised={"alpha", "beta"}, libraries=rows)
+            (diary_dir / name / f"f{index:03d}.md").write_text("x", encoding="utf-8")
+    executor = _executor(tmp_path, authorised={"diary"})
 
     lines = _lines(asyncio.run(_call(executor, "list_files")))
 
-    assert len(lines) == 201  # 200 个文件 + 一句交代；不是每个库各取 200
-    assert lines[0] == "ingest/alpha/f000.md" and lines[149] == "ingest/alpha/f149.md"
-    assert lines[150] == "ingest/beta/f000.md" and lines[199] == "ingest/beta/f049.md"
+    assert len(lines) == 201  # 200 个文件 + 一句交代；不是每个子目录各取 200
+    assert lines[0] == "data/diary/alpha/f000.md" and lines[149] == "data/diary/alpha/f149.md"
+    assert lines[150] == "data/diary/beta/f000.md" and lines[199] == "data/diary/beta/f049.md"
     assert lines[200] == _omitted_notice(100)
 
-
-def test_list_files_without_subdir_skips_and_logs_a_library_directory_it_cannot_stat(
+def test_list_files_without_subdir_skips_and_logs_a_subdirectory_it_cannot_stat(
         tmp_path, monkeypatch):
-    """某个已授权库的目录判不了类型（权限等 OSError）：这个库不列、写 warning，别的库照常列，
-    异常文本不回给模型。"""
-    for library in ("locked", "open"):
-        (tmp_path / "ingest" / library).mkdir(parents=True)
-        (tmp_path / "ingest" / library / "a.md").write_text("正文", encoding="utf-8")
-    executor = _executor(
-        tmp_path, authorised={"locked", "open"},
-        libraries={name: {"path": name, "retired": False} for name in ("locked", "open")})
+    """日记目录下某个子目录判不了类型（权限等 OSError）：这个子目录不列、写 warning，
+    别的照常列，异常文本不回给模型。"""
+    diary_dir = tmp_path / "data" / "diary"
+    for name in ("locked", "open"):
+        (diary_dir / name).mkdir(parents=True)
+        (diary_dir / name / "a.md").write_text("正文", encoding="utf-8")
+    executor = _executor(tmp_path, authorised={"diary"})
     real_is_dir = Path.is_dir
 
     def is_dir(self):
@@ -892,33 +713,23 @@ def test_list_files_without_subdir_skips_and_logs_a_library_directory_it_cannot_
     with _captured_warnings() as records:
         event = asyncio.run(_call(executor, "list_files"))
 
-    assert _lines(event) == ["ingest/open/a.md"]
+    assert _lines(event) == ["data/diary/open/a.md"]
     assert any("locked" in record["message"] and record["extra"].get("call_id") == "call_x"
                for record in records)
 
-
-def test_list_files_without_subdir_says_so_when_authorised_directories_do_not_exist_yet(tmp_path):
-    """全新安装：日记目录和摄取库目录都还没创建，已授权也没有东西可列。"""
-    executor = _executor(tmp_path, authorised={"diary", "notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
-    assert not (tmp_path / "data" / "diary").exists() and not (tmp_path / "ingest").exists()
+def test_list_files_without_subdir_says_so_when_the_authorised_directory_does_not_exist_yet(tmp_path):
+    """全新安装：日记目录还没创建，已授权也没有东西可列。"""
+    executor = _executor(tmp_path, authorised={"diary"})
+    assert not (tmp_path / "data" / "diary").exists()
 
     event = asyncio.run(_call(executor, "list_files"))
 
     assert event.payload["ok"] is True
     assert event.payload["result"] == "（暂无已授权的可读目录）"
 
-
-# ------------------------------------ 名字不是合法 UTF-8 的文件：list_files 不能被它带崩
-#
-# 例如 GBK 压缩包解压到 ext4：os.fsdecode 得到孤立代理字符，写进 tool_result 时
-# UnicodeEncodeError 会从 ToolExecutor.execute 里抛出，tool_call 半条悬空。
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Windows 文件名总是合法 Unicode，WSL 验证")
 def test_list_files_skips_a_file_name_that_is_not_valid_utf8_and_the_sibling_stays_readable(
         tmp_path):
-    lib_dir = tmp_path / "ingest" / "notes"
+    lib_dir = tmp_path / "data" / "diary" / "notes"
     lib_dir.mkdir(parents=True)
     (lib_dir / "ok.md").write_text("正文", encoding="utf-8")
     bad_file = os.fsencode(str(lib_dir)) + b"/bad\xff.md"
@@ -931,19 +742,18 @@ def test_list_files_skips_a_file_name_that_is_not_valid_utf8_and_the_sibling_sta
             handle.write(b"x")
     except OSError as exc:
         pytest.skip(f"文件系统不接受非 UTF-8 文件名：{exc}")
-    executor = _executor(tmp_path, authorised={"notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
+    executor = _executor(tmp_path, authorised={"diary"})
 
-    for args in ({}, {"subdir": "ingest/notes"}):
+    for args in ({}, {"subdir": "data/diary/notes"}):
         with _captured_warnings() as records:
             event = asyncio.run(_call(executor, "list_files", **args))  # 不抛 UnicodeEncodeError
 
-        assert _lines(event) == ["ingest/notes/ok.md"], args
+        assert _lines(event) == ["data/diary/notes/ok.md"], args
         event.payload["result"].encode("utf-8")
         skipped = [record for record in records if "UTF-8" in record["message"]]
         assert len(skipped) == 2 and all(
             record["extra"].get("call_id") == "call_x" for record in skipped), args
-    read = asyncio.run(_call(executor, "read_file", path="ingest/notes/ok.md"))
+    read = asyncio.run(_call(executor, "read_file", path="data/diary/notes/ok.md"))
     assert read.payload["ok"] is True and read.payload["result"] == "正文"
 
 
@@ -954,7 +764,7 @@ def test_list_files_skips_a_file_name_that_is_not_valid_utf8_and_the_sibling_sta
 @pytest.mark.skipif(os.name == "nt", reason="Windows 文件名总是合法 Unicode，WSL 验证")
 @pytest.mark.parametrize("below", [False, True], ids=["alias-is-the-bad-directory", "alias-is-below-it"])
 def test_list_files_of_a_symlink_alias_to_a_non_utf8_directory_is_empty_and_logged(tmp_path, below):
-    lib_dir = tmp_path / "ingest" / "notes"
+    lib_dir = tmp_path / "data" / "diary" / "notes"
     lib_dir.mkdir(parents=True)
     bad_dir = os.fsencode(str(lib_dir)) + b"/bad\xfe"
     target = bad_dir + b"/sub" if below else bad_dir
@@ -967,11 +777,10 @@ def test_list_files_of_a_symlink_alias_to_a_non_utf8_directory_is_empty_and_logg
         os.symlink(target, lib_dir / "link", target_is_directory=True)
     except OSError as exc:
         pytest.skip(f"文件系统不接受非 UTF-8 文件名：{exc}")
-    executor = _executor(tmp_path, authorised={"notes"},
-                         libraries={"notes": {"path": "notes", "retired": False}})
+    executor = _executor(tmp_path, authorised={"diary"})
 
     with _captured_warnings() as records:
-        event = asyncio.run(_call(executor, "list_files", subdir="ingest/notes/link"))  # 不抛 UnicodeEncodeError
+        event = asyncio.run(_call(executor, "list_files", subdir="data/diary/notes/link"))  # 不抛 UnicodeEncodeError
 
     assert event.payload["ok"] is True and event.payload["result"] == "（目录为空）"
     event.payload["result"].encode("utf-8")

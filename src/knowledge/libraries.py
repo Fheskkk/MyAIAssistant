@@ -1,38 +1,22 @@
 """knowledge/libraries.py ——逻辑库登记表。
 
-我是：白名单子目录 = library 的 T0 投影——库名/路径/退役态与文件归属的唯一
-权威面；chunk 只存不可变身份键与 `library_id`，可变标签（库名、路径、标题）
-展示与引用解析时经本表 join。我不是：物理分库（单 collection + metadata 过滤）、
-检索器、删除执行器（索引摘除由 `index.IngestIndexer` 消费 T0 的
-`deleted` / `library_retired` 事件完成）。
+我是：库名/路径/退役态与历史文件归属的权威面（T0 投影）；chunk 只存不可变身份键与
+`library_id`，可变标签（库名、路径、标题）展示与引用解析时经本表 join。我不是：
+物理分库（单 collection + metadata 过滤）、检索器。
 
-登记表三源：
-1. definitions 注入（配置/目录事实）：{library_id: {"name": str, "path": 相对
-   摄取根 POSIX}}——进程装配面把 `knowledge.libraries` 逐库策略与目录规划
-   折算成静态定义；
-2. T0 库事件（library_renamed / library_retired / file_reassigned /
-   library_policy_applied）——`refresh()` 按事件流顺序重放覆盖定义；
-3. `state_path` 派生缓存（data_root/knowledge/library_registry_state.json）：
-   纯派生，可删除；下次 `refresh()` 由 definitions + T0 全量重建同终态。
+**目录摄取已下线（2026-12）**：不再有白名单目录、目录事实对账（`LibraryReconciler`
+已删）与新增 T0 库事件；登记表只剩历史事件的重放面——
+1. T0 库事件（library_renamed / library_retired / file_reassigned /
+   library_policy_applied）——`refresh()` 按事件流顺序重放；新装实例下为空表；
+2. `state_path` 派生缓存（data_root/knowledge/library_registry_state.json）：
+   纯派生，可删除；下次 `refresh()` 由 T0 全量重建同终态。
 
-`library_for(relative_path)`：最长路径前缀且边界感知（`notes/diary` 匹配
-`notes/diary/a.md`，不匹配 `notes/diaryX`）；`file_reassigned` 的显式归属优先
-于目录前缀。`resolve_citation`：chunk metadata（或 event_id）→ 展示文本——
-在场判据 = 该 path 的最新生命周期事件为 ingested/updated（同哈希移动保留
-旧 event_id 不误判）；未删除条目「《文件名》定位（库名）」，已摘除条目
-「曾存在于 X，已移除」（T0 账本不删，引用不死链）。
-
-`LibraryReconciler`：每轮摄取扫描后的 T0 事件生产者——白名单目录事实 +
-`knowledge.libraries` 对账，幂等落 `library_renamed / library_retired /
-file_reassigned / library_policy_applied`（新增目录只更新 definitions；
-配置名/策略与投影不同才落事件）。策略基线 = 登记表已生效策略
-（覆盖段删除/空对象同样回全局默认并落完整策略事件）；移出库到无库区域的
-`file_reassigned.to_library` 允许为 null（可重放事实）。
+保留原因：授权目录 `LibraryCatalog` 仍按本表鸭子面装配（历史目录库的授权记录
+要能解析），`resolve_citation`/`library_for` 让历史引用不死链。
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from collections.abc import Mapping
@@ -41,7 +25,7 @@ from pathlib import Path, PurePosixPath
 from loguru import logger
 
 from src.common.library import valid_library_id
-from src.events import new_event
+
 from src.storage.reader import iter_events
 
 # 库级事件族（命名定稿，snake_case；注册表与 src.events 同源登记）
@@ -93,35 +77,6 @@ def _library_id(value) -> str:
 
 def _payload(event) -> Mapping:
     return _mapping(getattr(event, "payload", None))
-
-
-def build_library_definitions(whitelist, policies=None) -> dict[str, dict]:
-    """白名单子目录 + `knowledge.libraries` 名称 → definitions 基线。
-
-    库标识 = 子目录名；同名目录冲突时退化为完整相对路径（分隔符 → `__`），
-    保证确定性且不违反 `valid_library_id`。展示名优先取配置条目 `name`，
-    缺省 = 子目录名。仅生成定义，不判断目录是否存在（调用方按目录事实裁剪）。
-    """
-    entries = [_norm_path(item) for item in (whitelist or ())]
-    entries = [entry for entry in dict.fromkeys(entries) if entry]
-    base_counts: dict[str, int] = {}
-    for entry in entries:
-        base = PurePosixPath(entry).name
-        base_counts[base] = base_counts.get(base, 0) + 1
-    policy_map = _mapping(policies)
-    out: dict[str, dict] = {}
-    for entry in entries:
-        parts = PurePosixPath(entry).parts
-        base = parts[-1]
-        library_id = base
-        if base_counts.get(base, 0) > 1 or not valid_library_id(library_id):
-            library_id = "__".join(str(part) for part in parts)
-        if not valid_library_id(library_id) or library_id in out:
-            continue
-        entry_policy = _mapping(policy_map.get(library_id))
-        name = str(entry_policy.get("name") or "").strip() or base
-        out[library_id] = {"name": name, "path": entry}
-    return out
 
 
 class LibraryRegistry:
@@ -502,312 +457,3 @@ class LibraryRegistry:
         self._ensure_loaded()
         event_id, meta = self._citation_fields(citation)
         return self._citation_view(event_id, meta)
-
-
-class LibraryReconciler:
-    """目录事实 + 配置 → 库事件的 T0 生产者。
-
-    每轮摄取扫描后调用 `sync()`：白名单子目录与 `knowledge.libraries` 对账，
-    幂等落四类库事件（rename / retire / reassign / policy_applied）。目录不可
-    达（根缺席/非目录）时整体跳过——不把「扫描不到」推断为目录消失。
-
-    - 新增目录：补 `LibraryRegistry` definitions 基线（无对应事件）；
-    - 目录消失：`library_retired`（登记表保留历史路径供引用/删除对账）；
-    - 配置展示名变化：`library_renamed`（old_name = 当前投影名）；
-    - 同哈希移动换库：`updated.moved_from` → `file_reassigned`（按事件序去重）；
-    - 逐库策略与上次应用投影不同：`library_policy_applied`（缺省等于全局时
-      首次不落账，避免无意义整库重建）。
-    """
-
-    def __init__(self, data_root, ingest_root="", *, whitelist=(), policies=None,
-                 registry=None, config=None, storage=None,
-                 config_provider=None) -> None:
-        self._data_root = Path(data_root)
-        root_text = "" if ingest_root is None else str(ingest_root).strip()
-        self._ingest_root = Path(root_text) if root_text else None
-        self._whitelist = tuple(
-            entry for entry in dict.fromkeys(
-                _norm_path(item) for item in (whitelist or ())
-            ) if entry
-        )
-        self._policies = {
-            key.strip(): dict(_mapping(value))
-            for key, value in _mapping(policies).items()
-            if isinstance(key, str) and key.strip()
-        }
-        # 每轮重新装载 config libraries（长驻进程热改知识库配置 → 对账可见）
-        self._config_provider = config_provider
-        # 曾观测到存在的白名单目录（避免把「配置了但尚未创建」误判为退役）
-        self._present_whitelist: set[str] = set()
-        if self._ingest_root is not None and self._ingest_root.is_dir():
-            self._present_whitelist = {
-                entry for entry in self._whitelist
-                if (self._ingest_root / entry).is_dir()
-            }
-        self._registry = registry or LibraryRegistry(
-            self._data_root,
-            definitions=build_library_definitions(
-                self._whitelist, self._policies),
-        )
-        if config is None:
-            from src.knowledge.config import load_knowledge_config
-
-            config = load_knowledge_config()
-        self._default_policy = {
-            "chunk_target_chars": int(
-                getattr(config, "chunk_target_chars", 0) or 0),
-            "chunk_hard_max_chars": int(
-                getattr(config, "chunk_hard_max_chars", 0) or 0),
-        }
-        # 构造期配置快照（首次对账前已生效的配置事实）+ 上轮对账
-        # 生效策略（缩表/整段删除后配置键消失时用它判断「是否真的变了」）。
-        self._constructor_policies: dict[str, dict] = {
-            key: self._policy_numbers(value)
-            for key, value in self._policies.items()
-        }
-        self._effective_policies: dict[str, dict] = {}
-        self._storage = storage
-
-    @property
-    def registry(self):
-        return self._registry
-
-    @property
-    def state_path(self) -> Path:
-        return self._registry.state_path
-
-    def sync(self) -> dict:
-        """一轮对账（幂等）；返回各类事件计数与跳过原因（只读观测面）。"""
-        report = {
-            "definitions": 0,
-            "renamed": 0,
-            "retired": 0,
-            "reassigned": 0,
-            "policy_applied": 0,
-            "skipped": None,
-        }
-        self._refresh_config()
-        root = self._ingest_root
-        if root is None or not root.is_dir() or not self._whitelist:
-            report["skipped"] = "no_directory_facts"
-            return report
-        try:
-            self._registry.refresh()
-        except Exception as exc:  # noqa: BLE001 — 登记表刷新失败不阻断对账
-            logger.warning("库对账刷新登记表失败（按既有视图继续）：{!r}", exc)
-
-        present = [entry for entry in self._whitelist if (root / entry).is_dir()]
-        present_set = set(present)
-        desired = build_library_definitions(present, self._policies)
-        known = self._registry.libraries()
-
-        # 新增目录 → definitions 基线更新（无新事件类型；配置事实即投影基线）
-        for library_id, row in sorted(desired.items()):
-            if library_id not in known:
-                if self._registry.define_library(
-                    library_id, name=row["name"], path=row["path"]
-                ):
-                    report["definitions"] += 1
-        if report["definitions"]:
-            self._registry.refresh()
-            known = self._registry.libraries()
-
-        for library_id, row in sorted(desired.items()):
-            current = known.get(library_id)
-            if current is None or current.get("retired"):
-                continue
-            # 只认配置显式给出的展示名：覆盖段删除/空对象不得把库名回退成
-            # 目录名（那会把「策略缩表」误报成改名）。
-            desired_name = str(
-                _mapping(self._policies.get(library_id)).get("name") or ""
-            ).strip()
-            current_name = str(current.get("name") or "")
-            if desired_name and current_name and current_name != desired_name:
-                self._emit_renamed(
-                    library_id=library_id,
-                    old_name=current_name,
-                    new_name=desired_name,
-                )
-                report["renamed"] += 1
-
-        whitelist_set = set(self._whitelist)
-        for library_id, row in sorted(known.items()):
-            path = _norm_path(row.get("path"))
-            if not path or path not in whitelist_set or path in present_set:
-                continue
-            if row.get("retired"):
-                continue
-            # 只退役「曾观测到存在、本轮消失」的目录；配置后尚未创建不算。
-            if path not in self._present_whitelist:
-                continue
-            self._emit_retired(
-                library_id=library_id,
-                reason="directory_missing",
-            )
-            report["retired"] += 1
-        self._present_whitelist = set(present_set)
-
-        if report["renamed"] or report["retired"]:
-            self._registry.refresh()
-            known = self._registry.libraries()
-
-        applied = self._registry.policies()
-        effective_now: dict[str, dict] = {}
-        for library_id, row in sorted(known.items()):
-            path = _norm_path(row.get("path"))
-            if not path or path not in present_set or row.get("retired"):
-                continue
-            policy = self._policy_numbers(self._policies.get(library_id))
-            effective_now[library_id] = policy
-            current = applied.get(library_id)
-            if isinstance(current, Mapping) and current:
-                # 登记表策略投影为权威基线（事件重放后可对账）
-                if self._policy_numbers(current) == policy:
-                    continue
-            else:
-                # 覆盖段已从配置消失（缩表/整段删除）：配置键不见 ≠ 策略没变，
-                # 以上轮生效策略/构造期快照判定；{}/删除两形态收敛为同一生效
-                # 策略（重复对账零新事件）。
-                previous = self._effective_policies.get(library_id)
-                if previous is not None and previous == policy:
-                    continue
-                base = self._constructor_policies.get(library_id)
-                shrunk = (
-                    previous is None
-                    and base is not None
-                    and self._policy_numbers(base) != policy
-                )
-                if not shrunk and policy == self._default_policy:
-                    continue
-            self._emit_policy(
-                library_id=library_id,
-                policy=policy,
-            )
-            report["policy_applied"] += 1
-        self._effective_policies = effective_now
-        if report["policy_applied"]:
-            self._registry.refresh()
-
-        report["reassigned"] = self._reconcile_reassignments()
-        return report
-
-    def _policy_numbers(self, entry) -> dict:
-        """逐库生效策略归一：`{chunk_target_chars, chunk_hard_max_chars}` 完整值。
-
-        非法/缺席的键继承全局默认（与 config 装载器同口径）——缩表/整段删除
-        后配置键消失时，这里仍产出「回默认」的完整可重放策略。
-        """
-        row = _mapping(entry)
-        out: dict = {}
-        for key in _POLICY_KEYS:
-            value = row.get(key)
-            if (isinstance(value, bool) or not isinstance(value, int)
-                    or value <= 0):
-                value = self._default_policy.get(key, 0)
-            out[key] = int(value)
-        return out
-
-    def _refresh_config(self) -> None:
-        """配置热更面：重新装载 `knowledge.libraries`（名称/策略）与白名单。
-
-        白名单清空（空元组）不覆盖现有视图——「空 = 全根」不是「无库」，
-        避免把配置瞬态误判为全库退役。非字符串库标识拒绝（不 `str()` 归一）。
-        """
-        if self._config_provider is None:
-            return
-        try:
-            cfg = self._config_provider()
-        except Exception as exc:  # noqa: BLE001 — 配置坏 = 沿用上轮快照
-            logger.warning("库对账配置重载失败（沿用上轮快照）：{!r}", exc)
-            return
-        libraries = cfg.libraries
-        if isinstance(libraries, Mapping):
-            self._policies = {
-                key.strip(): dict(_mapping(value))
-                for key, value in libraries.items()
-                if isinstance(key, str) and key.strip()
-            }
-        normalized = tuple(
-            entry for entry in dict.fromkeys(
-                _norm_path(item) for item in cfg.whitelist
-            ) if entry
-        )
-        if normalized:
-            self._whitelist = normalized
-
-    def _append_event(self, event) -> None:
-        writer = self._storage
-        if writer is None:
-            raise RuntimeError("LibraryReconciler 未注入事件 writer（storage）")
-        asyncio.run(writer.append(event))
-
-    def _emit_renamed(self, **payload) -> None:
-        self._append_event(new_event("library_renamed", None, **payload))
-
-    def _emit_retired(self, **payload) -> None:
-        self._append_event(new_event("library_retired", None, **payload))
-
-    def _emit_reassigned(self, **payload) -> None:
-        self._append_event(new_event("file_reassigned", None, **payload))
-
-    def _emit_policy(self, **payload) -> None:
-        self._append_event(new_event("library_policy_applied", None, **payload))
-
-    def _reconcile_reassignments(self) -> int:
-        """T0 移动事实 → `file_reassigned`（同库移动不落账，重复对账不重复）。"""
-        try:
-            events = list(iter_events(self._data_root))
-        except Exception as exc:  # noqa: BLE001 — T0 不可读：本轮零事件
-            logger.warning("库对账读取 T0 失败（跳过换库对账）：{!r}", exc)
-            return 0
-        last_reassign: dict[str, int] = {}
-        moves: list[tuple[int, str, str]] = []
-        for index, event in enumerate(events):
-            payload = _payload(event)
-            if event.type == EVENT_FILE_REASSIGNED:
-                path = _norm_path(payload.get("path"))
-                if path:
-                    last_reassign[path] = index
-            elif event.type == _LIFECYCLE_UPDATED:
-                moved_from = _norm_path(payload.get("moved_from"))
-                path = _norm_path(payload.get("path"))
-                if moved_from and path and moved_from != path:
-                    moves.append((index, moved_from, path))
-        known = self._registry.libraries()
-        count = 0
-        for index, old_path, new_path in moves:
-            if last_reassign.get(new_path, -1) > index:
-                continue
-            from_library = self._registry.library_for(old_path)
-            to_library = self._registry.library_for(new_path)
-            if not from_library:
-                continue
-            if from_library == to_library:
-                continue
-            if to_library and known.get(to_library, {}).get("retired"):
-                continue
-            # to_library=None 合法——移动落入摄取范围内但无库归属的
-            # 区域（可重放事实，索引按事件清旧 library_id）。
-            self._emit_reassigned(
-                path=new_path,
-                from_library=from_library,
-                to_library=to_library,
-            )
-            last_reassign[new_path] = len(events) + count
-            count += 1
-        if count:
-            self._registry.refresh()
-        return count
-
-
-__all__ = [
-    "EVENT_FILE_REASSIGNED",
-    "EVENT_LIBRARY_POLICY_APPLIED",
-    "EVENT_LIBRARY_RENAMED",
-    "EVENT_LIBRARY_RETIRED",
-    "LIBRARY_EVENT_TYPES",
-    "LibraryReconciler",
-    "LibraryRegistry",
-    "build_library_definitions",
-    "valid_library_id",
-]

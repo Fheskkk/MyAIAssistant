@@ -7,7 +7,7 @@
 返回 False，**绝不反转已提交的业务操作，也不伪装成功**（审计失败可观测，服务
 返回值仍以业务事实为准）。
 
-注入方式（与 knowledge.ingest / LibraryReconciler 同一口径）：
+注入方式（与知识库实体面同一口径；目录摄取已下线）：
 - 装配根传 ``writer``（``PgEventStore`` 异步 ``append(event)`` / ``append_many``）；
 - 测试传 ``sink``（同步记录回调，拿到构造好的 :class:`src.events.Event`）。
 

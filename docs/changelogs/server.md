@@ -317,6 +317,16 @@
 * 用户操作：更换 embedding 模型前如需保留旧向量，先用备份功能留底；改 `models.local.yaml` 的 `roles.embedding` 后重启服务，在设置页「向量与重排」卡观察重建进度（服务商未就绪时重启后再次启动即可）。
 * 测试：`tests/unit/test_provider_admin.py`、`test_retrieval_wiring.py`、`test_web_route_snapshot.py`、`test_openapi_contract.py`、`test_knowledge_libraries_a9.py`；集成（Docker）：`tests/integration/test_embedding_spaces.py`（新增 `reconcile_configured` 首次/换模型/探测失败三组）。
 
+* 变更内容（目录摄取下线）：
+  * 删除 `knowledge.ingest` / `schedule.py` / `reader.py` / `index.py`（Ingestor / IngestScheduler / LibraryReconciler / IngestIndexer）与 `knowledge.ingest` 配置段（root / whitelist / blacklist / backfill_limit / prewarm_months；残留该段由 `config_lifecycle check` 按未知键报告）。不再有「定时扫描本地目录 → 子目录 = 知识库 → md/txt/音频入库」这条路径；知识资料只经客户端上传（txt / md / pdf）。
+  * 随之移除：CLI `python -m src.main --ingest-now`、聊天斜杠指令 `/ingest-status`（`POST /chat` 不再识别斜杠指令；WS `command` 帧类型保留在契约里供历史回放）、`IngestConfig` / `load_ingest_config` / `build_library_definitions` 导出、`knowledge.ingest` 体检项。
+  * `LibraryRegistry` 保留（授权目录 `LibraryCatalog` 与历史引用解析仍用），但不再有 definitions 注入与目录对账：新装实例下是空表。`LibraryReadGate` 的 `library_rows` / `ingest_root` 参数移除，read_file / list_files 的可读面只剩日记目录；白名单根只有数据根。夜间 03:33 旁路改为「日记索引对账 → 灵魂演化」，不再有摄取步。
+  * 保留（历史数据面）：事件类型 `ingested / updated / deleted / ingest_failed`、`mode='ingested'` 与 `source_kind='directory'` 行的保护（`library_directory_managed` 409）、`pg_source_locator` / `citations` 对历史来源的解析。音频进知识库随目录摄取一起消失（上传路径不收音频）。
+  * `docs/api/openapi.json` 与 `docs/api/server-api.md` 已重新生成（`POST /chat` 文档去掉斜杠指令说明）。
+* 是否不兼容：是（配置项 `knowledge.ingest` 不再被识别；CLI `--ingest-now` 与指令 `/ingest-status` 移除）。配置里残留 `ingest:` 段请删除；历史上由目录摄取入库的资料留在库里但不再更新/删除同步。
+* 用户操作：`knowledge.yaml` / `knowledge.local.yaml` 删掉 `ingest` 段；如曾配过 `ingest.root` 且依赖自动同步，改用客户端上传。
+* 测试：删除 `tests/unit/test_knowledge_deletion.py`（只测 IngestIndexer 的删除摘除）；改写 `test_tools_registry_access_gate.py` / `test_tools_builtin_access_gate.py`（去掉库子树用例，保留日记子树）与 `test_knowledge_access_startup.py`（去掉调度器/白名单裁剪用例）。
+
 ## 0.10.0
 
 * 变更内容：首次发布。后端采用 PostgreSQL/pgvector 存储与本地分类资产目录，提供 HTTP/WebSocket 接口、对话原文回忆、知识库、日记与灵魂演化等能力；提供只读版本查询接口 `GET /version`。

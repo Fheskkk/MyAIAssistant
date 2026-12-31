@@ -272,28 +272,21 @@ class GateSnapshot(NamedTuple):
 
 class LibraryReadGate:
     """read_file/list_files 的 allow-list 鸭子面：``snapshot()`` 返回当前（调用时刻）
-    可读与不可读的库子树（绝对目录）。
+    可读与不可读的子树（绝对目录）。
 
-    三个来源都是零参 callable（鸭子面，便于测试注入替身）：
+    两个来源都是零参 callable / 路径（鸭子面，便于测试注入替身）：
     - ``is_authorised(library_id) -> bool``：库级 AI 访问授权查询（``LibraryAccess``
       同型；缺席/损坏/读取失败按契约返回 False，本类不重复兜底，只负责调用）；
-    - ``library_rows() -> Mapping[str, Mapping]``：``{library_id: {"path": 相对
-      ingest_root 的 POSIX 路径, "retired": bool, ...}}``（``LibraryRegistry.libraries()``
-      同型）；
-    - ``diary_dir``/``ingest_root``：绝对路径（``Path`` 或 None——未配置摄取时
-      ingest_root 为 None，不产生任何摄取库子树）。
+    - ``diary_dir``：日记目录绝对路径（``Path`` 或 None）——目录摄取已下线
+      （2026-12），不再有「摄取根 / 库登记表」推出的库子树，可读面只剩日记目录。
 
-    任何来源抛异常都按"零可读子树"降级（失败关闭——没有访问对象，或访问对象
-    抛错，等价于什么都不可读）；每次调用都重新读取 is_authorised 与
-    library_rows（不缓存），重新授权立即生效。
+    任何来源抛异常都按"零可读子树"降级（失败关闭）；每次调用都重新读取
+    is_authorised（不缓存），重新授权立即生效。
     """
 
-    def __init__(self, *, is_authorised, library_rows=None, diary_dir=None,
-                ingest_root=None) -> None:
+    def __init__(self, *, is_authorised, diary_dir=None) -> None:
         self._is_authorised = is_authorised
-        self._library_rows = library_rows
         self._diary_dir = Path(diary_dir).resolve() if diary_dir is not None else None
-        self._ingest_root = Path(ingest_root).resolve() if ingest_root is not None else None
 
     def _authorised(self, library_id: str) -> bool:
         try:
@@ -305,26 +298,12 @@ class LibraryReadGate:
     def snapshot(self) -> GateSnapshot:
         """可读/不可读子树（调用时刻现算，不缓存——重新授权立即生效）。
 
-        登记表与每个库的授权状态各读一次；日记目录按库 'diary' 计入，已登记库
-        （含已退役、授权查询失败的）要么落在 allowed，要么落在 blocked。
+        日记目录按库 'diary' 计入：要么落在 allowed，要么落在 blocked。
         """
         allowed: list[Path] = []
         blocked: list[Path] = []
         if self._diary_dir is not None:
             (allowed if self._authorised("diary") else blocked).append(self._diary_dir)
-        if self._ingest_root is not None and self._library_rows is not None:
-            try:
-                rows = dict(self._library_rows() or {})
-            except Exception as exc:  # noqa: BLE001 — 登记表读取异常 = 零摄取库子树
-                logger.warning("库登记表读取异常（本次零摄取库子树）：{!r}", exc)
-                rows = {}
-            for library_id, row in rows.items():
-                relative = str(row.get("path") or "").strip() if isinstance(row, dict) else ""
-                if not relative:
-                    continue
-                subtree = (self._ingest_root / relative).resolve()
-                readable = not row.get("retired") and self._authorised(str(library_id))
-                (allowed if readable else blocked).append(subtree)
         return GateSnapshot(tuple(allowed), tuple(blocked))
 
 

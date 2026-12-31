@@ -24,29 +24,21 @@ from src.knowledge.config import (
     CHUNK_HARD_MAX_CHARS,
     CHUNK_TARGET_CHARS,
     FILE_SEARCH_K,
-    INGEST_BACKFILL_LIMIT,
-    INGEST_PREWARM_MONTHS,
     LARGE_TIER_MIN_CHARS,
     PENDING_LIMIT,
     SMALL_TIER_MAX_CHARS,
     SUMMARY_MAX_CHARS,
     SUMMARY_MAX_SECTIONS,
     TRASH_RETENTION_DAYS,
-    IngestConfig,
     KnowledgeConfig,
     TrashConfig,
     load_global_plan,
-    load_ingest_config,
     load_knowledge_config,
     load_libraries_config,
     load_library_plans,
     load_trash_config,
 )
-from src.knowledge.libraries import (
-    LibraryReconciler,
-    LibraryRegistry,
-    build_library_definitions,
-)
+from src.knowledge.libraries import LibraryRegistry
 from src.knowledge.names import (
     MODE_FILE_SEARCH,
     MODE_INDEXED,
@@ -55,8 +47,6 @@ from src.knowledge.names import (
     file_collection,
 )
 from src.common.chunk import Chunk
-from src.knowledge.index import IndexReport, IngestIndexer
-from src.knowledge.schedule import IngestScheduler, MODE_BACKFILL, MODE_INCREMENTAL
 
 __all__ = [
     "CHUNK_HARD_MAX_CHARS",
@@ -64,23 +54,13 @@ __all__ = [
     "Chunk",
     "Citation",
     "FILE_SEARCH_K",
-    "INGEST_BACKFILL_LIMIT",
-    "INGEST_PREWARM_MONTHS",
-    "IndexReport",
-    "IngestConfig",
-    "IngestIndexer",
-    "IngestScheduler",
     "KnowledgeBase",
     "KnowledgeConfig",
     "LARGE_TIER_MIN_CHARS",
-    "LibraryReconciler",
     "LibraryRegistry",
     "attach_citations",
     "build_citations",
-    "build_library_definitions",
-    "MODE_BACKFILL",
     "MODE_FILE_SEARCH",
-    "MODE_INCREMENTAL",
     "MODE_INDEXED",
     "MODE_INJECTED",
     "PENDING_LIMIT",
@@ -91,7 +71,6 @@ __all__ = [
     "TRASH_RETENTION_DAYS",
     "TrashConfig",
     "file_collection",
-    "load_ingest_config",
     "load_knowledge_config",
     "load_libraries_config",
     "load_global_plan",

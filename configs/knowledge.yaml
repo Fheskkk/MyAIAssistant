@@ -29,18 +29,6 @@ knowledge:
   # false = 中档资料摘要用规则版（标题层级 + 首句）；true = 上传后后台用
   # compress 角色生成摘要替换待注入态，失败/超时自动保留规则摘要（不阻塞上传）。
   summary_model: false
-  # ——个人资料摄取
-  # root 空串 = 未配置不启用；whitelist 非空时只读白名单子目录（根目录文件
-  # 不读）；blacklist = 相对摄取根的自定义 glob（内置黑名单 .obsidian/.trash/
-  # .stfolder/.syncthing 与临时文件恒生效，不可关闭）。
-  ingest:
-    root: ""                   # 摄取根（绝对路径优先；相对路径由装配根以仓库根归一；空 = 不启用）
-    whitelist: []              # 子目录白名单（相对摄取根；空 = 全根）
-    blacklist: []              # 自定义黑名单 glob 列表（相对摄取根）
-    backfill_limit: 50         # backfill 每轮最多摄取文件数（正整数；旧→新分批）
-    # 近期窗口预热（正整数月数；0 = 关闭 = 纯旧→新）。调度 backfill 摄取序
-    # 按此键决定：近 N 月批次先行，再消化其余存量。
-    prewarm_months: 3
   # ——最近删除（回收站）
   # 删除的资料、图库照片与自建知识库先进 data/knowledge_trash/<library_id>/，
   # 保留 retention_days 天（正整数，默认 30）可恢复；到期或手动清空后永久删除
@@ -72,8 +60,7 @@ knowledge:
   # generation 只写差异键，其余继承上方全局默认。库标识必须是非空字符串、
   # 不得含路径分隔符或 ".."；整数/布尔等非字符串键由装载器与 check 同口径
   # 拒绝（不静默转字符串）；未知策略键/非正数值由 check 报键名。libraries
-  # 配置变化（含整段删除/空对象回默认）由摄取后 LibraryReconciler 对账落
-  # library_renamed / library_policy_applied T0 事件。
+  # 配置变化即时生效（每次授权目录读取现读配置；目录摄取与库对账已下线）。
   # 示例：
   #   libraries:
   #     notes:

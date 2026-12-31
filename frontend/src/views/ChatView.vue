@@ -446,7 +446,6 @@ const HIGHLIGHT_MS = 2200
 const slashCommands = [
   { cmd: '/continue', desc: '回到当前对话时间线', example: '/continue' },
   { cmd: '/remember', desc: '添加长期偏好（暂未开放）', example: '/remember 安全 > 效率' },
-  { cmd: '/ingest-status', desc: '查看资料整理状态和最近一次结果', example: '/ingest-status' },
   { cmd: '/model', desc: '切换对话模型：请到「设置 → 模型设置 → 用途配置 → 主对话」', example: '' },
   { cmd: '/soul', desc: '查看灵魂层', example: '/soul' },
 ]
@@ -1729,40 +1728,12 @@ async function handleSlashCommand(text: string): Promise<void> {
     echo('请到「设置 → 模型设置 → 用途配置 → 主对话」切换对话模型。')
   } else if (cmd === '/continue') {
     echo('当前对话就在这条时间线里——向上滚动即可回看更早的内容。')
-  } else if (cmd === '/ingest-status') {
-    await sendCommand(cmd)
-    return
   } else if (cmd === '/remember') {
     echo('这个功能暂未开放，敬请期待。')
   } else {
     echo(`未知命令：${cmd}`)
   }
   await scrollToBottom()
-}
-
-/** 指令经既有 POST /chat 提交（不新建端点）；结果由 command 帧回显。 */
-async function sendCommand(text: string): Promise<void> {
-  restoreFollow()
-  awaitingReply.value = true
-  transcript.value.push({
-    id: nextEntryId(),
-    role: 'user',
-    content: text,
-    timestamp: nowISO(),
-    channel: 'web',
-  })
-  void scrollToBottom()
-  sending.value = true
-  try {
-    connectStream()
-    await apiRequest('POST', 'chat', { text })
-  } catch (e) {
-    awaitingReply.value = false // 没发出去就不会有应答：思考中态随之关闭
-    error.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    sending.value = false
-    scheduleSendRefocus()
-  }
 }
 
 // ── 复制（剪贴板优先，execCommand 兜底）+ 对勾反馈 ──

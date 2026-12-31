@@ -50,10 +50,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
           question / options，桌面端确认卡既有解析面），客户端回传
           {"payload": {"value": {"proposal_id": "prop_…",
           "accepted": true|false}}}；响应体带 consumed（是否命中已知
-          提案）。确认后执行、拒绝/超时零执行，重复确认幂等无效；
-        - text 以 `/` 开头的已知指令（当前仅 `/ingest-status`）→ 落
-          command 事件（不落 message、不触发摄取/索引/提炼），结果经既有
-          WS 下发 command 帧；未知斜杠前缀按普通消息处理。"""
+          提案）。确认后执行、拒绝/超时零执行，重复确认幂等无效。
+          （斜杠指令面已随目录摄取下线：`/` 开头的文本按普通消息处理。）"""
         body_in = payload or {}
         if _has_deprecated_session_field(body_in):
             return error_response(
@@ -96,8 +94,6 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 # 更新确认卡，不依赖 WS 是否恰好在线的时序。
                 body["confirm"] = confirm
             return JSONResponse(body, status_code=202)
-        if text.startswith("/") and await web._run_slash_command(text):
-            return JSONResponse({"status": "accepted"}, status_code=202)
         if not text:
             return error_response("invalid_parameter", "text 必填")
         # 首次安装缺对话模型：入站前明确拒绝（不落用户消息、不吐堆栈），

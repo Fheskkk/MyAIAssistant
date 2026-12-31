@@ -1,9 +1,9 @@
 """read_file/list_files 的库授权 allow-list。
 
 只测 src.tools.registry 的 LibraryReadGate / resolve_gated_path / list_gated_files
-三件：不经 ToolExecutor，直接验证闸本身的判定逻辑（授权子树、未授权、内部
+三件：不经 ToolExecutor，直接验证闸本身的判定逻辑（日记子树授权/未授权、内部
 目录、点开头、符号链接越狱、访问对象缺席/异常全部失败关闭、重新授权立即
-生效）。ToolExecutor/builtin.read_file/list_files 的接线面另见
+生效）。目录摄取已下线：读取闸没有库子树，可读面只剩日记目录。ToolExecutor/builtin.read_file/list_files 的接线面另见
 tests/unit/test_tools_builtin_access_gate.py。
 """
 
@@ -28,20 +28,15 @@ from src.tools.registry import (
 )
 
 
-def _gate(tmp_path, *, authorised=(), libraries=None, diary=True, ingest=True):
+def _gate(tmp_path, *, authorised=(), diary=True):
+    """日记目录闸（目录摄取已下线：读取闸只剩日记子树，没有库子树）。"""
     diary_dir = tmp_path / "data" / "diary"
-    ingest_root = tmp_path / "ingest"
     authorised_set = set(authorised)
 
     def is_authorised(library_id):
         return library_id in authorised_set
 
-    return LibraryReadGate(
-        is_authorised=is_authorised,
-        library_rows=(lambda: libraries or {}),
-        diary_dir=diary_dir if diary else None,
-        ingest_root=ingest_root if ingest else None,
-    )
+    return LibraryReadGate(is_authorised=is_authorised, diary_dir=diary_dir if diary else None)
 
 
 def _roots(tmp_path):
@@ -70,50 +65,6 @@ def test_unauthorised_diary_is_denied_with_generic_text(tmp_path):
         resolve_gated_path(
             str(diary_dir / "2026-10.md"), _roots(tmp_path), gate, base=tmp_path)
     assert str(excinfo.value) == _ACCESS_DENIED_TEXT
-
-
-def test_authorised_non_retired_ingest_library_subtree_is_allowed(tmp_path):
-    lib_dir = tmp_path / "ingest" / "notes"
-    lib_dir.mkdir(parents=True)
-    (lib_dir / "a.md").write_text("正文", encoding="utf-8")
-    gate = _gate(
-        tmp_path, authorised={"notes"},
-        libraries={"notes": {"path": "notes", "retired": False}},
-        diary=False,
-    )
-
-    target = resolve_gated_path(
-        str(lib_dir / "a.md"), _roots(tmp_path), gate, base=tmp_path)
-
-    assert target == (lib_dir / "a.md").resolve()
-
-
-def test_retired_library_is_denied_even_if_authorised(tmp_path):
-    lib_dir = tmp_path / "ingest" / "notes"
-    lib_dir.mkdir(parents=True)
-    (lib_dir / "a.md").write_text("正文", encoding="utf-8")
-    gate = _gate(
-        tmp_path, authorised={"notes"},
-        libraries={"notes": {"path": "notes", "retired": True}},
-        diary=False,
-    )
-
-    with pytest.raises(ToolRejected):
-        resolve_gated_path(str(lib_dir / "a.md"), _roots(tmp_path), gate, base=tmp_path)
-
-
-def test_unauthorised_ingest_library_is_denied(tmp_path):
-    lib_dir = tmp_path / "ingest" / "notes"
-    lib_dir.mkdir(parents=True)
-    (lib_dir / "a.md").write_text("正文", encoding="utf-8")
-    gate = _gate(
-        tmp_path, authorised=(),
-        libraries={"notes": {"path": "notes", "retired": False}},
-        diary=False,
-    )
-
-    with pytest.raises(ToolRejected):
-        resolve_gated_path(str(lib_dir / "a.md"), _roots(tmp_path), gate, base=tmp_path)
 
 
 def test_internal_directory_outside_any_subtree_is_denied_even_inside_root(tmp_path):
@@ -198,29 +149,6 @@ def test_symlinked_directory_to_an_internal_directory_in_the_same_root_is_denied
         assert str(excinfo.value) == _ACCESS_DENIED_TEXT
 
 
-@pytest.mark.skipif(os.name == "nt", reason="符号链接在 Windows 需要额外权限，WSL 验证")
-def test_symlink_from_an_authorised_library_into_an_unauthorised_one_is_denied(tmp_path):
-    """同一摄取根下两个库：已授权库里的链接不能读到未授权库的内容。"""
-    notes_dir = tmp_path / "ingest" / "notes"
-    private_dir = tmp_path / "ingest" / "private"
-    notes_dir.mkdir(parents=True)
-    private_dir.mkdir(parents=True)
-    (private_dir / "secret.md").write_text("私密", encoding="utf-8")
-    (notes_dir / "leak.md").symlink_to(private_dir / "secret.md")
-    gate = _gate(
-        tmp_path, authorised={"notes"}, diary=False,
-        libraries={"notes": {"path": "notes", "retired": False},
-                   "private": {"path": "private", "retired": False}},
-    )
-    roots = _roots(tmp_path)
-    assert path_within_whitelist(notes_dir / "leak.md", roots, base=tmp_path) == (
-        private_dir / "secret.md").resolve()
-
-    with pytest.raises(ToolRejected) as excinfo:
-        resolve_gated_path(str(notes_dir / "leak.md"), roots, gate, base=tmp_path)
-    assert str(excinfo.value) == _ACCESS_DENIED_TEXT
-
-
 def test_access_object_raising_is_denied(tmp_path):
     diary_dir = tmp_path / "data" / "diary"
     diary_dir.mkdir(parents=True)
@@ -229,7 +157,7 @@ def test_access_object_raising_is_denied(tmp_path):
     def boom(_library_id):
         raise RuntimeError("授权记录读取失败")
 
-    gate = LibraryReadGate(is_authorised=boom, diary_dir=diary_dir, ingest_root=None)
+    gate = LibraryReadGate(is_authorised=boom, diary_dir=diary_dir)
 
     with pytest.raises(ToolRejected):
         resolve_gated_path(
@@ -253,7 +181,7 @@ def test_reauthorising_takes_effect_immediately_without_rebuilding_the_gate(tmp_
     authorised = set()
     gate = LibraryReadGate(
         is_authorised=lambda library_id: library_id in authorised,
-        diary_dir=diary_dir, ingest_root=None,
+        diary_dir=diary_dir,
     )
 
     with pytest.raises(ToolRejected):
@@ -283,31 +211,6 @@ def test_list_gated_files_skips_symlinked_entries(tmp_path):
     assert found == [lib_dir / "a.md"]
 
 
-# ------------------------------------ 嵌套库：包含目标的"最深"登记库决定可读性
-#
-# LibraryRegistry 允许库嵌套（library_for 取最长路径前缀）。读闸沿用同一条规则：
-# 已授权父库目录里的未授权/已退役子库不可读；未授权父库里已授权的子库仍可读。
-
-_NESTED_ROWS = {  # LibraryRegistry.libraries() 的行形态：{库标识: {name, path, retired}}
-    "notes": {"name": "notes", "path": "notes", "retired": False},
-    "private": {"name": "private", "path": "notes/private", "retired": False},
-}
-
-
-def _nested_world(tmp_path):
-    """notes/（父库）里嵌着 notes/private/（子库），子库里再嵌着 shared/。"""
-    notes_dir = tmp_path / "ingest" / "notes"
-    (notes_dir / "private" / "shared").mkdir(parents=True)
-    files = {
-        "public": notes_dir / "public.md",
-        "secret": notes_dir / "private" / "secret.md",
-        "shared": notes_dir / "private" / "shared" / "x.md",
-    }
-    for name, file in files.items():
-        file.write_text(name, encoding="utf-8")
-    return files
-
-
 def _readable(tmp_path, gate, file) -> bool:
     """经 resolve_gated_path 判定；拒绝时顺带断言只有统一文案。"""
     try:
@@ -318,183 +221,18 @@ def _readable(tmp_path, gate, file) -> bool:
     return True
 
 
-def test_unauthorised_nested_library_is_unreadable_inside_an_authorised_parent(tmp_path):
-    files = _nested_world(tmp_path)
-    gate = _gate(tmp_path, authorised={"notes"}, libraries=_NESTED_ROWS, diary=False)
-
-    assert _readable(tmp_path, gate, files["public"])
-    assert not _readable(tmp_path, gate, files["secret"])
-    assert not _readable(tmp_path, gate, files["secret"].parent)  # 子库目录本身也不可读
-
-
-def test_authorised_nested_library_is_reachable_while_its_parent_is_not(tmp_path):
-    files = _nested_world(tmp_path)
-    gate = _gate(tmp_path, authorised={"private"}, libraries=_NESTED_ROWS, diary=False)
-
-    assert not _readable(tmp_path, gate, files["public"])
-    assert _readable(tmp_path, gate, files["secret"])
-    assert gate.snapshot().allowed == (files["secret"].parent.resolve(),)
-
-
-def test_retired_nested_library_is_unreadable_inside_an_authorised_parent(tmp_path):
-    files = _nested_world(tmp_path)
-    rows = {**_NESTED_ROWS, "private": {**_NESTED_ROWS["private"], "retired": True}}
-    gate = _gate(tmp_path, authorised={"notes", "private"}, libraries=rows, diary=False)
-
-    assert _readable(tmp_path, gate, files["public"])
-    assert not _readable(tmp_path, gate, files["secret"])
-
-
-def test_the_deepest_registered_library_decides_across_three_levels(tmp_path):
-    files = _nested_world(tmp_path)
-    rows = {**_NESTED_ROWS,
-            "shared": {"name": "shared", "path": "notes/private/shared", "retired": False}}
-    gate = _gate(tmp_path, authorised={"notes", "shared"}, libraries=rows, diary=False)
-
-    assert _readable(tmp_path, gate, files["public"])
-    assert not _readable(tmp_path, gate, files["secret"])  # 中间一层 private 未授权
-    assert _readable(tmp_path, gate, files["shared"])  # 最深的 shared 已授权，由它决定
-
-
-def test_nested_library_whose_authorisation_check_raises_is_unreadable(tmp_path):
-    files = _nested_world(tmp_path)
-
-    def is_authorised(library_id):
-        if library_id == "private":
-            raise RuntimeError("授权记录读取失败")
-        return True
-
-    gate = LibraryReadGate(
-        is_authorised=is_authorised, library_rows=lambda: _NESTED_ROWS,
-        diary_dir=None, ingest_root=tmp_path / "ingest")
-
-    assert _readable(tmp_path, gate, files["public"])
-    assert not _readable(tmp_path, gate, files["secret"])  # 查询失败 = 未授权，不回退到父库
-
-
-def test_a_directory_registered_twice_with_conflicting_state_is_unreadable(tmp_path):
-    """同一目录登记了两次、一个可读一个已退役：不能让可读的那条盖过去（失败关闭）。"""
-    files = _nested_world(tmp_path)
-    rows = {
-        "notes": {"name": "notes", "path": "notes", "retired": False},
-        "old_notes": {"name": "old", "path": "notes", "retired": True},
-    }
-    gate = _gate(tmp_path, authorised={"notes", "old_notes"}, libraries=rows, diary=False)
-
-    assert not _readable(tmp_path, gate, files["public"])
-
-
-def test_the_diary_directory_counts_as_a_library_in_the_deepest_owner_rule(tmp_path):
-    diary_dir = tmp_path / "data" / "diary"
-    (diary_dir / "shelf").mkdir(parents=True)
-    (diary_dir / "2026-10.md").write_text("日记", encoding="utf-8")
-    (diary_dir / "shelf" / "a.md").write_text("书架", encoding="utf-8")
-    rows = {"shelf": {"name": "shelf", "path": "shelf", "retired": False}}
-
-    def gate_for(authorised):
-        return LibraryReadGate(
-            is_authorised=lambda library_id: library_id in authorised,
-            library_rows=lambda: rows, diary_dir=diary_dir, ingest_root=diary_dir)
-
-    diary_only = gate_for({"diary"})
-    assert _readable(tmp_path, diary_only, diary_dir / "2026-10.md")
-    assert not _readable(tmp_path, diary_only, diary_dir / "shelf" / "a.md")
-    shelf_only = gate_for({"shelf"})
-    assert not _readable(tmp_path, shelf_only, diary_dir / "2026-10.md")
-    assert _readable(tmp_path, shelf_only, diary_dir / "shelf" / "a.md")
-
-
-def test_blocked_nested_library_is_matched_regardless_of_letter_case(tmp_path):
-    """大小写不敏感的文件系统（WSL 下的 /mnt/c、macOS）上 notes/Private 就是
-    notes/private：不可读子树按忽略大小写匹配，宁可多拦（失败关闭）。这里只判定闸的
-    决定——目标文件在大小写敏感的文件系统上并不存在，判定发生在读取之前。"""
-    files = _nested_world(tmp_path)
-    gate = _gate(tmp_path, authorised={"notes"}, libraries=_NESTED_ROWS, diary=False)
-    notes_dir = tmp_path / "ingest" / "notes"
-
-    for spelling in ("Private", "PRIVATE", "pRiVaTe"):
-        assert not _readable(tmp_path, gate, notes_dir / spelling / "secret.md"), spelling
-    assert _readable(tmp_path, gate, files["public"])
-
-
-def test_snapshot_lists_every_registered_library_as_allowed_or_blocked(tmp_path):
-    diary_dir = tmp_path / "data" / "diary"
-    rows = {
-        "notes": {"path": "notes", "retired": False},  # 已授权 -> allowed
-        "private": {"path": "notes/private", "retired": False},  # 未授权 -> blocked
-        "old": {"path": "old", "retired": True},  # 已退役 -> blocked（不必再查授权）
-        "bad": {"path": "bad", "retired": False},  # 授权查询抛错 -> blocked
-        "nopath": {"path": "", "retired": False},  # 没有路径：不占任何目录
-        "junk": "oops",  # 行形态不对：忽略
-    }
-    asked = []
-
-    def is_authorised(library_id):
-        asked.append(library_id)
-        if library_id == "bad":
-            raise RuntimeError("授权记录读取失败")
-        return library_id in {"diary", "notes"}
-
-    gate = LibraryReadGate(
-        is_authorised=is_authorised, library_rows=lambda: rows,
-        diary_dir=diary_dir, ingest_root=tmp_path / "ingest")
-
-    view = gate.snapshot()
-
-    ingest = (tmp_path / "ingest").resolve()
-    assert view.allowed == (diary_dir.resolve(), ingest / "notes")
-    assert view.blocked == (ingest / "notes" / "private", ingest / "old", ingest / "bad")
-    # 一份视图里每个需要判定的库只查一次授权；已退役、没有路径、行形态不对的不查
-    assert asked == ["diary", "notes", "private", "bad"]
-
-
 def test_gate_that_raises_while_being_read_is_unreadable(tmp_path):
-    files = _nested_world(tmp_path)
+    diary_dir = tmp_path / "data" / "diary"
+    diary_dir.mkdir(parents=True)
+    target = diary_dir / "2026-10.md"
+    target.write_text("正文", encoding="utf-8")
 
     def boom():
         raise RuntimeError("访问闸读取失败")
 
     # 没有 snapshot 的闸与读取时抛错的闸一样，一律不可读（失败关闭）
     for gate in (SimpleNamespace(), SimpleNamespace(snapshot=boom)):
-        assert not _readable(tmp_path, gate, files["public"])
-
-
-def test_registry_read_failure_leaves_only_the_diary_subtree(tmp_path):
-    files = _nested_world(tmp_path)
-    diary_dir = tmp_path / "data" / "diary"
-    diary_dir.mkdir(parents=True)
-    (diary_dir / "2026-10.md").write_text("日记", encoding="utf-8")
-
-    def broken():
-        raise RuntimeError("登记表读取失败")
-
-    gate = LibraryReadGate(
-        is_authorised=lambda library_id: True, library_rows=broken,
-        diary_dir=diary_dir, ingest_root=tmp_path / "ingest")
-
-    assert _readable(tmp_path, gate, diary_dir / "2026-10.md")
-    assert not _readable(tmp_path, gate, files["public"])
-
-
-def test_list_gated_files_skips_nested_blocked_subtrees(tmp_path):
-    files = _nested_world(tmp_path)
-    notes_dir = tmp_path / "ingest" / "notes"
-    blocked = [(notes_dir / "private").resolve()]
-
-    assert list_gated_files(notes_dir, blocked) == [files["public"]]
-
-
-def test_list_gated_files_skips_a_blocked_subtree_spelled_with_other_letter_case(tmp_path):
-    """登记表里的写法与磁盘上的大小写不一致（大小写不敏感的文件系统上很常见）：
-    磁盘上是 Mixed，登记成 mixed/MIXED/Mixed 都要跳过。"""
-    notes_dir = tmp_path / "ingest" / "notes"
-    (notes_dir / "Mixed").mkdir(parents=True)
-    (notes_dir / "Mixed" / "secret.md").write_text("私密", encoding="utf-8")
-    (notes_dir / "public.md").write_text("公开", encoding="utf-8")
-
-    for registered in ("mixed", "MIXED", "Mixed"):
-        found = list_gated_files(notes_dir, [notes_dir / registered])
-        assert found == [notes_dir / "public.md"], registered
+        assert not _readable(tmp_path, gate, target)
 
 
 def test_list_gated_files_skips_dotted_entries_at_every_level(tmp_path):
@@ -708,7 +446,8 @@ def test_list_gated_files_of_a_symlink_alias_to_a_non_utf8_directory_is_empty_an
     遍历根的路径自己就带孤立代理字符，里面名字合法的文件也写不进 tool_result
     （UnicodeEncodeError 会带崩 ToolExecutor.execute）。遍历根先过同一道 UTF-8 判定（整条
     路径，不只看最后一段）：整支跳过并写 warning，列表为空。"""
-    lib_dir = tmp_path / "ingest" / "notes"
+    diary_dir = tmp_path / "data" / "diary"
+    lib_dir = diary_dir / "notes"
     lib_dir.mkdir(parents=True)
     bad_dir = _make_raw_entry(lib_dir, b"bad\xfe", is_dir=True)
     target_dir = bad_dir + b"/sub" if below else bad_dir
@@ -717,9 +456,8 @@ def test_list_gated_files_of_a_symlink_alias_to_a_non_utf8_directory_is_empty_an
     with open(target_dir + b"/inner.md", "wb") as handle:
         handle.write(b"x")
     os.symlink(target_dir, lib_dir / "link", target_is_directory=True)
-    gate = _gate(tmp_path, authorised={"notes"}, diary=False,
-                 libraries={"notes": {"path": "notes", "retired": False}})
-    target = resolve_gated_path("ingest/notes/link", _roots(tmp_path), gate, base=tmp_path)
+    gate = _gate(tmp_path, authorised={"diary"})
+    target = resolve_gated_path("data/diary/notes/link", _roots(tmp_path), gate, base=tmp_path)
     with pytest.raises(UnicodeEncodeError):
         str(target).encode("utf-8")  # 前提：解析后的遍历根路径本身就不是合法 UTF-8
 
@@ -733,21 +471,3 @@ def test_list_gated_files_of_a_symlink_alias_to_a_non_utf8_directory_is_empty_an
 
 # ------------------------------- 日记目录嵌在已授权库里：日记未授权时按日记自己的状态算
 
-
-def test_an_unauthorised_diary_directory_stays_blocked_inside_an_authorised_library(tmp_path):
-    """库 'data' 登记在 data/，日记目录 data/diary/ 落在它里面：'diary' 未授权时，
-    日记文件读不到（最深的登记库是 diary），库里的其它文件仍可读，列表也不含日记。"""
-    data_dir = tmp_path / "data"
-    (data_dir / "diary").mkdir(parents=True)
-    (data_dir / "state").mkdir()
-    (data_dir / "diary" / "2026-10.md").write_text("日记", encoding="utf-8")
-    (data_dir / "state" / "x.json").write_text("{}", encoding="utf-8")
-    gate = LibraryReadGate(
-        is_authorised=lambda library_id: library_id == "data",
-        library_rows=lambda: {"data": {"name": "data", "path": "data", "retired": False}},
-        diary_dir=data_dir / "diary", ingest_root=tmp_path)
-
-    assert not _readable(tmp_path, gate, data_dir / "diary" / "2026-10.md")
-    assert not _readable(tmp_path, gate, data_dir / "diary")
-    assert _readable(tmp_path, gate, data_dir / "state" / "x.json")
-    assert list_gated_files(data_dir, gate.snapshot().blocked) == [data_dir / "state" / "x.json"]

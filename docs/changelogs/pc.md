@@ -208,6 +208,11 @@
 * 用户操作：更换向量或重排模型时改配置文件并重启服务，重建进度在「模型设置 → 向量与重排」查看；服务商未就绪导致跳过对账时，恢复后再重启一次。
 * 测试：`frontend/tests/embedding-spaces-card.test.ts`、`rerank-settings.test.ts`、`knowledge-view.test.ts`、`knowledge-api-contract.test.ts`、`model-purposes.test.ts`、`model-setup-status.test.ts`；`npm run typecheck`、`npm test -- --run`。
 
+* 变更内容（目录摄取下线）：对话页斜杠命令 `/ingest-status` 与其提交面移除（资料整理状态不再存在；`command` 帧的接收面保留供历史回放）。知识库页的「目录同步」来源只作为历史行的标签显示（「历史目录同步」），删除保护文案不变。
+* 是否不兼容：是（需与同批服务端一起升级；旧服务端的 `/ingest-status` 指令不再有客户端入口）。
+* 用户操作：无需操作。
+* 测试：`npm run typecheck`、`npm test -- --run`。
+
 ## 0.10.0
 
 * 变更内容：首次发布。Windows 桌面客户端提供对话、记忆与知识库、日记、账本、灵魂、Live2D 形象、观测看板与自动更新。

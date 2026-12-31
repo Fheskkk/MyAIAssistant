@@ -1,6 +1,7 @@
-"""knowledge/pg_collections.py —— KnowledgeBase/IngestIndexer 的 PostgreSQL 集合面。
+"""knowledge/pg_collections.py —— KnowledgeBase 的 PostgreSQL 集合面。
 
-KnowledgeBase 与 IngestIndexer 经注入的集合面访问两个逻辑 collection
+KnowledgeBase（对话上传/大文件 file_search）经注入的集合面访问两个逻辑 collection
+（目录摄取已下线：IngestIndexer 写入路径不再存在，`source="ingest"` 只见于历史行）
 （permanent / file）；本适配器（鸭子面）把 collection 语义映射到
 共享的 PostgreSQL 知识表：
 
@@ -115,7 +116,7 @@ def build_knowledge_collections(data_root, environ=None):
 
 
 class PgKnowledgeCollections:
-    """知识集合面的 PostgreSQL 实现（鸭子面，供 KnowledgeBase / IngestIndexer 注入）。"""
+    """知识集合面的 PostgreSQL 实现（鸭子面，供 KnowledgeBase 注入）。"""
 
     backend = "postgres"
 
@@ -236,7 +237,7 @@ class PgKnowledgeCollections:
         writes.prune_chunks(conn, doc_id, 1, max_seq)
 
     def _trigger_reindex(self, rows: list[dict]) -> None:
-        """非 ingest 写入后增量补嵌（失败只告警，不阻断上传）。"""
+        """写入后增量补嵌（历史 ingest 行除外；失败只告警，不阻断上传）。"""
         if self._reindex_hook is None:
             return
         if all(str(row.get("source") or "") == "ingest" for row in rows):

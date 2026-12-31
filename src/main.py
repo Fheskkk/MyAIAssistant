@@ -535,38 +535,17 @@ _EMPTY_LIBRARY_CATALOG_TEXT = (
     "（没有开启 AI 访问的知识库；需要时请用户在「知识库」页打开 AI 访问。）")
 
 
-def _build_ingest_library_registry(data_root, cfg=None):
-    """摄取库登记表：调度器、授权目录与读取闸共用的唯一 `LibraryRegistry` 实例。
+def _build_library_registry(data_root):
+    """库登记表：读取闸与授权目录共用的唯一 `LibraryRegistry` 实例。
 
-    definitions 取自 `knowledge.ingest` 白名单与 `knowledge.libraries` 名称，并按目录
-    事实裁剪：摄取根已配置时，目录还不存在的白名单条目（"配置了但尚未创建"）不进登记
-    表；没有配置摄取根时不裁剪。
-
-    首次启动的授权播种（`LibraryAccess.ensure()`）把库目录整体写成已授权，库目录是
-    配置方案 ∪ 登记表 ∪ `diary` ∪ PG 永久库。精确规则：目录还不存在的白名单库不被播种
-    （PG 里已有永久文档的库照常播种）——它既不进登记表，
-    `_build_library_access` 的 plans 来源也丢掉它的
-    `knowledge.libraries` 方案（id 属于某个白名单目录定义、而登记表不认识它）；目录之后
-    出现时由 `LibraryReconciler.sync()` 定义该库，库目录随之列出它，按新库处理：默认
-    未授权，用户在「知识库」页显式打开后才可读。只有方案、不对应任何白名单目录的逻辑库
-    照常列出并播种。
-
-    `_amain` 只构造这一份，同一个实例交给 `_build_ingest_scheduler(registry=...)`（对账
-    器与索引器共用）、授权目录 `LibraryCatalog` 与读取闸 `LibraryReadGate`：对账后的
-    新库（嵌套子库、同级库）、改名与退役，授权列表和读取闸立刻看得见，不会各持一份
-    启动时的快照。派生状态文件是 `<data_root>/knowledge/library_registry_state.json`。
-    `cfg` 缺省现读 `knowledge.ingest` 配置。
+    目录摄取已下线（2026-12）：不再有白名单目录与目录事实对账，登记表 definitions
+    恒为空——它只重放历史 T0 库事件（library_renamed / library_retired /
+    file_reassigned / library_policy_applied），新装实例下等价于空表。保留类是因为
+    `LibraryReadGate` 与 `LibraryCatalog` 按它的鸭子面装配（`libraries()` /
+    `library_for()` / `display_name()`），历史引用解析仍要它。派生状态文件是
+    `<data_root>/knowledge/library_registry_state.json`。
     """
-    cfg = knowledge_unit.load_ingest_config() if cfg is None else cfg
-    definitions = knowledge_unit.build_library_definitions(cfg.whitelist, cfg.libraries)
-    ingest_root = _resolve_ingest_root(cfg)
-    if ingest_root:
-        definitions = {
-            library_id: row
-            for library_id, row in definitions.items()
-            if (Path(ingest_root) / row["path"]).is_dir()
-        }
-    return knowledge_unit.LibraryRegistry(data_root, definitions=definitions)
+    return knowledge_unit.LibraryRegistry(data_root)
 
 
 async def _warm_library_registry(registry) -> None:
@@ -576,7 +555,7 @@ async def _warm_library_registry(registry) -> None:
     read_file/list_files 调用里读登记表，而这两个同步工具由 ToolExecutor 直接在事件
     循环里执行：不预热的话，每次启动后的第一次调用要在循环里重放整个事件流，期间所有
     会话的流式输出与 WebSocket 心跳都停住。预热失败只告警：登记表仍是未加载态，首次真实
-    读取时再试，读取闸读不到登记表时失败关闭（零摄取库子树）。
+    读取时再试，读取闸读不到登记表时失败关闭（零库子树）。
     """
     try:
         await asyncio.to_thread(registry.libraries)
@@ -587,30 +566,21 @@ async def _warm_library_registry(registry) -> None:
 def _build_library_access(data_root, library_registry, knowledge_store):
     """库级 AI 访问授权装配：目录并集 + 授权记录读写面。
 
-    `library_registry`：摄取库登记表（见 `_build_ingest_library_registry`；与摄取调度器、
-    读取闸共用同一个实例）。`knowledge_store`：知识检索器持有
-    的 PGKnowledgeStore（`knowledge_retriever.knowledge_store`），用于取
-    `permanent_library_ids()`。三个来源都按 LibraryCatalog 的鸭子面装配。
+    `library_registry`：库登记表（见 `_build_library_registry`；与读取闸共用同一个
+    实例）。`knowledge_store`：知识检索器持有的 PGKnowledgeStore
+    （`knowledge_retriever.knowledge_store`），用于取 `permanent_library_ids()`。
+    三个来源都按 LibraryCatalog 的鸭子面装配。
 
-    plans 来源是 `load_library_plans()` 去掉一类条目：id 属于某个白名单目录定义
-    （`knowledge.ingest` 白名单 + `knowledge.libraries` 名称）、而登记表不认识它——即目录
-    还不存在、被 `_build_ingest_library_registry` 裁掉的库。它自己的
-    `knowledge.libraries` 方案不能让它溜进库目录而被首次启动播种成已授权；目录之后出现、
-    对账登记后，它经登记表列出，默认未授权。其余方案照常处理：目录在的库（登记表
-    认识它，方案仍给展示名）、只有方案而不对应任何白名单目录的逻辑库。每次调用现读配置
-    与登记表（配置热改、对账结果即时生效）。
+    plans 来源是 `load_library_plans()` 全量（`knowledge.libraries` 的逻辑库方案；
+    目录摄取下线后不再有「白名单目录尚未出现」的裁剪）。每次调用现读配置与登记表
+    （配置热改即时生效）。
     """
     from src.knowledge.access import LibraryAccess, LibraryCatalog
     from src.knowledge.config import load_library_plans
 
     def plans():
-        cfg = knowledge_unit.load_ingest_config()
-        directory_ids = knowledge_unit.build_library_definitions(cfg.whitelist, cfg.libraries)
-        known = library_registry.libraries()
-        return {
-            library_id: plan for library_id, plan in load_library_plans().items()
-            if library_id not in directory_ids or library_id in known
-        }
+        library_registry.libraries()  # 触发历史 T0 事件重放（保持与登记表同一终态）
+        return dict(load_library_plans())
 
     catalog = LibraryCatalog(
         plans=plans,
@@ -2784,204 +2754,6 @@ def _build_speech_asr():
         return None
 
 
-def _build_ingest_knowledge_store(data_root):
-    """`--ingest-now` 的知识集合面装配：与服务器同一 PostgreSQL 存储。"""
-    from src.knowledge.pg_collections import build_knowledge_collections
-
-    return build_knowledge_collections(data_root)
-
-
-def _ingest_root_overlaps_data_root(data_root, ingest_root) -> bool:
-    """摄取根与数据根是否重叠（相等或任一为另一的父目录）。
-
-    重叠时摄取会读到/写穿数据根（T0 事件、资产、派生 state 都在数据根），
-    必须拒绝而非继续跑（规格要求「拒绝或明确阻止启动」）。
-    """
-    try:
-        data = Path(data_root).resolve()
-        root = Path(ingest_root).resolve()
-    except OSError:  # 路径不可解析：交给后续正常可达性检查
-        return False
-    return data == root or root in data.parents or data in root.parents
-
-
-def _resolve_ingest_root(cfg) -> Path | str:
-    """`knowledge.ingest.root` → 绝对路径：授权只读白名单与
-    `_build_ingest_scheduler` 共用同一归一口径，避免两处分别算出不同的摄取根。
-
-    空配置 = 声明式未配置，返回空串；相对路径以仓库根为 base 归一（装配归一，避免随进程 cwd 漂移）。
-    """
-    root_text = str(getattr(cfg, "root", "") or "").strip()
-    if not root_text:
-        return ""
-    root_path = Path(root_text).expanduser()
-    if not root_path.is_absolute():
-        root_path = Path(_REPO_ROOT) / root_path
-    return root_path
-
-
-def _build_ingest_scheduler(data_root, *, collections=None, asr_client=None, writer=None,
-                            after_sync=None, registry=None):
-    """摄取调度装配（装配根唯一认识 knowledge.schedule 的点）。
-
-    `knowledge.ingest.root` 为空 = 声明式未配置（调度器零摄取）；相对路径
-    以仓库根为 base 归一为绝对路径（Ingestor 构造约定：装配归一，
-    避免随进程 cwd 漂移）。
-
-    生产链：白名单子目录 + `knowledge.libraries` 名称/策略构造
-    `LibraryRegistry` 并注入 `IngestIndexer`；`LibraryReconciler` 在每轮摄取
-    后按目录事实落库事件；`IngestIndexer` 消费删除与库退役事件，摘除索引投影。
-    `collections` 是知识集合面（PG），`indexer` 仅在它在场时构造；`--ingest-now`
-    也传入同一知识集合面（手动链同样投影/删除摘除）。
-
-    `registry`：调用方已构造的摄取库登记表（`_build_ingest_library_registry`）。
-    服务进程传入与授权目录、读取闸共用的那一个实例，对账器每轮 `sync()` 的新库、改名与
-    退役因此对三方同时可见；缺省（`--ingest-now` 手动命令，没有授权装配）自己按同一口径
-    构造一份。
-    """
-    cfg = knowledge_unit.load_ingest_config()
-    ingest_root = _resolve_ingest_root(cfg)
-    if ingest_root and _ingest_root_overlaps_data_root(data_root, ingest_root):
-        # 摄取根与数据根重叠（含父子目录）→ 拒绝启动/摄取。
-        raise RuntimeError(
-            "knowledge.ingest.root 与数据根重叠（含父子目录）：拒绝启动/摄取"
-            "（请把摄取根移到与数据根无关的目录）"
-        )
-    if registry is None:
-        registry = _build_ingest_library_registry(data_root, cfg)
-    reconciler = knowledge_unit.LibraryReconciler(
-        data_root,
-        ingest_root,
-        whitelist=cfg.whitelist,
-        policies=cfg.libraries,
-        registry=registry,
-        config_provider=knowledge_unit.load_ingest_config,
-        storage=writer,
-    )
-    indexer = (
-        knowledge_unit.IngestIndexer(
-            data_root, collections, library_registry=registry,
-            policies=cfg.libraries, after_sync=after_sync,
-        )
-        if collections is not None else None
-    )
-    return knowledge_unit.IngestScheduler(
-        data_root,
-        ingest_root,
-        asr_client=asr_client,
-        backfill_limit=cfg.backfill_limit,
-        whitelist=cfg.whitelist,
-        blacklist=cfg.blacklist,
-        indexer=indexer,
-        library_registry=registry,
-        reconciler=reconciler,
-        writer=writer,
-    )
-
-
-def _merge_ingest_reports(first, second):
-    """合并手动命令内「稳定窗基线 + 确认」两轮报告。
-
-    动作计数求和（基线轮只可能产生删除；新文件摄取在确认轮）；跳过分型
-    取确认轮（基线轮的 stable_window 是命令内实现细节，不向用户混报）；
-    维护错误/逐文件明细保留两轮（投影失败在任一轮都要可见）。
-    """
-    if first is None:
-        return second
-    if second is None:
-        return first
-    for name in ("ingested", "updated", "deleted", "failed", "extracted"):
-        try:
-            setattr(
-                second, name,
-                int(getattr(first, name, 0) or 0)
-                + int(getattr(second, name, 0) or 0),
-            )
-        except (AttributeError, TypeError, ValueError):
-            continue
-    errors = getattr(second, "errors", None)
-    if isinstance(errors, list):
-        errors[:0] = list(getattr(first, "errors", []) or [])
-    details = getattr(second, "details", None)
-    if isinstance(details, list):
-        details[:0] = list(getattr(first, "details", []) or [])
-    return second
-
-
-def _ingest_now() -> None:
-    """手动触发摄取（`main --ingest-now`；`--refine-now` 先例同型）。
-
-    - 互斥由 IngestScheduler 提供：进程内锁 + data_root 跨进程 OS 锁；
-      另一进程持锁 → 返回 in_progress，不重入不扫描；
-    - 单次命令闭环：同一调用内跑「稳定窗基线 + 确认」两扫，新 md/
-      音频一次命令内产 INGESTED + 指纹 + 向量条目（夜间/自动摄取仍保留
-      稳定窗语义）；
-    - 生产装配：同一 PG 知识集合面/IngestIndexer 注入组合根；
-      手动链驱动库对账、索引投影与删除摘除，不执行夜间灵魂演化（向量补嵌在
-      下一次服务启动的增量 reindex 完成，期间 BM25 检索可用）；
-    - 维护段失败不抛错，报告 errors 可读（含 `indexer_sync`）；输出本轮
-      计数 + 进度视图 + 维护错误。
-    """
-    _check_runtime_profile()
-    _preflight_config_versions()
-    setup_logging()
-    _load_dotenv()
-    from src.projections.conversations import message_view
-    from src.storage.config import apply_storage_defaults, build_event_store
-
-    apply_storage_defaults()
-    writer = build_event_store(_DATA_ROOT, message_view=message_view)
-    asr_client = _build_speech_asr()
-    knowledge_collections = _build_ingest_knowledge_store(_DATA_ROOT)
-    scheduler = _build_ingest_scheduler(
-        _DATA_ROOT, collections=knowledge_collections, asr_client=asr_client,
-        writer=writer,
-    )
-    report = None
-    for _round in range(2):
-        result = scheduler.trigger_manual()
-        if result.get("status") != "done":
-            if report is None:
-                print("摄取轮进行中（另一进程持锁）：请稍后重试")
-                return
-            print("第二轮确认遇忙（另一进程持锁）：已报告首轮结果")
-            break
-        report = _merge_ingest_reports(report, result.get("report"))
-    if report is not None:
-        print(
-            "摄取轮完成：成功 {ingested} / 更新 {updated} / 删除 {deleted} / "
-            "失败 {failed} / 跳过 {skipped}".format(
-                ingested=getattr(report, "ingested", 0),
-                updated=getattr(report, "updated", 0),
-                deleted=getattr(report, "deleted", 0),
-                failed=getattr(report, "failed", 0),
-                skipped=getattr(report, "skipped", 0),
-            )
-        )
-        reasons = getattr(report, "skipped_reasons", {}) or {}
-        detail = ", ".join(
-            f"{key}={value}" for key, value in sorted(reasons.items()) if value
-        )
-        if detail:
-            print(f"跳过原因：{detail}")
-        errors = getattr(report, "errors", []) or []
-        if errors:
-            print("维护错误：" + "; ".join(str(item) for item in errors))
-    view = scheduler.status()
-    progress = view.get("backfill") or {}
-    print(
-        "摄取模式={mode} 进度={consumed}/{total} 暂停={paused} 批次={batch}".format(
-            mode=view.get("mode"),
-            consumed=progress.get("consumed", 0),
-            total=progress.get("total", 0),
-            paused=progress.get("paused", False),
-            batch=progress.get("batch_id") or "-",
-        )
-    )
-    if view.get("mode") == "backfill":
-        print("backfill 未完成：再次执行 --ingest-now 继续下一批")
-
-
 def _load_companion_config():
     """companion 配置装配期装载（装配契约）。
 
@@ -3011,7 +2783,6 @@ def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
                                provider_admin=None, speech_admin=None, image_admin=None,
                                vision_client=None, chat_vision_probe=None,
                                guard=None,
-                               ingest_scheduler=None,
                                confirm_flow=None, refinement_runtime=None,
                                quality_sources=None, sensitive_governance=None, sensitive_assets=None,
                                accounting_service=None, asset_store=None,
@@ -3091,7 +2862,6 @@ def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
             image_admin=image_admin, #  生图渠道管理面（None = 503 缺席）
             vision_client=vision_client, #  图片转写（None = vision 角色缺席）
             chat_vision_probe=chat_vision_probe, #  chat 视觉能力探针（503 双缺面）
-            ingest_scheduler=ingest_scheduler, # `/ingest-status` 只读快照源
             confirm_flow=confirm_flow, # interactive_action 配对确认消费面
             accounting_service=accounting_service,
             summary_refiner=summary_refiner, # A8 中档资料摘要模型（None = 规则版）
@@ -3378,7 +3148,7 @@ async def _amain() -> None:
     # 对话原文库：与知识库同一 PG 与 embedding 客户端；装配失败只降级
     # （回忆工具返回未接入文案、/recall/status 不出 conversation_index），不阻断启动。
     recall_service, recall_indexer = _build_recall_runtime(storage_settings, embedding_client)
-    # 知识面：/knowledge/files 资料、大文件域与 ingest 投影共用同一 PG 集合面。
+    # 知识面：/knowledge/files 资料与大文件域（file_search）共用同一 PG 集合面。
     from src.knowledge.pg_collections import PgKnowledgeCollections
 
     knowledge_collections = PgKnowledgeCollections(
@@ -3397,17 +3167,15 @@ async def _amain() -> None:
         embedder_factory=embedder_factory, events=lifecycle_events,
         embedder_enabled=_embedding_allowed_probe(provider_admin))
     pa_cells["knowledge_retriever"] = knowledge_retriever
-    # 上传等写入后增量补嵌（ingest 投影除外，由夜间/手动索引链统一处理）。
+    # 上传等写入后增量补嵌。
     knowledge_collections.set_reindex_hook(knowledge_retriever.reindex)
-    # 库级 AI 访问授权：目录 = 配置方案 ∪ 摄取登记表 ∪ diary ∪
+    # 库级 AI 访问授权：目录 = 配置方案 ∪ 库登记表（历史 T0 库事件）∪ diary ∪
     # PG 永久库；在 ContextBuilder 构造之前就绪（选库注入门禁需要它），随即跑一次
     # 首次初始化（记录已存在则不改动；暂时失败只记日志，由监督循环外的
     # _library_access_retry 在进程内退避重试）并重绑带授权过滤的工具后端。
-    # 摄取库登记表只构造这一份（按目录事实裁剪，见 _build_ingest_library_registry）：
-    # 授权目录、read_file/list_files 的 allow-list 与摄取调度器共用同一个实例，调度器
-    # 每轮对账出的新库（嵌套子库、同级库）立刻对授权列表与读取闸可见，默认未授权。
-    ingest_cfg = knowledge_unit.load_ingest_config()
-    library_registry = _build_ingest_library_registry(_DATA_ROOT, ingest_cfg)
+    # 库登记表只构造这一份：授权目录、read_file/list_files 的 allow-list 共用同一个实例
+    #（目录摄取已下线，登记表不再有目录事实对账）。
+    library_registry = _build_library_registry(_DATA_ROOT)
     library_access = _build_library_access(
         _DATA_ROOT, library_registry, knowledge_retriever.knowledge_store)
     init_status = None  # ensure() 抛了异常时保持 None：按暂时失败处理（见重试 scope）
@@ -3428,18 +3196,13 @@ async def _amain() -> None:
     extension_unit.set_knowledge_read_backend(
         _knowledge_read_backend(knowledge_retriever.knowledge_store, library_access))
     # read_file/list_files 的实际工具执行边界：在 library_access 就绪之后构造，
-    # 以便带上 allow-list 访问闸（LibraryReadGate）；白名单根只有数据根与已配置的
-    # 摄取根（日记在 _DATA_ROOT/"diary" 之内，不需要第二个根；diary 子树本身的
-    # 可读性由访问闸决定，不由"在不在白名单根内"决定）。
-    ingest_root_for_access = _resolve_ingest_root(ingest_cfg)
-    executor_allowed_roots = (
-        (_DATA_ROOT, ingest_root_for_access) if ingest_root_for_access else (_DATA_ROOT,)
-    )
+    # 以便带上 allow-list 访问闸（LibraryReadGate）；白名单根只有数据根
+    #（日记在 _DATA_ROOT/"diary" 之内；diary 子树本身的可读性由访问闸决定，
+    # 不由"在不在白名单根内"决定。目录摄取已下线，不再有第二个根）。
+    executor_allowed_roots = (_DATA_ROOT,)
     read_gate = tools_registry.LibraryReadGate(
         is_authorised=library_access.is_authorised,
-        library_rows=library_registry.libraries,
         diary_dir=_DATA_ROOT / "diary",
-        ingest_root=ingest_root_for_access or None,
     )
     executor = tools_registry.ToolExecutor(
         writer, base=_DATA_ROOT.parent, # 白名单基点 = 数据根父目录（缺省 仓库根）
@@ -3614,12 +3377,7 @@ async def _amain() -> None:
     _sync_look_image(pa_cells) # 视觉能力在场 → look_image 注册（缺席不注册）
     tts_client = _build_speech_tts() #  语音出站（None = 降级缺席）
     asr_client = _build_speech_asr() #  语音入站（None = /audio 503 声明式缺席）
-    # 摄取调度装配（knowledge.ingest 配置；空 root = 声明式未配置）。
-    # 与 clock 的 03:33 旁路经鸭子可调用接线：先摄取 → indexer.sync → 灵魂演化。
-    ingest_scheduler = _build_ingest_scheduler(
-        _DATA_ROOT, collections=knowledge_collections, asr_client=asr_client,
-        writer=writer, after_sync=knowledge_retriever.reindex,
-        registry=library_registry) # 与授权目录、读取闸同一个登记表（对账结果即时可见）
+    # 目录摄取调度已下线（2026-12）：夜间链只剩日记索引对账 → 灵魂演化（见 _nightly_diary）。
     # 敏感来源治理控制面（只定位与登记，不执行任何破坏性动作；写面只经认证 HTTP 入口）。
     sensitive_service, sensitive_assets = _sensitive_sources(
         storage_settings, refinement_runtime)
@@ -3731,7 +3489,6 @@ async def _amain() -> None:
             knowledge_retriever, embedding_client, provider_admin,
             embedding_source=lambda: pa_cells.get("embedding")), # 管理面（读活 embedding 状态）
         guard=guard, #  图片资料 caption 注入护栏（None = 核验降级放行）
-        ingest_scheduler=ingest_scheduler, # 指令面（只读状态 + 提案面）
         confirm_flow=confirm_flow, # 配对确认（同一 ConfirmFlow）
         refinement_runtime=refinement_runtime,
         sensitive_governance=sensitive_service, # 敏感治理控制面
@@ -3906,14 +3663,14 @@ async def _amain() -> None:
         载荷字段名延续沿用 intention_ref（006-scheduled-task-decouple：
         定时任务场景下存 task_id）。
 
-        时钟由四个独立驱动组成（提醒 / 03:33 夜间摄取 / 灵魂演化 /
+        时钟由四个独立驱动组成（提醒 / 03:33 夜间维护 / 灵魂演化 /
         原文索引同步），`Clock.run()` 为每个驱动起一个命名任务；本工厂只负责注入
-        夜间摄取与原文索引同步两个鸭子面并交出组合任务。"""
+        夜间维护（日记索引对账）与原文索引同步两个鸭子面并交出组合任务。"""
         clock = refinement_runtime.clock
 
-        async def _nightly_ingest_and_diary():
-            # 先摄取，再对账日记索引：保存时 PG 故障/缺席的文档在此重试。
-            await asyncio.to_thread(ingest_scheduler.run_nightly)
+        async def _nightly_diary():
+            # 03:33 旁路：对账日记索引（保存时 PG 故障/缺席的文档在此重试），随后
+            # 由 Clock 接着跑灵魂演化。目录摄取已下线（2026-12），夜间链不再有摄取步。
             indexer = pa_cells.get("diary_indexer")
             service = getattr(pa_cells.get("web"), "diary_service", None)
             if indexer is not None and service is not None:
@@ -3931,7 +3688,7 @@ async def _amain() -> None:
                 except Exception as exc:  # noqa: BLE001 — 对账失败不连坐夜间灵魂演化
                     logger.warning("夜间日记索引对账失败（下轮重试）：{!r}", exc)
 
-        clock.ingest_runner = _nightly_ingest_and_diary
+        clock.ingest_runner = _nightly_diary
         if trash_service is not None or recall_indexer is not None:
             # 对话原文索引后台追平 + 知识最近删除到期清理/对账（节流）：
             # 每个滴答一次（Clock 内部丢线程池、上一轮未完则跳过、失败只记日志），
@@ -4064,8 +3821,8 @@ def _manual_diary_access_check():
 
         resolved = storage_config.resolve_storage_config()
         store = PGKnowledgeStore(resolved.dsn, schema=resolved.schema)
-        registry = _build_ingest_library_registry(_DATA_ROOT)
-        # 与服务路径同一套目录规则（含 plans 来源去掉被裁掉的目录库），不另拼一份。
+        registry = _build_library_registry(_DATA_ROOT)
+        # 与服务路径同一套目录规则，不另拼一份。
         access = _build_library_access(_DATA_ROOT, registry, store)
         access.ensure()
     except Exception as exc:  # noqa: BLE001 — 装配失败 = 门禁恒拒（失败关闭）
@@ -4184,9 +3941,6 @@ class _RestartRequested(Exception):
 def main(argv: list[str] | None = None) -> None:
     """装配 10 个顶级单元并启动 kernel 事件循环（服务入口）。"""
     args = list(sys.argv[1:] if argv is None else argv)
-    if "--ingest-now" in args:
-        _ingest_now()  # 手动摄取：锁内两扫 + 生产投影/删除摘除，不跑灵魂演化
-        return
     if "--refine-now" in args:
         asyncio.run(_refine_once())  # 灵魂演化 + 会话快照
         return
