@@ -7,14 +7,11 @@ import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 
 import { getServerVersion, probeConfig, probeIdentity } from '../api/client'
 import { call } from '../call'
-import { appIconSupported, applyAppIconChoice, getAppIconChoice } from '../appIcon'
-import type { AppIconChoice } from '../appIcon'
 import { androidCompatibility, parseServerVersion } from '../core/compat'
 import { reloadAll, unsentOutboxCount } from '../stores/chat'
 import { reloadAccountingForServerChange } from '../stores/accounting'
 import { LAUNCH_TABS, settings, updateSettings } from '../stores/settings'
 import type { LaunchTab } from '../stores/settings'
-import aiAvatarUrl from '../assets/ai-avatar.png'
 import {
   checkLatestRelease,
   downloadAndInstall,
@@ -46,10 +43,6 @@ const updateBusy = ref(false)
 const updateMessage = ref('')
 const installing = ref(false)
 
-const iconSupported = appIconSupported()
-const iconChoice = ref<AppIconChoice>('default')
-const iconBusy = ref(false)
-const iconMessage = ref('')
 
 /** 冷启动首页：只影响冷启动；从后台切回保持当前页与草稿，不改这里。 */
 const launchTab = ref<LaunchTab>(settings.launchTab || 'chat')
@@ -108,26 +101,6 @@ function onServerBaseBlur(): void {
   }
 }
 
-async function onIconToggle(event: Event): Promise<void> {
-  const enabled = (event.target as HTMLInputElement).checked
-  const next: AppIconChoice = enabled ? 'ai' : 'default'
-  const previous = iconChoice.value
-  if (next === previous || iconBusy.value) return
-  iconBusy.value = true
-  iconMessage.value = ''
-  iconChoice.value = next
-  try {
-    await applyAppIconChoice(next)
-    iconMessage.value = next === 'ai'
-      ? '已切换为 AI 头像；桌面图标可能需要几秒或重新进入桌面后刷新。'
-      : '已恢复出厂图标。'
-  } catch (error) {
-    iconChoice.value = previous
-    iconMessage.value = `图标设置失败：${error instanceof Error ? error.message : String(error)}`
-  } finally {
-    iconBusy.value = false
-  }
-}
 
 async function onProbe(): Promise<void> {
   if (probeState.value === 'busy') return
@@ -253,7 +226,6 @@ async function onDownloadInstall(): Promise<void> {
 
 onMounted(async () => {
   appVersion.value = await getAppVersion()
-  if (iconSupported) iconChoice.value = await getAppIconChoice()
   if (props.focus === 'about') {
     await nextTick()
     aboutSection.value?.scrollIntoView({ block: 'start' })
@@ -317,29 +289,6 @@ onMounted(async () => {
         <p class="hint">即服务端 .env 中的 ASSISTANT_API_TOKEN；仅保存在本机应用私有存储，局域网明文 HTTP 请确保网络可信。</p>
       </section>
 
-      <section v-if="iconSupported" class="card" data-testid="app-icon-settings">
-        <h2>外观与图标</h2>
-        <div class="icon-setting">
-          <img class="icon-preview" :src="aiAvatarUrl" alt="内置 AI 头像预览" />
-          <label class="switch-row">
-            <span>
-              <span class="switch-title">使用 AI 头像作为 APP 图标</span>
-              <span class="hint icon-hint">
-                使用 APP 内置头像，可在出厂图标与 AI 头像之间切换；不会随服务器或当前形象换头像自动更新。
-              </span>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              :checked="iconChoice === 'ai'"
-              :disabled="iconBusy"
-              aria-label="使用 AI 头像作为 APP 图标"
-              @change="onIconToggle"
-            />
-          </label>
-        </div>
-        <p v-if="iconMessage" class="probe" role="status">{{ iconMessage }}</p>
-      </section>
 
       <section v-if="!props.forced" class="card" data-testid="launch-tab-settings">
         <h2>启动与导航</h2>

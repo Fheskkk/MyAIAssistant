@@ -98,23 +98,9 @@ export async function subscribeOverlayVisibilityChanged(
 
 const MAX_APP_ICON_BYTES = 16 * 1024 * 1024
 
-/** 将本次点击时的 AI 头像保存为桌面图标；壳侧保存成功后自动重启。 */
-export async function applyAvatarAsAppIcon(avatarUrl: string): Promise<void> {
-  const invoke = shellBridge()?.core?.invoke
-  if (typeof invoke !== 'function') throw new Error('仅桌面客户端支持设置 APP 图标')
-  if (!avatarUrl) throw new Error('当前 AI 助手尚未设置头像')
-
-  // 只在用户确认后读取一次，不订阅后续头像变化，避免后台任务与换头像竞态。
-  const response = await fetch(avatarUrl, { cache: 'no-store' })
-  if (!response.ok) throw new Error(`头像读取失败（HTTP ${response.status}）`)
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  if (bytes.length > MAX_APP_ICON_BYTES) throw new Error('头像文件不能超过 16 MB')
-  await invoke<void>('app_icon_set_from_avatar', { bytes: Array.from(bytes) })
-}
-
 /**
- * AI 头像更换后自动同步桌面图标（主窗口 + 托盘），不重启应用。
- * 非桌面壳/读取失败/壳侧拒绝时静默返回 false——图标同步是增强面。
+ * AI 头像更换后自动同步桌面图标（运行中窗口的图标 + 托盘），不重启应用；没有用户开关。
+ * 非桌面壳/读取失败/壳侧拒绝时静默返回 false——图标同步是增强面，不阻断头像保存。
  */
 export async function syncAvatarAsAppIcon(avatarUrl: string): Promise<boolean> {
   const invoke = shellBridge()?.core?.invoke

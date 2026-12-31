@@ -424,9 +424,6 @@
 .row-toggle .tg { flex: 1; }
 .tg-label { color: var(--text); font-size: 13px; font-weight: 500; }
 .tg-sub { margin-top: 3px; color: var(--text-dim); font-size: 11px; }
-.app-icon-setting { display: flex; align-items: center; gap: 14px; }
-.app-icon-setting .tg { flex: 1; }
-.app-icon-preview { width: 52px; height: 52px; flex: none; border: 1px solid var(--border-dim); border-radius: 14px; object-fit: cover; background: var(--input-bg); }
 .brand-avatar-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--border-dim); }
 .brand-avatar-row .tg { flex: 1; min-width: 0; }
 .brand-avatar-preview { width: 52px; height: 52px; flex: none; border: 1px solid var(--border-dim); border-radius: 14px; object-fit: cover; object-position: center top; background: var(--input-bg); }

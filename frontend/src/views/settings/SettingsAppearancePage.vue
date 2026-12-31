@@ -17,13 +17,12 @@ import { refreshDefaultAvatarStatus } from '../../stores/defaultAvatar'
 import { clearResourceCache } from '../../companion/resourceCache'
 import { readActiveProfile } from '../../api/base'
 import {
-  applyAvatarAsAppIcon,
   readOverlayVisible,
   setOverlayVisible,
   subscribeOverlayVisibilityChanged,
 } from '../../desktop/bridge'
 import type { CompanionDescriptor } from '../../companion/runtime'
-import { avatars as brandAvatars, brand, loadBrand } from '../../stores/brand'
+import { loadBrand } from '../../stores/brand'
 import DefaultAvatarStatusCard from '../../components/DefaultAvatarStatusCard.vue'
 import SettingsBrandAvatarCard from './SettingsBrandAvatarCard.vue'
 import SettingsBrandNamesCard from './SettingsBrandNamesCard.vue'
@@ -54,8 +53,6 @@ const previewError = ref('')
 const switchingId = ref('')
 const switchError = ref('')
 const deactivateBusy = ref(false)
-const appIconBusy = ref(false)
-const appIconError = ref('')
 
 // ── 形象开关（桌面壳：与托盘「显示形象」共用同一可见性状态源）──────────────
 const overlayVisible = ref(true)
@@ -343,23 +340,6 @@ async function toggleOverlayVisibility(): Promise<void> {
   }
 }
 
-async function applyCurrentAvatarAsAppIcon(): Promise<void> {
-  const avatarUrl = brandAvatars.value.ai
-  if (!avatarUrl || appIconBusy.value) return
-  const confirmed = window.confirm(
-    `将把「${brand.value.ai_name}」的当前头像设为 APP 图标，保存后 APP 会自动重启。是否继续？`,
-  )
-  if (!confirmed) return
-  appIconBusy.value = true
-  appIconError.value = ''
-  try {
-    await applyAvatarAsAppIcon(avatarUrl)
-  } catch (error) {
-    appIconError.value = `设置失败，应用未重启：${errText(error)}`
-  } finally {
-    appIconBusy.value = false
-  }
-}
 
 onMounted(() => {
   void loadAvatars()
@@ -574,37 +554,5 @@ onBeforeUnmount(() => {
       </template>
     </section>
 
-    <section
-      v-if="overlayVisibilityAvailable"
-      class="settings-card settings-section settings-card--wide"
-      data-testid="app-icon-settings"
-    >
-      <div class="sec-head">
-        <div class="sec-title">APP 图标<span class="sec-sub">使用当前 AI 助手头像 · 换头像后自动同步</span></div>
-      </div>
-      <div class="app-icon-setting">
-        <img
-          v-if="brandAvatars.ai"
-          class="app-icon-preview"
-          :src="brandAvatars.ai"
-          :alt="`${brand.ai_name}当前头像`"
-        />
-        <div class="tg">
-          <div class="tg-label">{{ brand.ai_name }}的头像</div>
-          <div class="tg-sub">更换 AI 头像后会自动更新主窗口、任务栏和托盘图标；此处可手动重新应用并重启 APP。</div>
-        </div>
-        <button
-          type="button"
-          class="settings-primary send-btn"
-          data-testid="apply-avatar-app-icon"
-          :disabled="appIconBusy || !brandAvatars.ai"
-          @click="applyCurrentAvatarAsAppIcon"
-        >
-          {{ appIconBusy ? '正在保存并重启…' : '以头像作为 APP 图标' }}
-        </button>
-      </div>
-      <div v-if="!brandAvatars.ai" class="form-note">当前 AI 助手尚未设置头像，请先更换头像后再使用此功能。</div>
-      <div v-if="appIconError" class="form-note err" data-testid="app-icon-error">{{ appIconError }}</div>
-    </section>
   </div>
 </template>

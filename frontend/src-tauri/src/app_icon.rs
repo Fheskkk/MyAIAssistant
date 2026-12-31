@@ -1,7 +1,12 @@
-//! 桌面 APP 图标：保存当前 AI 头像（手动确认或换头像后自动同步）并在启动时恢复。
+//! 桌面窗口图标与托盘图标：默认跟随 AI 助手头像，没有用户开关。
 //!
-//! 图标文件只位于本机应用配置目录；不追踪 Live2D 形象变化。
-//! 自定义图标作用于主窗口（含任务栏）与托盘，安装包/快捷方式仍使用打包图标。
+//! 换头像后由前端自动同步（`app_icon_sync_from_avatar`），启动时恢复上次保存的头像；
+//! 图标文件只位于本机应用配置目录。作用面只有运行中的窗口（标题栏 / Alt-Tab /
+//! 未固定到任务栏时的任务栏按钮）与托盘；安装包、exe、快捷方式、开始菜单与
+//! 固定到任务栏的图标永远是打包图标。
+//!
+//! 头像先整成图标形状：中心裁正方形 + 盒式缩小到 256px——非正方头像不拉伸，
+//! 小尺寸不再靠系统把 4096px 的原图硬缩。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +17,8 @@ use tauri::{AppHandle, Manager};
 const APP_ICON_FILE: &str = "avatar-app-icon";
 const MAX_APP_ICON_BYTES: usize = 16 * 1024 * 1024;
 const MAX_APP_ICON_DIMENSION: u32 = 4096;
+/// 图标边长：Windows 大图标 32px（DPI 缩放后约 48）、托盘 16–24px；256 足够且内存小。
+const APP_ICON_SIZE: u32 = 256;
 
 fn decode_icon(bytes: &[u8]) -> Result<Image<'static>, String> {
     if bytes.is_empty() {
@@ -28,7 +35,45 @@ fn decode_icon(bytes: &[u8]) -> Result<Image<'static>, String> {
     {
         return Err("头像图片尺寸须为 1–4096 像素".into());
     }
-    Ok(icon)
+    Ok(to_app_icon(icon))
+}
+
+/// 中心裁正方形，再按整数倍盒式缩小到不超过 `APP_ICON_SIZE`。
+fn to_app_icon(icon: Image<'static>) -> Image<'static> {
+    let (width, height) = (icon.width(), icon.height());
+    let side = width.min(height);
+    let rgba = icon.rgba();
+    let (x0, y0) = ((width - side) / 2, (height - side) / 2);
+    let row_bytes = side as usize * 4;
+    let mut square = Vec::with_capacity(side as usize * side as usize * 4);
+    for y in y0..y0 + side {
+        let start = ((y * width + x0) * 4) as usize;
+        square.extend_from_slice(&rgba[start..start + row_bytes]);
+    }
+    // ceil：缩小后边长 ≤ 256（scale ≥ 2）
+    let scale = side.div_ceil(APP_ICON_SIZE);
+    if scale <= 1 {
+        return Image::new_owned(square, side, side);
+    }
+    let out_side = side / scale;
+    let samples = scale * scale;
+    let mut out = Vec::with_capacity(out_side as usize * out_side as usize * 4);
+    for oy in 0..out_side {
+        for ox in 0..out_side {
+            let mut sum = [0u32; 4];
+            for dy in 0..scale {
+                let row = ((oy * scale + dy) * side + ox * scale) as usize * 4;
+                for dx in 0..scale {
+                    let pixel = row + dx as usize * 4;
+                    for (total, channel) in sum.iter_mut().zip(&square[pixel..pixel + 4]) {
+                        *total += *channel as u32;
+                    }
+                }
+            }
+            out.extend(sum.iter().map(|total| (*total / samples) as u8));
+        }
+    }
+    Image::new_owned(out, out_side, out_side)
 }
 
 fn icon_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -70,7 +115,7 @@ fn apply_icon(app: &AppHandle, icon: &Image<'static>) -> Result<(), String> {
     Ok(())
 }
 
-/// 启动时恢复上次显式应用的头像；缺失或损坏时保留出厂图标，不阻断启动。
+/// 启动时恢复上次保存的头像；缺失或损坏时保留打包图标，不阻断启动。
 pub fn restore_saved_icon(app: &AppHandle) {
     let path = match icon_path(app) {
         Ok(path) => path,
@@ -91,15 +136,6 @@ pub fn restore_saved_icon(app: &AppHandle) {
         Ok(()) => {}
         Err(error) => eprintln!("恢复已保存应用图标失败：{error}"),
     }
-}
-
-/// 单次命令完成校验、持久化与自动重启；校验/写入失败时不会退出应用。
-#[tauri::command]
-pub fn app_icon_set_from_avatar(app: AppHandle, bytes: Vec<u8>) -> Result<(), String> {
-    let _ = decode_icon(&bytes)?;
-    let path = icon_path(&app)?;
-    write_icon_atomic(&path, &bytes)?;
-    tauri::process::restart(&app.env());
 }
 
 /// AI 头像更换后的自动同步：持久化并立即应用到主窗口与托盘，不重启应用。
@@ -126,13 +162,64 @@ mod tests {
         ))
     }
 
+    fn solid(width: u32, height: u32, rgba: [u8; 4]) -> Image<'static> {
+        Image::new_owned(rgba.repeat(width as usize * height as usize), width, height)
+    }
+
     #[test]
     fn accepts_bundled_png_and_rejects_invalid_input() {
         let bundled = include_bytes!("../icons/icon.png");
-        assert!(decode_icon(bundled).is_ok());
+        let icon = decode_icon(bundled).expect("bundled png");
+        assert!(icon.width() <= APP_ICON_SIZE && icon.height() <= APP_ICON_SIZE);
+        assert_eq!(icon.width(), icon.height()); // 中心裁正方形
         assert!(decode_icon(&[]).is_err());
         assert!(decode_icon(b"not an image").is_err());
         assert!(decode_icon(&vec![0; MAX_APP_ICON_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn wide_image_is_center_cropped_to_a_square() {
+        // 4x2：左右两列红、中间两列绿 → 裁中间 2x2，全绿。
+        let mut rgba = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                let mut px = [255u8, 0, 0, 255];
+                if x == 1 || x == 2 {
+                    px = [0, 255, 0, 255];
+                }
+                rgba.extend_from_slice(&px);
+            }
+        }
+        let icon = to_app_icon(Image::new_owned(rgba, 4, 2));
+        assert_eq!((icon.width(), icon.height()), (2, 2));
+        assert!(icon.rgba().chunks_exact(4).all(|px| px == [0u8, 255, 0, 255]));
+    }
+
+    #[test]
+    fn large_image_is_box_downscaled_to_the_cap() {
+        // 1024x1024 → 256x256（4x4 块取平均）；右下角最后一块里只有右下 1 个像素是红，
+        // 其余全蓝 → 缩小后右下角那格 ≈ 红 15、蓝 240。
+        let side = 1024;
+        let mut rgba = vec![0u8; side as usize * side as usize * 4];
+        for (index, px) in rgba.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (index as u32 % side, index as u32 / side);
+            let mut color = [0u8, 0, 255, 255];
+            if x == side - 1 && y == side - 1 {
+                color = [255, 0, 0, 255];
+            }
+            px.copy_from_slice(&color);
+        }
+        let icon = to_app_icon(Image::new_owned(rgba, side, side));
+        assert_eq!((icon.width(), icon.height()), (256, 256));
+        let last = icon.rgba().chunks_exact(4).last().expect("last pixel");
+        assert_eq!(last, [15u8, 0, 240, 255]);
+    }
+
+    #[test]
+    fn small_image_keeps_its_size() {
+        let icon = to_app_icon(solid(64, 64, [1, 2, 3, 255]));
+        assert_eq!((icon.width(), icon.height()), (64, 64));
+        assert_eq!(icon.rgba(), vec![1, 2, 3, 255].repeat(64 * 64));
     }
 
     #[test]

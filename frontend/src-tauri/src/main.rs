@@ -427,7 +427,6 @@ fn main() {
             updater_check,
             updater_install,
             updater_info,
-            app_icon::app_icon_set_from_avatar,
             app_icon::app_icon_sync_from_avatar,
             capture::shell_capture_screen,
             secure_store::save_connection_token,

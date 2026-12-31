@@ -47,19 +47,6 @@
             </intent-filter>
         </activity-alias>
 
-        <activity-alias
-            android:name=".IconAi"
-            android:targetActivity=".MainActivity"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_ai"
-            android:roundIcon="@mipmap/ic_launcher_ai_round"
-            android:label="@string/app_name">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <receiver
             android:name=".QuickWidgetProvider"

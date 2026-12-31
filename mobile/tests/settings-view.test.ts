@@ -50,11 +50,6 @@ vi.mock('../src/api/client', () => ({
 vi.mock('../src/call', () => ({
   call: { state: { value: 'idle' }, stop: vi.fn() },
 }))
-vi.mock('../src/appIcon', () => ({
-  appIconSupported: () => false,
-  applyAppIconChoice: vi.fn(),
-  getAppIconChoice: vi.fn(async () => 'default'),
-}))
 vi.mock('../src/update', () => ({
   checkLatestRelease: mocks.checkLatestRelease,
   downloadAndInstall: mocks.downloadAndInstall,

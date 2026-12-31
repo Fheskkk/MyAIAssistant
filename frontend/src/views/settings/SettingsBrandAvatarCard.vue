@@ -95,7 +95,7 @@ async function save(role: BrandAvatarRole): Promise<void> {
     await uploadBrandAvatar(role, selectedFile.value)
     await loadBrand()
     if (role === 'ai' && avatars.value.ai) {
-      // 客户端图标跟随 AI 头像自动更新；失败不阻断头像保存。
+      // 运行中窗口与托盘的图标跟随 AI 头像自动更新（没有用户开关）；失败不阻断头像保存。
       void syncAvatarAsAppIcon(avatars.value.ai)
     }
     notice.value = `${role === 'ai' ? 'AI 助手' : '用户'}头像已更新`

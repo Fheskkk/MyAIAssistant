@@ -1246,21 +1246,6 @@ textarea:focus {
   color: var(--text-faint);
 }
 
-.icon-setting {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.icon-preview {
-  width: 48px;
-  height: 48px;
-  flex: 0 0 48px;
-  border-radius: 12px;
-  object-fit: cover;
-  border: 1px solid var(--border);
-}
-
 .switch-row {
   flex: 1;
   min-width: 0;
@@ -1273,11 +1258,6 @@ textarea:focus {
 .switch-title {
   display: block;
   font-size: 13.5px;
-}
-
-.icon-hint {
-  display: block;
-  margin-top: 4px;
 }
 
 .switch-row input[type='checkbox'] {
