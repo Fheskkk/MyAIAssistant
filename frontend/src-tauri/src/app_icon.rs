@@ -192,10 +192,8 @@ mod tests {
         }
         let icon = to_app_icon(Image::new_owned(rgba, 4, 2));
         assert_eq!((icon.width(), icon.height()), (2, 2));
-        assert!(icon
-            .rgba()
-            .chunks_exact(4)
-            .all(|px| px == [0u8, 255, 0, 255]));
+        let pixels: &[[u8; 4]] = icon.rgba().as_chunks::<4>().0;
+        assert!(pixels.iter().all(|px| *px == [0u8, 255, 0, 255]));
     }
 
     #[test]
@@ -204,7 +202,7 @@ mod tests {
         // 其余全蓝 → 缩小后右下角那格 ≈ 红 15、蓝 240。
         let side = 1024;
         let mut rgba = vec![0u8; side as usize * side as usize * 4];
-        for (index, px) in rgba.chunks_exact_mut(4).enumerate() {
+        for (index, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (index as u32 % side, index as u32 / side);
             let mut color = [0u8, 0, 255, 255];
             if x == side - 1 && y == side - 1 {
@@ -214,7 +212,8 @@ mod tests {
         }
         let icon = to_app_icon(Image::new_owned(rgba, side, side));
         assert_eq!((icon.width(), icon.height()), (256, 256));
-        let last = icon.rgba().chunks_exact(4).last().expect("last pixel");
+        let pixels: &[[u8; 4]] = icon.rgba().as_chunks::<4>().0;
+        let last = pixels.last().copied().expect("last pixel");
         assert_eq!(last, [15u8, 0, 240, 255]);
     }
 
@@ -222,7 +221,7 @@ mod tests {
     fn small_image_keeps_its_size() {
         let icon = to_app_icon(solid(64, 64, [1, 2, 3, 255]));
         assert_eq!((icon.width(), icon.height()), (64, 64));
-        assert_eq!(icon.rgba(), vec![1, 2, 3, 255].repeat(64 * 64));
+        assert_eq!(icon.rgba(), [1, 2, 3, 255].repeat(64 * 64));
     }
 
     #[test]
