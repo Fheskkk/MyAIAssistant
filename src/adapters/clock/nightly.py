@@ -1,6 +1,8 @@
-"""adapters/clock/nightly.py ——03:33 夜间旁路驱动（夜间维护 → 灵魂演化 → 会话快照）。
+"""adapters/clock/nightly.py ——夜间旁路驱动（夜间维护 → 灵魂演化 → 会话快照）。
 
-判定窗 = 本地时区 HH:MM == "03:33"（周期 ≤60s 保证当分钟至少一轮命中，不漏窗）。
+判定窗 = 北京时间 HH:MM == nightly_time（默认 03:33；来自 configs/maintenance.yaml 的
+maintenance.nightly_time，设置页可改并热载；周期 ≤60s 保证当分钟至少一轮命中，不漏窗）。
+当日已跑过后改时刻不重跑（当日标记不变），次日按新时刻触发。
 窗内且当日未跑：注入的 ingest_runner（槽位名沿用；真实装配 = `main._nightly_diary`，
 只做日记索引对账——目录摄取已于 2026-12 下线，不再有摄取/库对账/索引投影步）→
 灵魂演化 → 写会话快照。当日标记先置后跑（多轮窗口只跑一次；夜里中途崩溃由
@@ -20,27 +22,37 @@ from pathlib import Path
 from loguru import logger
 
 from src.adapters.clock.base import PeriodicDriver
+from src.adapters.clock.maintenance import DEFAULT_NIGHTLY_TIME, valid_nightly_time
 from src.adapters.clock.soul import soul_or_noop
 from src.common.timeutil import as_aware
 from src.kernel import replay as replay_unit
 from src.storage.state_store import write_snapshot
 
-# 03:33 判定窗（本地时区 HH:MM == "03:33"）
-_NIGHTLY_HHMM = "03:33"
-
-
 class NightlyDriver(PeriodicDriver):
-    """03:33 夜间摄取与演化（Clock 组合的一个独立循环）。"""
+    """夜间维护与演化（Clock 组合的一个独立循环；判定窗时刻可注入、可热改）。"""
 
     name = "clock.nightly"
 
     def __init__(self, storage, *, interval: float, now, ingest_runner=None,
-                 soul_refiner=None) -> None:
+                 soul_refiner=None, nightly_time: str = DEFAULT_NIGHTLY_TIME) -> None:
         super().__init__(interval=interval, now=now)
         self._storage = storage
+        self._nightly_time = DEFAULT_NIGHTLY_TIME
+        self.nightly_time = nightly_time  # 经属性校验（非法值 → ValueError，构造期即暴露）
         self._ingest_runner = ingest_runner
         self._soul_refiner = soul_refiner
         self._nightly_date = None  # 03:33 当日标记（同夜不重跑；次夜重臂）
+
+    @property
+    def nightly_time(self) -> str:
+        """夜间判定窗时刻（HH:MM，北京时间；出厂 03:33；设置页经装配根热改）。"""
+        return self._nightly_time
+
+    @nightly_time.setter
+    def nightly_time(self, value: str) -> None:
+        if not valid_nightly_time(value):
+            raise ValueError("夜间整理时间必须是 HH:MM（24 小时制）")
+        self._nightly_time = value
 
     @property
     def ingest_runner(self):
@@ -54,7 +66,7 @@ class NightlyDriver(PeriodicDriver):
 
     async def tick(self) -> None:
         now = as_aware(self.now())
-        if now.strftime("%H:%M") != _NIGHTLY_HHMM:
+        if now.strftime("%H:%M") != self._nightly_time:
             return
         today = now.date()
         if self._nightly_date == today:
@@ -62,9 +74,9 @@ class NightlyDriver(PeriodicDriver):
         self._nightly_date = today  # 当日标记先置（同夜不重跑的真实 teeth）
         await self._run_ingest_runner()
         if self._soul_refiner is None:
-            logger.info("03:33 到点但未接灵魂演化管道，跳过夜间演化")
+            logger.info("夜间整理 {} 到点但未接灵魂演化管道，跳过夜间演化", self._nightly_time)
             return
-        logger.info("03:33 夜间灵魂演化启动（旁路直调，不进 kernel）")
+        logger.info("夜间整理 {}：灵魂演化启动（旁路直调，不进 kernel）", self._nightly_time)
         try:
             applied = await soul_or_noop(self._soul_refiner, self._storage)
         except Exception as exc:  # noqa: BLE001 — 失败不打断本驱动（位点/账本下轮补齐）

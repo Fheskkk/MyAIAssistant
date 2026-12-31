@@ -1,6 +1,6 @@
 """common/config_sources.py ——各配置家族「实际读取哪些文件」的单点选择口径。
 
-我是：models/speech/image/companion/mcp/backup/memory/proactive/knowledge 九个家族的文件定位函数（显式文件环境
+我是：models/speech/image/companion/mcp/backup/memory/proactive/knowledge/maintenance 十个家族的文件定位函数（显式文件环境
 变量、家族配置目录变量、cwd 相对 configs/、ASSISTANT_LOCAL_CONFIG_DIR 覆盖层根、
 包锚定默认）——运行时装载器、启动期版本预检（main）与 config_lifecycle /
 delivery doctor 体检**共用同一函数**，体检看到的就是运行时实际读取的文件。
@@ -188,8 +188,19 @@ def knowledge(environ=None, *, default_path: Path | None = None,
     return Sources("knowledge", tracked, _paths.local_overlay_path("knowledge.local.yaml", fallback, environ))
 
 
+def maintenance(environ=None, *, default_path: Path | None = None,
+                local_fallback_dir: Path | None = None, cwd=None) -> Sources:
+    """maintenance 夜间整理时刻配置口径：proactive 同型——包锚定 tracked +
+    覆盖层（存在才用；maintenance: 段逐键继承 tracked）。无指名文件变量。"""
+    tracked = Path(default_path) if default_path is not None else _DEFAULT_DIR / "maintenance.yaml"
+    fallback = Path(local_fallback_dir) if local_fallback_dir is not None else tracked.parent
+    return Sources("maintenance", tracked,
+                   _paths.local_overlay_path("maintenance.local.yaml", fallback, environ))
+
+
 FAMILIES = {"models": models, "speech": speech, "image": image, "companion": companion, "mcp": mcp,
-            "backup": backup, "memory": memory, "proactive": proactive, "knowledge": knowledge}
+            "backup": backup, "memory": memory, "proactive": proactive, "knowledge": knowledge,
+            "maintenance": maintenance}
 
 
 def resolve(family: str, environ=None, *, cwd=None) -> Sources:

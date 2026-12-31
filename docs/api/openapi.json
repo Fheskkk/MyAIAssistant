@@ -4076,6 +4076,123 @@
         ]
       }
     },
+    "/config/maintenance": {
+      "get": {
+        "description": "GET /config/maintenance：夜间整理时刻（maintenance.nightly_time，HH:MM，\n北京时间）——tracked ⊕ local 覆盖层的当前生效值。桥缺席 = 503 unavailable\n（夜间整理照常按出厂 03:33 跑，只是设置面不可用）。",
+        "operationId": "maintenance_view_config_maintenance_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Maintenance View",
+        "tags": [
+          "配置与模型"
+        ]
+      },
+      "put": {
+        "description": "PUT /config/maintenance：改夜间整理时刻。请求体 {\"nightly_time\": \"HH:MM\"}；\n400 非法值（零落盘）；只写覆盖层 maintenance.local.yaml 的该键（其余键保留）；\n成功即热载（无需重启：下一次判定窗按新时刻，当日已跑过则不重跑）。",
+        "operationId": "maintenance_set_config_maintenance_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未通过鉴权（缺少或错误的访问令牌）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求参数校验失败（如有误）"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服务器内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Maintenance Set",
+        "tags": [
+          "配置与模型"
+        ]
+      }
+    },
     "/config/models": {
       "delete": {
         "description": "DELETE /config/models?ref=provider/model（端点族）：仅摘模型库\n元数据（不触碰角色绑定）。404 不存在；桥缺席 503。",

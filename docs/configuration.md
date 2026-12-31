@@ -4,12 +4,12 @@
 
 | 层 | 文件 | 入库 | 用途 |
 |---|---|---|---|
-| 默认层 | `configs/*.yaml`（models / speech / image / backup / mcp / memory / proactive / companion / knowledge 等） | 是 | 出厂通用形态，克隆即用 |
+| 默认层 | `configs/*.yaml`（models / speech / image / backup / mcp / memory / proactive / companion / knowledge / maintenance 等） | 是 | 出厂通用形态，克隆即用 |
 | 本机覆盖层 | `configs/*.local.yaml`（或 `ASSISTANT_LOCAL_CONFIG_DIR` 指定目录） | 否（gitignored） | 你的 provider 绑定、备份路径等差异键；只保存密钥引用 |
 | 启动密钥层 | `.env`（或 `ASSISTANT_ENV_FILE`）/ 进程环境变量 | 否（gitignored） | 管理员维护的静态 Provider Key、API Token 与部署参数；应用只读 |
 | 运行时密钥层 | `ASSISTANT_LOCAL_CONFIG_DIR/secrets.local.yaml` | 否（gitignored，`0600`） | 客户端新增/更换的 LLM、语音 Provider Key；不进入 `os.environ` |
 
-装载优先级：显式参数 > 环境变量 > `.local` 覆盖 > 入库默认。覆盖语义按家族不同：models / speech / image 的 `config_version: 1` 覆盖层逐层继承出厂默认（只写差异键），backup / memory / proactive / knowledge 逐键覆盖，companion 逐键叠加，mcp 按服务名合并。
+装载优先级：显式参数 > 环境变量 > `.local` 覆盖 > 入库默认。覆盖语义按家族不同：models / speech / image 的 `config_version: 1` 覆盖层逐层继承出厂默认（只写差异键），backup / memory / proactive / knowledge / maintenance 逐键覆盖，companion 逐键叠加，mcp 按服务名合并。
 
 覆盖层不入库，所以 `git pull` 不会改写你的覆盖层文件；每次更新后运行：
 
@@ -103,6 +103,7 @@ roles:
 
 - 全局检索与生成默认值在 `configs/knowledge.yaml` 的 `knowledge.retrieval` / `knowledge.generation`；`knowledge.libraries.<library_id>` 可按知识库覆盖差异键（例如关闭 rerank、限制 top_k、绑定独立生成角色与提示词）。内置知识库只有 `diary`（日记）与 `gallery`（图库）；默认知识库已下线，配置里残留的 `knowledge.libraries.default` 会被忽略并记告警，全局默认参数仍取自 `knowledge.retrieval` / `knowledge.generation`。
 - 图片上传上限在 `configs/knowledge.yaml` 的 `knowledge.image_max_bytes`（字节数，正整数，默认 `20971520` = 20 MiB）：图库上传与对话图片上传共用，超过返回 413 `file_too_large`；非法值回落默认并记告警。可写入 `knowledge.local.yaml` 做本机覆盖，改完重启后端生效。屏幕截图与对话语音各有独立上限，不受此键影响。
+- 夜间整理时刻在 `configs/maintenance.yaml` 的 `maintenance.nightly_time`（北京时间 `HH:MM`，默认 `03:33`）：到点跑「日记索引对账 → 灵魂演化（读对话批次与日记）→ 会话快照」；桌面端「设置 → 运行监控 → 提炼进度」可直接改（写 `maintenance.local.yaml`，立即生效无需重启；当日已跑过则不重跑，次日按新时刻触发）。错过判定窗（停机）不补发。灵魂演化另有每小时一轮的日常消费和 `--refine-now` 手动档，不依赖这个时刻。
 - 最近删除保留天数在 `configs/knowledge.yaml` 的 `knowledge.trash.retention_days`（正整数，默认 `30`；非法值回落默认并记告警）；只影响之后新删除的条目，已删除条目按删除时写入的到期时间清理。可写入 `knowledge.local.yaml` 的 `knowledge.trash.retention_days` 做本机覆盖，改完重启后端生效。
 - 桌面端对话输入区的知识库范围默认「不限定（AI 自己找）」，只列出已授权 AI 访问的库；选中某个库时显示该库说明并使用该库的检索与生成方案，未选择时使用全局默认并在全部已授权库内检索。AI 访问授权与库说明在桌面端「知识库」页逐库管理，新建知识库默认不授权（新建时可勾选「让 AI 可以读这个库」）。
 - 上传资料时必须指定 `library_id`（真实存在的知识库标识；不传/空白/格式非法/已下线的 `default` 返回 400 `invalid_library`，库不存在或已删进最近删除返回 404 `library_not_found`）；上传后的资料都是普通长期资料。历史遗留的会话临时资料（`scope='session'`）在升级时由迁移并入普通资料，不再有会话临时作用域或「转长期」入口。

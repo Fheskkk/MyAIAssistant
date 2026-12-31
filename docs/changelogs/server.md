@@ -332,6 +332,11 @@
 * 用户操作：无需操作；想调上限改 `knowledge.image_max_bytes` 后重启后端。
 * 测试：新增 `tests/unit/test_knowledge_upload_limits.py`（装载 / 本机覆盖 / 非法回落 / 配置体检 / web 层取值回落 / `/images` 413 门槛随注入值变化）；`docs/api/openapi.json` 已重新生成。
 
+* 变更内容（夜间整理时刻可配置、设置页可改）：新增配置家族 `configs/maintenance.yaml`，键 `maintenance.nightly_time`（北京时间 `HH:MM`，默认 `03:33`，原为代码常量）；驱动判定窗与 `refine_status` 展示值同源。新增 `GET/PUT /config/maintenance`（PUT 载荷 `{"nightly_time": "HH:MM"}`）：只写覆盖层 `maintenance.local.yaml` 的该键并立即热载，无需重启；非法值 400 `invalid_parameter` 零落盘，落盘失败 503 `storage_failed`，管理桥缺席 503 `unavailable`。当日已跑过夜间整理后改时刻不重跑，次日按新时刻触发；错过判定窗不补发。配置体检（`config_lifecycle check`）同口径校验，非法值运行时回落出厂默认并记告警。
+* 是否不兼容：否（缺键 = 出厂 03:33，行为不变）。
+* 用户操作：无需操作；想调时间在桌面端「设置 → 运行监控 → 提炼进度」改，或手工在 `maintenance.local.yaml` 写 `maintenance.nightly_time`。
+* 测试：新增 `tests/unit/test_maintenance_nightly.py`（格式校验 / 装载回落 / 体检 / 覆盖层写入 / 管理桥热载 / 驱动判定窗随时刻变 / 展示值 / 接口契约）；路由快照与 `docs/api/openapi.json` 已更新。
+
 ## 0.10.0
 
 * 变更内容：首次发布。后端采用 PostgreSQL/pgvector 存储与本地分类资产目录，提供 HTTP/WebSocket 接口、对话原文回忆、知识库、日记与灵魂演化等能力；提供只读版本查询接口 `GET /version`。

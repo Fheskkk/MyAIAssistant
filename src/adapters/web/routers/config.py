@@ -20,7 +20,7 @@ from loguru import logger
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import JSONResponse
 
-from src.adapters.web.errors import error_response
+from src.adapters.web.errors import bridge_response, error_response
 
 
 def register(app: FastAPI, web: "WebAdapter") -> None:
@@ -60,6 +60,41 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         空配置也照常 200（无渠道即逐项报「未配置」）。数据源缺席时 `ready=null`
         表示未知。"""
         return JSONResponse(web._setup_status())
+
+    # ------------------------------------------- /config/maintenance 夜间整理
+    @app.get("/config/maintenance")
+    async def maintenance_view() -> JSONResponse:
+        """GET /config/maintenance：夜间整理时刻（maintenance.nightly_time，HH:MM，
+        北京时间）——tracked ⊕ local 覆盖层的当前生效值。桥缺席 = 503 unavailable
+        （夜间整理照常按出厂 03:33 跑，只是设置面不可用）。"""
+        bridge = getattr(web, "_maintenance_admin", None)
+        if bridge is None:
+            return error_response("unavailable", "夜间整理管理未装配")
+        try:
+            return JSONResponse({"maintenance": bridge.view()})
+        except Exception as exc:  # noqa: BLE001 — 读失败明确降级，不伪造值
+            logger.warning("夜间整理配置读取失败：{}", exc.__class__.__name__)
+            return error_response("pg_failed", "夜间整理配置读取失败")
+
+    @app.put("/config/maintenance")
+    async def maintenance_set(payload: dict | None) -> JSONResponse:
+        """PUT /config/maintenance：改夜间整理时刻。请求体 {"nightly_time": "HH:MM"}；
+        400 非法值（零落盘）；只写覆盖层 maintenance.local.yaml 的该键（其余键保留）；
+        成功即热载（无需重启：下一次判定窗按新时刻，当日已跑过则不重跑）。"""
+        bridge = getattr(web, "_maintenance_admin", None)
+        if bridge is None:
+            return error_response("unavailable", "夜间整理管理未装配")
+        body = dict(payload or {})
+        if "nightly_time" not in body:
+            return error_response("invalid_parameter", "请求体需要 nightly_time（HH:MM）")
+        try:
+            status, result = bridge.set_nightly_time(body.get("nightly_time"))
+        except Exception as exc:  # noqa: BLE001 — 落盘异常不伪装成功
+            logger.warning("夜间整理时间落盘失败：{}", exc.__class__.__name__)
+            return error_response("storage_failed", "夜间整理时间保存失败，请检查配置目录权限")
+        if status < 400:
+            logger.info("夜间整理时间改为 {}（热载生效）", result.get("nightly_time"))
+        return bridge_response(status, result, fallback="invalid_parameter")
 
     # ------------------------------------------- /config/brand 聊天头像
     @app.get("/config/brand")

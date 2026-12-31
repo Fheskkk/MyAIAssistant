@@ -24,7 +24,8 @@ from pathlib import Path
 from loguru import logger
 
 PIPELINES = ("soul",)
-NIGHTLY_AT = "03:33"
+NIGHTLY_AT = "03:33"  # 夜间整理时刻的出厂默认（maintenance.nightly_time 缺席/非法时展示）
+_nightly_at = NIGHTLY_AT  # 进程内展示值（装配根启动与设置页热改时经 set_nightly_at 更新）
 _FILENAME = "refine_runtime.json"
 _LOCK = threading.Lock()
 
@@ -125,11 +126,22 @@ def clear_stale(root) -> None:
             _write(root, data)
 
 
+def nightly_at() -> str:
+    """当前生效的夜间整理时刻（展示值；与 NightlyDriver.nightly_time 同源）。"""
+    return _nightly_at
+
+def set_nightly_at(value: str) -> None:
+    """装配根 / 设置页热改时更新展示值（空或非字符串忽略，保留旧值）。"""
+    global _nightly_at
+    if isinstance(value, str) and value.strip():
+        _nightly_at = value.strip()
+
+
 def snapshot(root) -> dict:
     """客户端读面：最近状态 + 夜间计划时刻；不修改文件。"""
     data = _load(root)
     return {
         "updated_at": data["updated_at"],
-        "nightly_at": NIGHTLY_AT,
+        "nightly_at": nightly_at(),
         "pipelines": data["pipelines"],
     }

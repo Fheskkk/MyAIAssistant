@@ -6,7 +6,8 @@
   ScheduledTaskView（定时 LLM 任务，006-scheduled-task-decouple，可选，
   缺席 = 零扫描）两个独立视图源，到期且未触发的条目各自声明 reminder
   （载荷只含 fire_at/text/context/intention_ref），mark_fired 后投信箱；
-- `nightly.py`：03:33 判定窗跑「夜间摄取 → 灵魂演化 → 会话快照」；
+- `nightly.py`：夜间判定窗（默认 03:33，`configs/maintenance.yaml` 的
+  `maintenance.nightly_time`，设置页可改并热载）跑「夜间维护 → 灵魂演化 → 会话快照」；
 - `soul.py`：每小时按账本消费一次原文（启动即首轮）；
 - `recall.py`：每个周期在工作线程里追平对话原文索引（不重入、不堆积）。
 
@@ -25,6 +26,7 @@ import asyncio
 from loguru import logger
 
 from src.adapters.clock.base import PeriodicDriver
+from src.adapters.clock.maintenance import MaintenanceAdminBridge, load_maintenance_config
 from src.adapters.clock.nightly import NightlyDriver
 from src.adapters.clock.recall import RecallSyncDriver
 from src.adapters.clock.reminders import ReminderDriver
@@ -105,6 +107,15 @@ class Clock:
     @recall_sync.setter
     def recall_sync(self, value) -> None:
         self._recall.sync = value
+
+    @property
+    def nightly_time(self) -> str:
+        """夜间判定窗时刻（HH:MM，北京时间；装配根按 maintenance 配置赋值，设置页热改）。"""
+        return self._nightly.nightly_time
+
+    @nightly_time.setter
+    def nightly_time(self, value: str) -> None:
+        self._nightly.nightly_time = value
 
     @property
     def ingest_runner(self):

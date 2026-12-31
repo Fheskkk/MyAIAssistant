@@ -3668,9 +3668,27 @@ async def _amain() -> None:
         原文索引同步），`Clock.run()` 为每个驱动起一个命名任务；本工厂只负责注入
         夜间维护（日记索引对账）与原文索引同步两个鸭子面并交出组合任务。"""
         clock = refinement_runtime.clock
+        # 夜间整理时刻：configs/maintenance.yaml 的 maintenance.nightly_time（出厂 03:33）
+        # → 驱动判定窗 + refine_status 展示值；设置页经管理桥改覆盖层后走同一钩子热载。
+        from src.common import refine_status as refine_status_unit
+        maintenance_tracked = paths.TRACKED_CONFIG_DIR / "maintenance.yaml"
+        maintenance_local = _LOCAL_CONFIG_DIR / "maintenance.local.yaml"
+        maintenance_cfg = clock_unit.load_maintenance_config(
+            os.environ, tracked_path=maintenance_tracked, local_path=maintenance_local)
+
+        def _apply_nightly_time(value: str) -> None:
+            clock.nightly_time = value
+            refine_status_unit.set_nightly_at(value)
+
+        _apply_nightly_time(maintenance_cfg.nightly_time)
+        maintenance_web = pa_cells.get("web")
+        if maintenance_web is not None:
+            maintenance_web._maintenance_admin = clock_unit.MaintenanceAdminBridge(
+                tracked_path=maintenance_tracked, local_path=maintenance_local,
+                environ=os.environ, apply_hook=_apply_nightly_time)
 
         async def _nightly_diary():
-            # 03:33 旁路：对账日记索引（保存时 PG 故障/缺席的文档在此重试），随后
+            # 夜间旁路（maintenance.nightly_time）：对账日记索引（保存时 PG 故障/缺席的文档在此重试），随后
             # 由 Clock 接着跑灵魂演化。目录摄取已下线（2026-12），夜间链不再有摄取步。
             indexer = pa_cells.get("diary_indexer")
             service = getattr(pa_cells.get("web"), "diary_service", None)

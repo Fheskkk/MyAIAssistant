@@ -179,8 +179,8 @@ def set_version_text(text: str, version: int) -> str:
 #            同一函数）；显式指名文件仍整体装载；
 #   backup  自动发现的覆盖层 backup: 段逐键继承 tracked（scripts/backup.py 同语义）；
 #   companion  顶层逐键叠加；mcp  servers 按 name 合并 + deleted 影删；
-#   memory/proactive/knowledge  覆盖层各自段（retrieval/proactive/knowledge）
-#             逐键继承 tracked（装载器同语义）。
+#   memory/proactive/knowledge/maintenance  覆盖层各自段（retrieval/proactive/knowledge/
+#             maintenance）逐键继承 tracked（装载器同语义）。
 
 _ENV_REF = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
@@ -228,6 +228,13 @@ def effective_document(family: str, tracked_path: Path, local_path: Path,
         doc = {**tracked, **local}
         doc["proactive"] = {**(tracked.get("proactive") or {}), **(local.get("proactive") or {})}
         return doc, "tracked⊕local（proactive 段逐键继承）"
+    if family == "maintenance":  # 与 adapters/clock/maintenance.load_maintenance_config 同语义：段逐键继承
+        if not has_local:
+            return tracked, "tracked"
+        doc = {**tracked, **local}
+        section = {**(tracked.get("maintenance") or {}), **(local.get("maintenance") or {})}
+        doc["maintenance"] = section
+        return doc, "tracked⊕local（maintenance 段逐键继承）"
     if family == "knowledge":  # 与 knowledge/config.load_knowledge_config 同语义：knowledge: 段逐键继承
         if not has_local:
             return tracked, "tracked"
@@ -531,6 +538,8 @@ def semantic_problems(family: str, doc: dict, env_names: set[str],
         return _proactive_problems(doc)
     if family == "knowledge":
         return _knowledge_problems(doc)
+    if family == "maintenance":
+        return _maintenance_problems(doc)
     return []
 
 
@@ -731,6 +740,25 @@ def _knowledge_problems(doc: dict) -> list[str]:
                 out.append(f"knowledge.{key} {checks[key]}")
         elif isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             out.append(f"knowledge.{key} {checks[key]}")
+    return out
+
+
+def _maintenance_problems(doc: dict) -> list[str]:
+    """maintenance: 段键域体检（与 adapters/clock/maintenance.load_maintenance_config
+    同口径——非法值运行时回落出厂默认，体检如实报告；common 不反向依赖器官，
+    校验表在此复刻）。 nightly_time 必须是 HH:MM（24 小时制）。"""
+    section = doc.get("maintenance")
+    if section is None:
+        return []
+    if not isinstance(section, dict):
+        return ["maintenance 段必须是映射"]
+    out: list[str] = []
+    for key, value in section.items():
+        if key != "nightly_time":
+            out.append(f"maintenance 含未知键 {key}")
+        elif not isinstance(value, str) or not re.fullmatch(
+                r"([01][0-9]|2[0-3]):[0-5][0-9]", value):
+            out.append("maintenance.nightly_time 必须是 HH:MM（24 小时制）")
     return out
 
 

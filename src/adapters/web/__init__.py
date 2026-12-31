@@ -917,7 +917,7 @@ class WebAdapter:
                  assets_root=None, asr_client=None,
                  provider_admin=None, speech_admin=None, image_admin=None,
                  vision_client=None, chat_vision_probe=None, speech_params=None,
-                 image_max_bytes: int | None = None,
+                 image_max_bytes: int | None = None, maintenance_admin=None,
                  sentence_splitter=None, sentence_remainder=None,
                  render_buffer_s: float = _RENDER_BUFFER_S_DEFAULT,
                  render_buffer_frames: int = _RENDER_BUFFER_FRAMES_DEFAULT,
@@ -967,6 +967,9 @@ class WebAdapter:
         # 图片单张上限（knowledge.yaml knowledge.image_max_bytes；None = 出厂默认，
         # 装配根注入；非法值在 image_max_bytes() 逐次回落，不阻断启动）。
         self._image_max_bytes = image_max_bytes
+        # 夜间整理时刻管理桥（MaintenanceAdminBridge；装配根在时钟构造后注入——时钟由
+        # kernel.assembly 构造，晚于本适配器；None = /config/maintenance 503 声明式缺席）。
+        self._maintenance_admin = maintenance_admin
         # 切句器：鸭子面注入——splitter(text, cursor, *, min_chars) -> 具
         # .sentences/.cursor 的对象，remainder(text, cursor) -> str。本包零 import
         # speech（锚），装配根传 speech/sentence 纯函数；缺席见

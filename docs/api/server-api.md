@@ -148,6 +148,8 @@
 | GET | `/config` | GET /config：当前 chat 模型绑定（人格全局统一的查询面）。 | 200, 401, 500 |
 | PUT | `/config` | PUT /config：切换 chat 模型（用户本人在 web 侧操作 = 确认语义， | 200, 401, 422, 500 |
 | GET | `/config/setup-status` | GET /config/setup-status：首次安装的配置就绪状态（只读、需鉴权）。 | 200, 401, 500 |
+| GET | `/config/maintenance` | GET /config/maintenance：夜间整理时刻（maintenance.nightly_time，HH:MM， | 200, 401, 500 |
+| PUT | `/config/maintenance` | PUT /config/maintenance：改夜间整理时刻。请求体 {"nightly_time": "HH:MM"}； | 200, 401, 422, 500 |
 | GET | `/config/brand` | GET /config/brand：当前 AI/用户显示名（独立名称记录）与聊天头像 | 200, 401, 500 |
 | POST | `/config/brand/avatar/{role}` | POST /config/brand/avatar/{ai\|user}：PNG 头像原子写盘（≤8MB）。 | 200, 401, 404, 422, 500 |
 | DELETE | `/config/brand/avatar/{role}` | DELETE /config/brand/avatar/{ai\|user}：移除自定义头像（幂等）。 | 200, 401, 404, 422, 500 |

@@ -20,6 +20,7 @@
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { apiRequest } from '../../api/client'
+import { getMaintenance, setNightlyTime } from '../../api/maintenance'
 import ErrorBanner from '../../components/ErrorBanner.vue'
 import MiniBarChart, { type BarItem } from '../../components/MiniBarChart.vue'
 import {
@@ -318,6 +319,50 @@ const runtimeRows = computed(() =>
       return order.indexOf(a.key) - order.indexOf(b.key)
     }),
 )
+
+// ── 夜间整理时刻（maintenance.nightly_time；设置页改 → 写覆盖层并热载，无需重启） ──
+const nightlyTimeDraft = ref('')
+const nightlyTimeSaved = ref('') // 服务端当前值（保存成功后与草稿对齐）
+const nightlySaving = ref(false)
+const nightlyNotice = ref('')
+const nightlyDirty = computed(() =>
+  nightlyTimeDraft.value !== '' && nightlyTimeDraft.value !== nightlyTimeSaved.value)
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function loadNightlyTime(): Promise<void> {
+  try {
+    const body = await getMaintenance()
+    const value = body?.maintenance?.nightly_time
+    if (typeof value === 'string' && value) {
+      nightlyTimeSaved.value = value
+      if (!nightlyDirty.value) nightlyTimeDraft.value = value
+      nightlyNotice.value = ''
+    }
+  } catch (error) {
+    nightlyNotice.value = `夜间整理时刻读取失败：${errorMessage(error)}`
+  }
+}
+
+/** 保存草稿：成功后同步本地值与顶栏/监测页共享的 refineStatus.nightly_at。 */
+async function saveNightlyTime(): Promise<void> {
+  if (!nightlyDirty.value || nightlySaving.value) return
+  nightlySaving.value = true
+  try {
+    const body = await setNightlyTime(nightlyTimeDraft.value)
+    nightlyTimeSaved.value = nightlyTimeDraft.value = body.nightly_time
+    nightlyNotice.value = `已改为 ${body.nightly_time}，立即生效（当日已跑过夜间整理则不重跑）`
+    if (refineStatus.value) {
+      refineStatus.value = { ...refineStatus.value, nightly_at: body.nightly_time }
+    }
+  } catch (error) {
+    nightlyNotice.value = `夜间整理时刻保存失败：${errorMessage(error)}`
+  } finally {
+    nightlySaving.value = false
+  }
+}
 function runtimePercent(p: { processed: number; total: number | null }): number | null {
   if (!p.total || p.total <= 0) return null
   return Math.min(100, Math.round((p.processed / p.total) * 100))
@@ -365,6 +410,7 @@ onMounted(() => {
   for (const loader of Object.values(LOADERS)) void loader()
   subscribeRefineStatus()
   void refreshRefineStatus()
+  void loadNightlyTime()
 })
 onUnmounted(unsubscribeRefineStatus)
 </script>
@@ -457,12 +503,36 @@ onUnmounted(unsubscribeRefineStatus)
 
       <!-- ── 提炼运行状态（自动同步） ── -->
       <section class="memory-card mb-3" data-testid="monitor-block-refine-runtime">
-        <div class="flex items-center justify-between mb-2">
+        <div class="flex items-center justify-between mb-2 gap-3 flex-wrap">
           <div class="text-sm font-semibold text-slate-200">提炼进度</div>
-          <div class="text-xs text-slate-500">
-            自动同步<span v-if="refineStatus?.nightly_at"> · 夜间 {{ refineStatus.nightly_at }}</span>
+          <div class="nightly-time-row text-xs text-slate-500" data-testid="nightly-time-row">
+            <span>自动同步</span>
+            <label for="nightly-time-input" class="nightly-time-label">夜间整理时刻</label>
+            <input
+              id="nightly-time-input"
+              v-model="nightlyTimeDraft"
+              type="time"
+              class="model-select nightly-time-input"
+              data-testid="nightly-time-input"
+              :disabled="nightlySaving"
+              title="北京时间 HH:MM；保存后立即生效，无需重启"
+              @keydown.enter.prevent="saveNightlyTime"
+            />
+            <button
+              type="button"
+              class="btn-sm"
+              data-testid="nightly-time-save"
+              :disabled="nightlySaving || !nightlyDirty"
+              @click="saveNightlyTime"
+            >{{ nightlySaving ? '保存中…' : '保存' }}</button>
           </div>
         </div>
+        <div
+          v-if="nightlyNotice"
+          class="nightly-notice text-xs"
+          :class="{ 'is-error': nightlyNotice.includes('失败') }"
+          data-testid="nightly-time-notice"
+        >{{ nightlyNotice }}</div>
         <ErrorBanner :message="refineStatusError" />
         <table v-if="runtimeRows.length" class="monitor-table" data-testid="monitor-refine-runtime">
           <thead><tr><th>项目</th><th>状态</th><th>进度</th><th>待处理</th><th>最近运行</th><th>备注</th></tr></thead>
@@ -788,6 +858,27 @@ onUnmounted(unsubscribeRefineStatus)
   border-bottom: 1px solid var(--border-dim);
   padding: 4px 6px;
   word-break: break-word;
+}
+.nightly-time-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nightly-time-label {
+  color: var(--text-secondary, #94a3b8);
+}
+.nightly-time-input {
+  width: 7.5em;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+.nightly-notice {
+  margin: -4px 0 8px;
+  color: var(--text-secondary, #94a3b8);
+}
+.nightly-notice.is-error {
+  color: var(--danger, #f87171);
 }
 .runtime-state {
   display: inline-block;

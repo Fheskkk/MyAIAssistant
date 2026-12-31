@@ -262,7 +262,7 @@ def refine_runtime(root: Path | None) -> dict:
     状态文件缺失或损坏按 idle 空态处理，不伪造运行事实。"""
     from src.common import refine_status
     if root is None:
-        return {"updated_at": None, "nightly_at": refine_status.NIGHTLY_AT,
+        return {"updated_at": None, "nightly_at": refine_status.nightly_at(),
                 "pipelines": {}}
     return refine_status.snapshot(root)
 

@@ -24,7 +24,7 @@ CURRENT_CONFIG_VERSION = 1
 #   models/speech/image = tracked ⊕ local 逐层继承（src/common/config_layers）；
 #   backup = 自动发现的覆盖层 backup: 段逐键继承 tracked（显式 --config 除外）；
 #   companion/mcp = 合并契约（companion 逐键叠加；mcp 按 name 合并 + 影删墓碑）；
-#   memory/proactive/knowledge = 各自配置段逐键继承 tracked。
+#   memory/proactive/knowledge/maintenance = 各自配置段逐键继承 tracked。
 MANAGED_FAMILIES: dict[str, tuple[str, str]] = {
     "models": ("models.yaml", "models.local.yaml"),
     "speech": ("speech.yaml", "speech.local.yaml"),
@@ -35,6 +35,7 @@ MANAGED_FAMILIES: dict[str, tuple[str, str]] = {
     "memory": ("memory.yaml", "memory.local.yaml"),
     "proactive": ("proactive.yaml", "proactive.local.yaml"),
     "knowledge": ("knowledge.yaml", "knowledge.local.yaml"),
+    "maintenance": ("maintenance.yaml", "maintenance.local.yaml"),
 }
 
 
