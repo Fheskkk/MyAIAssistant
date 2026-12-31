@@ -192,7 +192,10 @@ mod tests {
         }
         let icon = to_app_icon(Image::new_owned(rgba, 4, 2));
         assert_eq!((icon.width(), icon.height()), (2, 2));
-        assert!(icon.rgba().chunks_exact(4).all(|px| px == [0u8, 255, 0, 255]));
+        assert!(icon
+            .rgba()
+            .chunks_exact(4)
+            .all(|px| px == [0u8, 255, 0, 255]));
     }
 
     #[test]

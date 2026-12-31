@@ -39,7 +39,8 @@ public class MainActivity extends BridgeActivity {
      * 每次启动幂等地把默认入口重置回清单状态。
      */
     private void restoreLauncherEntry() {
-        setComponentEnabledSetting(new ComponentName(getPackageName(), getPackageName() + ".IconDefault"),
+        getPackageManager().setComponentEnabledSetting(
+                new ComponentName(getPackageName(), getPackageName() + ".IconDefault"),
                 PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP);
     }
 
