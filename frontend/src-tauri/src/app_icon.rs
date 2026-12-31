@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn large_image_is_box_downscaled_to_the_cap() {
         // 1024x1024 → 256x256（4x4 块取平均）；右下角最后一块里只有右下 1 个像素是红，
-        // 其余全蓝 → 缩小后右下角那格 ≈ 红 15、蓝 240。
+        // 其余全蓝 → 缩小后右下角那格 = 平均后取整：红 255/16 → 15，蓝 15×255/16 → 239。
         let side = 1024;
         let mut rgba = vec![0u8; side as usize * side as usize * 4];
         for (index, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -214,7 +214,7 @@ mod tests {
         assert_eq!((icon.width(), icon.height()), (256, 256));
         let pixels: &[[u8; 4]] = icon.rgba().as_chunks::<4>().0;
         let last = pixels.last().copied().expect("last pixel");
-        assert_eq!(last, [15u8, 0, 240, 255]);
+        assert_eq!(last, [15u8, 0, 239, 255]);
     }
 
     #[test]
