@@ -144,7 +144,10 @@ export const importSummary = computed(() => {
 export function describeError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 415) return UNSUPPORTED_MEDIA_TEXT
-    if (error.status === 413) return MAX_IMAGE_TEXT
+    // 上限随服务端配置（knowledge.image_max_bytes）变：优先用应答里的中文说明。
+    if (error.status === 413) {
+      return error.detail && error.detail !== error.code ? error.detail : MAX_IMAGE_TEXT
+    }
     if (error.detail) return error.detail
     return error.message
   }

@@ -102,6 +102,7 @@ roles:
 ## 知识库与检索
 
 - 全局检索与生成默认值在 `configs/knowledge.yaml` 的 `knowledge.retrieval` / `knowledge.generation`；`knowledge.libraries.<library_id>` 可按知识库覆盖差异键（例如关闭 rerank、限制 top_k、绑定独立生成角色与提示词）。内置知识库只有 `diary`（日记）与 `gallery`（图库）；默认知识库已下线，配置里残留的 `knowledge.libraries.default` 会被忽略并记告警，全局默认参数仍取自 `knowledge.retrieval` / `knowledge.generation`。
+- 图片上传上限在 `configs/knowledge.yaml` 的 `knowledge.image_max_bytes`（字节数，正整数，默认 `20971520` = 20 MiB）：图库上传与对话图片上传共用，超过返回 413 `file_too_large`；非法值回落默认并记告警。可写入 `knowledge.local.yaml` 做本机覆盖，改完重启后端生效。屏幕截图与对话语音各有独立上限，不受此键影响。
 - 最近删除保留天数在 `configs/knowledge.yaml` 的 `knowledge.trash.retention_days`（正整数，默认 `30`；非法值回落默认并记告警）；只影响之后新删除的条目，已删除条目按删除时写入的到期时间清理。可写入 `knowledge.local.yaml` 的 `knowledge.trash.retention_days` 做本机覆盖，改完重启后端生效。
 - 桌面端对话输入区的知识库范围默认「不限定（AI 自己找）」，只列出已授权 AI 访问的库；选中某个库时显示该库说明并使用该库的检索与生成方案，未选择时使用全局默认并在全部已授权库内检索。AI 访问授权与库说明在桌面端「知识库」页逐库管理，新建知识库默认不授权（新建时可勾选「让 AI 可以读这个库」）。
 - 上传资料时必须指定 `library_id`（真实存在的知识库标识；不传/空白/格式非法/已下线的 `default` 返回 400 `invalid_library`，库不存在或已删进最近删除返回 404 `library_not_found`）；上传后的资料都是普通长期资料。历史遗留的会话临时资料（`scope='session'`）在升级时由迁移并入普通资料，不再有会话临时作用域或「转长期」入口。

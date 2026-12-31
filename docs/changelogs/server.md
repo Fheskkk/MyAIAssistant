@@ -327,6 +327,11 @@
 * 用户操作：`knowledge.yaml` / `knowledge.local.yaml` 删掉 `ingest` 段；如曾配过 `ingest.root` 且依赖自动同步，改用客户端上传。
 * 测试：删除 `tests/unit/test_knowledge_deletion.py`（只测 IngestIndexer 的删除摘除）；改写 `test_tools_registry_access_gate.py` / `test_tools_builtin_access_gate.py`（去掉库子树用例，保留日记子树）与 `test_knowledge_access_startup.py`（去掉调度器/白名单裁剪用例）。
 
+* 变更内容（图片上传上限配置化，默认 10MB → 20MB）：新增 `configs/knowledge.yaml` 的 `knowledge.image_max_bytes`（字节数，正整数，默认 `20971520` = 20 MiB），图库上传（`POST /knowledge/libraries/{id}/images`）与对话图片上传（`POST /images`）共用，超过 → 413 `file_too_large`，文案按数值生成（「图片超过上传上限 20MB」）。非法值逐键回落出厂默认并记告警，配置体检（`config_lifecycle`）同口径校验；`knowledge.local.yaml` 可本机覆盖，改完重启后端生效。屏幕截图（`_capture`）与对话语音上限不变。
+* 是否不兼容：否（上限放宽；错误文案随数值变化）。
+* 用户操作：无需操作；想调上限改 `knowledge.image_max_bytes` 后重启后端。
+* 测试：新增 `tests/unit/test_knowledge_upload_limits.py`（装载 / 本机覆盖 / 非法回落 / 配置体检 / web 层取值回落 / `/images` 413 门槛随注入值变化）；`docs/api/openapi.json` 已重新生成。
+
 ## 0.10.0
 
 * 变更内容：首次发布。后端采用 PostgreSQL/pgvector 存储与本地分类资产目录，提供 HTTP/WebSocket 接口、对话原文回忆、知识库、日记与灵魂演化等能力；提供只读版本查询接口 `GET /version`。

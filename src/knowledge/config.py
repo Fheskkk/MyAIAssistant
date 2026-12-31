@@ -37,6 +37,7 @@ SUMMARY_MAX_SECTIONS = 24       # 摘要收录的节 headings 上限
 PENDING_LIMIT = 50              # 待注入态条数上限（洪泛保护，超出淘汰最旧）
 FILE_SEARCH_K = 3               # file_search 每文件召回数
 TRASH_RETENTION_DAYS = 30       # 最近删除保留天数（正整数；到期清理）
+IMAGE_MAX_BYTES = 20 * 1024 * 1024  # 图库上传 + 对话 /images 单张图片上限（字节；413 门槛）
 
 # 逐库策略覆盖键（缺省继承全局 chunk_target_chars /
 # chunk_hard_max_chars；未知键按非法拒绝）
@@ -98,6 +99,8 @@ class KnowledgeConfig:
     file_search_k: int = FILE_SEARCH_K
     # A8：中档资料摘要改用模型（默认关闭；关闭 = 纯规则摘要，行为不变）。
     summary_model: bool = False
+    # 上传上限：图库上传与对话 /images 共用（字节；正整数；装配根注入 web 层）。
+    image_max_bytes: int = IMAGE_MAX_BYTES
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,7 @@ CHECKS = {
     "pending_limit": _positive_int,
     "file_search_k": _positive_int,
     "summary_model": lambda v: isinstance(v, bool),
+    "image_max_bytes": _positive_int,
 }
 
 

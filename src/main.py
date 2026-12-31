@@ -2854,6 +2854,7 @@ def _wire_multichannel_sensory(writer, queue, brain, mcp_bridge=None,
             ), #  语音入站（None = /audio 503 声明式缺席；同上）
             speech_params=_load_speech_params(), #  句级流式四键（None = 出厂默认）
             **_load_web_params(), #  首连前缓冲两键（params.web；缺席 = 出厂默认）
+            image_max_bytes=knowledge_unit.load_knowledge_config().image_max_bytes, #  图片单张上限（knowledge.image_max_bytes）
             asr_params=_load_asr_params(), #  实时 ASR 上行三键（params.asr；None = 出厂默认）
             sentence_splitter=split_sentences, #  切句器鸭子注入（adapters 零 import speech）
             sentence_remainder=flush_remainder,

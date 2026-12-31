@@ -25,6 +25,10 @@ knowledge:
   pending_limit: 50            # 待注入态条数上限（超出淘汰最旧）
   # ——file_search 大文件工具
   file_search_k: 3             # 每个大文件 collection 的召回数
+  # ——上传上限
+  # 图库上传与对话图片上传共用的单张上限（字节；正整数；默认 20 MiB），超过 → 413
+  # file_too_large。屏幕截图与对话语音另有独立上限，不受此键影响。
+  image_max_bytes: 20971520
   # ——摘要生成（A8；默认关闭）
   # false = 中档资料摘要用规则版（标题层级 + 首句）；true = 上传后后台用
   # compress 角色生成摘要替换待注入态，失败/超时自动保留规则摘要（不阻塞上传）。

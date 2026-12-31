@@ -26,9 +26,10 @@ describe('图库导入前置校验', () => {
       .toBe(IMAGE_ONLY_TEXT)
   })
 
-  it('超过 10MB 拒绝', () => {
-    expect(validateImportFile({ name: 'a.png', type: 'image/png', size: 10 * 1024 * 1024 + 1 }))
+  it('超过 20MB 拒绝，20MB 整通过', () => {
+    expect(validateImportFile({ name: 'a.png', type: 'image/png', size: 20 * 1024 * 1024 + 1 }))
       .toBe(MAX_IMAGE_TEXT)
+    expect(validateImportFile({ name: 'a.png', type: 'image/png', size: 20 * 1024 * 1024 })).toBe('')
   })
 
   it('常见图片通过（MIME 缺失时看扩展名）', () => {

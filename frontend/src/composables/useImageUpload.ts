@@ -16,7 +16,7 @@
  *
  * 错误面：503 = vision 角色缺席 ∧ 对话模型无视觉（errorKind 'vision-absent'——消费侧
  * 渲染 /settings 链接）；400/413/415 = 原因直出 + 重试指引；客户端预检（非白名单类型 /
- * 超 10MB）零请求即错误条（后端同口径兜底）。
+ * 超本地前置上限）零请求即错误条（后端上限可配置，413 应答文案为准）。
  */
 import { ref } from 'vue'
 import { authHeaders, currentApiBase, joinUrl, noteUnauthorized } from '../api/client'
@@ -43,8 +43,9 @@ const EXT_BY_TYPE: Record<string, string> = {
 }
 /** file input accept 属性值（图片钮选择面） */
 export const IMAGE_ACCEPT = ACCEPTED_TYPES.join(',')
-/** 上传上限（后端 _MAX_IMAGE_BYTES 10MB 前置对齐） */
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+/** 上传上限：与服务端出厂默认 20 MiB 前置对齐（knowledge.image_max_bytes；服务端可配置，
+ * 最终以 413 应答的文案为准） */
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 /** multipart 文件名：剪贴板截图常无名/无后缀 → 按 MIME 补全；引号与换行剔除（头部安全） */
 function uploadName(file: File): string {
@@ -52,6 +53,20 @@ function uploadName(file: File): string {
   const ext = EXT_BY_TYPE[file.type] ?? 'png'
   if (/\.(png|jpe?g|webp|gif)$/i.test(raw) && raw.lastIndexOf('.') > 0) return raw
   return `${raw || `image-${Date.now()}`}.${ext}`
+}
+
+/** 统一错误信封 `{error, detail}` 里给用户看的中文说明；只认 file_too_large（上限可配置，
+ * 文案随数值变）；其他错误回落调用方默认文案。 */
+async function serverErrorText(res: Response): Promise<string | null> {
+  try {
+    const data = (await res.json()) as { error?: unknown; detail?: unknown }
+    if (data?.error === 'file_too_large' && typeof data.detail === 'string' && data.detail.trim()) {
+      return `${data.detail}，请压缩后重试`
+    }
+  } catch {
+    /* 非 JSON 错误体：用默认文案 */
+  }
+  return null
 }
 
 export function useImageUpload(opts: ImageUploadOptions) {
@@ -88,7 +103,7 @@ export function useImageUpload(opts: ImageUploadOptions) {
       return
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      fail('upload', '图片超过上传上限 10MB，请压缩后重试')
+      fail('upload', '图片超过上传上限 20MB，请压缩后重试')
       return
     }
     errorKind.value = 'none'
@@ -115,7 +130,8 @@ export function useImageUpload(opts: ImageUploadOptions) {
             '图片理解功能还没配置好：请到「设置 → 模型设置 → 用途配置」给「识图」选一个模型后重试',
           )
         } else {
-          fail('upload', '图片没有发送成功，请重新选择图片重试')
+          const text = await serverErrorText(res)
+          fail('upload', text ?? '图片没有发送成功，请重新选择图片重试')
         }
         return
       }

@@ -6379,7 +6379,7 @@
     },
     "/images": {
       "post": {
-        "description": "POST /images（audio 骨架逐行对表）：multipart 上传\n图片原件 → vision 角色 VL 转写 → 落账 user message（assets=[ast_id] +\nasset_kind=\"image\"，来源标记 timeline）→ 入队进对话主环。200 →\n{event_id, content, asset_id, transcribed}；400 缺 file / 扩展名白名单外 /\nmultipart 损坏；415 字节非已知图片形态（魔数嗅探）；413 超 10MB；503\nvision 角色缺席 ∧ chat 绑定非视觉（双缺——图片完全无法被理解）或资产\n存储未装配。单时间线：不再接受/需要 session_id，不再创建或声明会话。\n\n处理序（摄取纪律）：①原件经 asset_store 落盘（ext 取嗅探值）②转写\n（vision 缺席的半面直接占位；失败/超时/空 → 「（图片）」+ transcribed=\nfalse，详情只进 app 日志）③先落盘（含 spool 降级保全）后入队。\n拒绝分支（400/413/415/503）零落账零入队零 asset 残留。",
+        "description": "POST /images（audio 骨架逐行对表）：multipart 上传\n图片原件 → vision 角色 VL 转写 → 落账 user message（assets=[ast_id] +\nasset_kind=\"image\"，来源标记 timeline）→ 入队进对话主环。200 →\n{event_id, content, asset_id, transcribed}；400 缺 file / 扩展名白名单外 /\nmultipart 损坏；415 字节非已知图片形态（魔数嗅探）；413 超 knowledge.image_max_bytes（默认 20MB）；503\nvision 角色缺席 ∧ chat 绑定非视觉（双缺——图片完全无法被理解）或资产\n存储未装配。单时间线：不再接受/需要 session_id，不再创建或声明会话。\n\n处理序（摄取纪律）：①原件经 asset_store 落盘（ext 取嗅探值）②转写\n（vision 缺席的半面直接占位；失败/超时/空 → 「（图片）」+ transcribed=\nfalse，详情只进 app 日志）③先落盘（含 spool 降级保全）后入队。\n拒绝分支（400/413/415/503）零落账零入队零 asset 残留。",
         "operationId": "image_ingest_images_post",
         "requestBody": {
           "content": {
@@ -8015,7 +8015,7 @@
     },
     "/knowledge/libraries/{library_id}/images": {
       "post": {
-        "description": "POST images：上传图片入图库（备注 note 当正文 → 切块 → 可检索；不调看图模型）。\n\n409 ``item_exists`` 只在条目当前已在图库时返回；同库同内容在最近删除里时\n先自动恢复并返回 200（``duplicate: true``），保留原相册/标签/标题/备注。",
+        "description": "POST images：上传图片入图库（备注 note 当正文 → 切块 → 可检索；不调看图模型）。\n\n409 ``item_exists`` 只在条目当前已在图库时返回；同库同内容在最近删除里时\n先自动恢复并返回 200（``duplicate: true``），保留原相册/标签/标题/备注。\n413 ``file_too_large``：超 ``knowledge.image_max_bytes``（默认 20 MiB，\n图库上传与对话 /images 共用）；415：字节非 PNG/JPEG/WEBP/GIF。",
         "operationId": "library_image_upload_knowledge_libraries__library_id__images_post",
         "parameters": [
           {

@@ -9,8 +9,10 @@ import type { BatchResult, GalleryItem, GalleryTagRef } from '../api/gallery'
 /** 与服务端 `src/common/media.py` 同一句文案：音视频一律拦下，不静默入库。 */
 export const UNSUPPORTED_MEDIA_TEXT = '暂不支持音视频，请先转成文字或图片'
 export const IMAGE_ONLY_TEXT = '只支持图片（png / jpeg / webp / gif）'
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
-export const MAX_IMAGE_TEXT = '图片超过 10MB 上限'
+/** 入队前置上限：与服务端出厂默认 20 MiB 对齐（knowledge.image_max_bytes 可配置，
+ * 服务端 413 应答的文案为准） */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+export const MAX_IMAGE_TEXT = '图片超过 20MB 上限'
 
 const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif']
 const MEDIA_EXTENSIONS = [

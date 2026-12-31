@@ -711,6 +711,7 @@ def _knowledge_problems(doc: dict) -> list[str]:
         "summary_max_sections": "必须是正整数",
         "pending_limit": "必须是正整数",
         "file_search_k": "必须是正整数",
+        "image_max_bytes": "必须是正整数",
         "summary_model": "必须是布尔",
     }
     out: list[str] = []

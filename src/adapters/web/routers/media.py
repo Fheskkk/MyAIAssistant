@@ -28,11 +28,12 @@ from src.adapters.web import (
     _IMAGE_UPLOAD_EXTS,
     _MAX_AUDIO_BYTES,
     _MAX_AUDIO_DURATION_S,
-    _MAX_IMAGE_BYTES,
     _client_label,
     _wav_duration_seconds,
     asset_content_type,
+    image_max_bytes,
     log_speech_call,
+    upload_limit_label,
 )
 from src.adapters.web import ws_contract
 from src.adapters.web.errors import error_response
@@ -188,7 +189,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
         图片原件 → vision 角色 VL 转写 → 落账 user message（assets=[ast_id] +
         asset_kind="image"，来源标记 timeline）→ 入队进对话主环。200 →
         {event_id, content, asset_id, transcribed}；400 缺 file / 扩展名白名单外 /
-        multipart 损坏；415 字节非已知图片形态（魔数嗅探）；413 超 10MB；503
+        multipart 损坏；415 字节非已知图片形态（魔数嗅探）；413 超 knowledge.image_max_bytes（默认 20MB）；503
         vision 角色缺席 ∧ chat 绑定非视觉（双缺——图片完全无法被理解）或资产
         存储未装配。单时间线：不再接受/需要 session_id，不再创建或声明会话。
 
@@ -213,9 +214,11 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             return error_response(
                 "unsupported_media",
                 "图片格式不支持（白名单：png/jpg/jpeg/webp/gif）", status=400)
-        content = await file.read(_MAX_IMAGE_BYTES + 1)
-        if len(content) > _MAX_IMAGE_BYTES:
-            return error_response("file_too_large", "图片超过上传上限 10MB")
+        limit = image_max_bytes(web)
+        content = await file.read(limit + 1)
+        if len(content) > limit:
+            return error_response(
+                "file_too_large", f"图片超过上传上限 {upload_limit_label(limit)}")
         from src.storage.assets import sniff_image_ext
 
         real_ext = sniff_image_ext(content)

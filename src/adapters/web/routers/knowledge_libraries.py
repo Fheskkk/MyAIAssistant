@@ -27,7 +27,11 @@ from loguru import logger
 from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response
 
-from src.adapters.web import _MAX_IMAGE_BYTES, valid_library_id
+from src.adapters.web import (
+    image_max_bytes,
+    upload_limit_label,
+    valid_library_id,
+)
 from src.adapters.web.errors import error_response
 from src.common.media import UNSUPPORTED_MEDIA_MESSAGE, is_media_upload
 from src.knowledge.catalog import LibraryError, LibraryService
@@ -314,15 +318,19 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
         409 ``item_exists`` 只在条目当前已在图库时返回；同库同内容在最近删除里时
         先自动恢复并返回 200（``duplicate: true``），保留原相册/标签/标题/备注。
+        413 ``file_too_large``：超 ``knowledge.image_max_bytes``（默认 20 MiB，
+        图库上传与对话 /images 共用）；415：字节非 PNG/JPEG/WEBP/GIF。
         """
         gallery = _gallery(web)
         if gallery is None:
             return _absent("图库面")
         if file is None:
             return error_response("missing_file", "multipart 缺 file 字段")
-        content = await file.read(_MAX_IMAGE_BYTES + 1)
-        if len(content) > _MAX_IMAGE_BYTES:
-            return error_response("file_too_large", "图片超过上传上限 10MB")
+        limit = image_max_bytes(web)
+        content = await file.read(limit + 1)
+        if len(content) > limit:
+            return error_response(
+                "file_too_large", f"图片超过上传上限 {upload_limit_label(limit)}")
         clean_note = str(note or "").strip()
         if len(clean_note) > NOTE_MAX_CHARS:
             return error_response(

@@ -37,6 +37,7 @@ vi.mock('@capacitor/preferences', () => ({
 }))
 
 import { ApiError } from '../src/api/client'
+import { MAX_IMAGE_TEXT } from '../src/gallery/format'
 import {
   applyKeyword,
   deleteItem,
@@ -246,6 +247,15 @@ describe('错误提示口径（统一错误契约 {error: 码, detail: 中文}�
     const error = new ApiError('http', 400, '请求失败（HTTP 400）：invalid_library', 'invalid_library', '')
 
     expect(describeError(error)).toBe('请求失败（HTTP 400）：invalid_library')
+  })
+
+  it('413 超限：用服务端文案（上限随配置变），缺失时退回本地 20MB 文案', () => {
+    const sized = new ApiError(
+      'http', 413, '请求失败（HTTP 413）', 'file_too_large', '图片超过上传上限 8MB')
+    expect(describeError(sized)).toBe('图片超过上传上限 8MB')
+
+    const bare = new ApiError('http', 413, '请求失败（HTTP 413）', 'file_too_large', '')
+    expect(describeError(bare)).toBe(MAX_IMAGE_TEXT)
   })
 })
 

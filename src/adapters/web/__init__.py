@@ -73,7 +73,7 @@ ASR 客户端以鸭子面注入（构造 asr_client= 形参，装配根 main 接
 
  图片入站：POST /images（multipart：file
 必填）——骨架同构 /audio：扩展名白名单（png/jpg/jpeg/webp/gif）+
-魔数嗅探（非图片字节 415）+ 10MB 门槛（413）→ 原件经 asset_store 落盘（保全先于一切，
+魔数嗅探（非图片字节 415）+ 单张上限门槛（413；knowledge.image_max_bytes，默认 20MB）→ 原件经 asset_store 落盘（保全先于一切，
 ext 取嗅探值）→ 注入的 vision 客户端 VL 转写（transcribe(image, *, mime, prompt)
 同步鸭子面，线程池 + 60s 护栏；失败/超时/空 → 「（图片）」占位，转写失败 ≠ 摄取
 失败；成功 → content = 转写降级标记前缀（模块级常量 _IMAGE_TRANSCRIPT_MARKER，
@@ -615,7 +615,24 @@ _IMAGE_PLACEHOLDER = "（图片）"
 # （标记恒有益 ≠ 处处加标记）。
 _IMAGE_TRANSCRIPT_MARKER = "（图像转写，原图见资产）"
 _IMAGE_UPLOAD_EXTS = ("png", "jpg", "jpeg", "webp", "gif")   # 扩展名白名单（400）
-_MAX_IMAGE_BYTES = 10 * 1024 * 1024    # 413 门槛（/audio 10MB 同口径）
+# 图片单张上限（图库上传 + 对话 /images 共用的 413 门槛）：装配根注入
+# web._image_max_bytes（knowledge.yaml knowledge.image_max_bytes）；缺席/非法
+# 回落出厂默认 20 MiB。取值一律经 image_max_bytes(web)。
+_IMAGE_MAX_BYTES_DEFAULT = 20 * 1024 * 1024
+
+
+def image_max_bytes(web) -> int:
+    """图库上传与对话 /images 共用的单张图片上限（字节）：注入值 > 出厂默认。"""
+    value = getattr(web, "_image_max_bytes", None)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return _IMAGE_MAX_BYTES_DEFAULT
+    return value
+
+
+def upload_limit_label(limit: int) -> str:
+    """上限字节 → 用户可读标签（整 MiB 显示整数，否则保留一位小数）。"""
+    mib = limit / (1024 * 1024)
+    return f"{int(mib)}MB" if mib.is_integer() else f"{mib:.1f}MB"
 _IMAGE_TRANSCRIBE_TIMEOUT_S = 60.0     # 转写护栏（_ASR 同款口径；超时 = 降级支）
 # 对话图片转写提示模板：与图库解耦（图库只存备注，不再调 vision 转写）。
 _IMAGE_TRANSCRIBE_PROMPT = (
@@ -900,6 +917,7 @@ class WebAdapter:
                  assets_root=None, asr_client=None,
                  provider_admin=None, speech_admin=None, image_admin=None,
                  vision_client=None, chat_vision_probe=None, speech_params=None,
+                 image_max_bytes: int | None = None,
                  sentence_splitter=None, sentence_remainder=None,
                  render_buffer_s: float = _RENDER_BUFFER_S_DEFAULT,
                  render_buffer_frames: int = _RENDER_BUFFER_FRAMES_DEFAULT,
@@ -946,6 +964,9 @@ class WebAdapter:
         # soft_flush_idle_s / max_concurrent / per_sentence_timeout_s；None = 出厂
         # 默认）。装配根注入 load_speech_config().params["tts"]，热载缝换入同属性。
         self._speech_params = speech_params
+        # 图片单张上限（knowledge.yaml knowledge.image_max_bytes；None = 出厂默认，
+        # 装配根注入；非法值在 image_max_bytes() 逐次回落，不阻断启动）。
+        self._image_max_bytes = image_max_bytes
         # 切句器：鸭子面注入——splitter(text, cursor, *, min_chars) -> 具
         # .sentences/.cursor 的对象，remainder(text, cursor) -> str。本包零 import
         # speech（锚），装配根传 speech/sentence 纯函数；缺席见
