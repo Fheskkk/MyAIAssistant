@@ -73,7 +73,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.post("/knowledge/libraries")
     async def library_create(payload: dict | None = None) -> JSONResponse:
-        """POST /knowledge/libraries：建自建库（文本/图片/混合；可选 embedding_space_id 绑定向量空间）。"""
+        """POST /knowledge/libraries：建自建库（文本/图片/混合；embedding_space_id 已下线——非空 400，全库共用配置的向量模型）。"""
         service = _libraries(web)
         if service is None:
             return _absent("知识库实体面")
@@ -102,7 +102,7 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
 
     @app.patch("/knowledge/libraries/{library_id}")
     async def library_update(library_id: str, payload: dict | None = None) -> JSONResponse:
-        """PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）/向量模型绑定（embedding_space_id，null=回继承默认空间）。"""
+        """PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）；embedding_space_id 已下线——非空 400，null 用于清掉遗留绑定。"""
         service = _libraries(web)
         if service is None:
             return _absent("知识库实体面")

@@ -291,6 +291,7 @@
               "deprecated_parameter",
               "document_indexing",
               "document_not_found",
+              "embedding_binding_retired",
               "embedding_paused",
               "embedding_space_incompatible",
               "embedding_spaces_unavailable",
@@ -345,7 +346,6 @@
               "library_archived",
               "library_builtin_protected",
               "library_directory_managed",
-              "library_embedding_binding_locked",
               "library_exists",
               "library_mismatch",
               "library_name_conflict",
@@ -4899,7 +4899,7 @@
     },
     "/config/roles/{role}": {
       "put": {
-        "description": "PUT /config/roles/{role}（端点族）：角色持久化改绑\n            {model: \"provider/model\"}——落覆盖层 roles 段（重启后仍在，收口\n）+ 尾随热载回调（桥内）。裸模型名/未知\n            provider/未知 role/不在模型库的模型 400（写面比装载面更严）。\n            内存覆盖（PUT /config）\n            与本持久化写面分野：前者重启即失效、零落盘。载荷可选形参同 POST\n            （503 声明式缺席先于报体校验可达）。",
+        "description": "PUT /config/roles/{role}（端点族）：角色持久化改绑\n            {model: \"provider/model\"}——落覆盖层 roles 段（重启后仍在，收口\n）+ 尾随热载回调（桥内）。裸模型名/未知\n            provider/未知 role/不在模型库的模型 400（写面比装载面更严）。\n            配置托管角色 embedding / rerank 一律 400（只在 models.yaml / 覆盖层\n            维护，改绑 = 改文件 + 重启；桥内 CONFIG_MANAGED_ROLES）。\n            内存覆盖（PUT /config）\n            与本持久化写面分野：前者重启即失效、零落盘。载荷可选形参同 POST\n            （503 声明式缺席先于报体校验可达）。",
         "operationId": "role_set_config_roles__role__put",
         "parameters": [
           {
@@ -6637,7 +6637,7 @@
     },
     "/knowledge/embeddings/jobs/{job_id}": {
       "get": {
-        "description": "GET /knowledge/embeddings/jobs/{job_id}：构建/切换作业状态。",
+        "description": "GET /knowledge/embeddings/jobs/{job_id}：重建（切换）作业状态。",
         "operationId": "knowledge_embedding_job_knowledge_embeddings_jobs__job_id__get",
         "parameters": [
           {
@@ -6713,7 +6713,7 @@
     },
     "/knowledge/embeddings/jobs/{job_id}/retry": {
       "post": {
-        "description": "POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的构建/切换作业。",
+        "description": "POST /knowledge/embeddings/jobs/{job_id}/retry：重试失败的重建作业。",
         "operationId": "knowledge_embedding_retry_knowledge_embeddings_jobs__job_id__retry_post",
         "parameters": [
           {
@@ -6789,7 +6789,7 @@
     },
     "/knowledge/embeddings/spaces": {
       "get": {
-        "description": "GET /knowledge/embeddings/spaces：向量空间清单（含默认空间与每个空间的绑定知识库）。",
+        "description": "GET /knowledge/embeddings/spaces：向量空间状态（当前默认空间 = 配置的 embedding\n模型；旧模型空间只以归档、0 向量留档）。构建/切换/归档端点已下线——换模型走\n「改 models.yaml roles.embedding + 重启」，启动对账自动清空重建。",
         "operationId": "knowledge_embedding_spaces_knowledge_embeddings_spaces_get",
         "responses": {
           "200": {
@@ -6827,125 +6827,6 @@
           }
         ],
         "summary": "Knowledge Embedding Spaces",
-        "tags": [
-          "知识库"
-        ]
-      },
-      "post": {
-        "description": "POST /knowledge/embeddings/spaces：登记/启动向量空间构建作业。",
-        "operationId": "knowledge_embedding_build_knowledge_embeddings_spaces_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Knowledge Embedding Build",
-        "tags": [
-          "知识库"
-        ]
-      }
-    },
-    "/knowledge/embeddings/spaces/{space_id}/archive": {
-      "post": {
-        "description": "POST /knowledge/embeddings/spaces/{space_id}/archive：归档空闲向量空间（只读保留）；默认空间或被库绑定的空间返回 409 space_in_use，构建中或有排队/运行中作业返回 409 space_busy。",
-        "operationId": "knowledge_embedding_archive_knowledge_embeddings_spaces__space_id__archive_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "space_id",
-            "required": true,
-            "schema": {
-              "title": "Space Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Knowledge Embedding Archive",
         "tags": [
           "知识库"
         ]
@@ -7022,82 +6903,6 @@
           }
         ],
         "summary": "Knowledge Embedding Probe",
-        "tags": [
-          "知识库"
-        ]
-      }
-    },
-    "/knowledge/embeddings/spaces/{space_id}/switch": {
-      "post": {
-        "description": "POST /knowledge/embeddings/spaces/{space_id}/switch：登记并启动切换默认空间的后台作业，立即返回作业（进度轮询作业/空间清单）；被库绑定的旧默认保持 active。",
-        "operationId": "knowledge_embedding_switch_knowledge_embeddings_spaces__space_id__switch_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "space_id",
-            "required": true,
-            "schema": {
-              "title": "Space Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "未通过鉴权（缺少或错误的访问令牌）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "资源不存在"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "请求参数校验失败（如有误）"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "服务器内部错误"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Knowledge Embedding Switch",
         "tags": [
           "知识库"
         ]
@@ -7528,7 +7333,7 @@
         ]
       },
       "post": {
-        "description": "POST /knowledge/libraries：建自建库（文本/图片/混合；可选 embedding_space_id 绑定向量空间）。",
+        "description": "POST /knowledge/libraries：建自建库（文本/图片/混合；embedding_space_id 已下线——非空 400，全库共用配置的向量模型）。",
         "operationId": "library_create_knowledge_libraries_post",
         "requestBody": {
           "content": {
@@ -7765,7 +7570,7 @@
         ]
       },
       "patch": {
-        "description": "PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）/向量模型绑定（embedding_space_id，null=回继承默认空间）。",
+        "description": "PATCH：改名/说明/类型（需空库）/AI 访问（委托授权面）；embedding_space_id 已下线——非空 400，null 用于清掉遗留绑定。",
         "operationId": "library_update_knowledge_libraries__library_id__patch",
         "parameters": [
           {

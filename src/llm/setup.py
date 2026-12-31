@@ -63,11 +63,13 @@ ROLE_SPECS: tuple[RoleSpec, ...] = (
     ),
     RoleSpec(
         "embedding", "向量模型", True,
-        "在设置页绑定向量模型（embedding），用于知识库与记忆检索",
+        "在配置文件绑定向量模型：models.local.yaml 的 roles.embedding 写 "
+        "provider/模型名，然后重启服务（更换模型后启动时会自动清空旧向量并重新嵌入）",
     ),
     RoleSpec(
         "rerank", "重排模型", False,
-        "可选：绑定重排模型以启用检索精排；不绑定只影响精排，不影响对话",
+        "可选：在配置文件绑定重排模型（models.local.yaml 的 roles.rerank，须为「重排」类"
+        "模型）并重启；不绑定只影响精排，不影响对话",
     ),
     RoleSpec(
         "vision", "图片理解模型", False,

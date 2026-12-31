@@ -209,6 +209,8 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
             {model: "provider/model"}——落覆盖层 roles 段（重启后仍在，收口
 ）+ 尾随热载回调（桥内）。裸模型名/未知
             provider/未知 role/不在模型库的模型 400（写面比装载面更严）。
+            配置托管角色 embedding / rerank 一律 400（只在 models.yaml / 覆盖层
+            维护，改绑 = 改文件 + 重启；桥内 CONFIG_MANAGED_ROLES）。
             内存覆盖（PUT /config）
             与本持久化写面分野：前者重启即失效、零落盘。载荷可选形参同 POST
             （503 声明式缺席先于报体校验可达）。"""

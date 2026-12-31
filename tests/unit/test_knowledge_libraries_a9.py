@@ -245,11 +245,11 @@ class _TrashRoutes:
 
 
 def _row(library_id, *, name=None, type_="text", builtin=None, status="active",
-         revision=1, source_kind="upload"):
+         revision=1, source_kind="upload", embedding_space_id=None):
     return {
         "library_id": library_id, "name": name or library_id, "description": "",
         "type": type_, "builtin": builtin, "source_kind": source_kind,
-        "embedding_space_id": None, "status": status, "settings": {},
+        "embedding_space_id": embedding_space_id, "status": status, "settings": {},
         "revision": revision, "archived_at": None,
         "created_at": "2026-12-18T00:00:00Z", "updated_at": "2026-12-18T00:00:00Z",
     }
@@ -1370,26 +1370,30 @@ def test_restore_library_emits_created_event_marked_restored():
     assert sink.of_type("knowledge_document_added") == []
 
 
-def test_update_embedding_binding_validates_and_emits_changed_keys():
+def test_update_embedding_binding_rejects_new_binding_but_clears_legacy_value():
+    """按库绑定向量模型已下线（向量模型配置托管、全库共用默认空间）：
+    非空 embedding_space_id 一律 400 embedding_binding_retired、不落盘不激活；
+    置 null 仍允许——用于清掉遗留绑定，事件照常记录前后值。"""
     sink = EventSink()
     store = _Store([
-        _row("lib_a", name="项目"),
+        _row("lib_a", name="项目", embedding_space_id="vsp_b"),
     ], counts={"lib_a": {"documents": 1, "chunks": 3, "vectors": 0}})
     spaces = _Spaces(store)
     service = _service(store=store, embedding_spaces=spaces,
                        events=LifecycleEvents(sink=sink))
 
-    bound = service.update_library("lib_a", {"embedding_space_id": "vsp_b"})
-    assert bound["embedding"]["inherited"] is False
-    assert bound["embedding"]["override"] == "vsp_b"
-    assert bound["embedding"]["space_id"] == "vsp_b"
-    assert bound["embedding"]["model"] == "fake-16"
-    assert bound["embedding"]["requires_rebuild"] is True
-    assert spaces.activated == ["vsp_b"]
-    event = sink.of_type("knowledge_library_updated")[-1].payload
-    assert event["changed_keys"] == ["embedding_space_id"]
-    assert event["before"]["embedding_space_id"] is None
-    assert event["after"]["embedding_space_id"] == "vsp_b"
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("lib_a", {"embedding_space_id": "vsp_1"})
+    assert excinfo.value.code == "embedding_binding_retired"
+    assert excinfo.value.status == 400
+    assert store.get("lib_a")["embedding_space_id"] == "vsp_b"
+    assert spaces.activated == []
+    assert sink.of_type("knowledge_library_updated") == []
+
+    # 规则不看「是否同值」：任何非空值都是非法请求（只有 null 用于清掉遗留值）
+    with pytest.raises(LibraryError) as excinfo:
+        service.update_library("lib_a", {"embedding_space_id": "vsp_b"})
+    assert excinfo.value.code == "embedding_binding_retired"
 
     inherited = service.update_library("lib_a", {"embedding_space_id": None})
     assert inherited["embedding"]["inherited"] is True
@@ -1400,15 +1404,18 @@ def test_update_embedding_binding_validates_and_emits_changed_keys():
     assert event["after"]["embedding_space_id"] is None
 
 
-def test_embedding_binding_rejects_incompatible_space_and_running_job():
+def test_embedding_binding_retired_wins_over_space_checks_and_running_jobs():
+    """下线判定先于「空间可绑定」与「重建中锁」：任何非空绑定都是 400，
+    不看替身空间的 bindable 集合，也不看是否有索引作业在跑。"""
     store = _Store([_row("lib_a", name="项目")])
     spaces = _Spaces(store, bindable={"vsp_1"})
     service = _service(store=store, embedding_spaces=spaces)
 
-    with pytest.raises(LibraryError) as excinfo:
-        service.update_library("lib_a", {"embedding_space_id": "vsp_b"})
-    assert excinfo.value.code == "embedding_space_incompatible"
-    assert excinfo.value.status == 409
+    for space_id in ("vsp_1", "vsp_b"):
+        with pytest.raises(LibraryError) as excinfo:
+            service.update_library("lib_a", {"embedding_space_id": space_id})
+        assert excinfo.value.code == "embedding_binding_retired"
+        assert excinfo.value.status == 400
     assert store.get("lib_a")["embedding_space_id"] is None
     assert spaces.activated == []
 
@@ -1417,8 +1424,7 @@ def test_embedding_binding_rejects_incompatible_space_and_running_job():
     }
     with pytest.raises(LibraryError) as excinfo:
         service.update_library("lib_a", {"embedding_space_id": "vsp_1"})
-    assert excinfo.value.code == "library_embedding_binding_locked"
-    assert excinfo.value.status == 409
+    assert excinfo.value.code == "embedding_binding_retired"
 
 
 def test_index_status_and_rebuild_use_the_library_effective_space():
@@ -1476,18 +1482,25 @@ def test_event_failure_never_breaks_library_operations():
     assert updated["name"] == "图片库"
 
 
-def test_create_library_can_bind_embedding_space():
+def test_create_library_rejects_embedding_binding_and_inherits_default():
+    """建库带非空 embedding_space_id → 400 embedding_binding_retired、不落库、不激活；
+    不传则继承默认空间（inherited=True）。"""
     store = _Store()
     spaces = _Spaces(store)
     service = _service(store=store, embedding_spaces=spaces)
 
-    view = service.create_library(
-        {"name": "图片库", "type": "image", "embedding_space_id": "vsp_b"})
+    with pytest.raises(LibraryError) as excinfo:
+        service.create_library(
+            {"name": "图片库", "type": "image", "embedding_space_id": "vsp_b"})
+    assert excinfo.value.code == "embedding_binding_retired"
+    assert excinfo.value.status == 400
+    assert store.rows() == []
+    assert spaces.activated == []
 
-    assert view["embedding"]["inherited"] is False
-    assert view["embedding"]["override"] == "vsp_b"
-    assert store.get(view["library_id"])["embedding_space_id"] == "vsp_b"
-    assert "vsp_b" in spaces.activated
+    view = service.create_library({"name": "图片库", "type": "image"})
+    assert view["embedding"]["inherited"] is True
+    assert view["embedding"]["override"] is None
+    assert store.get(view["library_id"])["embedding_space_id"] is None
 
 
 def test_embedding_binding_and_rebuild_routes(tmp_path):
@@ -1499,31 +1512,30 @@ def test_embedding_binding_and_rebuild_routes(tmp_path):
         reindex=lambda **kwargs: calls.append(kwargs) or {"chunks": 0, "embedded": 0})
     client = _client(tmp_path, library_service=service)
 
-    ok = client.patch("/knowledge/libraries/lib_a", headers=AUTH,
-                      json={"embedding_space_id": "vsp_b"})
-    assert ok.status_code == 200
-    assert ok.json()["embedding"]["override"] == "vsp_b"
-    assert ok.json()["embedding"]["inherited"] is False
+    # 按库绑定已下线：任何非空值 400（不再区分「不可绑定的空间」与「可绑定」）
+    for space_id in ("vsp_b", "vsp_missing"):
+        rejected = client.patch("/knowledge/libraries/lib_a", headers=AUTH,
+                                json={"embedding_space_id": space_id})
+        assert rejected.status_code == 400, rejected.text
+        assert rejected.json()["error"] == "embedding_binding_retired"
+    assert store.get("lib_a")["embedding_space_id"] is None
+    assert spaces.activated == []
 
-    bad = client.patch("/knowledge/libraries/lib_a", headers=AUTH,
-                       json={"embedding_space_id": "vsp_missing"})
-    assert bad.status_code == 409
-    assert bad.json()["error"] == "embedding_space_incompatible"
-
+    # 库的有效空间恒为默认空间 vsp_1：重建指定别的空间 409，指定默认空间 202
     mismatch = client.post(
         "/knowledge/libraries/lib_a/index/rebuild", headers=AUTH,
-        json={"mode": "full", "space_id": "vsp_1"})
+        json={"mode": "full", "space_id": "vsp_b"})
     assert mismatch.status_code == 409
     assert mismatch.json()["error"] == "embedding_space_incompatible"
 
     job = client.post(
         "/knowledge/libraries/lib_a/index/rebuild", headers=AUTH,
-        json={"mode": "full", "space_id": "vsp_b"})
+        json={"mode": "full", "space_id": "vsp_1"})
     assert job.status_code == 202
-    assert job.json()["space_id"] == "vsp_b"
+    assert job.json()["space_id"] == "vsp_1"
 
 
-def test_failed_create_does_not_activate_ready_space():
+def test_failed_create_leaves_spaces_untouched():
     store = _Store()
     spaces = _Spaces(store)
     service = _service(store=store, embedding_spaces=spaces)
@@ -1533,8 +1545,7 @@ def test_failed_create_does_not_activate_ready_space():
 
     store.insert = boom
     with pytest.raises(LibraryError) as excinfo:
-        service.create_library(
-            {"name": "失败库", "type": "text", "embedding_space_id": "vsp_b"})
+        service.create_library({"name": "失败库", "type": "text"})
     assert excinfo.value.code == "catalog_unavailable"
     assert spaces.activated == []
     assert spaces.data["vsp_b"]["status"] == "ready"
@@ -1547,35 +1558,32 @@ def test_failed_create_does_not_activate_ready_space():
 
     store.insert = duplicate
     with pytest.raises(LibraryError) as excinfo:
-        service.create_library(
-            {"name": "重名库", "type": "text", "embedding_space_id": "vsp_b"})
+        service.create_library({"name": "重名库", "type": "text"})
     assert excinfo.value.code == "library_exists"
     assert spaces.activated == []
     assert spaces.data["vsp_b"]["status"] == "ready"
 
 
-def test_failed_update_binding_keeps_space_state_unchanged():
+def test_failed_update_leaves_space_state_unchanged():
     store = _Store([_row("lib_a", name="项目", revision=2)])
     spaces = _Spaces(store)
     service = _service(store=store, embedding_spaces=spaces)
 
-    # 版本冲突：不改库、不激活空间
+    # 版本冲突：不改库、不动空间
     with pytest.raises(LibraryError) as conflict:
         service.update_library("lib_a", {
-            "name": "改名", "embedding_space_id": "vsp_b", "expected_revision": 1})
+            "name": "改名", "expected_revision": 1})
     assert conflict.value.code == "library_revision_conflict"
     assert store.get("lib_a")["name"] == "项目"
-    assert store.get("lib_a")["embedding_space_id"] is None
     assert spaces.activated == []
-    assert spaces.data["vsp_b"]["status"] == "ready"
 
-    # 写库失败：同样不激活 ready 空间
+    # 写库失败：同样不动空间
     def boom_update(*_args, **_kwargs):
         raise RuntimeError("db down")
 
     store.update = boom_update
     with pytest.raises(LibraryError) as failed:
-        service.update_library("lib_a", {"embedding_space_id": "vsp_b"})
+        service.update_library("lib_a", {"name": "改名"})
     assert failed.value.code == "catalog_unavailable"
     assert spaces.activated == []
     assert spaces.data["vsp_b"]["status"] == "ready"
@@ -1618,8 +1626,10 @@ def test_update_store_failure_rolls_back_access_change():
     assert "lib_a" not in access.authorised
 
 
-def test_archive_space_route_maps_in_use_and_busy(tmp_path):
-    """归档端点：未装配 503；默认/被绑定空间 409 space_in_use；构建中/有作业 409 space_busy；空闲 200。"""
+def test_retired_vector_space_routes_are_gone_even_with_sources(tmp_path):
+    """向量模型配置托管后，构建 / 切换 / 归档端点下线：即使适配器上还挂着旧的
+    数据源属性，这些路径也是 404（不是 503、更不会执行）；换模型走配置文件 +
+    重启，由启动对账清空重建。"""
     import asyncio
     from types import SimpleNamespace
 
@@ -1631,32 +1641,20 @@ def test_archive_space_route_maps_in_use_and_busy(tmp_path):
         SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path,
         knowledge_store=_Knowledge())
     adapter.api_token = "secret"
+    called: list = []
+    adapter.embedding_build_source = lambda payload: called.append(("build", payload))
+    adapter.embedding_switch_source = lambda space_id, payload=None: called.append(
+        ("switch", space_id))
+    adapter.embedding_archive_source = lambda space_id: called.append(("archive", space_id))
     client = TestClient(adapter.app)
-    assert client.post(
-        "/knowledge/embeddings/spaces/sp_1/archive", headers=AUTH).status_code == 503
 
-    def archive(space_id):
-        if space_id == "busy":
-            raise ValueError("space_in_use")
-        if space_id == "working":
-            raise ValueError("space_busy")
-        if space_id == "missing":
-            raise KeyError(space_id)
-        return {"space_id": space_id, "status": "archived", "is_default": False}
-
-    adapter.embedding_archive_source = archive
-    busy = client.post("/knowledge/embeddings/spaces/busy/archive", headers=AUTH)
-    assert busy.status_code == 409 and busy.json()["error"] == "space_in_use"
-    working = client.post("/knowledge/embeddings/spaces/working/archive", headers=AUTH)
-    assert working.status_code == 409 and working.json()["error"] == "space_busy"
-    missing = client.post("/knowledge/embeddings/spaces/missing/archive", headers=AUTH)
-    assert missing.status_code == 404 and missing.json()["error"] == "not_found"
-    ok = client.post("/knowledge/embeddings/spaces/free/archive", headers=AUTH)
-    assert ok.status_code == 200
-    assert ok.json() == {
-        "archived": True,
-        "space": {"space_id": "free", "status": "archived", "is_default": False},
-    }
+    assert client.post("/knowledge/embeddings/spaces", headers=AUTH,
+                       json={"model": "m"}).status_code in (404, 405)
+    assert client.post("/knowledge/embeddings/spaces/sp_1/switch",
+                       headers=AUTH).status_code == 404
+    assert client.post("/knowledge/embeddings/spaces/sp_1/archive",
+                       headers=AUTH).status_code == 404
+    assert called == []
 
 
 # ---------------------------------------------------------------- 图库上传只存原件与备注（无画面描述）

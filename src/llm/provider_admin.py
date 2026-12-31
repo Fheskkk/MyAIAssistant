@@ -56,6 +56,13 @@ api_key_set 判定：字面量非空、环境引用可取或 runtime 密钥存�
 允许停用仍被角色绑定的渠道/模型（运行期失败关闭、不回退其他渠道/模型，状态
 接口/设置页给出停用原因），启用后恢复。`set_role` 拒绝绑定已停用的渠道或模型。
 
+配置托管角色（CONFIG_MANAGED_ROLES = embedding / rerank）：向量与重排模型是
+「稳定的基础设施」而非日常用途切换项——只在 models.yaml / 覆盖层 roles 段维护，
+改绑 = 改配置文件 + 重启（启动对账发现向量空间身份与配置不符即清空重建，
+见 storage/pg_embedding_spaces.EmbeddingSpaceService.reconcile_configured）。
+`set_role` 对这两个角色一律 400（设置页只展示、不改绑）；启停闸仍覆盖它们
+（停用其渠道/模型 = 运行期失败关闭，热载换出）。
+
 余额探测（fetch_balance）为尽力而为的通用面：按常见端点序尝试并归一
 OpenAI / DeepSeek / SiliconFlow / One-API 系响应，全部未命中 = 200
 available=false（能力缺席不是错误）。
@@ -120,9 +127,18 @@ DEFAULT_KNOWN_ROLES = frozenset({
     "chat", "soul_refine", "soul_review", "compress",
     "injection_guard", "task_runner",
     "vision", #  第七角色（图片转写；缺席 = POST /images 走半面或 503）
-    "embedding", #  第八角色（向量库；热载经 _sync_retrieval_enhancers 换入）
-    "rerank", # 检索重排（须绑定「重排」类模型；缺席 = 不重排，不回退聊天模型）
+    "embedding", #  第八角色（向量库；配置托管——set_role 拒绝，见 CONFIG_MANAGED_ROLES）
+    "rerank", # 检索重排（配置托管——须绑定「重排」类模型；缺席 = 不重排，不回退聊天模型）
 })
+
+# 配置托管角色：只在配置文件维护（models.yaml / 覆盖层 roles 段），设置页写面
+# 一律拒绝——向量/重排模型是稳定基础设施，改绑走「改文件 + 重启」，由启动对账
+# 处理向量空间身份变化。启停闸不受此限（停用其渠道/模型仍即时生效）。
+CONFIG_MANAGED_ROLES = frozenset({"embedding", "rerank"})
+_CONFIG_MANAGED_MESSAGE = (
+    "{role} 模型在配置文件里维护（models.yaml 或 models.local.yaml 的 roles.{role}），"
+    "不在设置页改绑：请修改配置文件后重启服务；更换向量模型后启动时会自动清空"
+    "旧向量并重新嵌入")
 
 # overlay / tracked 固定文件名（tracked = overlay 同级）
 _TRACKED_NAME = "models.yaml"
@@ -1110,12 +1126,17 @@ class ProviderAdminBridge:
         更严，不经 default_provider 兜底）；provider 须在合并视图内，且完整
         ref 必须已加入模型库（400 指名）——用途配置只能选择库内模型。直接编辑
         YAML 的既有绑定与删除模型库条目后的悬空引用不由本接口自动改写。
+        配置托管角色（CONFIG_MANAGED_ROLES：embedding / rerank）一律 400——它们只在
+        配置文件维护，改绑走「改文件 + 重启」。
         落 overlay roles 段 + 尾随热载缝。"""
         role = str(role or "").strip()
         ref = str(ref or "").strip()
         if role not in self._known_roles:
             return self._reject(
                 f"未知 role：{role}（装配根已知角色：{', '.join(sorted(self._known_roles))}）")
+        if role in CONFIG_MANAGED_ROLES:
+            # 配置托管角色：向量/重排模型只在配置文件维护，写面一律拒绝（见模块 docstring）。
+            return self._reject(_CONFIG_MANAGED_MESSAGE.format(role=role))
         provider_key, sep, model = ref.partition("/")
         if not sep or not provider_key or not model:
             return self._reject(
@@ -1145,14 +1166,6 @@ class ProviderAdminBridge:
             return self._reject(
                 f"模型 {ref} 已停用，不能绑定用途 {role}："
                 "请先启用该模型，或改选其他可用模型")
-        if role == "rerank":
-            # 重排是标准 Rerank 协议 + 专用重排模型：聊天/向量等生成模型永远不是
-            # 重排模型（不做 LLM 打分精排，也不回退），写面直接拒绝并说明怎么改。
-            category = str(library_entry.get("category") or "其他")
-            if category != "重排":
-                return self._reject(
-                    f"重排用途只能绑定「重排」类模型：{ref} 在模型库的分类是「{category}」——"
-                    "请先把该模型的分类改为「重排」再绑定；聊天/向量模型不能做重排")
         roles = self._attached_section(overlay, "roles")
         roles[role] = ref
         self._persist_overlay(overlay)

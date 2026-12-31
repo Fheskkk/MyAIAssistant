@@ -189,10 +189,6 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
             calls.append("list_spaces")
             return {"spaces": [{"space_id": "sp_wired"}]}
 
-        def start_build(self, payload):
-            calls.append(("start_build", payload))
-            return {"job_id": "job_wired"}
-
         def job(self, job_id):
             return {"job_id": job_id}
 
@@ -200,6 +196,7 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
             return {"space_id": space_id}
 
         def start_switch(self, space_id, payload=None):
+            # 启动对账的重建入口（不再是 HTTP 面；本用例只验证它不会被路由到）
             calls.append(("start_switch", space_id))
             return {"job_id": "vsw_wired", "space_id": space_id,
                     "kind": "switch", "status": "queued"}
@@ -210,6 +207,10 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
         def probe(self, space_id):
             calls.append(("probe", space_id))
             return {"space_id": space_id, "ok": True, "resumed": True}
+
+        def start_build(self, payload):  # 已下线的 HTTP 面：仍存在也不该被挂上
+            calls.append(("start_build", payload))
+            return {"job_id": "job_wired"}
 
         def archive_space(self, space_id):
             calls.append(("archive", space_id))
@@ -250,18 +251,14 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     spaces = client.get("/knowledge/embeddings/spaces")
     assert spaces.status_code == 200, spaces.text
     assert spaces.json() == {"spaces": [{"space_id": "sp_wired"}]}
-    build = client.post("/knowledge/embeddings/spaces", json={"model": "m"})
-    assert build.status_code == 200, build.text
-    assert build.json() == {"job_id": "job_wired"}
     probe = client.post("/knowledge/embeddings/spaces/sp_wired/probe")
     assert probe.status_code == 200, probe.text
     assert probe.json() == {"space_id": "sp_wired", "ok": True, "resumed": True}
-    switched = client.post("/knowledge/embeddings/spaces/sp_wired/switch")
-    assert switched.status_code == 200, switched.text
-    assert switched.json()["job_id"] == "vsw_wired"
-    archived = client.post("/knowledge/embeddings/spaces/sp_wired/archive")
-    assert archived.status_code == 200, archived.text
-    assert archived.json()["archived"] is True
+    # 向量模型配置托管：构建 / 切换 / 归档端点已下线（换模型走配置文件 + 重启，
+    # 启动对账清空重建）；即使管理面对象上还留着这些方法也不挂到 HTTP 面。
+    assert client.post("/knowledge/embeddings/spaces", json={"model": "m"}).status_code in (404, 405)
+    assert client.post("/knowledge/embeddings/spaces/sp_wired/switch").status_code == 404
+    assert client.post("/knowledge/embeddings/spaces/sp_wired/archive").status_code == 404
 
     rerank = client.get("/config/rerank")
     assert rerank.status_code == 200, rerank.text
@@ -269,9 +266,7 @@ def test_embedding_and_rerank_routes_reach_the_knowledge_admin_through_the_main_
     assert rerank.json()["status"]["plan"] == retriever.retrieval_status()["plan"]
     update = client.put("/config/rerank", json={"enabled": False})
     assert update.status_code == 200, update.text
-    assert calls == ["list_spaces", ("start_build", {"model": "m"}),
-                     ("probe", "sp_wired"), ("start_switch", "sp_wired"),
-                     ("archive", "sp_wired"), "get_rerank",
+    assert calls == ["list_spaces", ("probe", "sp_wired"), "get_rerank",
                      ("set_rerank", {"enabled": False})]
 
     # 能力声明也由装配根接成「未绑定 embedding + 知识检索器自己的 retrieval_status」
@@ -417,9 +412,10 @@ def test_knowledge_embedding_probe_route_maps_success_failure_and_errors(
     assert client.post("/knowledge/embeddings/spaces/sp_1/probe").status_code == 503
 
 
-def test_knowledge_embedding_job_switch_and_retry_routes_map_success_and_errors(
+def test_knowledge_embedding_job_and_retry_routes_map_success_and_errors(
         tmp_path, monkeypatch):
-    """规范 /knowledge/embeddings/* 的作业/切换/重试路由：未装配 503；
+    """规范 /knowledge/embeddings/* 的作业/重试路由（切换端点已随配置托管下线，
+    即使适配器上残留 embedding_switch_source 也不挂路由）：未装配 503；
     成功透传结果；对象不存在 404、参数非法 400、故障 503 的稳定映射。"""
     from fastapi.testclient import TestClient
 
@@ -431,7 +427,6 @@ def test_knowledge_embedding_job_switch_and_retry_routes_map_success_and_errors(
 
     for method, path in (
         ("get", "/knowledge/embeddings/jobs/job_1"),
-        ("post", "/knowledge/embeddings/spaces/sp_1/switch"),
         ("post", "/knowledge/embeddings/jobs/job_1/retry"),
     ):
         response = getattr(client, method)(path)
@@ -439,15 +434,14 @@ def test_knowledge_embedding_job_switch_and_retry_routes_map_success_and_errors(
         assert response.json()["error"] == "embedding_spaces_unavailable"
 
     adapter.embedding_job_source = lambda job_id: {"job_id": job_id, "status": "running"}
+    # 旧字段：装配根不再注入；留在适配器上也不该让下线的切换端点复活
     adapter.embedding_switch_source = lambda space_id: {"space_id": space_id, "active": True}
     adapter.embedding_retry_source = lambda job_id: {"job_id": job_id, "status": "queued"}
 
     job = client.get("/knowledge/embeddings/jobs/job_1")
     assert job.status_code == 200, job.text
     assert job.json() == {"job_id": "job_1", "status": "running"}
-    switch = client.post("/knowledge/embeddings/spaces/sp_1/switch")
-    assert switch.status_code == 200, switch.text
-    assert switch.json() == {"space_id": "sp_1", "active": True}
+    assert client.post("/knowledge/embeddings/spaces/sp_1/switch").status_code == 404
     retry = client.post("/knowledge/embeddings/jobs/job_1/retry")
     assert retry.status_code == 200, retry.text
     assert retry.json() == {"job_id": "job_1", "status": "queued"}
@@ -456,26 +450,20 @@ def test_knowledge_embedding_job_switch_and_retry_routes_map_success_and_errors(
         raise KeyError("missing")
 
     adapter.embedding_job_source = missing
-    adapter.embedding_switch_source = missing
     adapter.embedding_retry_source = missing
     assert client.get("/knowledge/embeddings/jobs/nope").status_code == 404
-    assert client.post("/knowledge/embeddings/spaces/nope/switch").status_code == 404
     assert client.post("/knowledge/embeddings/jobs/nope/retry").status_code == 404
 
     def invalid(_value: str) -> dict:
         raise ValueError("invalid_request")
 
-    adapter.embedding_switch_source = invalid
     adapter.embedding_retry_source = invalid
-    assert client.post("/knowledge/embeddings/spaces/sp_1/switch").status_code == 400
     assert client.post("/knowledge/embeddings/jobs/job_1/retry").status_code == 400
 
     def broken(_value: str) -> dict:
         raise RuntimeError("pg down")
 
     adapter.embedding_job_source = broken
-    adapter.embedding_switch_source = broken
     adapter.embedding_retry_source = broken
     assert client.get("/knowledge/embeddings/jobs/job_1").status_code == 503
-    assert client.post("/knowledge/embeddings/spaces/sp_1/switch").status_code == 503
     assert client.post("/knowledge/embeddings/jobs/job_1/retry").status_code == 503

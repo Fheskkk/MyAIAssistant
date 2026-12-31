@@ -21,9 +21,9 @@ export type LibraryType = 'text' | 'image' | 'mixed'
 export type LibraryStatus = 'active' | 'indexing' | 'error' | 'archived'
 
 /**
- * 向量空间显示块：`space_id` 恒为库的有效空间（绑定空间或默认空间）；
- * `inherited=true` 表示 `embedding_space_id IS NULL`（跟随全局默认空间），
- * `override` 是显式绑定的空间 ID，`requires_rebuild` 表示有效空间里还有缺失向量。
+ * 向量空间显示块：`space_id` 恒为库的有效空间（按库绑定已下线，恒为全局默认空间）；
+ * `inherited=true` 表示列值为 NULL；`override` 只如实反映遗留的列值（不参与解析）；
+ * `requires_rebuild` 表示有效空间里还有缺失向量。
  */
 export interface LibraryEmbedding {
   space_id?: string | null
@@ -274,7 +274,6 @@ export function createLibrary(payload: {
   name: string
   description?: string
   type?: LibraryType
-  embedding_space_id?: string | null
 }): Promise<KnowledgeLibrary> {
   return apiRequest<KnowledgeLibrary>('POST', 'knowledge/libraries', payload)
 }
@@ -286,8 +285,8 @@ export function updateLibrary(
     description?: string
     type?: LibraryType
     ai_access?: boolean
-    /** 逐库 embedding：传向量空间 ID 绑定；null = 回到跟随默认空间。 */
-    embedding_space_id?: string | null
+    /** 按库绑定向量模型已下线：非空值服务端 400；null 只用于清掉遗留绑定。 */
+    embedding_space_id?: null
     expected_revision?: number
   },
 ): Promise<KnowledgeLibrary> {
@@ -378,7 +377,7 @@ export interface EmbeddingSpacesBody {
   remote_egress?: { enabled?: boolean; notice?: string }
 }
 
-/** 可用向量空间清单（知识库管理卡的逐库模型下拉用）。 */
+/** 可用向量空间清单（按库绑定已下线；供诊断/维护脚本用，设置页状态卡自行读同一端点）。 */
 export function listEmbeddingSpaces(): Promise<EmbeddingSpacesBody> {
   return apiRequest<EmbeddingSpacesBody>('GET', 'knowledge/embeddings/spaces')
 }

@@ -2,14 +2,15 @@
 /**
  * LibraryDetailPanel —— 「知识库」页右栏的选中库详情与操作。
  *
- * 负责：简介/名称/类型编辑（内置库只开放简介）、AI 访问主开关、逐库向量模型、
- * 索引状态与重建（日记库不显示重建，索引由日记页与夜间对账维护）、删除自建库
- * （整库移入最近删除，二次确认）。
+ * 负责：简介/名称/类型编辑（内置库只开放简介）、AI 访问主开关、向量模型（只读：
+ * 来自配置文件的 roles.embedding，按库绑定已下线）、索引状态与重建（日记库不显示
+ * 重建，索引由日记页与夜间对账维护）、删除自建库（整库移入最近删除，二次确认）。
  *
  * 边界：
  * - 内置库（日记、图库）名称与类型固定，只能改「AI 检索简介」与 AI 访问；
  * - 目录同步库（source_kind='directory'）不显示删除按钮；还没有库表行的合成库
- *   （source_kind='directory' 且没有 updated_at）不支持在这里改简介；
+ *   还没有库表行的配置方案合成库（source_kind='directory' 且没有 updated_at）不支持
+ *   在这里改简介；
  * - 重建轮询：作业处于 queued/running 时持续轮询到结束；组件卸载/切库后停止，
  *   迟到的响应不再写状态也不再安排下一次轮询；
  * - AI 访问开关的并发控制（expected_revision/409/非 ready 禁用）与错误文案在父页面
@@ -20,12 +21,10 @@ import { RouterLink } from 'vue-router'
 import {
   deleteLibrary,
   getLibraryIndex,
-  listEmbeddingSpaces,
   rebuildLibraryIndex,
   updateLibrary,
 } from '../../api/knowledge'
 import type {
-  EmbeddingSpaceInfo,
   KnowledgeLibrary,
   LibraryIndexStatus,
   LibraryType,
@@ -75,10 +74,6 @@ const errorText = ref('')
 const indexState = ref<LibraryIndexStatus | null>(null)
 const detailLoading = ref(false)
 
-const spaces = ref<EmbeddingSpaceInfo[]>([])
-const embeddingSaving = ref(false)
-const embeddingChoice = ref('')
-
 const editing = ref(false)
 const editName = ref('')
 const editDescription = ref('')
@@ -124,46 +119,16 @@ const galleryDocuments = computed(() => {
 /** 其他库（自建库、目录同步库）在右栏挂单库模式下传的文字资料表。 */
 const showsFilesTable = computed(() => !isDiary.value && props.library.library_id !== 'gallery')
 
-function spaceLabel(space: EmbeddingSpaceInfo): string {
-  const model = space.model || '向量模型'
-  const dims = typeof space.dimensions === 'number' && space.dimensions > 0
-    ? ` · ${space.dimensions} 维` : ''
-  return `${model}${dims}`
-}
-
-const defaultSpace = computed<EmbeddingSpaceInfo | null>(() => (
-  spaces.value.find((space) => space.is_default === true) || null))
-const defaultSpaceLabel = computed(() => (
-  defaultSpace.value
-    ? `（当前默认：${defaultSpace.value.model || '默认模型'}）` : ''))
-const spaceOptions = computed<EmbeddingSpaceInfo[]>(() => {
-  const list = spaces.value.filter((space) => (
-    space.status === 'active' || space.status === 'ready'))
-  const emb = props.library.embedding
-  if (emb && !emb.inherited && emb.space_id
-      && !list.some((space) => space.space_id === emb.space_id)) {
-    list.push({
-      space_id: emb.space_id,
-      provider: emb.provider ?? null,
-      model: emb.model ?? null,
-      dimensions: emb.dimensions ?? null,
-      status: emb.status || 'active',
-    })
-  }
-  return list
-})
+/** 向量模型显示块：只读——模型来自配置文件（roles.embedding），按库绑定已下线；
+ *  遗留的单独指定值只如实显示，解析仍走全局模型。 */
 const embeddingStateText = computed(() => {
   const emb = props.library.embedding
   if (!emb) return ''
-  if (emb.inherited) {
-    const model = emb.model || ''
-    const dims = typeof emb.dimensions === 'number' && emb.dimensions > 0
-      ? ` · ${emb.dimensions} 维` : ''
-    return model
-      ? `跟随全局：${model}${dims}`
-      : '跟随全局'
-  }
-  return `单独指定：${emb.display || emb.model || '自定义模型'}`
+  const model = emb.model || ''
+  const dims = typeof emb.dimensions === 'number' && emb.dimensions > 0
+    ? ` · ${emb.dimensions} 维` : ''
+  if (emb.inherited) return model ? `${model}${dims}` : '跟随全局向量模型'
+  return `${model || emb.display || '自定义模型'}${dims}（遗留的单独指定值，实际仍用全局向量模型）`
 })
 
 function describeError(error: unknown): string {
@@ -189,14 +154,10 @@ function describeError(error: unknown): string {
       return 'AI 访问授权暂不可用，库本身没问题，稍后可在「AI 开关」上重试'
     }
     if (code === 'unknown_library') return 'AI 授权目录里暂时找不到这个库，稍后可在「AI 开关」上重试'
-    if (code === 'embedding_space_incompatible') {
-      return '目标向量模型不可用或不兼容（需要已经可用的向量模型）'
+    if (code === 'embedding_binding_retired') {
+      return '按库绑定向量模型已下线：所有库共用配置文件里的向量模型'
     }
-    if (code === 'library_embedding_binding_locked') {
-      return '这个库正在重新整理，等完成后再更换向量模型'
-    }
-    if (code === 'space_in_use') return '这个向量空间仍被知识库使用，不能归档或清理'
-    if (code === 'embedding_unavailable') return '向量模型还没准备好，暂时不能更换'
+    if (code === 'embedding_unavailable') return '向量模型还没准备好，暂时不能重建'
     return error.message
   }
   return error instanceof Error ? error.message : '操作失败，请稍后重试'
@@ -220,22 +181,6 @@ function formatDate(value: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) return String(value).slice(0, 10)
   const pad = (n: number): string => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
-
-async function loadSpaces(): Promise<void> {
-  try {
-    const body = await listEmbeddingSpaces()
-    spaces.value = Array.isArray(body?.spaces) ? body.spaces : []
-  } catch {
-    // 空间清单读不到时下拉仍展示当前有效空间，不阻塞库管理。
-  }
-}
-
-function syncEmbeddingChoice(): void {
-  const emb = props.library.embedding
-  embeddingChoice.value = emb && !emb.inherited
-    ? String(emb.override || emb.space_id || '')
-    : ''
 }
 
 async function loadDetail(libraryId: string): Promise<void> {
@@ -296,48 +241,6 @@ async function submitEdit(): Promise<void> {
     }
   } finally {
     saving.value = false
-  }
-}
-
-async function changeEmbedding(event: Event): Promise<void> {
-  const row = props.library
-  const select = event.target as HTMLSelectElement
-  const emb = row.embedding
-  const previous = emb && !emb.inherited
-    ? String(emb.override || emb.space_id || '')
-    : ''
-  const next = select.value || ''
-  if (next === previous && embeddingChoice.value === previous) return
-  if (embeddingSaving.value) {
-    select.value = embeddingChoice.value
-    return
-  }
-  embeddingSaving.value = true
-  errorText.value = ''
-  try {
-    const updated = await updateLibrary(row.library_id, {
-      embedding_space_id: next === '' ? null : next,
-      expected_revision: row.revision,
-    })
-    embeddingChoice.value = next
-    let message = next === ''
-      ? `「${updated.name}」已改回跟随全局向量模型`
-      : `「${updated.name}」已改用 ${updated.embedding?.display || '新的向量模型'}`
-    if (updated.embedding?.requires_rebuild) {
-      message += '；还需要重新整理这个库，完成后搜索才会用新模型'
-    }
-    emit('notice', message)
-    emit('changed')
-  } catch (error) {
-    // 失败保留原值（不假装已切换），把服务端原因提示给用户。
-    embeddingChoice.value = previous
-    select.value = previous
-    errorText.value = describeError(error)
-    if (error instanceof ApiError && error.body?.error === 'library_revision_conflict') {
-      emit('changed')
-    }
-  } finally {
-    embeddingSaving.value = false
   }
 }
 
@@ -403,7 +306,6 @@ async function refreshAfterRebuild(libraryId: string, jobId: string): Promise<vo
   if (disposed) return
   if (props.library.library_id === libraryId) {
     await loadDetail(libraryId)
-    syncEmbeddingChoice()
   }
   emit('changed')
 }
@@ -436,34 +338,23 @@ watch(
     confirmRebuild.value = false
     indexState.value = null
     errorText.value = ''
-    syncEmbeddingChoice()
     void loadDetail(nextLibraryId)
   },
 )
 
-watch(
-  () => [props.library.embedding?.override, props.library.embedding?.space_id,
-    props.library.embedding?.inherited],
-  () => syncEmbeddingChoice(),
-)
-
 async function onFilesChanged(): Promise<void> {
   await loadDetail(props.library.library_id)
-  syncEmbeddingChoice()
   emit('changed')
 }
 
 async function reload(): Promise<void> {
   await loadDetail(props.library.library_id)
-  syncEmbeddingChoice()
   if (filesTable.value) await filesTable.value.reload()
 }
 
 defineExpose({ reload })
 
 onMounted(() => {
-  syncEmbeddingChoice()
-  void loadSpaces()
   void loadDetail(props.library.library_id)
 })
 
@@ -587,30 +478,22 @@ onUnmounted(() => {
     </div>
 
     <div class="library-embedding" data-testid="library-embedding">
-      <label class="library-field">
+      <div class="library-field">
         <span>向量模型</span>
-        <select
-          class="library-input"
-          data-testid="library-embedding-select"
-          :value="embeddingChoice"
-          :disabled="embeddingSaving"
-          @change="changeEmbedding"
-        >
-          <option value="">跟随全局{{ defaultSpaceLabel }}</option>
-          <option v-for="space in spaceOptions" :key="space.space_id" :value="space.space_id">
-            {{ spaceLabel(space) }}
-          </option>
-        </select>
-      </label>
-      <em class="library-hint" data-testid="library-embedding-state">{{ embeddingStateText }}</em>
-      <em v-if="embeddingSaving" class="library-hint">正在保存…</em>
+        <span class="library-input library-input--static" data-testid="library-embedding-state">
+          {{ embeddingStateText || '跟随全局向量模型' }}
+        </span>
+      </div>
+      <em class="library-hint">
+        向量模型在配置文件里维护（models.yaml 的 roles.embedding），所有库共用；更换后重启服务会自动重新整理。
+      </em>
       <em
         v-if="library.embedding?.requires_rebuild"
         class="library-hint-warn"
         data-testid="library-embedding-rebuild-hint"
       >
         {{ isDiary
-          ? '换模型后，日记会在下次保存时自动按新模型重新整理。'
+          ? '日记会在下次保存时自动按当前向量模型重新整理。'
           : '这个库还没按当前向量模型重新整理，请点下方「重新整理」（只影响这个库）。' }}
       </em>
     </div>
@@ -846,6 +729,8 @@ onUnmounted(() => {
 }
 .library-hint-warn { color: var(--warn); font-style: normal; }
 .library-embedding { display: flex; flex-direction: column; gap: 4px; }
+/* 只读的向量模型值：沿用输入框外观但不暗示可编辑 */
+.library-input--static { display: inline-block; cursor: default; color: var(--text-hi); opacity: 1; }
 .library-data { display: flex; flex-direction: column; gap: 6px; }
 .library-data-title { font-size: 12px; font-weight: 600; color: var(--text-hi); }
 .library-data-summary { font-size: 12px; color: var(--text); }

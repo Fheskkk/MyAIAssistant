@@ -414,6 +414,15 @@ def _seed_speech_local(configs_dir: str | Path | None = None) -> None:
     )
 
 
+def _reconcile_embedding_space(service, client) -> dict:
+    """启动对账的后台线程体：对账失败不炸线程（只告警，下次启动重试）。"""
+    try:
+        return service.reconcile_configured(client)
+    except Exception as exc:  # noqa: BLE001 — 对账失败 = 本次不对账（下次启动重试）
+        logger.warning("向量空间启动对账失败（下次启动重试）：{!r}", exc)
+        return {"action": "skipped", "error": exc.__class__.__name__}
+
+
 def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
                                embedder_factory=None, events=None,
                                embedder_enabled=None):
@@ -443,6 +452,13 @@ def _build_knowledge_retriever(*, reranker=None, embedding_client=None,
             embedder=embedding_client, embedder_factory=embedder_factory,
             embedder_enabled=embedder_enabled,
         )
+        if embedding_client is not None:
+            # 启动对账（后台线程）：embedding 模型是配置托管（改绑 = 改配置 + 重启），
+            # 默认向量空间身份与配置模型不符 → 清空旧向量、登记切换作业全量重嵌。
+            # 放线程里：维度探测是一次真实请求，不拖慢启动；期间向量腿降级 BM25。
+            threading.Thread(
+                target=_reconcile_embedding_space, args=(service, embedding_client),
+                daemon=True, name="embedding-space-reconcile").start()
         vector_store = None
         can_embed = embedding_client is not None or embedder_factory is not None
         if can_embed:
@@ -1067,19 +1083,16 @@ def _quality_sources(retriever, embedding_client, pa=None, embedding_source=None
     # 检索器缺 embedding_admin → 端点 503 声明式缺席。
     admin = getattr(retriever, "embedding_admin", None)
     if admin is not None:
+        # 向量模型配置托管后只剩状态/作业/重试/检测：构建与切换由启动对账
+        # （reconcile_configured）驱动，归档随之失去手动面。
         sources.update({
             "embedding_spaces_source": admin.list_spaces,
-            "embedding_build_source": admin.start_build,
             "embedding_job_source": admin.job,
-            "embedding_switch_source": admin.start_switch,
             "embedding_retry_source": admin.retry,
             "embedding_probe_source": admin.probe,
             "rerank_status_source": admin.get_rerank,
             "rerank_update_source": admin.set_rerank,
         })
-        archive_fn = getattr(admin, "archive_space", None)
-        if callable(archive_fn):
-            sources["embedding_archive_source"] = archive_fn
     return sources
 
 

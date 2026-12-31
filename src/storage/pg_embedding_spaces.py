@@ -1,9 +1,16 @@
-"""storage/pg_embedding_spaces.py ——PG 向量空间生命周期、构建作业与检索设置。
+"""storage/pg_embedding_spaces.py ——PG 向量空间生命周期、启动对账、构建作业与检索设置。
+
+单模型语义（embedding 模型配置托管后）：知识域只有一个「当前默认空间」= 配置的
+roles.embedding 模型；`reconcile_configured()` 在启动期对账——默认空间身份与配置
+不符（更换模型/维度）即清空全部知识向量（知识/日记/图库备注）、按库绑定置 NULL、
+归档旧空间，并登记切换作业后台全量重嵌（旧向量不保留，备份自理）。按库绑定
+（knowledge_libraries.embedding_space_id）与手动「构建 → 切换 → 归档」已下线，
+保留的 HTTP 面只有状态/作业/重试/检测。
 
 生命周期：``building`` → ``ready`` → ``active`` → ``archived``；构建失败落
 ``failed``。只有 ready/archived 且校验通过的快照才能被切换为 active；失败或
-不完整的空间永远不会激活。旧空间只读保留，不自动删除，切回时只补
-缺失/变更 chunk（文本不一致 = 变更），复用既有向量。
+不完整的空间永远不会激活。切回同身份空间时只补缺失/变更 chunk（文本不一致 =
+变更），复用既有向量。
 
 构建作业持久化在 vector_space_jobs（queued/running/ready/failed/canceled），
 同一空间同一时刻只有一个构建在跑：
@@ -44,7 +51,6 @@ from psycopg.types.json import Jsonb
 from src.storage.pg_event_store import apply_migrations
 from src.storage.pg_vector_store import (
     PgVectorStore,
-    SpaceInUseError,
     VectorSpace,
     chunk_key,
     ensure_default_knowledge_space,
@@ -446,53 +452,20 @@ class EmbeddingSpaceService:
         return load_active_space(self.dsn, schema=self.schema)
 
     def effective_space(self, library_id: str | None) -> dict | None:
-        """知识库的有效向量空间（唯一解析入口）。
+        """知识库的有效向量空间（唯一解析入口）：恒为知识域默认空间。
 
-        ``knowledge_libraries.embedding_space_id`` 非空 → 该绑定空间（必须存在且
-        属于 knowledge 域，否则返回 None：失败关闭不回退默认空间）；
-        为空（或缺库行）→ 默认空间。所有读写面（库视图、索引状态、重建、上传/
-        图库/日记补嵌、检索）都只经这里取空间，避免双口径。
+        向量模型配置托管后全库共用同一模型，按库绑定（``knowledge_libraries.
+        embedding_space_id``）已下线——遗留的非空值不参与解析（启动对账会统一置
+        NULL，写面拒绝新绑定）。保留签名与 ``None`` 语义（无默认空间 = 失败关闭，
+        调用方按「向量腿缺席」处理）供既有读写面使用。
         """
-        library = str(library_id or "").strip()
-        bound = None
-        if library:
-            with self._connect() as conn:
-                row = conn.execute(
-                    "SELECT embedding_space_id FROM knowledge_libraries "
-                    "WHERE library_id = %s",
-                    (library,),
-                ).fetchone()
-            if row is not None and row[0]:
-                bound = str(row[0]).strip() or None
-        if bound is None:
-            return self.active_space()
-        info = load_space(self.dsn, schema=self.schema, space_id=bound)
-        if info is None or self._space_domain(bound) != "knowledge":
-            return None
-        return info
+        del library_id  # 单模型：所有库继承默认空间
+        return self.active_space()
 
     def bindable_space(self, space_id: str) -> dict | None:
-        """绑定前校验（PATCH / 建库用）：不可绑定返回 None。
-
-        条件：空间存在、属于 knowledge 域、状态 active/ready（ready 绑定后激活
-        为 active 可写）、度量恒支持 cosine（当前查询恒用余弦）、embedder 可解析。
-        """
-        sid = str(space_id or "").strip()
-        if not sid:
-            return None
-        info = load_space(self.dsn, schema=self.schema, space_id=sid)
-        if info is None or self._space_domain(sid) != "knowledge":
-            return None
-        if str(info.get("status") or "") not in ("active", "ready"):
-            return None
-        if str(info.get("metric") or "cosine") != "cosine":
-            return None
-        try:
-            if self._resolve_embedder(info) is None:
-                return None
-        except Exception:  # noqa: BLE001 — 模型装配失败 = 不可绑定
-            return None
-        return info
+        """按库绑定已下线：任何空间都不可绑定（恒 None，调用方据此 400）。"""
+        del space_id
+        return None
 
     def activate_space(self, space_id: str) -> dict | None:
         """把已构建（ready）或已 active 的知识域空间激活为可写（绑定/切换用）。"""
@@ -535,43 +508,6 @@ class EmbeddingSpaceService:
             if default is not None:
                 return True
         return False
-
-    def _space_busy(self, space_id: str, status: str) -> bool:
-        """空间是否正在构建或有排队/运行中的作业（归档会与收尾互相干扰）。"""
-        if str(status) == "building":
-            return True
-        sid = str(space_id)
-        with self._connect() as conn:
-            for table in ("vector_space_jobs", "knowledge_index_jobs"):
-                try:
-                    row = conn.execute(
-                        f"SELECT 1 FROM {table} WHERE space_id = %s "
-                        "AND status IN ('queued', 'running') LIMIT 1",
-                        (sid,),
-                    ).fetchone()
-                except Exception:  # noqa: BLE001 — 作业表不可读时保守按忙处理
-                    return True
-                if row is not None:
-                    return True
-        return False
-
-    def archive_space(self, space_id: str) -> dict:
-        """归档空间（只读保留）。
-
-        默认空间或被任一知识库绑定 → 409 ``space_in_use``；正在构建（building）
-        或有排队/运行中的构建/逐库重建作业 → 409 ``space_busy``（避免构建收尾把
-        已归档空间改回 ready）。
-        """
-        sid = str(space_id)
-        info = load_space(self.dsn, schema=self.schema, space_id=sid)
-        if info is None or self._space_domain(sid) != "knowledge":
-            raise KeyError(sid)
-        if self.space_in_use(sid):
-            raise SpaceInUseError("space_in_use")
-        if self._space_busy(sid, str(info.get("status") or "")):
-            raise ValueError("space_busy")
-        self._set_status(sid, "archived")
-        return load_space(self.dsn, schema=self.schema, space_id=sid) or info
 
     def store_for_space(self, space_id: str) -> PgVectorStore | None:
         """按空间取缓存 store；embedder 不可用/空间缺失返回 None（检索降级）。"""
@@ -1395,6 +1331,158 @@ class EmbeddingSpaceService:
             )
         self._spawn(str(job_id))
         return self.job(job_id)
+
+    # ------------------------------------------------------------------ 启动对账
+
+    RECONCILE_CANCEL_CODE = "canceled_by_reconcile"
+
+    def reconcile_configured(self, embedder, *, provider: str | None = None,
+                             model: str | None = None) -> dict:
+        """启动对账：配置的 embedding 模型（embedder 自述）vs 知识域默认向量空间。
+
+        embedding/重排模型是配置托管（只在 models.yaml 维护、改绑 = 改文件 + 重启），
+        多空间并存与手动「构建 → 切换」失去存在理由，本方法把「换模型」收口成一个
+        动作（装配根在启动期后台线程调用一次；幂等，重启中断可重来）：
+
+        - 一致（默认空间身份 == 配置模型身份）：``noop``——向量与增量补嵌照旧；
+        - 不一致（更换模型 / 维度变化）：单事务清空 ``knowledge_chunk_vectors``
+          （知识 + 日记 + 图库备注向量都在这张表）、按库绑定全部置 NULL、归档
+          其他知识域空间、清掉知识域暂停记录；目标空间落 ``ready`` 后登记
+          **切换作业**（复用既有机制：全量差集嵌入 → 校验 → 设默认并激活；
+          渠道级失败暂停、进度可查、重启中断可重试）。旧向量不保留——是否备份
+          由用户自理（备份功能在设置页）。
+        - 首次安装（知识域没有任何空间）：只建不清，同样走切换作业。
+
+        维度探测失败（服务商未就绪/密钥错）：``skipped``——不清不建，向量腿降级
+        关键词检索，下次启动再对账。返回摘要供日志/测试：
+        ``{action, space_id, previous_space_id, cleared_vectors, cleared_bindings,
+        job_id, reason?, error?}``，``action`` ∈ noop / rebuild / skipped。
+        """
+        provider = str(provider or getattr(embedder, "provider", "") or "").strip() \
+            or "unknown"
+        model = str(model or getattr(embedder, "model", "") or "").strip()
+        if embedder is None or not model:
+            logger.warning(
+                "向量空间启动对账跳过：embedding 模型未配置或装配失败"
+                "（向量检索降级关键词检索）")
+            return {"action": "skipped", "reason": "embedder_unconfigured"}
+        try:
+            dimensions = self._probe_dimensions(embedder)
+        except Exception as exc:  # noqa: BLE001 — 探测失败 = 本次不对账（下次启动重试）
+            logger.warning(
+                "向量空间启动对账跳过：embedding 维度探测失败（{}）——不清不建，"
+                "向量检索降级关键词检索，下次启动重试", _error_text(_failure_detail(exc)))
+            return {"action": "skipped", "reason": "dimension_probe_failed",
+                    "error": exc.__class__.__name__}
+        target = VectorSpace(provider=provider, model=model, dimensions=dimensions)
+        target_id = target.space_id
+        current = self.active_space()
+        if current is not None and str(current["space_id"]) == target_id:
+            logger.info(
+                "向量空间启动对账：默认空间与配置模型一致（{}/{}），无需重建", provider, model)
+            return {"action": "noop", "space_id": target_id,
+                    "previous_space_id": target_id}
+        wiped = self._reconcile_wipe(target_id)
+        self._reconcile_stage_target(target)
+        self.clear_stores()  # 旧空间的 store 缓存引用着旧模型身份，全部失效
+        summary = {
+            "action": "rebuild",
+            "space_id": target_id,
+            "provider": provider,
+            "model": model,
+            **wiped,
+        }
+        try:
+            job = self.start_switch(target_id)
+        except ValueError as exc:
+            # 理论上不会发生（启动期无在跑作业）；发生时清场已落盘、空间已 ready，
+            # 用户可在设置页重试切换/或下次启动再对账。
+            logger.warning(
+                "向量空间启动对账：切换作业未能启动（{}），空间已就绪为 ready，"
+                "请在设置页重试或重启服务", exc)
+            summary["error"] = str(exc)
+            return summary
+        summary["job_id"] = job.get("job_id")
+        if wiped["had_previous"]:
+            logger.warning(
+                "embedding 模型已更换（{} → {}/{}）：已清空 {} 条向量、{} 个按库绑定，"
+                "后台重新嵌入全部知识/日记片段（旧向量不保留；需要留底请提前用备份功能）",
+                wiped["previous_label"], provider, model,
+                wiped["cleared_vectors"], wiped["cleared_bindings"])
+        else:
+            logger.info(
+                "首次构建知识向量空间（{}/{}）：后台全量嵌入", provider, model)
+        return summary
+
+    def _reconcile_wipe(self, target_id: str) -> dict:
+        """对账清场（单事务，只碰知识域）：清全部知识向量、按库绑定置 NULL、
+        取消旧空间在跑作业、归档其他知识域空间、清知识域暂停记录。
+
+        对话原文域的向量与空间按模型自动分空间（recall/store），不受影响。返回
+        ``{had_previous, previous_space_id, previous_label, cleared_vectors,
+        cleared_bindings}``。
+        """
+        with self._connect() as conn:
+            with conn.transaction():
+                default_row = conn.execute(
+                    "SELECT space_id, provider, model FROM vector_spaces "
+                    "WHERE domain = 'knowledge' AND is_default AND status = 'active' "
+                    "LIMIT 1"
+                ).fetchone()
+                had_previous = conn.execute(
+                    "SELECT 1 FROM vector_spaces WHERE domain = 'knowledge' LIMIT 1"
+                ).fetchone() is not None
+                cleared = conn.execute("DELETE FROM knowledge_chunk_vectors").rowcount
+                bindings = conn.execute(
+                    "UPDATE knowledge_libraries SET embedding_space_id = NULL "
+                    "WHERE embedding_space_id IS NOT NULL"
+                ).rowcount
+                conn.execute(
+                    "UPDATE vector_space_jobs SET status = 'canceled', error = %s, "
+                    "error_code = %s, updated_at = now() "
+                    "WHERE space_id <> %s AND status IN ('queued', 'running')",
+                    ("embedding 模型已更换（启动对账清场）", self.RECONCILE_CANCEL_CODE,
+                     target_id),
+                )
+                conn.execute(
+                    "UPDATE vector_spaces SET status = 'archived', "
+                    "archived_at = COALESCE(archived_at, now()), is_default = false "
+                    "WHERE domain = 'knowledge' AND space_id <> %s "
+                    "AND status <> 'archived'",
+                    (target_id,),
+                )
+                conn.execute(
+                    "DELETE FROM vector_space_pauses WHERE space_id IN "
+                    "(SELECT space_id FROM vector_spaces WHERE domain = 'knowledge')"
+                )
+        previous_id = str(default_row[0]) if default_row is not None else None
+        previous_label = (
+            f"{default_row[1]}/{default_row[2]}" if default_row is not None else "无")
+        return {
+            "had_previous": had_previous,
+            "previous_space_id": previous_id,
+            "previous_label": previous_label,
+            "cleared_vectors": int(cleared or 0),
+            "cleared_bindings": int(bindings or 0),
+        }
+
+    def _reconcile_stage_target(self, space: VectorSpace) -> None:
+        """目标空间落 ``ready``（0 向量）：切换作业负责嵌入与校验，成功后才设为
+        默认并激活——失败/中断时空间停在 ready，可重试。归档过的同身份空间在此
+        复活（archived_at 清空）。"""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO vector_spaces(
+                    space_id, provider, model, dimensions, metric,
+                    normalization, preprocess_version, status, is_default
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'ready', false)
+                ON CONFLICT (space_id) DO UPDATE SET
+                    status = 'ready', archived_at = NULL, is_default = false
+                """,
+                (space.space_id, space.provider, space.model, space.dimensions,
+                 space.metric, space.normalization, space.preprocess_version),
+            )
 
     # ------------------------------------------------------------------ 切换
 

@@ -134,10 +134,10 @@ ERROR_SPECS: dict[str, ErrorSpec] = {
     "empty_file": ErrorSpec(400, "文件内容为空"),
     "embedding_unavailable": ErrorSpec(503, "向量空间未就绪"),
     "embedding_space_incompatible": ErrorSpec(409, "目标向量空间不可用或不兼容"),
+    "embedding_binding_retired": ErrorSpec(
+        400, "按库绑定向量模型已下线：全库共用配置文件里的向量模型"),
     "space_in_use": ErrorSpec(409, "该向量空间是默认空间或仍被知识库使用"),
     "space_busy": ErrorSpec(409, "该向量空间正在构建或有排队/运行中的作业"),
-    "library_embedding_binding_locked": ErrorSpec(
-        409, "该知识库正在重建索引，暂时不能更换向量模型"),
     "embedding_paused": ErrorSpec(400, "向量空间已暂停，请先检测可用性"),
     "job_running": ErrorSpec(409, "该向量空间已有作业在运行，请等待完成"),
     "confirm_required": ErrorSpec(400, "该操作需要显式确认"),

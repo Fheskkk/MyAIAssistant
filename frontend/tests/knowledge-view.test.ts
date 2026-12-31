@@ -162,6 +162,12 @@ function installBackend(): void {
       if (backend.patchImpl) return backend.patchImpl(id, body)
       const row = backend.libraries.find((item) => item.library_id === id)
       if (!row) throw new ApiError('http', 404, '知识库不存在', undefined, { error: 'library_not_found' })
+      // 按库绑定向量模型已下线：非空 embedding_space_id 一律 400；null 清掉遗留绑定
+      if (body && 'embedding_space_id' in body && body.embedding_space_id != null) {
+        throw new ApiError('http', 400, '按库绑定向量模型已下线', undefined, {
+          error: 'embedding_binding_retired',
+        })
+      }
       const updated = applyEmbedding({ ...row, ...body }, body)
       updated.revision = (Number(row.revision) || 1) + 1
       backend.libraries = backend.libraries.map((item) => (
@@ -716,38 +722,31 @@ describe('KnowledgeView 库管理', () => {
     expect(el(host, 'knowledge-notice').textContent).toContain('已经不存在')
   })
 
-  it('向量模型切换提交 embedding_space_id 与 expected_revision；失败回滚原值并提示', async () => {
+  it('向量模型只读展示（来自配置文件，按库绑定已下线）：没有下拉，也不向库接口发 embedding_space_id', async () => {
     const { host, vm } = mountView()
     await flush()
     clickRow(host, 'lib_notes')
     await flush()
 
-    setValue(el<HTMLSelectElement>(host, 'library-embedding-select'), 'vsp_b')
-    await flush()
-    const patch = callsTo('PATCH', 'knowledge/libraries/')[0]
-    expect(patch.body).toEqual({ embedding_space_id: 'vsp_b', expected_revision: 1 })
-    expect(el(host, 'library-embedding-state').textContent).toContain('单独指定')
+    expect(host.querySelector('[data-testid="library-embedding-select"]')).toBeNull()
+    expect(el(host, 'library-embedding').textContent).toContain('models.yaml 的 roles.embedding')
+    expect(el(host, 'library-embedding-state').textContent).toContain('跟随全局')
+    expect(callsTo('PATCH', 'knowledge/libraries/')).toHaveLength(0)
 
-    // 失败：保留原值（回到跟随全局）并提示
-    backend.patchImpl = () => {
-      throw new ApiError('http', 409, '请求失败（HTTP 409）', undefined,
-        { error: 'embedding_space_incompatible' })
-    }
-    setValue(el<HTMLSelectElement>(host, 'library-embedding-select'), '')
-    await flush()
-    expect(el(host, 'knowledge-library-detail').textContent).toContain('目标向量模型不可用或不兼容')
-
-    // 日记换模型提示按新模型重建
+    // 遗留的单独指定值：如实显示并说明实际仍用全局模型
     backend.libraries = backend.libraries.map((row) => (
       row.library_id === 'diary'
-        ? { ...row, embedding: { inherited: false, override: 'vsp_b', space_id: 'vsp_b', display: 'bge-large · 1024 维', requires_rebuild: true } }
+        ? { ...row, embedding: { inherited: false, override: 'vsp_b', space_id: 'vsp_b', model: 'bge-large', dimensions: 1024, display: 'bge-large · 1024 维', requires_rebuild: true } }
         : row))
     await vm.reload()
     await flush()
     clickRow(host, 'diary')
     await flush()
+    expect(el(host, 'library-embedding-state').textContent).toContain('bge-large · 1024 维')
+    expect(el(host, 'library-embedding-state').textContent).toContain('遗留的单独指定值')
     expect(el(host, 'library-embedding-rebuild-hint').textContent)
-      .toContain('日记会在下次保存时自动按新模型重新整理')
+      .toContain('日记会在下次保存时自动按当前向量模型重新整理')
+    expect(host.querySelector('[data-testid="library-embedding-select"]')).toBeNull()
   })
 
   it('重建索引需二次确认并按所选模式提交', async () => {

@@ -34,8 +34,15 @@ interface SetupRow {
 
 const ROW_TEXT: Record<string, { text: string; action: string }> = {
   chat: { text: '暂时不能发送消息，先在设置中配置对话模型。', action: '去配置对话模型' },
-  embedding: { text: '记忆和知识库暂不可用，聊天不受影响。', action: '去配置向量模型' },
-  rerank: { text: '检索按普通排序，不影响对话。', action: '去配置重排模型' },
+  // 向量 / 重排模型是配置托管项：改绑只能改配置文件 + 重启，按钮只跳到状态卡
+  embedding: {
+    text: '记忆和知识库暂不可用，聊天不受影响。在 models.yaml 或 models.local.yaml 的 roles.embedding 绑定向量模型后重启服务。',
+    action: '查看向量模型状态',
+  },
+  rerank: {
+    text: '检索按普通排序，不影响对话。可在 models.yaml 或 models.local.yaml 的 roles.rerank 绑定重排模型后重启。',
+    action: '查看重排状态',
+  },
   vision: { text: '暂时不能发送图片。', action: '去配置识图模型' },
 }
 

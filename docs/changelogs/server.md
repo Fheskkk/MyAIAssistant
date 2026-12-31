@@ -307,6 +307,16 @@
 * 是否不兼容：**是（仅列表返回量语义）**。不传 `limit` 时也只返回前 50 条，必须按 `next_cursor` 翻页；只读 `documents`/`count` 的旧客户端不会报错但只看到第一页，且本地对已加载数据的搜索/统计不再覆盖全库。桌面端 `frontend/src/views/settings/KnowledgeFilesTable.vue`（全量拉取 + 本地筛选/截断/失败计数）、`frontend/src/views/MemoryView.vue`（用全量列表累加原件字节）、安卓端 `mobile/src/views/MemoryView.vue`（同样的全量拉取与字节累加）需在下一轮按 `limit`/`cursor`/`total`/`q` 改造；其中「知识资料占用」改为读 `total_bytes` 即可，不需要服务端再补统计接口。`total`/`total_bytes`/`limit`/`next_cursor` 都是增量键，响应键只增不改；上传、详情、删除、事件流与数据库结构零变化，无迁移。
 * 用户操作：升级后端后，资料很多（>50 份）的用户在未升级的客户端里只能看到前 50 条、占用数字也只按第一页显示；升级客户端后恢复正常翻页，占用数字与服务端全库合计一致。无需迁移数据或改配置。
 
+* 变更内容（向量与重排模型配置托管 + 单模型向量空间）：
+  * `roles.embedding` / `roles.rerank` 成为配置托管角色（`llm/provider_admin.CONFIG_MANAGED_ROLES`）：只在 `models.yaml` / 覆盖层维护，`PUT /config/roles/embedding|rerank` 一律 400（不看模型库分类、不落盘、不触发热载）；`GET /config/setup-status` 的 fix 文案改为「改配置文件 + 重启」。启停闸仍覆盖这两个角色（停用其渠道/模型即时失败关闭）。
+  * 新增启动对账 `EmbeddingSpaceService.reconcile_configured`（装配根在 `_build_knowledge_retriever` 里起后台线程）：探测配置模型维度 → 算目标空间身份 → 与知识域默认空间比对完整身份。一致 = noop；不一致（更换模型/维度）= 单事务清空 `knowledge_chunk_vectors`（知识、日记、图库备注向量）、`knowledge_libraries.embedding_space_id` 全置 NULL、取消旧空间在跑作业、归档其他知识域空间、清知识域暂停记录，目标空间落 `ready` 并登记既有切换作业全量重嵌（`vector_space_jobs` 可查进度、渠道级失败暂停、重启中断可重试），完成后自动设为默认并激活。首次安装（无知识域空间）只建不清；维度探测失败（服务商未就绪/密钥错）= 跳过（不清不建、向量腿降级关键词，下次启动再对账）。旧向量不保留，是否备份由用户自理。
+  * 按库绑定向量模型下线：`effective_space` 恒为默认空间（遗留列值不参与解析）、`bindable_space` 恒 None；`POST /knowledge/libraries` 与 `PATCH /knowledge/libraries/{id}` 带非空 `embedding_space_id` 返回 400 `embedding_binding_retired`（`null` 用于清掉遗留值，不再有「重建中锁」）。错误码表新增 `embedding_binding_retired`，移除未再使用的 `library_embedding_binding_locked`。
+  * 向量空间 HTTP 面收口：删除 `POST /knowledge/embeddings/spaces`（任意模型构建）、`POST .../spaces/{id}/switch`、`POST .../spaces/{id}/archive`；保留 `GET /knowledge/embeddings/spaces`、`GET/POST .../jobs/{id}`(重试) 与 `.../spaces/{id}/probe`。`archive_space` 与 `_space_busy` 随之删除；`start_build` 保留为底层构建原语（维护脚本/测试用，不再挂 HTTP）。
+  * `docs/api/openapi.json` 与 `docs/api/server-api.md` 已重新生成。
+* 是否不兼容：是（端点删除 + 按库绑定拒绝）。旧客户端若调用构建/切换/归档端点会得到 404，提交非空 `embedding_space_id` 会得到 400；更换向量模型的方式从「设置页选模型 → 构建 → 切换」变为「改配置文件 + 重启（自动清空重建）」。
+* 用户操作：更换 embedding 模型前如需保留旧向量，先用备份功能留底；改 `models.local.yaml` 的 `roles.embedding` 后重启服务，在设置页「向量与重排」卡观察重建进度（服务商未就绪时重启后再次启动即可）。
+* 测试：`tests/unit/test_provider_admin.py`、`test_retrieval_wiring.py`、`test_web_route_snapshot.py`、`test_openapi_contract.py`、`test_knowledge_libraries_a9.py`；集成（Docker）：`tests/integration/test_embedding_spaces.py`（新增 `reconcile_configured` 首次/换模型/探测失败三组）。
+
 ## 0.10.0
 
 * 变更内容：首次发布。后端采用 PostgreSQL/pgvector 存储与本地分类资产目录，提供 HTTP/WebSocket 接口、对话原文回忆、知识库、日记与灵魂演化等能力；提供只读版本查询接口 `GET /version`。

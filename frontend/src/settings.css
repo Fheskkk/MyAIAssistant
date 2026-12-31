@@ -791,6 +791,9 @@
 .mm-purpose.is-hero { border-color: var(--card-hover-border); box-shadow: inset 3px 0 0 var(--accent), var(--card-shadow); }
 /* 对话页「模型未配置」跳转落点：对应用途卡描边高亮（不改变布局） */
 .mm-purpose.is-focus { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* 配置托管角色（向量 / 重排）的只读状态卡容器：去掉内层卡的双重边框 */
+.mm-config-card { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.mm-config-note { margin: -2px 0 0; color: var(--text-dim); font-size: 12px; line-height: 1.6; }
 .mm-purpose-top { display: flex; align-items: center; gap: 12px; }
 .mm-p-icon {
   width: 40px; height: 40px; flex: none; display: grid; place-items: center;

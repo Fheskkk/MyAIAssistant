@@ -3,7 +3,8 @@
  * 重排服务状态卡（GET/PUT /config/rerank）。
  *
  * 重排是检索结果的专业重排服务，不再由聊天模型打分：本卡只负责展示状态、
- * 说明原因和提供总开关，不在这里选模型（模型绑定在上方「重排」用途下拉里）。
+ * 说明原因和提供总开关。重排模型是配置托管项（models.yaml / models.local.yaml 的
+ * roles.rerank，改绑 = 改配置文件 + 重启），这里只展示来自配置的模型，不提供改选。
  * 服务端字段缺席/旧服务端只回 {enabled} 时按未知/未配置展示，不臆造状态。
  */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -31,17 +32,13 @@ interface RerankStatus {
 }
 
 const props = defineProps<{
-  /** 当前角色绑定（GET /config/roles 的 roles.rerank）：状态接口缺模型时兜底显示。 */
+  /** 当前角色绑定（GET /config/roles 的 roles.rerank，来自配置文件）：状态接口缺模型时兜底显示。 */
   binding?: string
   /** GET /config/roles 的 availability.rerank：状态接口不可用时的后备来源。 */
   availability?: Record<string, unknown> | null
-  /** 用途绑定保存成功后递增，触发重新读取状态。 */
+  /** 页头刷新 / 开关变化后递增，触发重新读取状态。 */
   refreshKey?: number
-  /** 用途卡上已经给出「重新选择」按钮时置 false，避免同一动作出现两次。 */
-  showRechoose?: boolean
 }>()
-
-const emit = defineEmits<{ rechoose: [] }>()
 
 const STATE_VALUES: readonly RerankStateValue[] = [
   'enabled', 'cooldown', 'failed_last', 'unconfigured', 'off',
@@ -273,6 +270,9 @@ watch(() => props.refreshKey, () => {
             <span class="rr-v" data-testid="rerank-model">{{ modelText }}</span>
           </div>
         </div>
+        <div class="rr-note">
+          重排模型在配置文件里维护（models.yaml 或 models.local.yaml 的 roles.rerank），这里只能开关；更换模型请改配置后重启。
+        </div>
 
         <p class="rr-desc" data-testid="rerank-state-desc">{{ description }}</p>
 
@@ -287,14 +287,6 @@ watch(() => props.refreshKey, () => {
 
         <div v-if="!status.available" class="rr-note">
           重排当前不可用（原因见上）；这不影响普通检索。
-        </div>
-        <div
-          v-if="showRechoose !== false && (status.reason === 'unbound' || status.reason === 'wrong_category')"
-          class="rr-actions"
-        >
-          <button type="button" class="mm-btn mm-btn--ghost mm-btn--sm" data-testid="rerank-rechoose" @click="emit('rechoose')">
-            重新选择重排模型
-          </button>
         </div>
 
         <div v-if="loadError" class="rr-note">
@@ -491,11 +483,6 @@ watch(() => props.refreshKey, () => {
   color: var(--text-dim);
   font-size: 11px;
   line-height: 1.6;
-}
-.rr-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 @media (max-width: 720px) {
   .rr-head { flex-direction: column; align-items: stretch; }

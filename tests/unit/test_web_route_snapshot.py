@@ -152,14 +152,13 @@ ROUTE_SNAPSHOT = [
     ('APIRoute', 'GET', '/soul/history/{version}', 'version'),
     ('APIRoute', 'GET', '/config/capabilities', 'capability_status'),
     ('APIRoute', 'POST', '/config/capabilities/probe', 'capability_probe'),
+    # 向量模型配置托管后只剩状态/作业/重试/检测（构建、切换、归档端点已下线，
+    # 换模型 = 改 models.yaml roles.embedding + 重启 → 启动对账清空重建）。
     ('APIRoute', 'GET', '/knowledge/embeddings/spaces', 'knowledge_embedding_spaces'),
-    ('APIRoute', 'POST', '/knowledge/embeddings/spaces', 'knowledge_embedding_build'),
     ('APIRoute', 'GET', '/knowledge/embeddings/jobs/{job_id}', 'knowledge_embedding_job'),
-    ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/switch', 'knowledge_embedding_switch'),
     ('APIRoute', 'POST', '/knowledge/embeddings/jobs/{job_id}/retry', 'knowledge_embedding_retry'),
     # 暂停后的人工检测（成功解除暂停 / 失败保持并更新原因）
     ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/probe', 'knowledge_embedding_probe'),
-    ('APIRoute', 'POST', '/knowledge/embeddings/spaces/{space_id}/archive', 'knowledge_embedding_archive'),
     ('APIRoute', 'GET', '/config/rerank', 'rerank_status'),
     ('APIRoute', 'PUT', '/config/rerank', 'rerank_update'),
     ('APIRoute', 'POST', '/memory/sensitive/preview', 'preview'),

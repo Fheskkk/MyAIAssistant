@@ -325,9 +325,10 @@ class LibraryService:
     def _embedding_block(self, library_id: str, row: dict) -> dict:
         """embedding 显示块：真实继承/覆盖 + 是否需要按当前空间重建。
 
-        只增键保持旧客户端兼容：``space_id`` 恒为库的有效空间（含覆盖时的绑定
-        空间），``inherited``/``override`` 表示是否显式绑定，``requires_rebuild``
-        看有效空间里该库是否还有缺失向量。
+        只增键保持旧客户端兼容：``space_id`` 恒为库的有效空间（按库绑定已下线，
+        有效空间恒为默认空间；``inherited``/``override`` 只如实反映列值——遗留
+        非空值会显示为覆盖，但解析不受其影响，启动对账会统一置 NULL），
+        ``requires_rebuild`` 看有效空间里该库是否还有缺失向量。
         """
         override = row.get("embedding_space_id") or None
         inherited = override is None
@@ -411,31 +412,17 @@ class LibraryService:
         return value.strip() or None
 
     def _require_bindable(self, space_id: str) -> dict:
-        if self._spaces is None:
-            raise LibraryError(
-                "embedding_space_incompatible", 409,
-                "向量空间管理未装配，无法绑定向量模型")
-        checker = getattr(self._spaces, "bindable_space", None)
-        info = None
-        if callable(checker):
-            try:
-                info = checker(space_id)
-            except Exception as exc:  # noqa: BLE001 — 校验失败 = 不可绑定
-                logger.warning("向量空间绑定校验失败（{}）：{!r}", space_id, exc)
-                info = None
-        if not info:
-            raise LibraryError(
-                "embedding_space_incompatible", 409,
-                "目标向量空间不可用或不兼容（需要已构建完成、属于知识域且模型可用的空间）")
-        return dict(info)
+        """按库绑定向量模型已下线（向量模型配置托管：全库共用默认空间）。
 
-    def _activate_binding(self, space_id: str) -> None:
-        activate = getattr(self._spaces, "activate_space", None)
-        if callable(activate):
-            try:
-                activate(space_id)
-            except Exception as exc:  # noqa: BLE001 — 激活失败留下日志（空间保持 ready）
-                logger.warning("绑定向量空间激活失败（{}）：{!r}", space_id, exc)
+        任何非空 ``embedding_space_id`` 一律 400 ``embedding_binding_retired``；
+        置 null（解绑遗留值）仍允许。列保留（迁移风险），启动对账会统一置 NULL。
+        """
+        del space_id
+        raise LibraryError(
+            "embedding_binding_retired", 400,
+            "按库绑定向量模型已下线：所有知识库共用配置文件里的向量模型"
+            "（更换 = 改 models.yaml 的 roles.embedding 后重启）；"
+            "请把 embedding_space_id 置为 null 或不传")
 
     # ------------------------------------------------------------- 索引状态
 
@@ -602,9 +589,6 @@ class LibraryService:
             if _is_unique_violation(exc):
                 raise LibraryError("library_exists", 409, f"库名已存在：{name}") from exc
             raise LibraryError("catalog_unavailable", 503, "知识库写入失败") from exc
-        if binding is not None:
-            # 先成功写库再激活 ready 空间：写库失败不留下无绑定的 active 空间
-            self._activate_binding(binding)
         logger.info("知识库已创建：{}（{}，类型 {}）", library_id, name, type_)
         self._emit(
             EVENT_LIBRARY_CREATED,
@@ -651,20 +635,16 @@ class LibraryService:
                         "库内已有资料，改类型需要先清空（A9a 不提供类型迁移）")
                 fields["type"] = type_
                 changes["type"] = (row.get("type"), type_)
-        activation = None
         if "embedding_space_id" in payload:
             binding = self._normalize_binding(payload.get("embedding_space_id"))
             old_binding = row.get("embedding_space_id") or None
+            if binding is not None:
+                # 下线判定先于一切：非空绑定永远是非法请求（向量模型配置托管，
+                # 全库共用默认空间）；只有 null（清掉遗留值）能走到下面。
+                self._require_bindable(binding)
             if binding != old_binding:
-                running = self._store.running_job(key)
-                if running is not None:
-                    raise LibraryError(
-                        "library_embedding_binding_locked", 409,
-                        "该库正在重建索引，等完成后再更换向量模型",
-                        job_id=running["job_id"])
-                if binding is not None:
-                    self._require_bindable(binding)
-                    activation = binding
+                # 清掉遗留绑定不影响正在跑的重建（重建按默认空间写入，
+                # 遗留绑定不参与解析），不再加重建中锁。
                 fields["embedding_space_id"] = binding
                 changes["embedding_space_id"] = (old_binding, binding)
         expected = payload.get("expected_revision")
@@ -706,10 +686,6 @@ class LibraryService:
                 raise LibraryError(
                     "library_revision_conflict", 409, "库元信息已被修改",
                     current_revision=self._store.revision_of(key) or current)
-            if activation is not None:
-                # 库行已经成功写入新绑定后再激活 ready 空间；写入被拒/冲突时空间
-                # 状态保持原样（不会留下无绑定的 active 空间）。
-                self._activate_binding(activation)
         if changes:
             changed_keys = sorted(changes)
             before = {name: changes[name][0] for name in changed_keys}

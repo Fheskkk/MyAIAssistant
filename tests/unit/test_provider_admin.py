@@ -74,33 +74,29 @@ def test_set_role_accepts_model_added_to_library(tmp_path):
     assert overlay["roles"]["chat"] == "custom/manual-model"
 
 
-def test_set_role_rejects_a_chat_model_for_the_rerank_purpose(tmp_path):
-    """重排是标准 Rerank 协议 + 专用重排模型：聊天/向量类模型写面直接拒绝。"""
+def test_set_role_rejects_config_managed_roles_without_write_or_reload(tmp_path):
+    """向量 / 重排模型是配置托管角色（CONFIG_MANAGED_ROLES）：写面一律 400，
+    不看模型库分类、不落盘、不触发热载——改绑只能改配置文件 + 重启。"""
     bridge, callbacks = _bridge(tmp_path)
-    assert bridge.upsert_model({"provider": "custom", "model": "chat-model",
-                                "category": "文本"})[0] == 201
+    assert bridge.upsert_model({"provider": "custom", "model": "bge-reranker-v2-m3",
+                                "category": "重排"})[0] == 201
+    assert bridge.upsert_model({"provider": "custom", "model": "text-embedding-3-small",
+                                "category": "向量"})[0] == 201
 
-    status, body = bridge.set_role("rerank", "custom/chat-model")
+    for role, ref in (
+        ("rerank", "custom/bge-reranker-v2-m3"),
+        ("embedding", "custom/text-embedding-3-small"),
+    ):
+        status, body = bridge.set_role(role, ref)
+        assert status == 400, body
+        assert f"roles.{role}" in body["error"] and "重启" in body["error"]
 
-    assert status == 400, body
-    assert "重排" in body["error"] and "文本" in body["error"]
     overlay = yaml.safe_load(
         (tmp_path / "models.local.yaml").read_text(encoding="utf-8"))
     assert overlay["roles"] == {}
     assert callbacks == []
-
-
-def test_set_role_accepts_a_rerank_category_model_for_the_rerank_purpose(tmp_path):
-    bridge, _callbacks = _bridge(tmp_path)
-    assert bridge.upsert_model({"provider": "custom", "model": "bge-reranker-v2-m3",
-                                "category": "重排"})[0] == 201
-
-    status, body = bridge.set_role("rerank", "custom/bge-reranker-v2-m3")
-
-    assert status == 200, body
-    overlay = yaml.safe_load(
-        (tmp_path / "models.local.yaml").read_text(encoding="utf-8"))
-    assert overlay["roles"]["rerank"] == "custom/bge-reranker-v2-m3"
+    # 视图仍如实透出配置文件里的绑定（设置页只展示）
+    assert bridge.view_roles() == {}
 
 
 def test_provider_and_model_views_expose_channel_health(tmp_path):

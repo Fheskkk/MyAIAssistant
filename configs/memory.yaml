@@ -9,7 +9,8 @@
 # 文件缺席/键缺席/值非法一律回落代码内同值默认。
 config_version: 1
 retrieval:
-  # ——重排（标准 Rerank 协议；专用重排模型绑定在 models.yaml roles.rerank）。
+  # ——重排（标准 Rerank 协议；专用重排模型绑定在 models.yaml roles.rerank——配置托管，
+  #    设置页不能改绑，只有下面的开关）。
   #    要求：① roles.rerank 绑定的模型在模型库里分类为「重排」；② 协议能解析出来
   #    （本段 rerank_protocol，或注册表按模型名登记的 rerank_cohere/rerank_tei）。
   #    两条缺一 = 不做重排，状态报 unconfigured（**不回退聊天模型**、绝不发
@@ -22,7 +23,9 @@ retrieval:
   rerank_candidates: 10    # 送重排的候选上限（融合序截断；也是请求体 top_n 的来源；正整数）
   rerank_oversample: 3     # 重排在位时每腿召回 k × 本值（正整数；重排关闭/未配置不放大）
   rerank_timeout: 8        # 重排墙钟护栏（秒，正数；到点放弃 = 融合序直出——同步检索路径，上限按对话轮可感知时长收紧）
-  # ——embedding（模型绑定在 models.yaml roles.embedding，须显式绑定）
+  # ——embedding（模型绑定在 models.yaml roles.embedding，须显式绑定；配置托管——
+  #    更换模型 = 改配置 + 重启，启动对账清空旧向量并自动重新嵌入，见
+  #    storage/pg_embedding_spaces.py EmbeddingSpaceService.reconcile_configured）
   embedding_batch_size: 1  # 单次 /embeddings 请求的文本条数上限（正整数；出厂 1 = 一条一次请求）
   # 绑定 embedding 模型的单条输入词元上限（正整数）。对话/知识的切片按此留 10% 余量换算字符上界
   # （1 字按 1 词元保守上界），超过上限的长片段会被服务端拒收；换更大输入上限的模型时调大。

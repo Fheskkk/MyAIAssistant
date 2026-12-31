@@ -766,13 +766,9 @@ function groupByProvider(models: LibraryModel[]): RoleCandidateGroup[] {
   return [...grouped.values()]
 }
 
-/** 渠道模型按渠道分组（用途配置两级下拉的候选组，含启停信息）。 */
+/** 渠道模型按渠道分组（用途配置两级下拉的候选组，含启停信息）。
+ *  向量 / 重排模型是配置托管项（models.yaml roles.embedding / roles.rerank），不在候选里。 */
 export const libraryGroups = computed(() => groupByProvider(library.value))
-
-/** 重排用途专用候选：只含模型库里分类为「重排」的模型（后端同样只接受这一类）。 */
-export const rerankLibraryGroups = computed(() =>
-  groupByProvider(library.value.filter((model) => model.category === '重排')),
-)
 
 export function formatPrice(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : String(value)

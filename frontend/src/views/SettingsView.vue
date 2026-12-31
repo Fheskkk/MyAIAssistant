@@ -10,7 +10,7 @@ const channelCount = modelProviderCount
 const TABS = [
   { key: 'general', label: '常规', desc: '语音播放、版本与更新、本机偏好', path: '/settings/general' },
   { key: 'appearance', label: '外观', desc: '主题、聊天头像、名称、形象与 APP 图标', path: '/settings/appearance' },
-  { key: 'model', label: '模型设置', desc: '渠道与模型、用途绑定、向量空间与语音服务', path: '/settings/model' },
+  { key: 'model', label: '模型设置', desc: '渠道与模型、用途绑定、向量与重排状态、语音与生图', path: '/settings/model' },
   { key: 'mcp', label: 'MCP', desc: '外部工具服务的启停、工具清单与调用确认', path: '/settings/mcp' },
   { key: 'monitor', label: '监测', desc: '运行情况：存储、整理、提炼与模型调用', path: '/settings/monitor' },
   { key: 'backup', label: '备份', desc: '服务器数据备份：目录、类别、自动时间、历史与恢复', path: '/settings/backup' },

@@ -54,12 +54,6 @@ async function flush(): Promise<void> {
   for (let index = 0; index < 10; index += 1) await Promise.resolve()
 }
 
-async function openRerankSelect(host: HTMLElement): Promise<void> {
-  const trigger = host.querySelector('[data-testid="role-select-rerank"]') as HTMLButtonElement
-  trigger.click()
-  await flush()
-}
-
 function baseStatus(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     enabled: true,
@@ -77,12 +71,10 @@ function baseStatus(overrides: Record<string, unknown> = {}): Record<string, unk
 
 let rerankPayload: unknown
 let togglePayload: unknown
-let roleSaveError: unknown
 
 beforeEach(() => {
   rerankPayload = baseStatus()
   togglePayload = baseStatus({ enabled: false, state: 'off', reason: null })
-  roleSaveError = null
   mockedRequest.mockReset()
   mockedRequest.mockImplementation(async (method: string, path: string) => {
     if (method === 'GET' && path === 'config/rerank') {
@@ -90,9 +82,11 @@ beforeEach(() => {
       return rerankPayload
     }
     if (method === 'PUT' && path === 'config/rerank') return togglePayload
+    // 配置托管角色：写面一律 400（面板不该再发这个请求；发了也按拒绝处理）
     if (method === 'PUT' && path === 'config/roles/rerank') {
-      if (roleSaveError) throw roleSaveError
-      return {}
+      throw Object.assign(new Error('请求失败（HTTP 400）'), {
+        status: 400, body: { error: 'embedding_binding_retired' },
+      })
     }
     return {}
   })
@@ -110,53 +104,65 @@ afterEach(() => {
 })
 
 describe('重排用途与状态卡', () => {
-  it('重排下拉只列出分类为「重排」的模型', async () => {
+  it('重排 / 向量不在用途下拉里（配置托管）：状态卡展示来自配置文件的模型，并说明去配置文件改绑', async () => {
     const { host, app } = mountPanel()
     await flush()
 
-    await openRerankSelect(host)
-    const options = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      .map((option) => option.textContent ?? '')
-    expect(options.some((text) => text.includes('reranker-v2'))).toBe(true)
-    expect(options.some((text) => text.includes('chat-model'))).toBe(false)
-    expect(options.some((text) => text.includes('vector-model'))).toBe(false)
-    expect(host.querySelector('.dd-search .cnt')?.textContent).toBe('1 / 1')
+    expect(host.querySelector('[data-testid="role-select-rerank"]')).toBeNull()
+    expect(host.querySelector('[data-testid="role-select-embedding"]')).toBeNull()
+    expect(host.querySelector('[data-testid="role-select-chat"]')).not.toBeNull()
+    expect(host.textContent).toContain('向量与重排')
+    expect(host.textContent).toContain('roles.embedding / roles.rerank')
+
+    const model = host.querySelector('[data-testid="rerank-model"]')?.textContent ?? ''
+    expect(model).toContain('reranker-v2')
+    expect(host.querySelector('[data-testid="rerank-status-card"]')?.textContent)
+      .toContain('重排模型在配置文件里维护')
+    // 没有「重新选择」按钮，也不会向 PUT /config/roles/rerank 发请求
+    expect(host.querySelector('[data-testid="rerank-rechoose"]')).toBeNull()
+    expect(mockedRequest.mock.calls.some(
+      (call) => call[0] === 'PUT' && String(call[1]).startsWith('config/roles/'),
+    )).toBe(false)
+
+    // 提示条深链接落点：两处 data-role 锚点存在
+    expect(host.querySelector('[data-role="rerank"]')).not.toBeNull()
+    expect(host.querySelector('[data-role="embedding"]')).not.toBeNull()
 
     app.unmount()
   })
 
-  it('旧配置绑定聊天模型时明确提示重排不会生效，且不自动改绑', async () => {
+  it('旧配置把重排绑到聊天模型时只说明不生效原因，不提供改选', async () => {
     roles.value = { chat: 'custom/chat-model', rerank: 'custom/chat-model' }
+    rerankPayload = baseStatus({
+      enabled: true,
+      state: 'unconfigured',
+      reason: 'wrong_category',
+    })
     const { host, app } = mountPanel()
     await flush()
 
-    const warning = host.querySelector('[data-testid="rerank-wrong-category"]')
-    expect(warning).not.toBeNull()
-    expect(warning?.textContent).toContain('当前绑定的模型不是重排模型，重排不会生效')
-    expect(warning?.textContent).toContain('系统不会自动改动你的选择')
-    expect(warning?.textContent).toContain('「文本」')
-    expect(
-      mockedRequest.mock.calls.some(
-        (call) => call[0] === 'PUT' && String(call[1]).startsWith('config/roles/'),
-      ),
-    ).toBe(false)
-
-    const rechoose = warning?.querySelector('button') as HTMLButtonElement
-    rechoose.click()
-    await flush()
-    expect(host.querySelector('[data-testid="role-search-rerank"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="rerank-wrong-category"]')).toBeNull()
+    expect(host.querySelector('[data-testid="rerank-rechoose"]')).toBeNull()
+    expect(host.querySelector('[data-testid="rerank-state-desc"]')?.textContent)
+      .toContain('绑定的模型不是「重排」类型')
+    expect(mockedRequest.mock.calls.some(
+      (call) => call[0] === 'PUT' && String(call[1]).startsWith('config/roles/'),
+    )).toBe(false)
 
     app.unmount()
   })
 
-  it('没有重排类模型时给出专用的空态说明', async () => {
+  it('渠道里没有重排类模型时不再给下拉空态，状态卡按「未配置」解释', async () => {
     library.value = [model('custom/chat-model', '文本')]
     roles.value = { chat: 'custom/chat-model' }
+    rerankPayload = baseStatus({ enabled: true, model: '', state: 'unconfigured', reason: 'unbound' })
     const { host, app } = mountPanel()
     await flush()
 
-    expect(host.querySelector('[data-testid="rerank-no-models"]')?.textContent)
-      .toContain('重排下拉只接受类型为「重排」的模型')
+    expect(host.querySelector('[data-testid="rerank-no-models"]')).toBeNull()
+    expect(host.querySelector('[data-testid="rerank-state-desc"]')?.textContent)
+      .toContain('还没有绑定重排模型')
+    expect(host.querySelector('[data-testid="rerank-model"]')?.textContent).toContain('未绑定')
 
     app.unmount()
   })
@@ -278,33 +284,6 @@ describe('重排用途与状态卡', () => {
     expect(host.querySelector('[data-testid="rerank-action-error"]')?.textContent)
       .toContain('invalid_rerank')
     expect(host.querySelector('[data-testid="rerank-state-label"]')?.textContent?.trim()).toBe('正常')
-
-    app.unmount()
-  })
-
-  it('保存被后端拒绝时展示分类原因，不静默失败', async () => {
-    roles.value = { chat: 'custom/chat-model', rerank: 'jina/reranker-v2' }
-    roleSaveError = Object.assign(new Error('请求失败（HTTP 400）：wrong_category'), {
-      body: { error: 'wrong_category', category: '文本' },
-    })
-    mockedRequest.mockImplementation(async (method: string, path: string) => {
-      if (method === 'GET' && path === 'config/rerank') return baseStatus()
-      if (method === 'PUT' && path === 'config/roles/rerank') throw roleSaveError
-      return {}
-    })
-    const { host, app } = mountPanel()
-    await flush()
-
-    await openRerankSelect(host)
-    const option = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      .find((item) => item.textContent?.includes('reranker-v2'))
-    option?.click()
-    await flush()
-
-    const error = host.querySelector('[data-testid="role-save-error"]')?.textContent ?? ''
-    expect(error).toContain('没有保存')
-    expect(error).toContain('这个模型的类型是「文本」')
-    expect(error).toContain('重排只能选类型为「重排」的模型')
 
     app.unmount()
   })
