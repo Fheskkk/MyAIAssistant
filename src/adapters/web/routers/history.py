@@ -63,20 +63,25 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
     ) -> JSONResponse:
         """GET /history：唯一历史主路径（只读分页）。
 
-        口径：type=="message" 事件收集（web/terminal 全渠道；tool/系统事件不入窗，
-        历史 ses_*、来源标记 timeline 与 session_id NULL 的主动消息同属一条时间线），
-        按 (ts, event_id) 降序（新→旧）取 limit 条；游标语义 = "严格更旧"——
-        (ts < cursor_ts) or (ts == cursor_ts and event_id < cursor_id)（event_id
-        字典序 tiebreak，稳定且实现无关）；缺席游标 = 从最新起。
+        口径：时间线事件收集——type=="message" 消息（web/terminal 全渠道；tool/
+        系统事件不入窗，历史 ses_*、来源标记 timeline 与 session_id NULL 的主动
+        消息同属一条时间线）以及已落账的 intention_created / intention_cancelled
+        （映射为「安排变更通知卡片」条目：role="system"、content=""、
+        intention_notice={action,intention_id,title,horizon,due_at?,recur?,reason?}，
+        旧客户端按非用户/助手消息自动忽略）。按 (ts, event_id) 降序（新→旧）取
+        limit 条；游标语义 = "严格更旧"——(ts < cursor_ts) or (ts == cursor_ts and
+        event_id < cursor_id)（event_id 字典序 tiebreak，稳定且实现无关）；缺席
+        游标 = 从最新起。
 
         唯一游标参数 `before` = 上一页 next_before（不透明串 "<ts>|<event_id>"）；
         唯一游标字段 `next_before`（仅 has_more=true 时给出）。信封
         {"messages", "has_more", "next_before", "total", "has_newer"}；消息视图
-        不含 session_id。`total` 是整条时间线的 message 总数（与分页无关）。
+        不含 session_id。`total` 是整条时间线条目总数（消息与安排卡片同口径，
+        与分页无关）。
 
         `anchor`：跳转锚点 event_id。给出时返回以锚点为最新端的 limit 条（锚点
         及其更旧），供「搜索 → 跳到对应消息」定位；锚点不在时间线 → 404。
-        `has_newer`：本次页顶之前是否还有更新的消息（锚点跳转后「回到最新」据此
+        `has_newer`：本次页顶之前是否还有更新的条目（锚点跳转后「回到最新」据此
         显形；普通首页恒 false，before 翻页恒 true）。
 
         错误与边界：空时间线 → 冻结空信封；before 非法 → 400（显式拒绝不猜）；
@@ -110,10 +115,24 @@ def register(app: FastAPI, web: "WebAdapter") -> None:
                 "not_found", "anchor 不存在（消息可能已不存在）",
             )
         page = list(result.get("events") or [])
+        need_snapshots = any(
+            event.type == "intention_cancelled"
+            and not (
+                isinstance(event.payload, dict)
+                and isinstance(event.payload.get("title"), str)
+                and event.payload.get("title")
+                and isinstance(event.payload.get("horizon"), str)
+                and event.payload.get("horizon")
+            )
+            for event in page
+        )
+        snapshots = web._intention_cancel_snapshots() if need_snapshots else {}
         has_more = bool(result.get("has_more"))
         return JSONResponse(
             {
-                "messages": [web._message_view(event) for event in page],
+                "messages": [
+                    web._history_entry_view(event, snapshots) for event in page
+                ],
                 "has_more": has_more,
                 "next_before": (
                     _history_cursor(page[-1].ts, page[-1].event_id)

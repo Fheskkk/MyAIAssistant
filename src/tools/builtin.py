@@ -207,13 +207,16 @@ def _prepare_intention_create(args: dict) -> dict:
     return args
 
 
-async def _append_intention_event(kind: str, payload: dict) -> None:
+async def _append_intention_event(kind: str, payload: dict):
     """intention 领域事件落账（tool-append 模式：经装配注入的 writer，写边界
-    校验/哈希链全量生效）。writer 未接入 = 说明文案路径（调用方兜底）。"""
+    校验/哈希链全量生效）。writer 未接入 = 说明文案路径（调用方兜底）。
+    返回落账的 Event（event_id/ts 供通知卡片帧与历史条目对齐）。"""
     writer = _RUNTIME.get("writer")
     if writer is None:
         raise IntentionRejected("（意图落账未接入：执行边界未注入写入口）")
-    await writer.append(new_event(kind, None, **payload))
+    event = new_event(kind, None, **payload)
+    await writer.append(event)
+    return event
 
 
 async def _publish_intention_notice(notice: dict) -> None:
@@ -336,12 +339,14 @@ async def intention_create(title: str, horizon: str, due_at: str | None = None,
         payload["parent_id"] = parent_id  # 写入侧不校验（append-only 不拒事实）
     if recur is not None:
         payload["recur"] = recur
-    await _append_intention_event("intention_created", payload)
+    created_event = await _append_intention_event("intention_created", payload)
     notice: dict = {
         "action": "created",
         "intention_id": iid,
         "title": title,
         "horizon": horizon,
+        "event_id": created_event.event_id,
+        "ts": created_event.ts,
     }
     if "due_at" in payload:
         notice["due_at"] = payload["due_at"]
@@ -670,17 +675,29 @@ async def intention_cancel(intention_id: str, reason: str) -> str:
     entry = entries.get(intention_id)
     if entry is None:
         return f"未找到意图 {intention_id}，未做任何修改（可用 intention_list 查看现有条目）。"
-    await _append_intention_event(
-        "intention_cancelled",
-        {"intention_id": intention_id, "reason": str(reason or "")},
-    )
     title = str(entry.get("title") or "")
+    horizon = str(entry.get("horizon") or "")
+    cancel_payload: dict = {
+        "intention_id": intention_id,
+        "reason": str(reason or ""),
+    }
+    # 取消事件快照当时的名称与时间尺度（可选键）：历史时间线据此渲染
+    # 「已取消安排」卡片；旧事件缺这两键时由读侧按事件顺序回溯兜底。
+    if title:
+        cancel_payload["title"] = title
+    if horizon:
+        cancel_payload["horizon"] = horizon
+    cancelled_event = await _append_intention_event(
+        "intention_cancelled", cancel_payload,
+    )
     await _publish_intention_notice({
         "action": "cancelled",
         "intention_id": intention_id,
         "title": title,
-        "horizon": str(entry.get("horizon") or ""),
+        "horizon": horizon,
         "reason": str(reason or ""),
+        "event_id": cancelled_event.event_id,
+        "ts": cancelled_event.ts,
     })
     line = f"已取消意图：{intention_id}"
     if title:

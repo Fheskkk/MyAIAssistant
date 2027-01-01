@@ -14,7 +14,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from src.events import Event, event_from_json, event_to_json
+from src.events import TIMELINE_EVENT_TYPES, Event, event_from_json, event_to_json
 from src.projections.conversations import message_view
 from src.storage.errors import DuplicateEventError
 
@@ -98,10 +98,11 @@ class MemoryEventStore:
     def timeline_messages(self, *, limit: int,
                           before: tuple[str, str] | None = None,
                           anchor: str | None = None) -> dict[str, Any]:
-        """全局时间线 keyset 分页（与 PgEventStore.timeline_messages 同语义）。"""
+        """全局时间线 keyset 分页（与 PgEventStore.timeline_messages 同语义）：
+        包含 message 与安排通知卡片来源事件（intention_created / intention_cancelled）。"""
         messages = [
             event for _day, _seq, event in list(self._bucket.records)
-            if event.type == "message"
+            if event.type in TIMELINE_EVENT_TYPES
         ]
         messages.sort(key=lambda event: (event.ts, event.event_id), reverse=True)
         total = len(messages)
@@ -136,6 +137,15 @@ class MemoryEventStore:
             "has_newer": before is not None,
             "anchor_found": True,
         }
+
+    def intention_events(self) -> list[Event]:
+        """按写入顺序返回 intention 事件族（与 PgEventStore.intention_events 同语义）。"""
+        return [
+            event for _day, _seq, event in list(self._bucket.records)
+            if event.type in (
+                "intention_created", "intention_updated", "intention_cancelled",
+            )
+        ]
 
     def find_user_message_by_client_id(
         self, client_message_id: str

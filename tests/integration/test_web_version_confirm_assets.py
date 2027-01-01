@@ -240,6 +240,7 @@ def test_publish_intention_notice_broadcasts_created_card_to_all_connections(tmp
     delivered = asyncio.run(adapter.publish_intention_notice({
         "action": "created", "intention_id": "int_1", "title": "买牛奶",
         "horizon": "today", "due_at": "2026-12-28T18:00:00+08:00", "recur": "daily",
+        "event_id": "evt_1", "ts": "2026-12-28T10:00:00+08:00",
     }))
 
     assert delivered is True
@@ -254,6 +255,8 @@ def test_publish_intention_notice_broadcasts_created_card_to_all_connections(tmp
         "horizon": "today",
         "due_at": "2026-12-28T18:00:00+08:00",
         "recur": "daily",
+        "event_id": "evt_1",
+        "ts": "2026-12-28T10:00:00+08:00",
     }
 
 

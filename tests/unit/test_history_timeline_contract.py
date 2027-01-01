@@ -37,9 +37,25 @@ def _msg(event_id: str, ts: str, sid: str | None, content: str = "hi") -> Event:
     )
 
 
+def _intention_event(kind: str, event_id: str, ts: str, payload: dict) -> Event:
+    return Event(
+        event_id=event_id,
+        ts=ts,
+        version=1,
+        type=kind,
+        session_id=None,
+        payload=payload,
+        content_hash="",
+        prev_hash=None,
+    )
+
+
 def _client(tmp_path, events: list[Event]) -> TestClient:
     adapter = WebAdapter(SimpleNamespace(root=tmp_path), asyncio.Queue(), assets_root=tmp_path)
-    adapter._global_timeline_messages = lambda: list(events)  # type: ignore[method-assign]
+    adapter._global_timeline_entries = lambda: list(events)  # type: ignore[method-assign]
+    adapter._global_timeline_messages = lambda: [  # type: ignore[method-assign]
+        event for event in events if event.type == "message"
+    ]
     return TestClient(adapter.app)
 
 
@@ -307,3 +323,112 @@ def test_memory_timeline_messages_matches_expected_pages_across_source_markers(t
     assert [m["event_id"] for m in anchored["messages"]] == ["evt_null", "evt_l1"]
     assert anchored["has_newer"] is True
     assert anchored["total"] == 4
+
+
+# ------------------------------------------- 安排通知卡片进入时间线（读侧派生）
+
+
+def test_timeline_includes_intention_cards_in_order_and_paginates_across_them(tmp_path):
+    """安排卡片来自已落账的 intention_created / intention_cancelled 事件：
+    按原落账时间排在消息流中，游标、anchor、total 与消息同一口径。"""
+    t_card1 = "2026-12-18T09:00:30+08:00"
+    t_card2 = "2026-12-18T09:03:00+08:00"
+    events = [  # 降序（端点读面口径）
+        _intention_event("intention_cancelled", "evt_card2", t_card2, {
+            "intention_id": "int_1", "reason": "不需要了",
+            "title": "定医保方案", "horizon": "month",
+        }),
+        _msg("evt_a", "2026-12-18T09:02:00+08:00", "timeline", "记上了"),
+        _intention_event("intention_created", "evt_card1", t_card1, {
+            "intention_id": "int_1", "title": "定医保方案", "horizon": "month",
+            "due_at": "2026-12-28T18:00:00+08:00", "recur": "daily",
+        }),
+        _msg("evt_u", T1, "timeline", "帮我把这个记到安排里"),
+    ]
+    client = _client(tmp_path, events)
+
+    first = client.get("/history?limit=2").json()
+    assert [m["event_id"] for m in first["messages"]] == ["evt_card2", "evt_a"]
+    assert first["total"] == 4
+    assert first["has_more"] is True
+    assert first["next_before"] == "2026-12-18T09:02:00+08:00|evt_a"
+    card = first["messages"][0]
+    assert card == {
+        "event_id": "evt_card2",
+        "ts": t_card2,
+        "role": "system",
+        "content": "",
+        "intention_notice": {
+            "action": "cancelled",
+            "intention_id": "int_1",
+            "title": "定医保方案",
+            "horizon": "month",
+            "reason": "不需要了",
+        },
+    }
+    assert "session_id" not in card
+
+    older = client.get("/history", params={"limit": 2, "before": first["next_before"]}).json()
+    assert [m["event_id"] for m in older["messages"]] == ["evt_card1", "evt_u"]
+    assert older["has_more"] is False
+    assert older["total"] == 4
+    assert older["has_newer"] is True
+    assert older["messages"][0]["intention_notice"] == {
+        "action": "created",
+        "intention_id": "int_1",
+        "title": "定医保方案",
+        "horizon": "month",
+        "due_at": "2026-12-28T18:00:00+08:00",
+        "recur": "daily",
+    }
+
+    anchored = client.get("/history", params={"limit": 10, "anchor": "evt_card1"}).json()
+    assert [m["event_id"] for m in anchored["messages"]] == ["evt_card1", "evt_u"]
+    assert anchored["has_newer"] is True
+    assert anchored["total"] == 4
+
+
+def test_cancelled_card_recovers_title_and_horizon_from_prior_intention_events(tmp_path):
+    """旧取消事件 payload 没有 title/horizon 时，按写入顺序回溯该意图当时的名称与尺度；
+    intention_updated / intention_completed 不进时间线。"""
+    root = tmp_path / "data"
+    store = MemoryEventStore(root)
+    events = [
+        _msg("evt_u", T1, "timeline", "记一下安排"),
+        _intention_event("intention_created", "evt_c", T2, {
+            "intention_id": "int_1", "title": "旧标题", "horizon": "today",
+        }),
+        _intention_event("intention_updated", "evt_up", "2026-12-18T09:02:30+08:00", {
+            "intention_id": "int_1", "changes": {"title": "新标题", "horizon": "week"},
+        }),
+        _intention_event("intention_completed", "evt_done", "2026-12-18T09:02:40+08:00", {
+            "intention_id": "int_1",
+        }),
+        _intention_event("intention_cancelled", "evt_x", T3, {
+            "intention_id": "int_1", "reason": "不需要了",
+        }),
+    ]
+    for event in events:
+        asyncio.run(store.append(event))
+
+    adapter = WebAdapter(store, asyncio.Queue(), assets_root=tmp_path)
+    client = TestClient(adapter.app)
+
+    body = client.get("/history").json()
+    # 时间线只含 user message + created 卡片 + cancelled 卡片（updated/completed 不进）
+    assert [m["event_id"] for m in body["messages"]] == ["evt_x", "evt_c", "evt_u"]
+    assert body["total"] == 3
+    assert body["has_more"] is False
+    cancel_card = body["messages"][0]
+    assert cancel_card["role"] == "system"
+    assert cancel_card["content"] == ""
+    assert cancel_card["intention_notice"] == {
+        "action": "cancelled",
+        "intention_id": "int_1",
+        "title": "新标题",
+        "horizon": "week",
+        "reason": "不需要了",
+    }
+    created_card = body["messages"][1]
+    assert created_card["intention_notice"]["title"] == "旧标题"
+    assert created_card["intention_notice"]["horizon"] == "today"

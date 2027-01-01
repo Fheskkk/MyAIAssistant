@@ -96,6 +96,15 @@ EVENT_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# 对话时间线（GET /history）包含的事件类型：普通消息 + 安排变更通知卡片。
+# 卡片视图由已落账的 intention_created / intention_cancelled 事件派生（读侧
+# 映射，不新增事件类型、不改写历史事件）；分页、游标、total 同口径计入。
+TIMELINE_EVENT_TYPES: tuple[str, ...] = (
+    "message",
+    "intention_created",
+    "intention_cancelled",
+)
+
 # proactive_decision 的 reason code 六枚（契约面——新增枚举值
 # = 契约面改动；events 为单一真值源，proactive/contracts.ReasonCode 逐值对账）。
 PROACTIVE_REASON_CODES: frozenset[str] = frozenset(

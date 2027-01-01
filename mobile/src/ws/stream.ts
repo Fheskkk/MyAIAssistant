@@ -12,6 +12,7 @@
  * 和打断确认。其余帧（citations、tool_、capture_ 系列）忽略——未知 type、未知字段、
  * 畸形帧一律丢弃且不断流（.agent/docs/notes/design/ws-protocol.md §8）。
  */
+import { parseIntentionNotice } from '../core/intentionNotice'
 
 export type StreamStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
 
@@ -68,7 +69,10 @@ export interface CommandFrameEvent {
   summary: string
 }
 
-/** 安排变更通知卡片帧：AI 添加/取消安排落账后广播（展示提示，不落事件流）。 */
+/** 安排变更通知卡片：AI 添加/取消安排落账后广播的即时提示。
+ * 权威记录是服务端已落账的 intention_created / intention_cancelled 事件
+ * （GET /history 时间线按时间顺序返回为卡片）；帧上的 eventId/ts 供即时
+ * 并入时间线并与历史条目同键去重。 */
 export interface IntentionNoticeEvent {
   action: 'created' | 'cancelled'
   intentionId: string
@@ -77,6 +81,8 @@ export interface IntentionNoticeEvent {
   dueAt?: string
   recur?: string
   reason?: string
+  eventId?: string
+  ts?: string
 }
 
 export interface AudioChunkHeader {
@@ -344,17 +350,8 @@ export function parseStreamFrame(text: string): ParsedFrame {
       return { speechNotice: { kind, code, message } }
     }
     case 'intention_notice': {
-      const action = frame.action === 'created' || frame.action === 'cancelled'
-        ? frame.action
-        : null
-      const intentionId = typeof frame.intention_id === 'string' ? frame.intention_id : ''
-      const title = typeof frame.title === 'string' ? frame.title : ''
-      const horizon = typeof frame.horizon === 'string' ? frame.horizon : ''
-      if (!action || !intentionId || !horizon) return {}
-      const notice: IntentionNoticeEvent = { action, intentionId, title, horizon }
-      if (typeof frame.due_at === 'string' && frame.due_at) notice.dueAt = frame.due_at
-      if (typeof frame.recur === 'string' && frame.recur) notice.recur = frame.recur
-      if (typeof frame.reason === 'string' && frame.reason) notice.reason = frame.reason
+      const notice = parseIntentionNotice(frame)
+      if (!notice || !notice.horizon) return {}
       return { intentionNotice: notice }
     }
     default:

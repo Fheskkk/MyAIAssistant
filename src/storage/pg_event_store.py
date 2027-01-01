@@ -16,7 +16,12 @@ import psycopg
 from psycopg import errors
 from psycopg.types.json import Jsonb
 
-from src.events import Event, compute_content_hash, validate_payload
+from src.events import (
+    TIMELINE_EVENT_TYPES,
+    Event,
+    compute_content_hash,
+    validate_payload,
+)
 from src.storage.errors import DuplicateEventError
 
 _DEFAULT_DSN = "postgresql://assistant:assistant@127.0.0.1:55432/assistant"
@@ -97,6 +102,8 @@ def replay_data_migrations(conn, *, applied_versions) -> list[str]:
 
 
 _EVENT_COLUMNS = "event_id, ts_text, version, type, session_id, payload, content_hash, prev_hash"
+# 对话时间线事件类型集合（常量来自 src.events，无外部输入，可安全内联）
+_TIMELINE_TYPES_SQL = "(" + ", ".join(f"'{t}'" for t in TIMELINE_EVENT_TYPES) + ")"
 _EVENT_COLUMNS_QUALIFIED = (
     "events.event_id, events.ts_text, events.version, events.type, events.session_id, "
     "events.payload, events.content_hash, events.prev_hash"
@@ -277,9 +284,10 @@ class PgEventStore:
                           anchor: str | None = None) -> dict:
         """全局时间线 keyset 分页（GET /history 的存储层查询）。
 
-        只读 type='message' 事件，(ts_text, event_id) 降序；索引 019
+        只读时间线事件（message + 安排通知卡片来源事件 intention_created /
+        intention_cancelled），(ts_text, event_id) 降序；索引 019
         (type, ts_text, event_id) 支持严格更旧游标与锚点页。返回
-        ``{events, total, has_more, has_newer, anchor_found}``；语义与旧内存
+        ``{events, total, has_more, has_newer, anchor_found}``；语义与内存
         分页逐条一致（limit 可为 0；anchor 不在时间线 → anchor_found=False）。
         """
         size = max(0, int(limit))
@@ -289,12 +297,12 @@ class PgEventStore:
         )
         with self._connect() as conn:
             total = int(conn.execute(
-                "SELECT count(*) FROM events WHERE type = 'message'"
+                f"SELECT count(*) FROM events WHERE type IN {_TIMELINE_TYPES_SQL}"
             ).fetchone()[0])
             if anchor:
                 row = conn.execute(
                     "SELECT ts_text, event_id FROM events "
-                    "WHERE type = 'message' AND event_id = %s",
+                    f"WHERE type IN {_TIMELINE_TYPES_SQL} AND event_id = %s",
                     (anchor,),
                 ).fetchone()
                 if row is None:
@@ -303,13 +311,13 @@ class PgEventStore:
                 anchor_ts, anchor_id = row[0], row[1]
                 rows = conn.execute(
                     f"SELECT {columns} FROM events "
-                    "WHERE type = 'message' "
+                    f"WHERE type IN {_TIMELINE_TYPES_SQL} "
                     "AND (ts_text, event_id) <= (%s, %s) "
                     "ORDER BY ts_text DESC, event_id DESC LIMIT %s",
                     (anchor_ts, anchor_id, size),
                 ).fetchall()
                 newer = int(conn.execute(
-                    "SELECT count(*) FROM events WHERE type = 'message' "
+                    f"SELECT count(*) FROM events WHERE type IN {_TIMELINE_TYPES_SQL} "
                     "AND (ts_text, event_id) > (%s, %s)",
                     (anchor_ts, anchor_id),
                 ).fetchone()[0])
@@ -324,13 +332,13 @@ class PgEventStore:
                 cursor_ts, cursor_id = before
                 rows = conn.execute(
                     f"SELECT {columns} FROM events "
-                    "WHERE type = 'message' "
+                    f"WHERE type IN {_TIMELINE_TYPES_SQL} "
                     "AND (ts_text, event_id) < (%s, %s) "
                     "ORDER BY ts_text DESC, event_id DESC LIMIT %s",
                     (cursor_ts, cursor_id, size),
                 ).fetchall()
                 remaining = int(conn.execute(
-                    "SELECT count(*) FROM events WHERE type = 'message' "
+                    f"SELECT count(*) FROM events WHERE type IN {_TIMELINE_TYPES_SQL} "
                     "AND (ts_text, event_id) < (%s, %s)",
                     (cursor_ts, cursor_id),
                 ).fetchone()[0])
@@ -342,7 +350,7 @@ class PgEventStore:
                     "anchor_found": True,
                 }
             rows = conn.execute(
-                f"SELECT {columns} FROM events WHERE type = 'message' "
+                f"SELECT {columns} FROM events WHERE type IN {_TIMELINE_TYPES_SQL} "
                 "ORDER BY ts_text DESC, event_id DESC LIMIT %s",
                 (size,),
             ).fetchall()
@@ -353,6 +361,16 @@ class PgEventStore:
                 "has_newer": False,
                 "anchor_found": True,
             }
+
+    def intention_events(self) -> list[Event]:
+        """按写入顺序返回 intention 事件族（读侧回溯旧取消记录的名称/时间尺度）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT {_EVENT_COLUMNS} FROM events "
+                "WHERE type IN ('intention_created', 'intention_updated', "
+                "'intention_cancelled') ORDER BY seq"
+            ).fetchall()
+        return [_row_event(row) for row in rows]
 
     def rebuild_projections(self) -> None:
         with self._connect() as conn:

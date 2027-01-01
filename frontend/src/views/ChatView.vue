@@ -737,23 +737,27 @@ function handleConfirmResult(event: ConfirmResultEvent): void {
   }
 }
 
-/** intention_notice → 加一张安排变更通知卡片（同一意图同一动作重复到达不重复开卡）。 */
+/** intention_notice → 安排变更通知卡片（时间线条目来自已落账事件）。
+ *  带来源事件 eventId/ts 的帧先按历史合并规则即时就位（与随后快照同 eventId 去重），
+ *  再拉一次权威历史快照对齐；旧服务端帧缺 eventId/ts 时只刷新历史。 */
 function handleIntentionNotice(event: IntentionNoticeEvent): void {
   hasAssistantReplied.value = true
   awaitingReply.value = false
-  const duplicate = transcript.value.some((entry) => entry.intentionNotice
-    && entry.intentionNotice.intentionId === event.intentionId
-    && entry.intentionNotice.action === event.action)
-  if (duplicate) return
-  transcript.value.push({
-    id: nextEntryId(),
-    role: 'system',
-    content: '',
-    timestamp: nowISO(),
-    channel: 'web',
-    intentionNotice: { ...event },
-  })
-  if (following.value) void scrollToBottom()
+  if (event.eventId && event.ts && !isAnchorView()) {
+    const card: HistoryMessage = {
+      event_id: event.eventId,
+      ts: event.ts,
+      role: 'system',
+      content: '',
+      intentionNotice: { ...event },
+    }
+    const merged = mergeServerHistory(transcript.value, [card], toEntry)
+    if (merged.changed) {
+      transcript.value = merged.entries
+      if (following.value) void scrollToBottom()
+    }
+  }
+  void requestHistoryRefreshNow()
 }
 
 /** 确认卡状态徽标（'' = 待确认，其余为服务端终态）。 */
@@ -1127,6 +1131,8 @@ function toEntry(m: HistoryMessage): ChatEntry {
   if (m.client_message_id) entry.clientMessageId = m.client_message_id
   // 未完成回复标记透传（仅为 true 才注入，与后端/归一层的条件透传口径一致）
   if (m.incomplete) entry.incomplete = true
+  // 安排变更通知卡片（历史条目）：按消息流位置渲染，无按钮
+  if (m.intentionNotice) entry.intentionNotice = m.intentionNotice
   return entry
 }
 

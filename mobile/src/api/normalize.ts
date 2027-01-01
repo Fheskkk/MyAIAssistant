@@ -3,15 +3,19 @@
  *
  * GET /history：统一信封 {messages:[...]}（新→旧）；全局时间线快照由调用方按游标读取。
  * 归一层仍容忍裸数组（旧服务端/测试桩），生产路径不再产生该形状。
- * 消息只保留 user/assistant 且有 event_id 的条目（event_id 是去重/合并键）。
+ * 消息只保留 user/assistant 且有 event_id 的条目（event_id 是去重/合并键）；
+ * 另识别 role="system" 且带合法 intention_notice 的安排通知卡片条目（来自已落账
+ * 的 intention_created / intention_cancelled 事件，与消息同一时间线按序渲染）。
  * assets / asset_kind 条件透传：有附件才有键（图片消息 asset_kind="image"，
  * 语音消息只有 assets）。
  */
+import { parseIntentionNotice } from '../core/intentionNotice'
+import type { IntentionNoticeEvent } from '../ws/stream'
 
 export interface WireMessage {
   eventId: string
   ts: string
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'system'
   content: string
   clientMessageId?: string
   /** 未完成回复标记：仅 assistant 消息可能为 true，键缺省即 false。 */
@@ -20,6 +24,8 @@ export interface WireMessage {
   assets?: string[]
   /** 附件种类：后端给出 "image" 时按图片渲染，否则按语音条。 */
   assetKind?: string
+  /** 安排变更通知卡片（历史条目）：存在时按卡片渲染，无普通气泡。 */
+  intentionNotice?: IntentionNoticeEvent
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -38,6 +44,19 @@ export function normalizeHistory(data: unknown): WireMessage[] {
     if (!isRecord(raw)) continue
     const eventId = typeof raw.event_id === 'string' ? raw.event_id : ''
     if (!eventId) continue
+    if (raw.role === 'system') {
+      // 安排通知卡片条目：旧服务端没有、畸形条目忽略（不当成普通消息）
+      const notice = parseIntentionNotice(raw.intention_notice)
+      if (!notice) continue
+      out.push({
+        eventId,
+        ts: typeof raw.ts === 'string' ? raw.ts : '',
+        role: 'system',
+        content: '',
+        intentionNotice: notice,
+      })
+      continue
+    }
     const role = raw.role === 'assistant' ? 'assistant' : raw.role === 'user' ? 'user' : ''
     if (!role) continue
     const message: WireMessage = {

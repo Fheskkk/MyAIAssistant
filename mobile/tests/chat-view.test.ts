@@ -86,7 +86,6 @@ beforeEach(() => {
     banner: '',
     authError: false,
     confirmCard: null,
-    intentionNotices: [],
   })
 })
 
@@ -258,21 +257,35 @@ describe('ChatView 消息操作行与查找入口', () => {
     expect(host.querySelector('.status')?.textContent).toContain('离线')
   })
 
-  it('安排变更通知卡片：显示「已添加安排」与「已取消安排」卡片（名称/徽标/原因）', async () => {
-    chat.intentionNotices = [
+  it('安排变更通知卡片：在消息流中按时间顺序显示，无关闭按钮', async () => {
+    chat.timeline = [
+      { eventId: 'evt_u', ts: '2026-12-28T10:00:00+08:00', role: 'user', content: '记一下' },
       {
-        id: 'notice-1', action: 'created', intentionId: 'int_1', title: '买牛奶',
-        horizon: 'today', dueAt: '2026-12-28T18:00:00+08:00', recur: 'daily',
+        eventId: 'evt_card1', ts: '2026-12-28T10:00:01+08:00', role: 'system', content: '',
+        intentionNotice: {
+          action: 'created', intentionId: 'int_1', title: '买牛奶', horizon: 'today',
+          dueAt: '2026-12-28T18:00:00+08:00', recur: 'daily',
+        },
       },
+      { eventId: 'evt_a', ts: '2026-12-28T10:00:02+08:00', role: 'assistant', content: '记上了' },
       {
-        id: 'notice-2', action: 'cancelled', intentionId: 'int_2', title: '医保方案',
-        horizon: 'month', reason: '不需要了',
+        eventId: 'evt_card2', ts: '2026-12-28T10:00:03+08:00', role: 'system', content: '',
+        intentionNotice: {
+          action: 'cancelled', intentionId: 'int_2', title: '医保方案',
+          horizon: 'month', reason: '不需要了',
+        },
       },
     ]
     const host = mount()
     await flush()
 
-    const cards = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="intention-notice-card"]'))
+    const ordered = Array.from(
+      host.querySelectorAll<HTMLElement>('.messages .msg, .messages [data-testid="intention-notice-card"]'),
+    )
+    expect(ordered.map((node) => node.dataset.key)).toEqual([
+      'evt:evt_u', 'evt:evt_card1', 'evt:evt_a', 'evt:evt_card2',
+    ])
+    const cards = ordered.filter((node) => node.dataset.testid === 'intention-notice-card')
     expect(cards).toHaveLength(2)
     expect(cards[0].dataset.noticeAction).toBe('created')
     expect(cards[0].textContent).toContain('已添加安排')
@@ -284,6 +297,9 @@ describe('ChatView 消息操作行与查找入口', () => {
     expect(cards[1].textContent).toContain('已取消安排')
     expect(cards[1].textContent).toContain('本月目标')
     expect(cards[1].textContent).toContain('原因：不需要了')
+    // 不需要用户手动关闭：卡片里没有按钮
+    expect(cards[0].querySelectorAll('button')).toHaveLength(0)
+    expect(cards[1].querySelectorAll('button')).toHaveLength(0)
   })
 
 })

@@ -172,7 +172,9 @@ export interface UserActivityEvent {
 }
 
 /**intention_notice（安排变更通知卡片：AI 添加/取消安排成功后广播；
- *  非收尾元数据帧，不落事件流——展示提示，依据服务端落账事件） */
+ *  非收尾元数据帧。权威记录是已落账的 intention_created / intention_cancelled
+ *  事件——GET /history 时间线按时间顺序返回卡片；帧上的 eventId/ts 供即时
+ *  并入并与历史条目按 event_id 去重） */
 export interface IntentionNoticeEvent {
   action: 'created' | 'cancelled'
   intentionId: string
@@ -181,6 +183,8 @@ export interface IntentionNoticeEvent {
   dueAt?: string
   recur?: string
   reason?: string
+  eventId?: string
+  ts?: string
 }
 
 /**指令结果帧：斜杠命令的用户可读回显 + 结构化 args（状态快照等）。
@@ -596,6 +600,8 @@ export function parseStreamFrame(text: string): ParsedStreamFrame {
           if (typeof frame.due_at === 'string' && frame.due_at) notice.dueAt = frame.due_at
           if (typeof frame.recur === 'string' && frame.recur) notice.recur = frame.recur
           if (typeof frame.reason === 'string' && frame.reason) notice.reason = frame.reason
+          if (typeof frame.event_id === 'string' && frame.event_id) notice.eventId = frame.event_id
+          if (typeof frame.ts === 'string' && frame.ts) notice.ts = frame.ts
           return { intentionNotice: notice }
         }
         return {}

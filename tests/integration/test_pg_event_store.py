@@ -151,6 +151,59 @@ def test_timeline_messages_keyset_paging_includes_null_and_old_sessions(store):
     assert any(row[0] == "events_timeline_ts_id" for row in indexes)
 
 
+def test_timeline_messages_includes_intention_cards_and_intention_events_replay(store):
+    """时间线 keyset 分页纳入安排卡片来源事件（intention_created/cancelled），
+    其他 intention 事件（updated）不入时间线；intention_events 按写入顺序返回。"""
+    def _stamped(event, ts: str):
+        event.ts = ts
+        return event
+
+    user = _stamped(_user("timeline", "记一下安排"), "2026-12-18T09:00:00+08:00")
+    created = _stamped(new_event(
+        "intention_created", None, intention_id="int_1", title="买菜",
+        horizon="today", due_at="2026-12-28T18:00:00+08:00"), "2026-12-18T09:00:30+08:00")
+    updated = _stamped(new_event(
+        "intention_updated", None, intention_id="int_1",
+        changes={"title": "买菜和水果"}), "2026-12-18T09:00:40+08:00")
+    assistant = _stamped(_assistant("timeline", "记上了"), "2026-12-18T09:01:00+08:00")
+    cancelled = _stamped(new_event(
+        "intention_cancelled", None, intention_id="int_1", reason="不需要了",
+        title="买菜和水果", horizon="today"), "2026-12-18T09:02:00+08:00")
+    for event in (user, created, updated, assistant, cancelled):
+        asyncio.run(store.append(event))
+
+    page = store.timeline_messages(limit=10)
+    assert [event.type for event in page["events"]] == [
+        "intention_cancelled", "message", "intention_created", "message",
+    ]
+    assert [event.event_id for event in page["events"]] == [
+        cancelled.event_id, assistant.event_id, created.event_id, user.event_id,
+    ]
+    assert page["total"] == 4 and page["has_more"] is False
+
+    first = store.timeline_messages(limit=2)
+    assert [event.event_id for event in first["events"]] == [
+        cancelled.event_id, assistant.event_id,
+    ]
+    assert first["has_more"] is True and first["total"] == 4
+    last = first["events"][-1]
+    older = store.timeline_messages(limit=2, before=(last.ts, last.event_id))
+    assert [event.event_id for event in older["events"]] == [
+        created.event_id, user.event_id,
+    ]
+    assert older["has_more"] is False and older["has_newer"] is True
+
+    anchored = store.timeline_messages(limit=10, anchor=cancelled.event_id)
+    assert [event.event_id for event in anchored["events"]] == [
+        cancelled.event_id, assistant.event_id, created.event_id, user.event_id,
+    ]
+
+    replay = store.intention_events()
+    assert [event.event_id for event in replay] == [
+        created.event_id, updated.event_id, cancelled.event_id,
+    ]
+
+
 def test_find_user_message_by_client_id_is_global_across_source_markers(store):
     target = new_event(
         "message", "ses_pg_client_id", role="user", content="你好", channel="web",

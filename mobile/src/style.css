@@ -2573,7 +2573,7 @@ textarea:focus {
   padding: 0 1px;
 }
 
-/* ── 安排变更通知卡片（intention_notice：AI 添加/取消安排后的提示） ── */
+/* ── 安排变更通知卡片（时间线条目：AI 添加/取消安排后按时间顺序显示） ── */
 
 .intention-notice-card {
   align-self: stretch;
@@ -2624,14 +2624,6 @@ textarea:focus {
   background: var(--accent-soft);
   border: 1px solid var(--border);
   color: var(--text-dim);
-}
-
-.intention-notice-close {
-  margin-left: auto;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  color: var(--text-faint);
 }
 
 .intention-notice-name {

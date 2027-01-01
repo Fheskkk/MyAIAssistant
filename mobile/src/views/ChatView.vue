@@ -29,7 +29,6 @@ import {
   dismissBanner,
   dismissCommandNotice,
   dismissConfirmCard,
-  dismissIntentionNotice,
   discardFailed,
   jumpToAnchor,
   loadOlderTimeline,
@@ -236,12 +235,12 @@ async function onImagePicked(event: Event): Promise<void> {
   await scrollToBottom()
 }
 
-function avatarFor(role: 'user' | 'assistant'): string {
+function avatarFor(role: 'user' | 'assistant' | 'system'): string {
   const url = role === 'user' ? avatars.user : avatars.ai
-  return avatarFailed.value[role] ? '' : url
+  return avatarFailed.value[role === 'user' ? 'user' : 'assistant'] ? '' : url
 }
 
-function avatarLabel(role: 'user' | 'assistant'): string {
+function avatarLabel(role: 'user' | 'assistant' | 'system'): string {
   return role === 'user' ? brand.user_name : brand.ai_name
 }
 
@@ -252,8 +251,8 @@ watch(
   },
 )
 
-function onAvatarError(role: 'user' | 'assistant'): void {
-  avatarFailed.value[role] = true
+function onAvatarError(role: 'user' | 'assistant' | 'system'): void {
+  avatarFailed.value[role === 'user' ? 'user' : 'assistant'] = true
 }
 
 function openSettings(): void {
@@ -520,84 +519,106 @@ onMounted(() => {
         <p class="empty-sub">消息经服务器落盘，PC 与手机会保持一致</p>
       </div>
 
-      <div
-        v-for="entry in entries"
-        :key="entry.key"
-        class="msg"
-        :class="[entry.role, { flash: highlightKey && entry.key === highlightKey }]"
-        :data-key="entry.key"
-      >
-        <div class="message-row">
-          <div class="msg-avatar" :class="entry.role" aria-hidden="true">
-            <img
-              v-if="avatarFor(entry.role)"
-              :src="avatarFor(entry.role)"
-              alt=""
-              @error="onAvatarError(entry.role)"
-            />
-            <span v-else class="avatar-fallback">{{ avatarLabel(entry.role).slice(0, 1) }}</span>
+      <template v-for="entry in entries" :key="entry.key">
+        <!-- 安排变更通知卡片（历史条目）：在消息流中按时间顺序显示，无关闭按钮 -->
+        <div
+          v-if="entry.intentionNotice"
+          class="intention-notice-card"
+          :class="`is-${entry.intentionNotice.action}`"
+          :data-key="entry.key"
+          data-testid="intention-notice-card"
+          :data-notice-action="entry.intentionNotice.action"
+        >
+          <div class="intention-notice-head">
+            <span class="intention-notice-icon">{{ entry.intentionNotice.action === 'created' ? '+' : '−' }}</span>
+            <strong class="intention-notice-title">{{ intentionNoticeHeading(entry.intentionNotice.action) }}</strong>
+            <span class="intention-notice-badge">{{ intentionNoticeHorizon(entry.intentionNotice.horizon) }}</span>
           </div>
-          <div class="message-body">
-            <div
-              class="bubble"
-              :class="{ failed: entry.outboxState === 'failed', streaming: entry.streaming }"
-            >
-              <span class="bubble-text" v-html="renderMarkdown(entry.content)"></span>
-              <span v-if="entry.streaming" class="cursor">▍</span>
-              <MessageAttachments
-                v-if="entry.assets?.length"
-                :assets="entry.assets"
-                :kind="entry.assetKind"
+          <div class="intention-notice-name">{{ entry.intentionNotice.title || '（未命名安排）' }}</div>
+          <div
+            v-if="intentionNoticeMeta(entry.intentionNotice)"
+            class="intention-notice-meta"
+          >{{ intentionNoticeMeta(entry.intentionNotice) }}</div>
+        </div>
+
+        <div
+          v-else
+          class="msg"
+          :class="[entry.role, { flash: highlightKey && entry.key === highlightKey }]"
+          :data-key="entry.key"
+        >
+          <div class="message-row">
+            <div class="msg-avatar" :class="entry.role" aria-hidden="true">
+              <img
+                v-if="avatarFor(entry.role)"
+                :src="avatarFor(entry.role)"
+                alt=""
+                @error="onAvatarError(entry.role)"
               />
+              <span v-else class="avatar-fallback">{{ avatarLabel(entry.role).slice(0, 1) }}</span>
             </div>
-            <!-- 固定操作行：高度常驻，图标默认低对比度；不推动布局、不被底部页签遮挡 -->
-            <div class="meta message-actions" data-testid="message-actions">
-              <span v-if="entry.outboxState === 'pending'" class="msg-state">发送中…</span>
-              <template v-else-if="entry.outboxState === 'failed'">
+            <div class="message-body">
+              <div
+                class="bubble"
+                :class="{ failed: entry.outboxState === 'failed', streaming: entry.streaming }"
+              >
+                <span class="bubble-text" v-html="renderMarkdown(entry.content)"></span>
+                <span v-if="entry.streaming" class="cursor">▍</span>
+                <MessageAttachments
+                  v-if="entry.assets?.length"
+                  :assets="entry.assets"
+                  :kind="entry.assetKind"
+                />
+              </div>
+              <!-- 固定操作行：高度常驻，图标默认低对比度；不推动布局、不被底部页签遮挡 -->
+              <div class="meta message-actions" data-testid="message-actions">
+                <span v-if="entry.outboxState === 'pending'" class="msg-state">发送中…</span>
+                <template v-else-if="entry.outboxState === 'failed'">
+                  <button
+                    type="button"
+                    class="msg-action primary"
+                    data-testid="message-retry"
+                    @click="entry.clientMessageId && retryFailed(entry.clientMessageId)"
+                  >重试</button>
+                  <button
+                    type="button"
+                    class="msg-action"
+                    data-testid="message-discard"
+                    @click="entry.clientMessageId && discardFailed(entry.clientMessageId)"
+                  >移除</button>
+                </template>
                 <button
-                  type="button"
-                  class="msg-action primary"
-                  data-testid="message-retry"
-                  @click="entry.clientMessageId && retryFailed(entry.clientMessageId)"
-                >重试</button>
-                <button
+                  v-if="entry.content"
                   type="button"
                   class="msg-action"
-                  data-testid="message-discard"
-                  @click="entry.clientMessageId && discardFailed(entry.clientMessageId)"
-                >移除</button>
-              </template>
-              <button
-                v-if="entry.content"
-                type="button"
-                class="msg-action"
-                :class="{ copied: copiedKey === entry.key }"
-                data-testid="message-copy"
-                :aria-label="copiedKey === entry.key ? '已复制' : '复制消息'"
-                title="复制"
-                @click="copyEntry(entry)"
-              >
-                <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-                  <path
-                    d="M9 8V6.5A2.5 2.5 0 0 1 11.5 4h6A2.5 2.5 0 0 1 20 6.5v6a2.5 2.5 0 0 1-2.5 2.5H16M6.5 9h6A2.5 2.5 0 0 1 15 11.5v6A2.5 2.5 0 0 1 12.5 20h-6A2.5 2.5 0 0 1 4 17.5v-6A2.5 2.5 0 0 1 6.5 9Z"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                <span v-if="copiedKey === entry.key" class="msg-action-text">已复制</span>
-              </button>
-              <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
-              <span
-                class="meta-time"
-                :title="formatFullDate(entry.ts)"
-                :aria-label="`发送时间 ${formatFullDate(entry.ts)}`"
-              >{{ formatClock(entry.ts) }}</span>
+                  :class="{ copied: copiedKey === entry.key }"
+                  data-testid="message-copy"
+                  :aria-label="copiedKey === entry.key ? '已复制' : '复制消息'"
+                  title="复制"
+                  @click="copyEntry(entry)"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                    <path
+                      d="M9 8V6.5A2.5 2.5 0 0 1 11.5 4h6A2.5 2.5 0 0 1 20 6.5v6a2.5 2.5 0 0 1-2.5 2.5H16M6.5 9h6A2.5 2.5 0 0 1 15 11.5v6A2.5 2.5 0 0 1 12.5 20h-6A2.5 2.5 0 0 1 4 17.5v-6A2.5 2.5 0 0 1 6.5 9Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span v-if="copiedKey === entry.key" class="msg-action-text">已复制</span>
+                </button>
+                <span v-if="entry.incomplete" class="incomplete-badge">未完成</span>
+                <span
+                  class="meta-time"
+                  :title="formatFullDate(entry.ts)"
+                  :aria-label="`发送时间 ${formatFullDate(entry.ts)}`"
+                >{{ formatClock(entry.ts) }}</span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </template>
 
       <div v-for="notice in chat.commandNotices" :key="notice.id" class="command-card">
         <div class="command-head">
@@ -605,29 +626,6 @@ onMounted(() => {
           <button class="command-close" aria-label="关闭命令结果" @click="dismissCommandNotice(notice.id)">✕</button>
         </div>
         <div class="command-text">{{ notice.summary || '命令已受理' }}</div>
-      </div>
-
-      <div
-        v-for="notice in chat.intentionNotices"
-        :key="notice.id"
-        class="intention-notice-card"
-        :class="`is-${notice.action}`"
-        data-testid="intention-notice-card"
-        :data-notice-action="notice.action"
-      >
-        <div class="intention-notice-head">
-          <span class="intention-notice-icon">{{ notice.action === 'created' ? '+' : '−' }}</span>
-          <strong class="intention-notice-title">{{ intentionNoticeHeading(notice.action) }}</strong>
-          <span class="intention-notice-badge">{{ intentionNoticeHorizon(notice.horizon) }}</span>
-          <button
-            class="intention-notice-close"
-            type="button"
-            aria-label="关闭安排通知"
-            @click="dismissIntentionNotice(notice.id)"
-          >✕</button>
-        </div>
-        <div class="intention-notice-name">{{ notice.title || '（未命名安排）' }}</div>
-        <div v-if="intentionNoticeMeta(notice)" class="intention-notice-meta">{{ intentionNoticeMeta(notice) }}</div>
       </div>
 
       <div v-if="chat.confirmCard" class="confirm-card" :data-status="chat.confirmCard.status || 'pending'">

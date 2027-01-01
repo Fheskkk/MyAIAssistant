@@ -11,11 +11,12 @@
  * 纯函数，单测覆盖。
  */
 import type { WireMessage } from '../api/normalize'
+import type { IntentionNoticeEvent } from '../ws/stream'
 import type { OutboxEntry } from './outbox'
 
 export interface DisplayEntry {
   key: string
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'system'
   content: string
   ts: string
   streaming?: boolean
@@ -27,6 +28,8 @@ export interface DisplayEntry {
   assets?: string[]
   /** 附件种类：image = 图片，其余/缺省 = 语音条。 */
   assetKind?: string
+  /** 安排变更通知卡片：按消息流位置渲染，无普通气泡与关闭按钮。 */
+  intentionNotice?: IntentionNoticeEvent
 }
 
 export function mergeTranscript(
@@ -48,6 +51,7 @@ export function mergeTranscript(
       ...(message.incomplete ? { incomplete: true } : {}),
       ...(message.assets?.length ? { assets: message.assets } : {}),
       ...(message.assetKind ? { assetKind: message.assetKind } : {}),
+      ...(message.intentionNotice ? { intentionNotice: message.intentionNotice } : {}),
     })
   }
   const trimmed = (streamText ?? '').trim()

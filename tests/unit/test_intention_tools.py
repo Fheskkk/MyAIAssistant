@@ -89,6 +89,11 @@ def test_create_month_and_year_take_effect_directly_with_notice(tmp_path):
     assert [notice["intention_id"] for notice in notices] == [
         event.payload["intention_id"] for event in created
     ]
+    # 通知帧带来源事件的 event_id / ts：在线端即时显示并与历史条目去重
+    assert [notice["event_id"] for notice in notices] == [
+        event.event_id for event in created
+    ]
+    assert [notice["ts"] for notice in notices] == [event.ts for event in created]
 
 
 def test_create_notice_carries_due_at_and_recur_when_present(tmp_path):
@@ -124,13 +129,21 @@ def test_cancel_takes_effect_directly_with_notice(tmp_path, monkeypatch):
     assert "提案" not in result["result"]
     cancelled = _events(storage, "intention_cancelled")
     assert len(cancelled) == 1
-    assert cancelled[0].payload == {"intention_id": intention_id, "reason": "不需要了"}
+    # 取消事件快照当时的名称与时间尺度（历史卡片据此渲染）
+    assert cancelled[0].payload == {
+        "intention_id": intention_id,
+        "reason": "不需要了",
+        "title": "医保方案",
+        "horizon": "today",
+    }
     assert notices == [{
         "action": "cancelled",
         "intention_id": intention_id,
         "title": "医保方案",
         "horizon": "today",
         "reason": "不需要了",
+        "event_id": cancelled[0].event_id,
+        "ts": cancelled[0].ts,
     }]
 
 

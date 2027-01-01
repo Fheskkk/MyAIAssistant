@@ -89,8 +89,6 @@ export interface ChatState {
   lastEmotion: string
   /** 斜杠命令结果（服务端 command 帧，命令本身不落 message）。 */
   commandNotices: CommandNotice[]
-  /** 安排变更通知卡片（服务端 intention_notice 帧：AI 添加/取消安排落账后的提示）。 */
-  intentionNotices: IntentionNoticeCard[]
   outbox: OutboxEntry[]
   /** 服务端要求的最低客户端版本高于本机时非空：阻断发送并提示升级。 */
   compatBlock: { requiredVersion: string; currentVersion: string } | null
@@ -105,17 +103,6 @@ export interface CommandNotice {
   id: string
   name: string
   summary: string
-}
-
-export interface IntentionNoticeCard {
-  id: string
-  action: 'created' | 'cancelled'
-  intentionId: string
-  title: string
-  horizon: string
-  dueAt?: string
-  recur?: string
-  reason?: string
 }
 
 export const chat = reactive<ChatState>({
@@ -137,7 +124,6 @@ export const chat = reactive<ChatState>({
   confirmError: '',
   lastEmotion: '',
   commandNotices: [],
-  intentionNotices: [],
   outbox: [],
   compatBlock: null,
   imageUploading: false,
@@ -166,7 +152,6 @@ const OUTBOX_KEY = 'mobile.outbox'
 /** 服务端版本检查在飞去重（一次连接只查一次，失败不阻断）。 */
 let compatInFlight: Promise<void> | null = null
 let commandNoticeSeq = 0
-let intentionNoticeSeq = 0
 
 /** 待发队列按服务器地址 + 令牌分区：切换服务器不会把旧消息发到新服务器。 */
 function outboxStorageKey(): string {
@@ -257,7 +242,6 @@ export async function reloadAll(): Promise<void> {
   chat.lastEmotion = ''
   closeNotice = ''
   chat.commandNotices = []
-  chat.intentionNotices = []
   chat.compatBlock = null
   chat.imageUploading = false
   chat.jumpedAway = false
@@ -928,22 +912,19 @@ function connectStream(): void {
       ]
     },
     onIntentionNotice: (event) => {
-      // 同一意图同一动作重复到达不重复开卡（与桌面端同口径）
-      if (chat.intentionNotices.some(
-        (item) => item.intentionId === event.intentionId && item.action === event.action,
-      )) return
-      intentionNoticeSeq += 1
-      const card: IntentionNoticeCard = {
-        id: `notice-${intentionNoticeSeq}`,
-        action: event.action,
-        intentionId: event.intentionId,
-        title: event.title,
-        horizon: event.horizon,
+      // 安排变更已在服务端落账（GET /history 返回卡片条目）：带来源事件编号/时间
+      // 的帧先即时并入时间线（与随后历史条目按 eventId 去重），再刷新取权威记录。
+      if (event.eventId && event.ts && event.horizon) {
+        mergeTimeline([{
+          eventId: event.eventId,
+          ts: event.ts,
+          role: 'system',
+          content: '',
+          intentionNotice: event,
+        }])
       }
-      if (event.dueAt) card.dueAt = event.dueAt
-      if (event.recur) card.recur = event.recur
-      if (event.reason) card.reason = event.reason
-      chat.intentionNotices = [...chat.intentionNotices.slice(-4), card]
+      void refreshTimeline()
+      void refreshHistory()
     },
     onUserMessage: (event) => {
       // 他端实时语音落账投影：并入展示面与全局快照（eventId 去重）
@@ -1112,10 +1093,6 @@ export async function respondConfirm(accepted: boolean): Promise<void> {
 
 export function dismissCommandNotice(id: string): void {
   chat.commandNotices = chat.commandNotices.filter((notice) => notice.id !== id)
-}
-
-export function dismissIntentionNotice(id: string): void {
-  chat.intentionNotices = chat.intentionNotices.filter((notice) => notice.id !== id)
 }
 
 // ── 版本兼容（GET /version） ──

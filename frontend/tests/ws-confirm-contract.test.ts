@@ -194,11 +194,13 @@ describe('intention_notice 帧（安排变更通知卡片）', () => {
       type: 'intention_notice', session_id: 'timeline', action: 'created',
       intention_id: 'int_1', title: '买牛奶', horizon: 'today',
       due_at: '2026-12-28T18:00:00+08:00', recur: 'daily',
+      event_id: 'evt_1', ts: '2026-12-28T10:00:00+08:00',
     }))
     expect(created.done).toBeUndefined()
     expect(created.intentionNotice).toEqual({
       action: 'created', intentionId: 'int_1', title: '买牛奶', horizon: 'today',
       dueAt: '2026-12-28T18:00:00+08:00', recur: 'daily',
+      eventId: 'evt_1', ts: '2026-12-28T10:00:00+08:00',
     })
 
     const cancelled = parseStreamFrame(JSON.stringify({

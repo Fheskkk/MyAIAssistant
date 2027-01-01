@@ -7,6 +7,28 @@
  */
 import type { IntentionNoticeEvent } from '../ws/stream'
 
+/** 解析服务端 snake_case 的通知载荷（WS 帧顶层 / 历史条目 intention_notice 对象共用）。
+ * 只认 created/cancelled 且带 intention_id；缺 horizon 时保留空串（由展示层兜底）。 */
+export function parseIntentionNotice(raw: unknown): IntentionNoticeEvent | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const data = raw as Record<string, unknown>
+  const action = data.action === 'created' || data.action === 'cancelled' ? data.action : null
+  const intentionId = typeof data.intention_id === 'string' ? data.intention_id : ''
+  if (!action || !intentionId) return null
+  const notice: IntentionNoticeEvent = {
+    action,
+    intentionId,
+    title: typeof data.title === 'string' ? data.title : '',
+    horizon: typeof data.horizon === 'string' ? data.horizon : '',
+  }
+  if (typeof data.due_at === 'string' && data.due_at) notice.dueAt = data.due_at
+  if (typeof data.recur === 'string' && data.recur) notice.recur = data.recur
+  if (typeof data.reason === 'string' && data.reason) notice.reason = data.reason
+  if (typeof data.event_id === 'string' && data.event_id) notice.eventId = data.event_id
+  if (typeof data.ts === 'string' && data.ts) notice.ts = data.ts
+  return notice
+}
+
 const HORIZON_LABELS: Record<string, string> = {
   today: '今日',
   week: '本周',

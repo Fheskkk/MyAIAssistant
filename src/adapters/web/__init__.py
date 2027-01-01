@@ -2815,8 +2815,10 @@ class WebAdapter:
         """意图变更通知卡片帧（intention_notice）：广播给全部下行连接。
 
         添加/取消安排的工具直接落账后，经运行时面回调（builtin notice_publisher）
-        触发本方法。帧只作展示提示，不落事件流、不改变落账结果：零连接即丢
-        （下次刷新以历史消息与「安排」页为准）、发送失败只注销连接。
+        触发本方法。权威记录是已落账的 intention_created / intention_cancelled
+        事件（GET /history 时间线按时间顺序返回为卡片）；本帧只作在线即时提示，
+        携带来源事件的 event_id / ts 供客户端即时并入时间线并与历史去重；零连接
+        即丢（下次打开以历史为准）、发送失败只注销连接。不改变落账结果。
         返回是否至少送达一条连接。"""
         data = notice if isinstance(notice, dict) else {}
         action = str(data.get("action") or "")
@@ -2837,7 +2839,7 @@ class WebAdapter:
             "title": title,
             "horizon": horizon,
         }
-        for key in ("due_at", "recur", "reason"):
+        for key in ("due_at", "recur", "reason", "event_id", "ts"):
             value = data.get(key)
             if isinstance(value, str) and value:
                 frame[key] = value
@@ -3774,8 +3776,8 @@ class WebAdapter:
         """全部 message 事件，(ts, event_id) 降序（新→旧，排序冻结面）——经
         src.storage.reader 唯一读出口（含历史 ses_*、timeline 与 session_id NULL
         的主动消息）。ts 为统一 +08:00 ISO 串 → 字典序即时序；全量收集后内存排序
-        （keyword 搜索 / 测试替身使用；主历史分页走 _timeline_page 的存储层
-        keyset 查询）。"""
+        （keyword 搜索使用；主历史分页走 _timeline_page 的存储层 keyset 查询）。
+        """
         from src.storage.reader import iter_events  # 局部导入：读路径是查询专属面
 
         root = self._events_root()
@@ -3785,10 +3787,28 @@ class WebAdapter:
         messages.sort(key=lambda event: (event.ts, event.event_id), reverse=True)
         return messages
 
+    def _global_timeline_entries(self) -> list:
+        """全部时间线条目事件（消息 + 安排通知卡片来源事件），(ts, event_id) 降序。
+
+        与 _global_timeline_messages 同序口径，供没有 timeline_messages 的
+        测试替身走内存分页；主历史分页走存储层 keyset 查询。"""
+        from src.events import TIMELINE_EVENT_TYPES
+        from src.storage.reader import iter_events  # 局部导入：读路径是查询专属面
+
+        root = self._events_root()
+        if root is None:
+            return []
+        entries = [
+            event for event in iter_events(root)
+            if event.type in TIMELINE_EVENT_TYPES
+        ]
+        entries.sort(key=lambda event: (event.ts, event.event_id), reverse=True)
+        return entries
+
     def _timeline_page(self, *, limit: int,
                        before: tuple[str, str] | None = None,
                        anchor: str | None = None) -> dict:
-        """GET /history 的只读分页读面（返回事件对象，由端点映射 MessageView）。
+        """GET /history 的只读分页读面（返回事件对象，由端点映射时间线条目视图）。
 
         生产存储（PgEventStore / MemoryEventStore）提供 ``timeline_messages``
         做 keyset 分页（SQL 按 (ts_text, event_id) 降序，命中 019 索引）；
@@ -3801,7 +3821,7 @@ class WebAdapter:
         query = getattr(self._storage, "timeline_messages", None)
         if callable(query):
             return query(limit=limit, before=before, anchor=anchor)
-        messages = self._global_timeline_messages()
+        messages = self._global_timeline_entries()
         total = len(messages)
         anchor_id = (anchor or "").strip()
         if anchor_id:
@@ -3893,6 +3913,66 @@ class WebAdapter:
         assets 消息不带 assets 键；映射见 src.projections.conversations。"""
         from src.projections.conversations import message_view
 
+        return message_view(event)
+
+    def _intention_cancel_snapshots(self) -> dict[str, dict]:
+        """旧 intention_cancelled 事件缺少 title/horizon 时的读侧回溯表。
+
+        按写入顺序重放 intention 事件族，记录每次取消发生时该意图的名称与
+        时间尺度（新取消事件已在 payload 里自带这两键，优先用事件自身字段）。
+        只有时间线条目里存在缺字段的取消事件时才调用。
+        """
+        query = getattr(self._storage, "intention_events", None)
+        if callable(query):
+            events = query()
+        else:
+            from src.storage.reader import iter_events  # 局部导入：读路径查询面
+
+            root = self._events_root()
+            if root is None:
+                return {}
+            events = list(iter_events(root))
+        state: dict[str, dict] = {}
+        snapshots: dict[str, dict] = {}
+        for event in events:
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            iid = payload.get("intention_id")
+            if not isinstance(iid, str) or not iid:
+                continue
+            if event.type == "intention_created":
+                state[iid] = {
+                    "title": payload.get("title") if isinstance(payload.get("title"), str) else "",
+                    "horizon": payload.get("horizon") if isinstance(payload.get("horizon"), str) else "",
+                }
+            elif event.type == "intention_updated":
+                changes = payload.get("changes")
+                if iid in state and isinstance(changes, dict):
+                    for key in ("title", "horizon"):
+                        if isinstance(changes.get(key), str):
+                            state[iid][key] = changes[key]
+            elif event.type == "intention_cancelled":
+                snapshots[event.event_id] = dict(state.get(iid) or {})
+        return snapshots
+
+    def _history_entry_view(self, event, cancel_snapshots: dict[str, dict] | None = None) -> dict:
+        """时间线事件 → 前端消息视图：message 走既有映射；intention_created /
+        intention_cancelled 映射为安排通知卡片（role="system"、content=""、
+        intention_notice 对象），旧客户端按角色/空内容自动忽略。"""
+        from src.projections.conversations import (
+            INTENTION_NOTICE_EVENT_TYPES,
+            intention_notice_view,
+            message_view,
+        )
+
+        if event.type == "message":
+            return message_view(event)
+        if event.type in INTENTION_NOTICE_EVENT_TYPES:
+            fallback = (cancel_snapshots or {}).get(event.event_id) or {}
+            return intention_notice_view(
+                event,
+                title_fallback=str(fallback.get("title") or ""),
+                horizon_fallback=str(fallback.get("horizon") or ""),
+            )
         return message_view(event)
 
     # ------------------------------------------- 记忆/灵魂只读读面

@@ -5,7 +5,13 @@
  * 归一层仍容忍裸数组，仅用于测试桩，生产路径不再产生该形状；
  * GET /history/voice 返回 {messages:{...}}；
  * GET /config 返回 {roles:{chat}, providers:string[]} 等当前字段。
+ *
+ * GET /history 时间线另含安排通知卡片条目（role="system"、content=""、
+ * intention_notice 对象，来自已落账的 intention_created / intention_cancelled
+ * 事件）：归一层解析到 intentionNotice，供消息流按时间顺序渲染。
  */
+import { parseIntentionNotice } from '../chat/intentionNotice'
+import type { IntentionNoticeEvent } from '../ws/stream'
 
 export interface HistoryMessage {
   event_id?: string
@@ -15,6 +21,8 @@ export interface HistoryMessage {
   channel?: string
   model?: string
   proactive?: boolean
+  /**安排变更通知卡片（时间线历史条目）：存在时按卡片渲染，不进普通气泡。 */
+  intentionNotice?: IntentionNoticeEvent
   /**移动端幂等键（POST /chat 重试去重）：条件透传，非空 string 才注入；
    *  历史与本地乐观条按此配对升级（跨端同步合并面）。 */
   client_message_id?: string
@@ -64,6 +72,21 @@ export function normalizeMessageList(data: unknown): HistoryMessage[] {
   const items: HistoryMessage[] = []
   for (const raw of list) {
     if (!isRecord(raw)) continue
+    if (raw.role === 'system') {
+      // 安排通知卡片条目（旧服务端没有；畸形条目忽略，不当成普通消息）
+      const notice = parseIntentionNotice(raw.intention_notice)
+      if (!notice) continue
+      const card: HistoryMessage = {
+        role: 'system',
+        content: '',
+        ts: typeof raw.ts === 'string' ? raw.ts : undefined,
+        proactive: false,
+        intentionNotice: notice,
+      }
+      if (typeof raw.event_id === 'string' && raw.event_id) card.event_id = raw.event_id
+      items.push(card)
+      continue
+    }
     const rawAssets = Array.isArray(raw.assets)
       ? raw.assets.filter((a): a is string => typeof a === 'string' && a.length > 0)
       : []
