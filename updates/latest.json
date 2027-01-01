@@ -1,11 +1,11 @@
 {
-  "version": "0.11.0",
-  "notes": "**Full Changelog**: https://github.com/Fheskkk/MyAIAssistant/commits/release-2026.12.21-2",
-  "pub_date": "2026-12-21T15:24:02Z",
+  "version": "0.12.0",
+  "notes": "**Full Changelog**: https://github.com/Fheskkk/MyAIAssistant/compare/release-2026.12.21-2...release-2027.01.01-3",
+  "pub_date": "2027-01-01T08:28:08Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSYWhpM25CdjI3ek50YUt0ZVQyRit4UmErZm5TN0VjSUlIeFY3ZVovNVZGYjRVRWNhanl6Z2c1eTZpVitGMzBsZkY0V0t5NFhDQ29uVUFhVU15dHo3eCs1SWtMSlpBR3dBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODY2NjIzCWZpbGU6QXNzaXN0YW50IERlc2t0b3BfMC4xMS4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjExLjAKVkpJWDlITXBWR0JNa205QmtETUs4a044MHdWTFdEczQ0UTNtSHlmMUdPNHRwVzdxUDUvbDl1N29leTV0eHhjcURlY0QyZnY4YytIZjNCU0t5OTd0QlE9PQo=",
-      "url": "https://github.com/Fheskkk/MyAIAssistant/releases/download/release-2026.12.21-2/Assistant-PC-0.11.0-x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSYWhpM25CdjI3ekZmS2F6T2VEdk1QSHIxelpqZ3NJR0srV2pQSEpISmlHSVNsczN0R2xoYVVnUGV4VG0rS3B2N2FmN3hNSzNjK3RQN3VIem4yRUdNQmJmSEQ4bnB3ZHdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzkyMDU4CWZpbGU6QXNzaXN0YW50IERlc2t0b3BfMC4xMi4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEyLjAKYVM3MytnNHhGZERQOXlqV0VpL1ZFaXE3M1BtL24wL1AyMkdqWnU5bG9hNmYzWVdORlB2S05Bd2xmQ3NrbkNKZ1p0Q1ZjVUhxZlpPMXdxOXhsTTJSQlE9PQo=",
+      "url": "https://github.com/Fheskkk/MyAIAssistant/releases/download/release-2027.01.01-3/Assistant-PC-0.12.0-x64-setup.exe"
     }
   }
 }

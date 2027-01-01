@@ -1,10 +1,10 @@
 {
-  "tag": "release-2026.12.21-2",
-  "version": "0.11.0",
-  "version_code": 1100,
-  "notes": "**Full Changelog**: https://github.com/Fheskkk/MyAIAssistant/commits/release-2026.12.21-2",
-  "pub_date": "2026-12-21T15:24:02Z",
-  "apk_name": "Assistant-Android-0.11.0.apk",
-  "apk_url": "https://github.com/Fheskkk/MyAIAssistant/releases/download/release-2026.12.21-2/Assistant-Android-0.11.0.apk",
-  "apk_size": 4440382
+  "tag": "release-2027.01.01-3",
+  "version": "0.12.0",
+  "version_code": 1200,
+  "notes": "**Full Changelog**: https://github.com/Fheskkk/MyAIAssistant/compare/release-2026.12.21-2...release-2027.01.01-3",
+  "pub_date": "2027-01-01T08:28:08Z",
+  "apk_name": "Assistant-Android-0.12.0.apk",
+  "apk_url": "https://github.com/Fheskkk/MyAIAssistant/releases/download/release-2027.01.01-3/Assistant-Android-0.12.0.apk",
+  "apk_size": 3976866
 }
