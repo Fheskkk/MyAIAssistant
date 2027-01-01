@@ -4,7 +4,7 @@
 > CI 用同一脚本的 `--check` 校验它与代码一致。
 
 - 标题：MyAIAssistant 服务端 API
-- 版本：0.11.0
+- 版本：0.12.0
 - 鉴权：除 `GET /healthz`（仅回环可达）外，全部接口要求 `Authorization: Bearer <ASSISTANT_API_TOKEN>`。
 - 错误信封：`{"error": "<稳定错误码>", "detail": "<中文提示>"}`；`error` 可枚举（见文末错误码表），`detail` 恒为一句中文。
 - 请求编号：每个接口响应带 `X-Request-ID`（CORS 预检除外），错误体带同值 `request_id`，服务端日志用同一编号；客户端可传入合法编号（8–64 字符，字母/数字/`.`/`_`/`-`）关联追踪，非法值由服务端替换。401 带 `WWW-Authenticate: Bearer`。
