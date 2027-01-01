@@ -88,17 +88,19 @@ describe('AvatarView', () => {
     unmount()
   })
 
-  it('shows speaking state with a back-to-call button', async () => {
+  it('在形象页点圆形按钮直接挂断通话，不切页签', async () => {
     state.call.state.value = 'speaking'
     const { host, unmount, goChat } = mount()
     await flush()
     expect(text(host, 'avatar-state')).toBe('说话中')
     const button = host.querySelector('[data-testid="avatar-call"]') as HTMLButtonElement
-    expect(button.getAttribute('aria-label')).toBe('回到通话')
-    expect(host.querySelector('.avatar-call-label')?.textContent).toBe('回到通话')
-    await flush()
+    expect(button.getAttribute('aria-label')).toBe('挂断通话')
+    expect(host.querySelector('.avatar-call-label')?.textContent).toBe('挂断')
+    expect(button.classList.contains('active')).toBe(true)
     button.click()
-    expect(goChat).toHaveBeenCalled()
+    await flush()
+    expect(state.call.stop).toHaveBeenCalledTimes(1)
+    expect(goChat).not.toHaveBeenCalled()
     unmount()
   })
 

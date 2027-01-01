@@ -6,8 +6,9 @@
  * 当前后端契约没有立绘字段（brand.json / 形象配置只给头像），因此走第二级：
  * 有角色头像就圆形展示，加载失败退回首字；不伪造 Live2D 或图层。
  *
- * 通话跨页签：通话本身由 App 根持有；形象页只读 call 状态。
- * 点通话启动后切回对话页，通话中回来只显示状态，按钮变「回到通话」。
+ * 通话跨页签：通话本身由 App 根持有，形象页与对话页共用同一份 call 状态。
+ * 点通话启动后切回对话页；通话中回到形象页，圆形按钮变「挂断」，点它结束
+ * 通话（对话页同步收起通话面板），返回对话页用底部对话页签。
  */
 import { computed, onActivated, ref } from 'vue'
 
@@ -53,7 +54,7 @@ onActivated(() => {
 
 async function onCall(): Promise<void> {
   if (callActive.value) {
-    emit('go-chat')
+    call.stop()
     return
   }
   if (callBusy.value) return
@@ -117,7 +118,7 @@ async function retry(): Promise<void> {
         :class="{ active: callActive }"
         type="button"
         data-testid="avatar-call"
-        :aria-label="callActive ? '回到通话' : '开始语音通话'"
+        :aria-label="callActive ? '挂断通话' : '开始语音通话'"
         :disabled="callBusy"
         @click="onCall"
       >
@@ -128,7 +129,7 @@ async function retry(): Promise<void> {
           />
         </svg>
       </button>
-      <p class="avatar-call-label">{{ callActive ? '回到通话' : '开始通话' }}</p>
+      <p class="avatar-call-label">{{ callActive ? '挂断' : '开始通话' }}</p>
     </footer>
   </div>
 </template>

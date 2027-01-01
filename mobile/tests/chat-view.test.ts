@@ -37,22 +37,27 @@ vi.mock('../src/stores/brand', async () => {
     brand: reactive({ ai_name: 'AI', user_name: '我' }),
   }
 })
-vi.mock('../src/call', () => ({
-  call: {
-    state: { value: 'idle' },
-    error: { value: '' },
-    userText: { value: '' },
-    assistantText: { value: '' },
-    start: vi.fn(),
-    stop: vi.fn(),
-    interrupt: vi.fn(),
-  },
-}))
+vi.mock('../src/call', async () => {
+  const { ref } = await import('vue')
+  return {
+    call: {
+      state: ref('idle'),
+      error: ref(''),
+      notice: ref(''),
+      userText: ref(''),
+      assistantText: ref(''),
+      start: vi.fn(),
+      stop: vi.fn(),
+      interrupt: vi.fn(),
+    },
+  }
+})
 vi.mock('@capacitor/app', () => ({
   App: { addListener: vi.fn(async () => ({ remove: vi.fn() })) },
 }))
 
 import ChatView from '../src/views/ChatView.vue'
+import { call } from '../src/call'
 import { chat } from '../src/stores/chat'
 import { settings } from '../src/stores/settings'
 
@@ -74,6 +79,7 @@ function assistantRows(host: HTMLElement): HTMLElement[] {
 
 beforeEach(() => {
   document.body.innerHTML = ''
+  call.state.value = 'idle'
   Object.assign(chat, {
     status: 'open',
     timeline: [],
@@ -237,6 +243,17 @@ describe('ChatView 消息操作行与查找入口', () => {
 
     const button = host.querySelector('[data-testid="chat-return-latest"]') as HTMLButtonElement
     expect(button, '跳到旧消息后应保留回到最新').not.toBeNull()
+  })
+
+  it('通话挂断后（如在形象页点挂断）对话页同步收起通话面板', async () => {
+    call.state.value = 'listening'
+    const host = mount()
+    await flush()
+    expect(host.querySelector('.call-panel')).not.toBeNull()
+
+    call.state.value = 'idle'
+    await flush()
+    expect(host.querySelector('.call-panel')).toBeNull()
   })
 
   it('全新安装未配置服务器：即使 booted=true 也不显示离线', async () => {
